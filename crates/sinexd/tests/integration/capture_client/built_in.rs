@@ -4,7 +4,7 @@ use serde_json::json;
 use std::{
     collections::HashMap,
     io::BufRead,
-    process::{Child, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicU32, Ordering},
 };
 use zbus::zvariant::OwnedValue;
@@ -14,7 +14,7 @@ use zbus::zvariant::OwnedValue;
 fn built_in_spec(name: &str) -> &'static sinex_source_core::SourceSpec {
     match name {
         "machine.file-watch" => &sinex_sources::sources::file_watch::SPEC,
-        "desktop.notifications" => &sinex_sources::sources::notifications::SPEC,
+        "machine.dbus" => &sinex_sources::sources::bus::SPEC,
         _ => panic!("fixture has no built-in capture adapter for {name}"),
     }
 }
@@ -82,30 +82,25 @@ pub(super) fn server(
     )
 }
 struct Bus {
-    process: Child,
+    _daemon: sinex_process::Child,
     address: String,
 }
 impl Bus {
     fn start() -> Self {
-        let mut process = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut process = sinex_process::Child::spawn(
+            Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address=1"])
+                .stdout(Stdio::piped()),
+        )
+        .unwrap();
         let mut address = String::new();
-        std::io::BufReader::new(process.stdout.take().unwrap())
+        std::io::BufReader::new(process.stdout().unwrap())
             .read_line(&mut address)
             .unwrap();
         Self {
-            process,
+            _daemon: process,
             address: address.trim().into(),
         }
-    }
-}
-impl Drop for Bus {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
     }
 }
 struct Notifications(AtomicU32);
@@ -126,7 +121,7 @@ impl Notifications {
         self.0.fetch_add(1, Ordering::SeqCst) + 1
     }
 }
-async fn notify(connection: &zbus::Connection, marker: &str) {
+async fn notify(connection: &zbus::Connection, marker: &str) -> Vec<u8> {
     connection
         .call_method(
             Some("org.freedesktop.Notifications"),
@@ -145,11 +140,66 @@ async fn notify(connection: &zbus::Connection, marker: &str) {
             ),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .data()
+        .bytes()
+        .to_vec()
+}
+
+// Hold the first notification reply before insertion. Other bus traffic,
+// including the capture program's bootstrap, must still be able to commit.
+async fn hold_replies(conn: &mut PgConnection) {
+    sqlx::raw_sql(
+        r#"
+        CREATE FUNCTION pause_bus_reply() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock(810554);
+            RETURN NEW;
+        END; $$;
+        CREATE TRIGGER pause_bus_reply BEFORE INSERT ON core.events FOR EACH ROW
+            WHEN (NEW.event_type='bus.message' AND NEW.payload #>> '{call,header,member}'='Notify')
+            EXECUTE FUNCTION pause_bus_reply();
+        SELECT pg_advisory_lock(810554);
+    "#,
+    )
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+async fn stored_reply(
+    conn: &mut PgConnection,
+    store: &Path,
+    replies: &[Vec<u8>],
+) -> Vec<(String, Vec<u8>)> {
+    use sinex_source_core::drivers::pcapng::{self, Block};
+    let blobs = sinex_store::Blobs::open(store).unwrap();
+    let materials: Vec<(String, String)> =
+        sqlx::query_as("SELECT id::text, blob FROM raw.materials WHERE parser=$1")
+            .bind(sinex_sources::sources::bus::SPEC.parser)
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    let mut found = Vec::new();
+    for (id, blob) in materials {
+        let bytes = blobs
+            .read(&blobs.locate(conn, &blob).await.unwrap())
+            .unwrap();
+        for (start, end) in pcapng::frame(&bytes).0 {
+            if let Some((Block::Packet { data, .. }, _)) =
+                pcapng::decode(&bytes[start..end], true).unwrap()
+                && replies.iter().any(|reply| reply == data)
+            {
+                found.push((id, bytes));
+                break;
+            }
+        }
+    }
+    found
 }
 
 #[devkit::test]
-async fn two_built_in_sources_keep_declarations_and_hosts() {
+async fn stream_bytes_are_stored_before_their_events_commit() {
     let db = devkit::pg::test_database().unwrap();
     let database = db.url(None);
     let nats = devkit::nats::test_nats().unwrap();
@@ -168,8 +218,10 @@ async fn two_built_in_sources_keep_declarations_and_hosts() {
         .build()
         .await
         .unwrap();
-    let built_in = ["machine.file-watch", "desktop.notifications"];
+    let built_in = ["machine.file-watch", "machine.dbus"];
     let binary = Path::new(env!("CARGO_BIN_EXE_sinexd"));
+    let mut conn = PgConnection::connect(&database).await.unwrap();
+    hold_replies(&mut conn).await;
     let mut server = server(
         binary,
         &database,
@@ -208,14 +260,47 @@ async fn two_built_in_sources_keep_declarations_and_hosts() {
     for node in [&a, &b] {
         std::fs::write(node.join("watched/synthetic-watched-file"), b"synthetic").unwrap();
     }
-    let mut conn = PgConnection::connect(&database).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut replies = Vec::new();
+    loop {
+        first.running();
+        second.running();
+        server.running();
+        replies.push(notify(&service, "built-in-source-fixture").await);
+        let paused: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))"
+        ).fetch_one(&mut conn).await.unwrap();
+        if paused {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no reply reached admission: {}\n{}\n{}",
+            first.log(),
+            second.log(),
+            server.log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events WHERE event_type='bus.message' AND payload #>> '{call,header,member}'='Notify'")
+        .fetch_one(&mut conn).await.unwrap();
+    assert_eq!(visible, 0);
+    let before = stored_reply(&mut conn, &root.join("daemon-store"), &replies).await;
+    assert!(
+        !before.is_empty(),
+        "the original unicast reply was not stored before event admission"
+    );
+    sqlx::query("SELECT pg_advisory_unlock(810554)")
+        .execute(&mut conn)
+        .await
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(40);
     loop {
         first.running();
         second.running();
         server.running();
-        notify(&service, "built-in-source-fixture").await;
-        let count:i64=sqlx::query_scalar("SELECT count(*) FROM (SELECT DISTINCT producer_identity,source FROM core.events WHERE producer_identity IN ('satellite-a','satellite-b') AND ((source='machine.file-watch' AND payload->>'path' LIKE '%synthetic-watched-file') OR (source='desktop.notifications' AND payload::text LIKE '%built-in-source-fixture%'))) selected").fetch_one(&mut conn).await.unwrap();
+        replies.push(notify(&service, "built-in-source-fixture").await);
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM (SELECT DISTINCT producer_identity,source FROM core.events WHERE producer_identity IN ('satellite-a','satellite-b') AND ((source='machine.file-watch' AND payload->>'path' LIKE '%synthetic-watched-file') OR (source='machine.dbus' AND event_type='bus.message' AND payload #>> '{call,header,member}'='Notify'))) selected").fetch_one(&mut conn).await.unwrap();
         if count == 4 {
             break;
         }
@@ -228,6 +313,25 @@ async fn two_built_in_sources_keep_declarations_and_hosts() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let committed: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT material_id::text,payload FROM core.events WHERE event_type='bus.message' AND payload #>> '{call,header,member}'='Notify'"
+    ).fetch_all(&mut conn).await.unwrap();
+    assert!(
+        committed.iter().any(|(id, payload)| {
+            let message: sinex_model::event_types::bus::BusMessage =
+                serde_json::from_value(payload.clone()).unwrap();
+            assert_eq!(id, &message.packet.material.0.to_string());
+            assert!(!payload.to_string().contains("built-in-source-fixture"));
+            before.iter().any(|(material, bytes)| {
+                material == id
+                    && message
+                        .packet
+                        .slice(bytes)
+                        .is_some_and(|packet| replies.iter().any(|reply| reply == packet))
+            })
+        }),
+        "no committed citation points to the reply independently read before admission"
+    );
     let identities:Vec<(String,String,String,i64)>=sqlx::query_as("SELECT DISTINCT producer_identity,producer_host,source,source_version FROM core.events WHERE producer_identity IN ('satellite-a','satellite-b') ORDER BY 1,3").fetch_all(&mut conn).await.unwrap();
     for (producer, host, source, version) in &identities {
         assert_eq!(
@@ -335,3 +439,5 @@ async fn two_built_in_sources_keep_declarations_and_hosts() {
     second.stop().await;
     server.stop().await;
 }
+
+mod desktop;

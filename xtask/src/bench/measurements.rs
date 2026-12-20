@@ -402,9 +402,16 @@ impl Drop for Process {
     fn drop(&mut self) {
         if let Err(error) = self.stop() {
             eprintln!("{error}");
-            let _ = self.signal("KILL");
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            // A failed scope kill must not prevent reaping the launcher.
+            if let Err(e) = self.signal("KILL") {
+                eprintln!("killing benchmark process group: {e}");
+            }
+            if let Err(e) = self.0.kill() {
+                eprintln!("killing benchmark launcher: {e}");
+            }
+            if let Err(e) = self.0.wait() {
+                eprintln!("reaping benchmark launcher: {e}");
+            }
         }
     }
 }
@@ -540,7 +547,7 @@ fn publisher_caught_up(positions: &Value) -> bool {
         .is_some_and(|(position, head)| position == head)
 }
 
-pub(super) fn consumer_sources(
+pub(crate) fn consumer_sources(
     catalog: &Value,
     discovered: &BTreeMap<&str, Vec<PathBuf>>,
 ) -> Result<Value, String> {

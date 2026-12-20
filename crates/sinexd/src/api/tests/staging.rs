@@ -11,8 +11,10 @@ fn real_tempdir() -> tempfile::TempDir {
 
 /// A world whose operator lets agents stage from `root`.
 async fn staging_from(db: devkit::pg::TestDatabase, root: &std::path::Path) -> World {
-    let mut config = crate::binding_runner::Config::default();
-    config.staging_roots = vec![root.to_path_buf()];
+    let config = crate::binding_runner::Config {
+        staging_roots: vec![root.to_path_buf()],
+        ..Default::default()
+    };
     world_with_config(db, config).await
 }
 

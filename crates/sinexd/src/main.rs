@@ -211,6 +211,10 @@ async fn local_runner(
     Ok((runner, task))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The derive subcommand passes its CLI fields directly so only this entry point resolves defaults"
+)]
 async fn run_derive(
     database: String,
     store: Option<PathBuf>,
@@ -331,8 +335,15 @@ fn effective_time_settings(
         }
         // The host's named zone, the same default Polylogue uses, so both
         // products on one host share one day boundary.
-        None => query_language::time::DaySetting::system(start)
-            .map_err(|_| Error::not_configured("system time zone has no IANA name; pass --zone"))?,
+        None => {
+            // Translate the unnamed-zone failure into the daemon's CLI remedy.
+            let Ok(day) = query_language::time::DaySetting::system(start) else {
+                return Err(Error::not_configured(
+                    "system time zone has no IANA name; pass --zone",
+                ));
+            };
+            day
+        }
     };
     Ok(sinex_model::time_settings::TimeSettings::from_parts(
         day.zone().clone(),

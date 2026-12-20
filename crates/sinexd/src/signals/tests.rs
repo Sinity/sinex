@@ -7,10 +7,10 @@ fn config(desktop: bool) -> Config {
     serde_json::from_value(json!({
         "interrupt_budget_per_hour": 4,
         "quiet_hours": null,
-        "notifications": if desktop { json!({"away_command": null, "bus_address": null}) } else { json!(null) },
-        "values": {"recorded": {"kind": "file", "path": "/synthetic/value.json"}},
+        "notifications": if desktop { json!({"bus_address": null}) } else { json!(null) },
+        "outlets":{"values": {"recorded": {"kind": "file", "path": "/synthetic/value.json"}},
         "actions": {"controlled": {"program": "/synthetic/controlled", "arguments": []}},
-        "outlet_timeout_ms": 1000
+        "deadline_ms":1000}
     }))
     .unwrap()
 }
@@ -196,6 +196,7 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
     let api = Api {
         reads: sqlx::PgPool::connect(&url).await.unwrap(),
         writer: Some(context.writer.clone()),
+        changes: None,
         backup_copy: Default::default(),
         backup_producers: None,
         blobs: context.blobs.clone(),
@@ -1016,7 +1017,9 @@ fn a_released_snoozed_historical_notice_is_shown_again() {
 /// outlet is in flight therefore leaves the attempt recorded and never runs
 /// it a second time.
 #[devkit::test]
-async fn an_effect_is_committed_as_attempted_before_its_outlet_runs(db: devkit::pg::TestDatabase) {
+async fn slow_outlet_does_not_hold_the_writer_and_unknown_attempt_is_not_resent_after_crash(
+    db: devkit::pg::TestDatabase,
+) {
     use axum::routing::post;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let url = db.url(None);
@@ -1062,15 +1065,16 @@ async fn an_effect_is_committed_as_attempted_before_its_outlet_runs(db: devkit::
         "interrupt_budget_per_hour": 4,
         "quiet_hours": null,
         "notifications": null,
-        "values": {"recorded": {"kind": "loopback", "url": outlet}},
+        "outlets":{"values": {"recorded": {"kind": "loopback", "url": outlet}},
         "actions": {},
-        "outlet_timeout_ms": 1000
+        "deadline_ms":1000}
     }))
     .unwrap();
     let (_stop, stop) = watch::channel(false);
     let api = Api {
         reads: sqlx::PgPool::connect(&url).await.unwrap(),
         writer: Some(context.writer.clone()),
+        changes: None,
         backup_copy: Default::default(),
         backup_producers: None,
         blobs: context.blobs.clone(),
@@ -1120,7 +1124,7 @@ async fn an_effect_is_committed_as_attempted_before_its_outlet_runs(db: devkit::
         },
     );
     {
-        let _serial = context.writer.lock_watches().await;
+        let _serial: crate::writer::WatchTurn = context.writer.lock_watches().await;
         let mut conn = api.reads.acquire().await.unwrap();
         persist(
             &api,
@@ -1160,6 +1164,30 @@ async fn an_effect_is_committed_as_attempted_before_its_outlet_runs(db: devkit::
             .unwrap();
         assert!(!saved.checkpoint.outbox.contains_key(&id));
         assert_eq!(attempts(&mut observer, &id).await.len(), 1);
+        // A second writer can commit a checkpoint even though the HTTP
+        // request has no response and its dispatch future is still alive.
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let serial = context.writer.lock_watches().await;
+            persist(
+                &api,
+                &mut observer,
+                vec![],
+                Commit {
+                    host: api.host.clone(),
+                    class: Class::Guarded,
+                    deliveries: None,
+                    expected_revision: Some(saved.revision),
+                    observed_seq: None,
+                    checkpoint: saved.checkpoint,
+                },
+                Timestamp::now(),
+                &serial,
+            )
+            .await
+            .unwrap();
+        })
+        .await
+        .expect("the outlet held the writer");
         // The deliverer stops here, with the outlet's answer unknown.
     }
     dispatch(&host, &notices, &mut requested).await.unwrap();
@@ -1170,6 +1198,7 @@ async fn an_effect_is_committed_as_attempted_before_its_outlet_runs(db: devkit::
     );
     assert_eq!(attempts(&mut observer, &id).await.len(), 1);
     server.abort();
+    restart_with_changed_away_command(&api, &mut observer).await;
 }
 
 /// The outcome records of delivery `id`.
@@ -1182,6 +1211,162 @@ async fn attempts(conn: &mut sqlx::PgConnection, id: &str) -> Vec<uuid::Uuid> {
     .fetch_all(conn)
     .await
     .unwrap()
+}
+
+async fn restart_with_changed_away_command(api: &Api, conn: &mut sqlx::PgConnection) {
+    use ::signals::{AttentionInput, Channel, Decision, Presence};
+    let calendar = calendar();
+    for (offset, away) in [(1, true), (2, false)] {
+        let config: Config = serde_json::from_value(json!({
+            "interrupt_budget_per_hour":4,
+            "notifications":{},
+            "outlets":{"away_command":away.then(||json!({"program":"/synthetic/away"}))}
+        }))
+        .unwrap();
+        let host = Host {
+            api,
+            config: &config,
+            calendar: &calendar,
+            settings_identity: "synthetic",
+            run: sinex_model::RunId::new(),
+        };
+        let now = Timestamp(Timestamp::now().0 + time::Duration::seconds(offset));
+        assert!(matches!(
+            step(&host, false, false, &mut BTreeMap::new(), || now)
+                .await
+                .unwrap(),
+            Step::Committed
+        ));
+        let (_, mut saved) = load(&host, conn, now).await.unwrap();
+        assert_eq!(saved.settings_identity, "synthetic");
+        let at = millis(now).unwrap() + 1;
+        saved
+            .host
+            .observe(
+                at,
+                AttentionInput::Presence {
+                    presence: Presence::Away,
+                },
+            )
+            .unwrap();
+        let mut fired = delivery(
+            PRODUCT,
+            "test",
+            "away",
+            Channel::Interrupt,
+            Decision::SendAway,
+            false,
+        )
+        .fired;
+        fired.at = at;
+        assert!(saved.host.submit_fired(fired));
+        let sent = saved.host.advance(at, &calendar);
+        if away {
+            assert_eq!(sent.deliveries.len(), 1);
+            assert_eq!(sent.deliveries[0].decision, Decision::SendAway);
+        } else {
+            assert!(sent.deliveries.is_empty());
+            assert_eq!(
+                saved.host.held().next().unwrap().holds[0].reason,
+                ::signals::HoldReason::Away
+            );
+        }
+    }
+}
+
+#[devkit::test]
+fn shared_host_conformance() {
+    ::signals::conformance::check_host(|settings, budget| {
+        let config: Config=serde_json::from_value(json!({
+            "interrupt_budget_per_hour":budget.per_hour,
+            "quiet_hours":settings.quiet_hours,
+            "notifications":{},
+            "outlets":{"away_command":settings.away_command.then(||json!({"program":"/synthetic/away"}))}
+        })).unwrap();
+        config.validate().unwrap();
+        config.host_policy()
+    });
+}
+
+#[devkit::test]
+async fn unconfigured_outlet_is_refused() {
+    let config = config(true);
+    for (pending, reason) in [
+        (
+            Pending::Action {
+                command: "missing".into(),
+                reference: "record:1".into(),
+            },
+            "action_command_not_configured",
+        ),
+        (
+            Pending::Value {
+                target: "missing".into(),
+                delivery: Box::new(delivery(
+                    PRODUCT,
+                    "value",
+                    "one",
+                    ::signals::Channel::Value,
+                    ::signals::Decision::Run,
+                    false,
+                )),
+            },
+            "value_target_not_configured",
+        ),
+    ] {
+        assert_eq!(
+            outlets::effect(&config, &pending).await,
+            ::signals::AttemptResult::NotSent(reason.into())
+        );
+    }
+}
+
+#[devkit::test]
+fn local_and_forwarded_intents_share_quiet_hours_and_budget() {
+    use ::signals::{Author, Channel, Decision, PassiveReason, QuietHours, RateLimit, Report};
+    let mut config = config(true);
+    config.interrupt_budget_per_hour = 1;
+    config.quiet_hours = Some(QuietHours { from: 0, to: 1 });
+    let calendar = calendar();
+    let mut host = config.host_policy();
+    let fire = |product, occurrence, at| {
+        let mut fired = delivery(
+            product,
+            "watch",
+            occurrence,
+            Channel::Interrupt,
+            Decision::Show { send_away: false },
+            false,
+        )
+        .fired;
+        fired.at = at;
+        fired.author = Author::Agent("agent".into());
+        fired.rate_limit = Some(RateLimit {
+            count: 1,
+            window: ::signals::Duration(3600000),
+        });
+        fired
+    };
+    assert!(host.submit_fired(fire(PRODUCT, "a", 1)));
+    host.absorb([Report::Fired(Box::new(fire("polylogue", "b", 2)))]);
+    assert!(host.advance(59999, &calendar).deliveries.is_empty());
+    assert_eq!(host.held().count(), 2);
+    let sent = host.advance(60000, &calendar).deliveries;
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent.iter().filter(|d| d.decision.interrupts()).count(), 1);
+    assert!(sent.iter().any(|d| d.decision
+        == Decision::Passive {
+            reason: PassiveReason::BudgetSpent
+        }));
+    assert_eq!(host.budget.used(60000), 1);
+    host.absorb([Report::Fired(Box::new(fire("polylogue", "c", 60001)))]);
+    assert!(host.submit_fired(fire(PRODUCT, "d", 60001)));
+    let limited = host.advance(60001, &calendar).deliveries;
+    assert_eq!(limited.len(), 2);
+    assert!(limited.iter().all(|d| d.decision
+        == Decision::Passive {
+            reason: PassiveReason::RateLimit
+        }));
 }
 
 #[devkit::test]

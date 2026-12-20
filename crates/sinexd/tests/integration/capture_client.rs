@@ -44,7 +44,9 @@ fn capture_node(
         .arg(root.join("watched"))
         .env_remove("DATABASE_URL");
     if let Some(address) = bus {
-        command.env("DBUS_SESSION_BUS_ADDRESS", address);
+        command
+            .env("DBUS_SESSION_BUS_ADDRESS", address)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", address);
     }
     Process::start(
         &mut command,

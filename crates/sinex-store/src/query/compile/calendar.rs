@@ -159,7 +159,7 @@ fn choice_operands(join: &Join) -> Vec<(TimeFn, FieldRef)> {
     fields
 }
 
-fn needs_calendar(q: &Plan) -> bool {
+pub(super) fn needs_calendar(q: &Plan) -> bool {
     query_language::depth::deeper(|| {
         let nested = |join: &Join| !choice_operands(join).is_empty() || needs_calendar(&join.inner);
         let mut out = Vec::new();

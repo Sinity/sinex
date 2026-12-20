@@ -51,7 +51,7 @@ Each elementary segment of the boundary sweep ([attention](#attention)) gets `ag
 - **`activity.session`** is a presence envelope. It joins windows across gaps shorter than the break threshold (profile default 15 min) and closes on explicit absence: lock, suspend or a rest interval. Breaks of 2 to 15 min inside it are `short_break` members and never count as focus. It carries `operator_present_s`, short breaks, seconds by agency, and `delegated_overlap_s`; multi-source counts are context counts, not a measure of activity.
 - A session's identity is its first stable window; its owning day is the logical day of that start; it may cross any number of hours and days.
 - **Episode boundaries come from semantic keys ([episodes](#work-episodes)), never from session gaps**, because fixed time-outs cap at about 70% precision on task boundaries.
-- `shell.session` (commands in one terminal, partitioned by host and the shell's or terminal's own session identity where captured), `activity.session` and `work.episode` are three different things. A shell session sets `end_is_lower_bound` when its latest-ending member command has no recorded duration, so the session may end later. `recall last` keeps the shell-session meaning; the cross-source selector is explicit ([recall](recall.md)).
+- `shell.session` (commands in one terminal, partitioned by host and the shell's or terminal's own session identity where captured), `activity.session` and `work.episode` are three different things. A shell session sets `end_is_lower_bound` when its latest-ending member command has no recorded duration, so the session may end later. `recall latest` keeps the shell-session meaning; the cross-source selector is explicit ([recall](recall.md)).
 
 ## Attention
 

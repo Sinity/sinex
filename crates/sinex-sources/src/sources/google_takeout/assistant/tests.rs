@@ -4,6 +4,7 @@ use serde_json::json;
 fn read(path: &str, csv: &str) -> Result<NoteObserved, RecordError> {
     let manifest = sinex_model::Manifest::from_json(json!({ "path": path }));
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };

@@ -1,6 +1,4 @@
 schema = 1
-# Which pool an operation queues in, its deadline and unit limits are the
-# host's scheduling: Sinnix declares them (sinnix.services.agentctl.operations).
 [project]
 id = "sinex"
 display_name = "Sinex"
@@ -9,7 +7,7 @@ root_markers = ["Cargo.toml", "flake.nix", "xtask"]
 kind = "nix-develop"
 command = ["nix", "develop", "--command"]
 cache_inputs = ["flake.nix", "flake.lock", "rust-toolchain.toml", "nix"]
-inherit = ["HOME", "USER", "LANG", "PATH", "TMPDIR", "XDG_RUNTIME_DIR", "CARGO_TARGET_DIR", "SINEX_ROOT", "SINEX_BENCH_HOME", "SINEX_TEST_HISTORY_DIR", "SINNIX_TEMPORARY_ROOT"]
+inherit = ["SCCACHE_CLIENT", "SCCACHE_SERVER_UDS", "SCCACHE_DIR", "HOME", "USER", "LANG", "PATH", "TMPDIR", "XDG_RUNTIME_DIR", "CARGO_TARGET_DIR", "SINEX_ROOT", "SINEX_BENCH_HOME", "SINEX_TEST_HISTORY_DIR", "SINNIX_TEMPORARY_ROOT"]
 unset = ["DATABASE_URL", "PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "SQLX_OFFLINE"]
 [environment.values]
 # One-off checks leave incremental storage to repeated edit/test runs.
@@ -17,27 +15,21 @@ CARGO_INCREMENTAL = "0"
 
 [operations.check]
 source = "snapshot"
-description = "Format check, dependency boundaries and clippy against the schema database"
-exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "check"]
+description = "Lint and run the full test suite"
+exec = ["cargo", "xtask", "check"]
 result = "exit"
 
 [operations.test]
 source = "snapshot"
 description = "All Rust tests under nextest; each database test clones the schema template"
-exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test"]
-result = "exit"
-cache = "none"
-
-[operations.catalog]
-description = "Regenerate nix/catalog.json from the source declarations (sinexd admin catalog, compiled against the schema database)"
-exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "db", "exec", "--", "bash", "-c", "cargo run --locked --quiet -p sinexd -- admin catalog > nix/catalog.json.new && mv nix/catalog.json.new nix/catalog.json"]
+exec = ["cargo", "xtask", "test"]
 result = "exit"
 cache = "none"
 
 [operations.focused]
 source = "snapshot"
 description = "Selected nextest runs. Optional --incremental before -p PACKAGE and filters. Query/API: -p sinex-schema -p sinex-store -p sinexd --lib --bin sinexd -E 'test(query::tests::) or test(api::tests::queries::)'. --lib alone excludes daemon tests; full suites use bulk test"
-exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test"]
+exec = ["cargo", "xtask", "test"]
 arguments = "required"
 environment = { DEVKIT_RUN_RESULT = "json" }
 result = "json"
@@ -45,20 +37,6 @@ result = "json"
 [operations.package]
 description = "Build the Nix runtime package. Required checks and tests run separately."
 exec = ["nix", "build", "--no-link", ".#default", "--print-build-logs"]
-result = "exit"
-cache = "none"
-
-[operations.fmt]
-environment = { CARGO_TARGET_DIR = "target" }
-description = "Format the workspace"
-exec = ["cargo", "fmt", "--all"]
-result = "exit"
-cache = "none"
-
-[operations.lock]
-description = "Update selected Cargo.lock entries, e.g. -- -p serde"
-exec = ["cargo", "update"]
-arguments = "required"
 result = "exit"
 cache = "none"
 
@@ -86,14 +64,14 @@ cache = "none"
 [operations.land_queue]
 # Two queues would test and land the same pull requests twice.
 description = "The landing queue: test ready pull requests in batches on master's tip and merge green batches (cargo xtask land --queue)"
-exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "land", "--queue"]
+exec = ["cargo", "xtask", "land", "--queue"]
 result = "exit"
 cache = "none"
 
 [operations.compile]
 source = "snapshot"
 description = "Selected package or target compilation against the schema database"
-exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "compile"]
+exec = ["cargo", "xtask", "compile"]
 arguments = "required"
 result = "exit"
 
@@ -106,21 +84,72 @@ cache = "none"
 
 [operations.vm]
 description = "Run xtask vm with explicit arguments and recorded results"
-exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "vm"]
+exec = ["cargo", "xtask", "vm"]
 arguments = "required"
 result = "exit"
 cache = "none"
 
-[operations.development]
+[operations.run]
 description = "Run xtask run with explicit arguments and recorded results"
-exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "run"]
+exec = ["cargo", "xtask", "run"]
 arguments = "required"
 result = "exit"
 cache = "none"
 
 [operations.coverage]
 description = "Run xtask coverage with explicit arguments and recorded results"
-exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "coverage"]
+exec = ["cargo", "xtask", "coverage"]
 arguments = "required"
 result = "exit"
 cache = "none"
+
+[operations.lint]
+source = "snapshot"
+description = "Check formatting and strict Clippy"
+exec = ["cargo", "xtask", "lint"]
+result = "exit"
+
+[operations.build]
+source = "snapshot"
+description = "Build selected targets"
+exec = ["cargo", "xtask", "build"]
+arguments = "required"
+artifact = "rust-binary"
+result = "json"
+
+[operations.doctor]
+source = "snapshot"
+description = "Check the development environment"
+exec = ["cargo", "xtask", "doctor"]
+result = "exit"
+
+[operations.gen]
+description = "Refresh generated files"
+exec = ["cargo", "xtask", "gen"]
+result = "exit"
+
+[operations.lab]
+source = "snapshot"
+description = "Run a prebuilt command on isolated product state"
+exec = ["cargo", "xtask", "lab"]
+arguments = "required"
+result = "exit"
+
+[operations.reproduce]
+description = "Replay the exact commit of a local gate job in a fresh snapshot"
+exec = ["cargo", "xtask", "reproduce"]
+arguments = "required"
+result = "exit"
+
+[operations.fuzz]
+source = "snapshot"
+description = "List, replay or run fuzz targets"
+exec = ["cargo", "xtask", "fuzz"]
+arguments = "required"
+result = "exit"
+
+[operations.gen_check]
+source = "snapshot"
+description = "Check generated files without writing"
+exec = ["cargo", "xtask", "gen", "--check"]
+result = "exit"

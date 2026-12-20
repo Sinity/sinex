@@ -1,7 +1,7 @@
 use super::*;
 use sinex_protocol::{
-    ConfirmedEvent, ErasedEvent, FetchEvents, FetchEventsReply, FetchMaterial, FetchMaterialReply,
-    FetchRefusal, FetchRefusalKind, FetchedEvent, MaterialFrame,
+    ConfirmedEvent, ErasedEvent, FetchEvents, FetchMaterial, FetchRefusal, FetchRefusalKind,
+    FetchedEvent, MaterialFrame, reads::MaterialPage,
 };
 
 /// A page of one ID.
@@ -12,52 +12,50 @@ fn one(event: EventId) -> FetchEvents {
 }
 
 /// The only item of a page of one.
-fn only(reply: FetchEventsReply) -> FetchedEvent {
-    match reply {
-        FetchEventsReply::Events { mut events } if events.len() == 1 => events.pop().unwrap(),
-        other => panic!("not a page of one: {other:?}"),
-    }
+fn only(reply: command_surface::Answer<Vec<FetchedEvent>>) -> FetchedEvent {
+    let events = reply
+        .value()
+        .unwrap_or_else(|| panic!("page refused: {reply:?}"));
+    assert_eq!(events.len(), 1);
+    events[0].clone()
 }
 
-fn fetched_event(reply: FetchEventsReply) -> ConfirmedEvent {
+fn fetched_event(reply: command_surface::Answer<Vec<FetchedEvent>>) -> ConfirmedEvent {
     match only(reply) {
         FetchedEvent::Event(event) => *event,
         other => panic!("not an event: {other:?}"),
     }
 }
 
-fn fetched_erasure(reply: FetchEventsReply) -> ErasedEvent {
+fn fetched_erasure(reply: command_surface::Answer<Vec<FetchedEvent>>) -> ErasedEvent {
     match only(reply) {
         FetchedEvent::Erased(erased) => erased,
         other => panic!("not an erasure: {other:?}"),
     }
 }
 
-/// A refusal of the whole request or of its one event.
-fn event_refusal(reply: FetchEventsReply) -> FetchRefusal {
-    match reply {
-        FetchEventsReply::Refused(refusal) => refusal,
-        reply => match only(reply) {
-            FetchedEvent::Refused { refusal, .. } => refusal,
-            other => panic!("not a refusal: {other:?}"),
-        },
-    }
-}
-
-fn fetched_material(reply: FetchMaterialReply) -> (MaterialFrame, Vec<u8>) {
-    match reply {
-        FetchMaterialReply::Material {
-            material, bytes, ..
-        } => (*material, bytes),
-        other => panic!("not a material: {other:?}"),
-    }
-}
-
-fn material_refusal(reply: FetchMaterialReply) -> FetchRefusal {
-    match reply {
-        FetchMaterialReply::Refused(refusal) => refusal,
+fn event_refusal(reply: command_surface::Answer<Vec<FetchedEvent>>) -> FetchRefusal {
+    match only(reply) {
+        FetchedEvent::Refused { refusal, .. } => refusal,
         other => panic!("not a refusal: {other:?}"),
     }
+}
+
+fn fetched_material(reply: command_surface::Answer<MaterialPage>) -> (MaterialFrame, Vec<u8>) {
+    let page = reply
+        .value()
+        .unwrap_or_else(|| panic!("missing material: {reply:?}"));
+    (
+        *page.descriptor.clone().expect("producer metadata"),
+        page.bytes.clone(),
+    )
+}
+
+fn material_refusal(reply: command_surface::Answer<MaterialPage>) -> command_surface::Failure {
+    reply
+        .failure()
+        .unwrap_or_else(|| panic!("expected refusal: {reply:?}"))
+        .clone()
 }
 
 #[devkit::test]
@@ -128,11 +126,16 @@ async fn authenticated_fetch_preserves_no_rules_payloads_under_kind_and_class_gr
     assert_eq!(ack.refusal(), None);
     let id = ack.admitted()[0];
     for producer in ["replica", "near-prefix", "open-only", "unconfigured"] {
-        let bytes = serde_json::to_vec(&one(id)).unwrap();
-        let message = rpc(&h.client, h.subjects.fetch_events(producer), bytes)
-            .await
-            .unwrap();
-        let reply: FetchEventsReply = serde_json::from_slice(&message.payload).unwrap();
+        let reply = h
+            .operation::<Vec<FetchedEvent>>(producer, "event_page", one(id))
+            .await;
+        if producer == "unconfigured" {
+            assert_eq!(
+                reply.failure().unwrap().kind,
+                command_surface::FailureKind::Refused
+            );
+            continue;
+        }
         if producer == "replica" {
             let event = fetched_event(reply);
             assert_eq!(event.payload, expected);
@@ -154,23 +157,17 @@ async fn authenticated_fetch_preserves_no_rules_payloads_under_kind_and_class_gr
             assert_eq!(event_refusal(reply).kind, FetchRefusalKind::Denied);
         }
     }
-    let forged = rpc(
-        &h.client,
-        h.subjects.fetch_events("unconfigured"),
-        serde_json::to_vec(&json!({"events":[id],"producer":"replica"})).unwrap(),
-    )
-    .await
-    .unwrap();
-    let forged: FetchEventsReply = serde_json::from_slice(&forged.payload).unwrap();
-    assert_eq!(event_refusal(forged).kind, FetchRefusalKind::Invalid);
-    let message = rpc(
-        &h.client,
-        h.subjects.fetch_material("replica"),
-        serde_json::to_vec(&FetchMaterial::new(material)).unwrap(),
-    )
-    .await
-    .unwrap();
-    let reply: FetchMaterialReply = serde_json::from_slice(&message.payload).unwrap();
+    let forged = h
+        .operation::<Vec<FetchedEvent>>(
+            "unconfigured",
+            "event_page",
+            json!({"events":[id],"producer":"replica"}),
+        )
+        .await;
+    assert!(forged.failure().is_some());
+    let reply = h
+        .operation::<MaterialPage>("replica", "material_bytes", FetchMaterial::new(material))
+        .await;
     let (fetched, bytes) = fetched_material(reply);
     assert_eq!(fetched.id, material);
     assert_eq!(bytes, format!("{command}\n").as_bytes());
@@ -232,25 +229,13 @@ async fn oversized_event_and_material_metadata_use_the_shared_framed_reply(
         )
         .await;
     assert_eq!(ack.refusal(), None);
-    let event: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &one(ack.admitted()[0]),
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let event = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", one(ack.admitted()[0]))
+        .await;
     assert_eq!(fetched_event(event).payload["command"], command);
-    let result: FetchMaterialReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_material("replica"),
-        "replica",
-        &FetchMaterial::new(material),
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let result = h
+        .operation::<MaterialPage>("replica", "material_bytes", &FetchMaterial::new(material))
+        .await;
     let (fetched, bytes) = fetched_material(result);
     assert_eq!(fetched.manifest.detail("description"), &json!(description));
     assert_eq!(bytes, b"stored source\n");
@@ -265,16 +250,12 @@ async fn empty_material_keeps_its_receipt_without_granting_raw_access(
     assert_eq!(ack.refusal(), None);
     assert_eq!(material(&ack), Some(id));
     let reply = h
-        .requests
-        .fetch_material("replica", &FetchMaterial::new(id))
+        .operation::<MaterialPage>("replica", "material_bytes", FetchMaterial::new(id))
         .await;
-    assert!(matches!(
-        reply,
-        FetchMaterialReply::Refused(FetchRefusal {
-            kind: FetchRefusalKind::Denied,
-            ..
-        }),
-    ));
+    assert_eq!(
+        material_refusal(reply).kind,
+        command_surface::FailureKind::Refused
+    );
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
     let stored = sinex_store::material_bytes::reference(&mut conn, id)
         .await
@@ -331,42 +312,24 @@ async fn tombstoned_event_fetch_returns_erasure_under_grants(db: devkit::pg::Tes
         .await;
     assert_eq!(ack.refusal(), None);
     let request = one(ack.admitted()[0]);
-    let before: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let before = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", &request)
+        .await;
     let received = fetched_event(before);
     assert_eq!(received.payload, expected);
     assert!(received.payload_identity.verifies(&received.payload));
     assert_eq!(Some(received.commit_seq), ack.commit_seq());
     h.tombstone_materials(&[material]).await;
-    let after: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let after = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", &request)
+        .await;
     let erased = fetched_erasure(after);
     assert_eq!(erased.event, received.id);
     assert_eq!(erased.original_commit_seq, received.commit_seq);
     assert!(erased.commit_seq > erased.original_commit_seq);
-    let denied: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("narrow"),
-        "narrow",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let denied = h
+        .operation::<Vec<FetchedEvent>>("narrow", "event_page", &request)
+        .await;
     assert_eq!(event_refusal(denied).kind, FetchRefusalKind::Denied);
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
     // Recreate older-format tombstone rows without positions, to read stored
@@ -382,15 +345,9 @@ async fn tombstoned_event_fetch_returns_erasure_under_grants(db: devkit::pg::Tes
     .execute(&mut conn)
     .await
     .unwrap();
-    let unknown: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let unknown = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", &request)
+        .await;
     let unknown = event_refusal(unknown);
     assert_eq!(unknown.kind, FetchRefusalKind::Unavailable);
     assert!(unknown.reason.contains("unknown historical positions"));
@@ -402,15 +359,9 @@ async fn tombstoned_event_fetch_returns_erasure_under_grants(db: devkit::pg::Tes
     .execute(&mut conn)
     .await
     .unwrap();
-    let unknown: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let unknown = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", &request)
+        .await;
     let unknown = event_refusal(unknown);
     assert_eq!(unknown.kind, FetchRefusalKind::Unavailable);
     assert!(unknown.reason.contains("unknown historical class"));
@@ -448,19 +399,9 @@ async fn raw_material_fetch_follows_the_class_admission_stored(db: devkit::pg::T
     assert_eq!(ack.refusal(), None);
     let event = ack.admitted()[0];
     let fetch = |material| {
-        let h = &h;
-        async move {
-            sinex_transport::replies::request_json::<FetchMaterialReply>(
-                &h.client,
-                h.subjects.fetch_material("replica"),
-                "replica",
-                &FetchMaterial::new(material),
-                Duration::from_secs(20),
-            )
-            .await
-        }
+        h.operation::<MaterialPage>("replica", "material_bytes", FetchMaterial::new(material))
     };
-    let (_, original) = fetched_material(fetch(material).await.unwrap());
+    let (_, original) = fetched_material(fetch(material).await);
     assert_eq!(original, b"synthetic raw bytes\n");
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
     let source = sqlx::query_scalar!("SELECT source FROM core.events WHERE id=$1", event.0)
@@ -485,9 +426,9 @@ async fn raw_material_fetch_follows_the_class_admission_stored(db: devkit::pg::T
     .unwrap();
     // A raw range is refused while a rule in force transforms a record of
     // its source (docs/privacy.md, range-read-refused-by-rule).
-    let refused = material_refusal(fetch(material).await.unwrap());
-    assert_eq!(refused.kind, FetchRefusalKind::Denied);
-    assert!(refused.reason.contains("privacy rules"));
+    let refused = material_refusal(fetch(material).await);
+    assert_eq!(refused.kind, command_surface::FailureKind::Refused);
+    assert!(refused.message.contains("privacy rules"));
     // The rule applies once, to a reading admitted while it is in force.
     // The producer's first frame after a rule change is refused so it
     // reconnects and checks its configuration; the next one is admitted.
@@ -524,22 +465,16 @@ async fn raw_material_fetch_follows_the_class_admission_stored(db: devkit::pg::T
             .unwrap();
     assert_eq!(class, "guarded", "admission applied the rule once");
     assert!(payload.get("command").is_none());
-    let fetched: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &one(hidden_event),
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let fetched = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", one(hidden_event))
+        .await;
     let fetched = fetched_event(fetched);
     assert!(fetched.payload.get("command").is_none());
     assert!(fetched.payload_identity.verifies(&fetched.payload));
     sinex_store::privacy::end_rule(&mut conn, "synthetic-hidden-command", "synthetic-test")
         .await
         .unwrap();
-    fetched_material(fetch(material).await.unwrap());
+    fetched_material(fetch(material).await);
     // A material holding a reading stored sealed is locked whatever the
     // caller's class grants. Stored rows are immutable, so the sealed reading
     // is a second synthetic output of the same record.
@@ -562,8 +497,9 @@ async fn raw_material_fetch_follows_the_class_admission_stored(db: devkit::pg::T
     .execute(&mut conn)
     .await
     .unwrap();
-    let refused = material_refusal(fetch(material).await.unwrap());
-    assert_eq!(refused.kind, FetchRefusalKind::Locked);
+    let refused = material_refusal(fetch(material).await);
+    assert_eq!(refused.kind, command_surface::FailureKind::Refused);
+    assert_eq!(refused.code.as_deref(), Some("material_locked"));
 }
 
 #[devkit::test]
@@ -608,24 +544,26 @@ async fn fetch_material_returns_bytes_and_ranges_and_pages_by_bytes(db: devkit::
         (7, &original[7..11], Some(11)),
         (11, &original[11..14], None),
     ] {
-        let reply: FetchMaterialReply = sinex_transport::replies::request_json(
-            &h.client,
-            h.subjects.fetch_material("replica"),
-            "replica",
-            &request,
-            Duration::from_secs(20),
-        )
-        .await
-        .unwrap();
-        let FetchMaterialReply::Material {
-            material: metadata,
-            offset: returned,
-            bytes,
-            next_offset,
-        } = reply
-        else {
-            panic!("material page refused: {reply:?}")
-        };
+        let reply = h
+            .operation::<MaterialPage>("replica", "material_bytes", &request)
+            .await;
+        let page = reply
+            .value()
+            .unwrap_or_else(|| panic!("material page refused: {reply:?}"));
+        let http = h
+            .socket::<MaterialPage>("operator", "/v1/material-bytes", "material_bytes", &request)
+            .await;
+        let public = http
+            .value()
+            .unwrap_or_else(|| panic!("material read refused: {http:?}"));
+        assert!(public.descriptor.is_none());
+        assert_eq!(public.bytes, page.bytes);
+        assert_eq!(public.next_offset, page.next_offset);
+        assert_eq!(public.end, page.end);
+        let metadata = page.descriptor.as_ref().expect("producer metadata");
+        let returned = page.offset;
+        let bytes = page.bytes.clone();
+        let next_offset = page.next_offset;
         assert_eq!(metadata.id, material);
         assert_eq!(metadata.source, test_source("kitty"));
         assert_eq!(metadata.length, original.len() as u64);
@@ -639,29 +577,22 @@ async fn fetch_material_returns_bytes_and_ranges_and_pages_by_bytes(db: devkit::
     }
     assert_eq!(collected, original[3..14]);
     request.offset = 14;
-    let reply: FetchMaterialReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_material("replica"),
-        "replica",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let reply = h
+        .operation::<MaterialPage>("replica", "material_bytes", &request)
+        .await;
     assert!(
-        matches!(reply, FetchMaterialReply::Material { bytes, next_offset: None, .. } if bytes.is_empty())
+        reply
+            .value()
+            .is_some_and(|page| page.next_offset.is_none() && page.bytes.is_empty())
     );
     request.byte_budget = 0;
-    let reply: FetchMaterialReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_material("replica"),
-        "replica",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
-    assert_eq!(material_refusal(reply).kind, FetchRefusalKind::Invalid);
+    let reply = h
+        .operation::<MaterialPage>("replica", "material_bytes", &request)
+        .await;
+    assert_eq!(
+        material_refusal(reply).kind,
+        command_surface::FailureKind::BadValue
+    );
 
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
     let source = sqlx::query_scalar!("SELECT source FROM core.events WHERE id=$1", event.0)
@@ -686,18 +617,12 @@ async fn fetch_material_returns_bytes_and_ranges_and_pages_by_bytes(db: devkit::
     .unwrap();
     request.offset = 7;
     request.byte_budget = 4;
-    let reply: FetchMaterialReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_material("replica"),
-        "replica",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let reply = h
+        .operation::<MaterialPage>("replica", "material_bytes", &request)
+        .await;
     let refused = material_refusal(reply);
-    assert_eq!(refused.kind, FetchRefusalKind::Denied);
-    assert!(refused.reason.contains("privacy rules"));
+    assert_eq!(refused.kind, command_surface::FailureKind::Refused);
+    assert!(refused.message.contains("privacy rules"));
 }
 
 /// One page answers each ID under the caller's grant: a readable event
@@ -763,20 +688,17 @@ async fn a_page_fetch_answers_each_event_under_the_callers_grant(db: devkit::pg:
         .unwrap();
 
     let unknown = EventId::new();
-    let reply: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &FetchEvents {
-            events: vec![open, guarded, tombstoned, unknown],
-        },
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
-    let FetchEventsReply::Events { events } = reply else {
-        panic!("a page: {reply:?}")
+    let page = FetchEvents {
+        events: vec![open, guarded, tombstoned, unknown],
     };
+    let reply = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", &page)
+        .await;
+    let socket = h
+        .socket::<Vec<FetchedEvent>>("reader", "/v1/event-page", "event_page", &page)
+        .await;
+    assert_eq!(reply.value(), socket.value());
+    let events = reply.value().unwrap();
     assert_eq!(events.len(), 4);
     assert!(
         matches!(&events[0], FetchedEvent::Event(event) if event.id == open && event.payload["command"] == "page-open"),

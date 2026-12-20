@@ -13,7 +13,7 @@ async fn a_restored_store_settles_its_pending_recomputes() {
     let keyed = Catalog::new(&Default::default()).unwrap().keyed;
     let connection = PgConnection::connect(&url).await.unwrap();
     let (handle, queues) = writer::channels();
-    let _writer = tokio::spawn(writer::run(
+    let writer = tokio::spawn(writer::run(
         url.clone(),
         writer::claim(connection).await.unwrap(),
         queues,
@@ -33,7 +33,7 @@ async fn a_restored_store_settles_its_pending_recomputes() {
     let started = Instant::now();
     let mut runner = DerivationRunner::start_for_test(
         PgConnection::connect(&url).await.unwrap(),
-        handle.clone(),
+        handle,
         keyed,
         vec![],
         "measure",
@@ -82,4 +82,6 @@ async fn a_restored_store_settles_its_pending_recomputes() {
         std::fs::write(path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
     }
     runner.end_runs().await.unwrap();
+    drop(runner);
+    writer.await.unwrap().unwrap();
 }

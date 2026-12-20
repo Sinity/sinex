@@ -644,14 +644,6 @@ async fn maintenance_byte_budget_accepts_oversized_first_event_and_commit_gaps(
 
 mod search_memory;
 
-/// The reads of a query that uses the search read model.
-fn text_reads() -> sinex_query::ReadDependencies {
-    sinex_query::ReadDependencies {
-        search_text: true,
-        ..Default::default()
-    }
-}
-
 /// Records the positions each model was applied through, in order.
 struct Applies(
     &'static str,

@@ -1,13 +1,10 @@
 //! Backup requests use the existing writer; a snapshot and a hold are distinct lifetimes.
 use super::{Api, Caller, Reply, json};
+use crate::daemon::wait_for_stop;
 use crate::{Error, Result};
 use futures::StreamExt;
 use sinex_model::OperationId;
 use tokio::sync::watch;
-
-async fn cancelled(cancel: &mut watch::Receiver<bool>) {
-    let _ = cancel.wait_for(|stopped| *stopped).await;
-}
 
 fn stopped() -> Error {
     command_surface::Failure::new(
@@ -136,7 +133,7 @@ impl Api {
         };
         tokio::select! {
             result=idle => result?,
-            _=cancelled(&mut cancel) => return Err(stopped()),
+            _=wait_for_stop(&mut cancel) => return Err(stopped()),
         }
 
         // Discovery can walk historical input directories. Finish it
@@ -150,12 +147,12 @@ impl Api {
         });
         let configured = tokio::select! {
             result = discovery => result??,
-            _ = cancelled(&mut cancel) => return Err(stopped()),
+            _ = wait_for_stop(&mut cancel) => return Err(stopped()),
         };
         let source_publication = writer.source_publication();
         let local_guard = tokio::select! {
             guard = source_publication.pause() => guard,
-            _ = cancelled(&mut cancel) => return Err(stopped()),
+            _ = wait_for_stop(&mut cancel) => return Err(stopped()),
         };
         let mut paused = Vec::new();
         let mut producer_snapshots = Vec::new();
@@ -188,7 +185,7 @@ impl Api {
                             }),
                         }
                     }
-                    _ = cancelled(&mut cancel) => {
+                    _ = wait_for_stop(&mut cancel) => {
                         drop(requests);
                         release_producers(&paused).await;
                         return Err(stopped());
@@ -228,19 +225,24 @@ impl Api {
         );
         // A failed attempt releases its own hold: nothing it wrote is a
         // usable copy, and an open hold keeps segment prefixes protected.
-        let release = |hold: OperationId| async move {
-            match writer.backup_release(hold, caller.actor).await {
+        let release = |snapshot: sinex_store::backup::Snapshot| async move {
+            // End the snapshot transaction before asking the writer to release
+            // the hold. A close failure must not skip the release attempt.
+            let close = snapshot.close().await;
+            let released = match writer.backup_release(hold, caller.actor).await {
                 Ok(_) => format!("backup hold {hold} released"),
                 Err(error) => {
                     format!("backup hold {hold} remains open; releasing it failed: {error}")
                 }
+            };
+            match close {
+                Ok(()) => released,
+                Err(error) => format!("closing the snapshot failed: {error}; {released}"),
             }
         };
         if let Err(error) = crate::backup::record_boundary(&output, &snapshot.hold) {
             release_producers(&paused).await;
-            // The snapshot's transaction ends before the writer is asked.
-            let _ = snapshot.close().await;
-            return Err(error.with_note(release(hold).await));
+            return Err(error.with_note(release(snapshot).await));
         }
         let boundary = snapshot.hold.clone();
         let boundary = &boundary;
@@ -284,14 +286,13 @@ impl Api {
             };
             tokio::select! {
                 result = async { futures::join!(external, local) } => Some(result),
-                _ = cancelled(&mut cancel) => None,
+                _ = wait_for_stop(&mut cancel) => None,
             }
         };
         release_producers(&paused).await;
         drop(local_guard);
         let Some((acquired, local)) = acquired else {
-            let _ = snapshot.close().await;
-            return Err(stopped().with_note(release(hold).await));
+            return Err(stopped().with_note(release(snapshot).await));
         };
         producer_snapshots.extend(acquired);
         producer_snapshots.push(local);
@@ -329,18 +330,15 @@ impl Api {
             },
         );
         if let Err(error) = refused {
-            // The snapshot's transaction ends before the writer is asked.
-            let _ = snapshot.close().await;
             return Err(error.with_note(format!(
                 "{}; incomplete output {}",
-                release(hold).await,
+                release(snapshot).await,
                 output.display()
             )));
         }
         let stop_requested = *cancel.borrow();
         if stop_requested {
-            let _ = snapshot.close().await;
-            return Err(stopped().with_note(release(hold).await));
+            return Err(stopped().with_note(release(snapshot).await));
         }
         Ok(StartedBackup { snapshot, job })
     }

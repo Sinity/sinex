@@ -34,6 +34,7 @@ fn win(id: i64, start: i64, end: i64, app: &str, title: &str) -> Map<String, Val
 fn parse(row: &Map<String, Value>, generation: &str) -> Activity {
     let manifest = sinex_model::Manifest::from_json(json!({"database_generation": generation}));
     let context = sinex_source_core::RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
@@ -194,6 +195,7 @@ fn the_driver_reads_the_join_and_sees_heartbeat_growth() {
 fn a_missing_watcher_field_is_unknown_and_an_empty_one_is_kept() {
     let manifest = sinex_model::Manifest::from_json(json!({"database_generation": "g"}));
     let context = sinex_source_core::RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };

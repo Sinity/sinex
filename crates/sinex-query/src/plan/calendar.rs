@@ -31,7 +31,13 @@ pub(super) fn time_fn_value(
             Value::Text(query_language::time::label::week(d))
         }
         TimeFn::Hour | TimeFn::Year => {
-            let h: i64 = raw.parse().map_err(|_| bad("an hour, 0 to 23"))?;
+            let Ok(h) = raw.parse::<i64>() else {
+                return Err(bad(if func == TimeFn::Hour {
+                    "an hour, 0 to 23"
+                } else {
+                    "a year"
+                }));
+            };
             if func == TimeFn::Hour && !(0..=23).contains(&h) {
                 return Err(bad("an hour, 0 to 23"));
             }

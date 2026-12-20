@@ -70,7 +70,9 @@ fn gnu_tar_restores_raw_names_sparse_data_attributes_and_access_acl() {
     let mut acl = 2u32.to_le_bytes().to_vec();
     for (tag, permissions, id) in [
         (1u16, 6u16, u32::MAX),
-        (2, 4, 12345),
+        // A private user namespace may not map arbitrary numeric users.
+        // Keep an explicit named entry with permissions distinct from the owner entry.
+        (2, 4, file.metadata().unwrap().uid()),
         (4, 4, u32::MAX),
         (16, 4, u32::MAX),
         (32, 0, u32::MAX),
@@ -131,10 +133,12 @@ fn gnu_tar_restores_raw_names_sparse_data_attributes_and_access_acl() {
         .value_at += 4096;
     repacked.members[index].node.as_mut().unwrap().atime_ns = "999999999".into();
     let context = crate::RecordContext {
+        location: None,
         manifest: &material.manifest,
         member: Some(&material.manifest.members[index]),
     };
     let other = crate::RecordContext {
+        location: None,
         manifest: &repacked,
         member: Some(&repacked.members[index]),
     };

@@ -152,6 +152,7 @@ pub(crate) fn mpris(
 ) -> Event {
     captured(
         &PlayerChanged {
+            bus_message: None,
             captured_by: CaptureProgram::Sinex,
             received_at: at(secs),
             player: "org.mpris.MediaPlayer2.spotify".into(),

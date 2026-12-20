@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spool {
     Lines,
+    Pcapng,
     Segments,
 }
 
@@ -19,6 +20,8 @@ impl Spool {
             return true;
         }
         match self {
+            Self::Pcapng => serde_json::from_value::<super::segments::Cursor>(cursor.clone())
+                .is_ok_and(|c| c.material.is_none() && line_offset(cursor) == 0),
             Self::Lines => serde_json::from_value::<super::live_stream::Cursor>(cursor.clone())
                 .is_ok_and(|cursor| {
                     cursor.last_material.is_none()
@@ -58,11 +61,16 @@ impl Spool {
             }
         } else {
             let segment = cursor.u64("segment").unwrap_or(0);
-            for index in super::live_stream::segments(spool)? {
+            let (segments, extension) = if self == Self::Pcapng {
+                (super::segments::segments(spool)?, "pcapng")
+            } else {
+                (super::live_stream::segments(spool)?, "ndjson")
+            };
+            for index in segments {
                 if index < segment {
                     continue;
                 }
-                let path = spool.join(format!("{index:012}.ndjson"));
+                let path = spool.join(format!("{index:012}.{extension}"));
                 let length = match std::fs::metadata(path) {
                     Ok(metadata) => metadata.len(),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,

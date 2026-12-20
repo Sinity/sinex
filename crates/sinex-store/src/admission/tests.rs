@@ -1062,7 +1062,16 @@ async fn built_in_sources_keep_labels_and_transport_provenance_on_first_insert(
         assert_eq!(first.admitted, 1);
         offered.push(b);
     }
-    let rows:Vec<(String,Option<String>,Option<String>,Option<String>,Option<i64>,Option<String>,Option<i64>)>=sqlx::query_as("SELECT source,producer_family,producer_identity,producer_host,source_version,source_fingerprint,producer_frame FROM core.events ORDER BY source").fetch_all(&mut catalog).await.unwrap();
+    type AdmissionRow = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<i64>,
+    );
+    let rows:Vec<AdmissionRow>=sqlx::query_as("SELECT source,producer_family,producer_identity,producer_host,source_version,source_fingerprint,producer_frame FROM core.events ORDER BY source").fetch_all(&mut catalog).await.unwrap();
     assert_eq!(rows.len(), 2);
     for (row, declaration) in rows.iter().zip(&declarations) {
         assert_eq!(row.0, declaration.source.name);

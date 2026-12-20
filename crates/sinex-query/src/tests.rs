@@ -50,12 +50,12 @@ fn bare_words_search_events() {
     assert!(
         terms
             .iter()
-            .any(|term| matches!(term, Expr::Words(w) if w.words == ["harbor"] && !w.phrase))
+            .any(|term| matches!(term, Expr::Words(w) if w.words == ["harbor"] && !w.phrase()))
     );
     assert!(
         terms
             .iter()
-            .any(|term| matches!(term, Expr::Words(w) if w.words == ["tide"] && !w.phrase))
+            .any(|term| matches!(term, Expr::Words(w) if w.words == ["tide"] && !w.phrase()))
     );
 }
 
@@ -66,14 +66,14 @@ fn quoted_phrases_and_prefixes() {
         panic!()
     };
     assert!(
-        terms
-            .iter()
-            .any(|term| matches!(term, Expr::Words(w) if w.phrase && w.words == ["cargo", "test"]))
+        terms.iter().any(
+            |term| matches!(term, Expr::Words(w) if w.phrase() && w.words == ["cargo", "test"])
+        )
     );
     assert!(
         terms
             .iter()
-            .any(|term| matches!(term, Expr::Words(w) if w.prefix && w.words == ["deploy"]))
+            .any(|term| matches!(term, Expr::Words(w) if w.prefix() && w.words == ["deploy"]))
     );
 }
 
@@ -508,7 +508,7 @@ fn recall_windows() {
     };
     assert_eq!(to.duration_since(from).as_secs(), 1800);
     assert!(matches!(
-        parse_query("recall last").source,
+        parse_query("recall latest").source,
         Source::RecallLast { filter: None }
     ));
     assert!(matches!(

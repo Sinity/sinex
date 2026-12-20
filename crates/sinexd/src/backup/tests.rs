@@ -374,12 +374,12 @@ async fn segment_copy_keeps_holes_and_the_hold_state_while_the_writer_advances(
         .descriptors(&blobs.locate(&mut conn, &original_name).await.unwrap())
         .unwrap();
     assert!(
-        hashed_blobs::Reader::new(&artifact.join("main"))
+        hashed_blobs::Reader::new(artifact.join("main"))
             .scan(&[hashed_blobs::Extent::decode(&descriptor[0]).unwrap()])
             .is_empty()
     );
     assert_eq!(
-        hashed_blobs::Reader::new(&artifact.join("main"))
+        hashed_blobs::Reader::new(artifact.join("main"))
             .read(
                 &[hashed_blobs::Extent::decode(&descriptor[0]).unwrap()],
                 None
@@ -738,7 +738,7 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
         ) -> Result<sinex_source_core::drivers::Acquired, sinex_source_core::drivers::DriverError>
         {
             if let Some(entered) = self.entered.take() {
-                let _ = entered.send(());
+                entered.send(()).unwrap();
                 self.release.recv().map_err(|error| {
                     sinex_source_core::drivers::DriverError::Read(error.to_string())
                 })?;
@@ -788,7 +788,7 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
         waiting.await.unwrap();
         let publication = context.writer.source_publication();
         let copied = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let _paused = publication.pause().await;
+            let _paused: tokio::sync::OwnedRwLockWriteGuard<()> = publication.pause().await;
             let snapshot = context
                 .writer
                 .backup_snapshot(sinex_model::OperationId::new(), "synthetic-backup")
@@ -1272,11 +1272,7 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
 #[test]
 fn backup_sync_leaves_the_async_worker_available() {
     use std::future::Future;
-    use std::task::{Context, Poll, Wake, Waker};
-    struct WakeTask;
-    impl Wake for WakeTask {
-        fn wake(self: std::sync::Arc<Self>) {}
-    }
+    use std::task::{Context, Poll, Waker};
     let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
         .enable_all()
@@ -1294,8 +1290,7 @@ fn backup_sync_leaves_the_async_worker_available() {
         });
         running.await.unwrap();
         let mut syncing = Box::pin(sync_file(&path));
-        let waker = Waker::from(std::sync::Arc::new(WakeTask));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         let first = syncing.as_mut().poll(&mut context);
         // Release before asserting so a failed assertion cannot strand the worker.
         release.send(()).unwrap();
@@ -1383,7 +1378,7 @@ async fn leader_crash_reaps_real_dump_waiting_on_a_relation_lock(db: devkit::pg:
             self.0.kill();
         }
     }
-    let _stop = Stop(ready.await.unwrap());
+    let _stop: Stop = Stop(ready.await.unwrap());
     let crashed = async {
         loop {
             let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name=$1 AND wait_event_type='Lock')").bind(&tag).fetch_one(&mut observer).await.unwrap();

@@ -287,6 +287,7 @@ impl Request {
                 return Err(refused());
             }
         }
+        // A planner error can name a private path reached through an input.
         let plan = sinex_sources::stage::plan(
             sources::formats(),
             &self.items,
@@ -484,14 +485,16 @@ impl Staging<'_> {
         begun: tokio::sync::oneshot::Sender<Report>,
     ) -> Result<Report> {
         // The caller may have stopped waiting; the stage reads on.
-        let _ = begun.send(Report {
-            operation,
-            result: None,
-            inventory: progress.inventory(),
-            counts: None,
-            sources: BTreeMap::new(),
-            failures: Vec::new(),
-        });
+        begun
+            .send(Report {
+                operation,
+                result: None,
+                inventory: progress.inventory(),
+                counts: None,
+                sources: BTreeMap::new(),
+                failures: Vec::new(),
+            })
+            .ok();
         let mut failures = Vec::new();
         let mut per_source: Vec<(String, Totals)> = Vec::new();
         // One run per source, parser version and host for the whole stage.

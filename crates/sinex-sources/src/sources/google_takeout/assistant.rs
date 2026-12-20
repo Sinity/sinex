@@ -51,7 +51,7 @@ fn made_at(path: &str) -> Result<Timestamp, RecordError> {
         .record_with(|| format!("{name}: time {time:?}"))?;
     let at = civil
         .to_zoned(jiff::tz::TimeZone::UTC)
-        .record_with(|| format!("{name}"))?
+        .record_with(|| name.to_string())?
         .timestamp();
     Timestamp::from_unix_ns(at.as_nanosecond()).record_with(|| format!("{name}: time out of range"))
 }

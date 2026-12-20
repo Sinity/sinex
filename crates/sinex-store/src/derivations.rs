@@ -96,9 +96,9 @@ async fn next_after(
         r#"SELECT min(e.ts_orig) FROM core.events e
            WHERE e.event_type = ANY($1) AND e.ts_orig >= $3
              AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
-                         WHERE k.event_type = e.event_type AND e.payload @> k.contains
+                         WHERE k.event_type = e.event_type AND (k.contains = '{}'::jsonb OR (e.payload @> k.contains
                            AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                                           WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
+                                           WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))))
              AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
         &types,
         &contains,
@@ -228,9 +228,9 @@ async fn resolve_range(
                      SELECT e.id, e.ts_orig, coalesce((e.payload->>$3)::timestamptz, e.ts_orig) AS finish
                      FROM core.events e WHERE e.event_type=ANY($1)
                        AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
-                                   WHERE k.event_type=e.event_type AND e.payload @> k.contains
+                                   WHERE k.event_type=e.event_type AND (k.contains = '{}'::jsonb OR (e.payload @> k.contains
                                      AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                                                     WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
+                                                     WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))))
                        AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)
                    ), chain(id, start, finish) AS (
                      SELECT id, ts_orig, finish FROM matching WHERE ts_orig=$4
@@ -359,9 +359,9 @@ async fn resolve_range(
                 r#"SELECT min(e.ts_orig) AS start, max(e.ts_orig) AS finish
                    FROM core.events e WHERE e.event_type = ANY($1) AND e.ts_orig IS NOT NULL
                      AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
-                                 WHERE k.event_type = e.event_type AND e.payload @> k.contains
+                                 WHERE k.event_type = e.event_type AND (k.contains = '{}'::jsonb OR (e.payload @> k.contains
                                    AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                                                   WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
+                                                   WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))))
                      AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
                 &types, &contains,
             ).fetch_one(&mut *conn).await?;
@@ -397,9 +397,9 @@ async fn resolve_range(
                 r#"SELECT min(e.ts_orig) AS finish FROM core.events e
                    WHERE e.event_type = ANY($1) AND e.ts_orig >= $3
                      AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
-                                 WHERE k.event_type = e.event_type AND e.payload @> k.contains
+                                 WHERE k.event_type = e.event_type AND (k.contains = '{}'::jsonb OR (e.payload @> k.contains
                                    AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                                                   WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
+                                                   WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))))
                      AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
                 &types, &contains, from,
             ).fetch_one(&mut *conn).await?;
@@ -440,9 +440,9 @@ async fn read_range(
              WHERE $5 AND event_type = ANY($1) AND ts_orig IS NULL
            ) e
            WHERE EXISTS (SELECT 1 FROM unnest($1::text[], $4::jsonb[]) AS k(event_type, contains)
-                         WHERE k.event_type = e.event_type AND e.payload @> k.contains
+                         WHERE k.event_type = e.event_type AND (k.contains = '{}'::jsonb OR (e.payload @> k.contains
                            AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                                           WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
+                                           WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))))
              AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
            ORDER BY e.ts_orig, e.commit_seq"#,
         &types,
@@ -1006,9 +1006,9 @@ async fn nearest(
                    AND e.ts_orig < coalesce(v.until_at, 'infinity')
                    AND ($5::text IS NULL OR (e.payload->$5::text)::text = v.val::text)
                    AND EXISTS (SELECT FROM jsonb_array_elements(wanted.filters) k(contains)
-                               WHERE e.payload @> k.contains
+                               WHERE (k.contains = '{}'::jsonb OR (e.payload @> k.contains
                                  AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                                                 WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
+                                                 WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))))
                    -- Keep this lookup correlated. An anti-join can discard
                    -- index order and sort the entire history before LIMIT.
                    AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id OFFSET 0)

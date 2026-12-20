@@ -32,6 +32,23 @@ sinex 'rate limit'
 
 **Types are fixed by the first page.** A page reads the kind declarations in force in its own snapshot, and a continuation reopens exactly the kind versions its first page used, so a later registration cannot change the types of an earlier page. A continuation that a different executable cannot reconstruct is refused, and the query restarts. An accepted question keeps its full declaration list and expanded template, so it reopens independently of the current executable.
 
+## Explaining a selection
+
+Use `sinex 'events where when in yesterday | fields id' --explain` or set
+`explain` on a new rows request. The answer describes the proposed steps
+and says whether they would write (`would_write`). It returns no population,
+reserves no request ID and runs no step. Binding uses the same clock, kind
+declarations and saved definitions as a read. It never reads events.
+
+The plan classifies the selection as a query, search, saved question, recall
+or provenance walk. It gives the relation, projected fields, units, `read_as`,
+`now`, zone and logical-day start. For a bounded event window, `from` and
+`until` give the inclusive start and exclusive end in UTC. The compiled
+`statement` shows the parameterized relation without the parameter values.
+If planning needs a historical position for a timestamp, the latest session,
+a mark or the start of a walk, `lookup` names the outstanding read. The
+statement is then absent and fields remain unresolved.
+
 ## Selections
 
 A selection is one argument: a query, time, path, URL, reference, terminal row
@@ -39,6 +56,16 @@ number, saved name or `-` (one reference per stdin line). Plain words search;
 `sinex vacuum` is a ranked word search. A complete time expression selects the
 moment/window/period, and its default rendering is a timeline. `sinex yesterday`
 and `sinex 'last week' recall` ask different presentations of time selections.
+Use `--from yesterday --until today` for the half-open selection
+`yesterday..today`, or `--around '14:05 ±2m'` for a moment. Both bounds use the
+same logical clock. `read --at POSITION` reads the selected records at that
+commit position.
+
+A time listing groups points by source within each page. Each point gives the
+kind, time and event citation. Use `read` for full records or `read --view timeline`
+to arrange a selected page of events into the same lanes. Unknown times remain
+unknown and follow timed points in their lane.
+
 The complete classifier must consume the argument; a time followed by `|`
 remains query text. Commands, verbs, saved names and units take precedence
 ([grammar](interfaces.md#grammar)).
@@ -49,6 +76,19 @@ visits. A selection never fetches a page: explicit `stage` owns acquisition.
 `here` selects the current directory's project and acts; `latest` selects the
 latest timed shell session, narrowed by `recall --cwd DIR`. Unknown time remains
 unknown. Relative times resolve once under the logical-day settings.
+
+### Joining outer rows by time
+
+A rows listing can include `windows`, an ordered array of objects with RFC 3339
+`from` and `until` instants. Each match carries the zero-based `window_index`
+of its input row. For example, two overlapping orders can both match the same
+command. An empty array returns no matches. Omit the field to list without a join.
+
+Each interval includes its start and excludes its end. The join compares the
+table’s main time, even when the projection omits it. Unknown times do not
+match. The query’s sort and limit apply before the join. Results follow input
+order, then query order. Repeat the same windows on continuation. A grouped
+answer or a line with steps has no such listing.
 
 ### Short references
 
@@ -409,7 +449,12 @@ condition. What each identity means is in [events](events.md#citations); the for
   Each event appears once at its shortest depth and keeps its direction.
   A continuation keeps the original depth and direction. Distinct branches are kept;
   unavailable, withheld, archived and tombstoned links are named; continuation reaches
-  any depth. Raw byte output is terminal-only and remains subject to output rules.
+  any depth.
+- **`sinex:material/ID read --view raw`** streams the original material to
+  standard output. Redirect it to preserve exact bytes. On a terminal, control
+  and non-ASCII bytes are escaped. MCP cannot request this view. Each page
+  checks every contributing reading and the current output rules. Without
+  verified field offsets a transforming rule withholds the whole material.
 - **`related REF` (a query relation)** lists events sharing a key such as a URL, path, commit or thread with
   the reference, naming the matching field and the key's domain.
 

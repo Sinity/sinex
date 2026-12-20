@@ -80,7 +80,7 @@ impl Requests {
                 Err(super::stream_messages::Refusal::Changed) => return Ok(snapshot_required()),
                 Err(super::stream_messages::Refusal::Unavailable(error)) => return Err(error),
             };
-            let _guard = self.consumer_admin.lock().await;
+            let _guard: tokio::sync::MutexGuard<'_, ()> = self.consumer_admin.lock().await;
             let config = consumer::pull::Config {
                 durable_name: Some(name.clone()),
                 filter_subjects: filters,

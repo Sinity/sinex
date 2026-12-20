@@ -10,6 +10,9 @@ pub struct Rows {
     /// One query or source reference, as one argument.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<String>,
+    /// Return one match per enclosing window, in input order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<sinex_model::query_reply::QueryWindow>>,
     /// An ordered explicit population, instead of selection text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub references: Option<Vec<String>>,
@@ -21,6 +24,9 @@ pub struct Rows {
     /// answer reports a lower bound rather than scanning the answer again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub total: bool,
+    /// Resolve the question and describe all steps without executing any of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explain: bool,
     /// Continue a read from an accepted write request's original question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted: Option<sinex_model::OperationId>,
@@ -29,6 +35,24 @@ pub struct Rows {
 impl Rows {
     /// Population constraints are independent of transport and verb spelling.
     pub fn validate(&self) -> Result<(), Failure> {
+        if self.explain
+            && (self.accepted.is_some()
+                || self.references.is_some()
+                || self.selection.is_none() && !matches!(self.steps.as_slice(), [Step::Recall(_)]))
+        {
+            return Err(Failure::new(
+                FailureKind::BadRequest,
+                "explain needs a new query or recall selection",
+            ));
+        }
+        if self.windows.is_some()
+            && (self.selection.is_none() || self.accepted.is_some() || !self.steps.is_empty())
+        {
+            return Err(Failure::new(
+                FailureKind::BadRequest,
+                "windows needs a query listing without steps",
+            ));
+        }
         if self.selection.is_some() && self.references.is_some() {
             return Err(Failure::new(
                 FailureKind::BadRequest,
@@ -111,7 +135,25 @@ impl Rows {
         }
         for step in &self.steps {
             let Step::Read(read) = step else { continue };
-            if read.view == ReadView::Full
+            if read.wait.is_some() || read.hold.is_some() || read.until_empty {
+                if read.wait.is_none()
+                    || self.steps.len() != 1
+                    || self.selection.is_none()
+                    || self.accepted.is_some()
+                    || self.page_size.is_some()
+                    || self.total
+                    || self.windows.is_some()
+                    || read.at.is_some()
+                    || read.view != ReadView::Full
+                    || (read.hold.is_some() && read.until_empty)
+                {
+                    return Err(Failure::new(
+                        FailureKind::BadRequest,
+                        "wait needs a single query read, with either hold or until_empty",
+                    ));
+                }
+            }
+            if read.view != ReadView::Trace
                 && (read.page_size.is_some()
                     || read.cursor.is_some()
                     || read.direction.is_some()
@@ -192,7 +234,7 @@ pub struct Note {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Recall {
-    /// With `last`: the latest shell session with a member in this directory
+    /// With `latest`: the latest shell session with a member in this directory
     /// or below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -215,11 +257,18 @@ pub enum ReadView {
     #[default]
     Full,
     Trace,
+    Timeline,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub until_empty: bool,
     #[serde(default)]
     pub view: ReadView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,7 +321,14 @@ pub enum StepOutcome {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "reply", rename_all = "snake_case")]
 pub enum StepReply {
+    Wait(Box<signals::WaitEnd>),
+    Explain {
+        plan: Box<sinex_model::query_reply::Explanation>,
+        would_write: bool,
+        steps: Vec<Step>,
+    },
     Records(Vec<serde_json::Value>),
+    Timeline(Vec<TimelineLane>),
     Trace(Vec<sinex_model::query_reply::QueryPage>),
     /// The rendered pack of the population page: its text, presentation,
     /// producer versions and, for a past read context, the preview account.
@@ -280,7 +336,25 @@ pub enum StepReply {
     Written(serde_json::Value),
 }
 
+/// Source lanes share the position and continuation of the selected page.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TimelineLane {
+    pub source: String,
+    pub points: Vec<TimelinePoint>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TimelinePoint {
+    pub when: Option<sinex_model::Timestamp>,
+    pub event_type: String,
+    pub citation: String,
+}
+
 impl RowsReply {
+    pub fn wait_timed_out(&self) -> bool {
+        self.steps.iter().any(|step|matches!(&step.outcome,StepOutcome::Done{reply:StepReply::Wait(end)} if matches!(end.as_ref(),signals::WaitEnd::Timeout{..})))
+    }
+
     /// A failed step keeps prior results, while clients still report failure.
     pub fn failure(&self) -> Option<&Failure> {
         self.steps.iter().find_map(|step| match &step.outcome {
@@ -360,6 +434,23 @@ fn trace_tree(rows: &[serde_json::Value]) -> Result<String, serde_json::Error> {
 }
 
 impl RowsReply {
+    /// The compiler has already selected whole lines within the caller's budget.
+    pub fn recall_text(&self) -> Option<&str> {
+        let [
+            StepReport {
+                outcome:
+                    StepOutcome::Done {
+                        reply: StepReply::Recall(pack),
+                    },
+                ..
+            },
+        ] = self.steps.as_slice()
+        else {
+            return None;
+        };
+        pack["text"].as_str()
+    }
+
     pub fn trace_text(&self) -> Result<Option<String>, serde_json::Error> {
         let [
             StepReport {

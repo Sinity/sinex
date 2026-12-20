@@ -7,6 +7,7 @@ fn points_are_records_of_their_data_source() {
         json!({"path": "Takeout/Fit/All Data/derived_com.google.active_minutes_x.json"}),
     );
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
@@ -40,6 +41,7 @@ fn direct_fit_values_keep_large_integers_and_extensions() {
     let manifest =
         sinex_model::Manifest::from_json(json!({"path":"Takeout/Fit/All Data/synthetic.json"}));
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };

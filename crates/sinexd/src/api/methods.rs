@@ -33,6 +33,10 @@ pub(crate) use sql::SqlCursors;
 /// The daemon's read side and its handle on the writer.
 #[derive(Clone)]
 pub(crate) struct Api {
+    pub changes: Option<(
+        tokio::sync::watch::Receiver<u64>,
+        tokio::sync::watch::Receiver<()>,
+    )>,
     pub reads: PgPool,
     pub writer: Option<WriterHandle>,
     pub backup_copy: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -104,9 +108,9 @@ fn time_argument(
         ))
     };
     match query::time::duration(text) {
-        Some(seconds) => anchor
-            .checked_sub(jiff::SignedDuration::try_from_secs_f64(seconds).map_err(|_| refused())?)
-            .map_err(|_| refused()),
+        Some(seconds) => jiff::SignedDuration::try_from_secs_f64(seconds)
+            .and_then(|duration| anchor.checked_sub(duration))
+            .map_err(|error| refused().with_note(error)),
         None => query::time::instant(ctx, text).ok_or_else(refused),
     }
 }
@@ -135,8 +139,11 @@ fn future_timestamp(ctx: &Context, name: &str, text: &str) -> Result<sinex_model
 
 fn stored(name: &str, text: &str, at: jiff::Timestamp) -> Result<sinex_model::Timestamp> {
     Ok(sinex_model::Timestamp(
-        time::OffsetDateTime::from_unix_timestamp_nanos(at.as_nanosecond())
-            .map_err(|_| Error::bad_value(format!("{name} {text}: outside the supported range")))?,
+        time::OffsetDateTime::from_unix_timestamp_nanos(at.as_nanosecond()).map_err(|error| {
+            Error::bad_value(format!(
+                "{name} {text}: outside the supported range: {error}"
+            ))
+        })?,
     ))
 }
 
@@ -187,6 +194,14 @@ impl Api {
         let mut conn = crate::request_deadline::acquire(&self.reads).await?;
         sinex_store::query::set_grants(&mut conn, &caller.grants).await?;
         Ok(conn)
+    }
+
+    pub(crate) fn public_context(&self) -> Result<crate::public_context::Provider> {
+        crate::public_context::Provider::new(
+            self.context().clock()?.day.wire(),
+            self.host.clone(),
+            self.source_config.signals.as_ref(),
+        )
     }
 
     pub(crate) fn context_at(&self, at: sinex_model::Timestamp) -> Result<Context> {

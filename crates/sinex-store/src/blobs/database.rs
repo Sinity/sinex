@@ -60,8 +60,9 @@ impl Blobs {
                 "cannot reload an active blob writer".into(),
             ));
         }
-        state.committed_end = u64::try_from(end.unwrap_or(0))
-            .map_err(|_| crate::Error::Invalid("negative committed segment end".into()))?;
+        state.committed_end = u64::try_from(end.unwrap_or(0)).map_err(|error| {
+            crate::Error::Invalid(format!("negative committed segment end: {error}"))
+        })?;
         state.recorded = end.is_some();
         state.database = Some(database);
         state.initialized = true;
@@ -83,8 +84,9 @@ impl Blobs {
         )
         .fetch_optional(&mut *conn)
         .await?;
-        let end = u64::try_from(end.unwrap_or(0))
-            .map_err(|_| crate::Error::Invalid("negative committed segment end".into()))?;
+        let end = u64::try_from(end.unwrap_or(0)).map_err(|error| {
+            crate::Error::Invalid(format!("negative committed segment end: {error}"))
+        })?;
         let mut synced = self.0.synced.subscribe();
         let waited = tokio::time::timeout(
             limit,
@@ -223,8 +225,9 @@ impl Blobs {
                 let descriptor = extent.encode();
                 sqlx::query!("INSERT INTO core.blob_extents(hash,descriptor,deleting) VALUES($1,$2,COALESCE((SELECT status='deleting' FROM core.blobs WHERE hash=$1),false) AND NOT EXISTS(SELECT 1 FROM core.blob_chunks c JOIN core.blobs b ON b.hash=c.blob WHERE c.chunk=$1 AND c.blob<>$1 AND b.status<>'removed')) ON CONFLICT(hash) DO UPDATE SET descriptor=EXCLUDED.descriptor,deleting=EXCLUDED.deleting",name,descriptor).execute(&mut *conn).await?;
             }
-            let end = i64::try_from(group.end)
-                .map_err(|_| crate::Error::Invalid("segment end exceeds i64".into()))?;
+            let end = i64::try_from(group.end).map_err(|error| {
+                crate::Error::Invalid(format!("segment end exceeds i64: {error}"))
+            })?;
             sqlx::query!("INSERT INTO core.blob_segments(segment,committed_end) VALUES($1,$2) ON CONFLICT(segment) DO UPDATE SET committed_end=greatest(core.blob_segments.committed_end,EXCLUDED.committed_end)",SEGMENT,end).execute(&mut *conn).await?;
         }
         // Only newly selected lists are recorded. Previously committed direct

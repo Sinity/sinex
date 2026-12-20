@@ -508,7 +508,7 @@ impl TranscriptParser {
         manifest.details.insert("file_metadata".into(), defaults);
         let context = RecordContext {
             manifest: &manifest,
-            member: context.member,
+            ..*context
         };
         let mut output = Vec::with_capacity(records.len());
         for record in records {

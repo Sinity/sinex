@@ -116,7 +116,7 @@ super::input_format! {
         };
         let selection = path
             .strip_prefix(&root)
-            .map_err(|_| "library selection is outside its root")?;
+            .map_err(|e| format!("library selection is outside its root: {e}"))?;
         if !selection.as_os_str().is_empty() {
             if !settings.options.is_object() {
                 settings.options = json!({});

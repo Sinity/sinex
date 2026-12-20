@@ -47,6 +47,7 @@ fn rows(d: &SqliteRows) -> (Vec<Map<String, Value>>, sinex_model::Manifest) {
 
 fn context(manifest: &sinex_model::Manifest) -> RecordContext<'_> {
     RecordContext {
+        location: None,
         manifest,
         member: None,
     }

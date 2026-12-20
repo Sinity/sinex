@@ -60,7 +60,7 @@ fn resolve(
         .collect()
 }
 
-pub(super) async fn select_page(
+pub(crate) async fn select_page(
     conn: &mut PgConnection,
     producer: &str,
     family: &str,
@@ -283,8 +283,11 @@ pub(crate) async fn check(conn: &mut PgConnection, request: &CheckedReplay) -> R
                 let validator = sinex_model::event_types::find(&event.kind.name)
                     .filter(|k| (k.declaration)() == declaration)
                     .ok_or_else(|| Error::bad_request("validator_unavailable"))?;
-                (validator.normalize)(&event.payload)
-                    .map_err(|_| Error::bad_request("invalid bundled replacement"))?
+                // A validator can quote private fields from the replacement payload.
+                let Ok(normalized) = (validator.normalize)(&event.payload) else {
+                    return Err(Error::bad_request("invalid bundled replacement").into());
+                };
+                normalized
             } else {
                 event.payload.clone()
             };
@@ -567,8 +570,8 @@ impl Ingest {
                 }],
             },
         );
-        let content =
-            serde_json::to_vec(s).map_err(|_| Check::Refused("invalid replay scope".into()))?;
+        let content = serde_json::to_vec(s)
+            .map_err(|error| Check::Refused(format!("invalid replay scope: {error}")))?;
         let mut scope = serde_json::json!({"root":s.root,"materials":s.materials,"event_types":s.event_types,"from":s.from,"until":s.until,
             "declarations":s.declarations,"parser_build":s.parser_build,"parser_version":s.parser_version,
             "expected_live_hash":s.expected_live_hash,"content_hash":blake3::hash(&content).to_hex().to_string()});

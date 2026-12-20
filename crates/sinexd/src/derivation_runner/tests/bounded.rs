@@ -37,7 +37,8 @@ fn a_running_computation_leaves_the_writer_admitting(db: devkit::pg::TestDatabas
         let (expire, expired) = tokio::sync::oneshot::channel::<()>();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(30));
-            let _ = expire.send(());
+            // The successful path drops the timeout receiver before this thread wakes.
+            expire.send(()).ok();
         });
         let admitted = tokio::select! {
             () = w.admit(vec![zsh("ls", 10, 2)]) => true,

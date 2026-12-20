@@ -47,7 +47,7 @@ async fn outputs_of_removed_derivations_are_archived_once_through_the_lifecycle(
             "{table} holds the removed derivation's row before the start"
         );
     }
-    let _runner = w.runner().await;
+    drop(w.runner().await);
     let archived = |id: sinex_model::EventId| {
         format!(
             "SELECT count(*) FROM audit.archived a JOIN core.operations o ON o.id = a.operation_id
@@ -96,7 +96,7 @@ async fn outputs_of_removed_derivations_are_archived_once_through_the_lifecycle(
     );
     let operations = "SELECT count(*) FROM core.operations WHERE actor = 'sinex'";
     assert_eq!(w.count(operations).await, 1);
-    let _again = w.runner().await;
+    drop(w.runner().await);
     assert_eq!(w.count(operations).await, 1);
     // The archive is a recorded operation: undo brings the record back.
     let operation: uuid::Uuid = {
@@ -132,7 +132,7 @@ async fn outputs_of_removed_derivations_are_archived_once_through_the_lifecycle(
         0
     );
     // An undo stands: the next start does not archive the reading again.
-    let _after_undo = w.runner().await;
+    drop(w.runner().await);
     assert_eq!(w.count(&archived(singleton_id)).await, 0);
     assert_eq!(w.count(operations).await, 1, "no second archive");
 }

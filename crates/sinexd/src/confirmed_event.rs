@@ -12,10 +12,7 @@ pub(crate) async fn build(
     conn: &mut sqlx::PgConnection,
     rows: Vec<Row>,
 ) -> Result<Vec<ConfirmedEvent>> {
-    let mut kinds = rows
-        .iter()
-        .map(|row| kind(row))
-        .collect::<Result<Vec<_>>>()?;
+    let mut kinds = rows.iter().map(kind).collect::<Result<Vec<_>>>()?;
     kinds.sort();
     kinds.dedup();
     let definitions: BTreeMap<_, _> = sinex_schema::kinds::load(conn, &kinds)

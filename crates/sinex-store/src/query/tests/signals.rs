@@ -729,6 +729,7 @@ async fn rule_over_notifications_ignores_signal_origin_events(db: devkit::pg::Te
         .enumerate()
     {
         let payload = NotificationShown {
+            bus_message: None,
             captured_by: CaptureProgram::Sinex,
             received_at: Timestamp::from_unix_secs(BASE + index as i64).unwrap(),
             app: "fixture".into(), summary: "Notice".into(), body: "Details".into(),
@@ -997,7 +998,7 @@ async fn watch_authoring_defers_row_expressions_and_calendar_inputs(db: devkit::
     let query = "commands | fields text(payload.members)";
     for text in [
         query,
-        "recall last",
+        "recall latest",
         "commands | group by day(when) | count",
     ] {
         assert!(

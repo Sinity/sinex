@@ -45,8 +45,10 @@ fn telemetry_discovery_reads_the_supplied_spool_without_starting_a_capture() {
             .any(|stream| stream.spool == "telemetry"),
         "the daemon-owned telemetry spool has a declared stream role"
     );
-    let mut context = DiscoveryContext::default();
-    context.host = "fixture".into();
+    let mut context = DiscoveryContext {
+        host: "fixture".into(),
+        ..DiscoveryContext::default()
+    };
     let initial = (FORMAT.discover)(&FORMAT, &context);
     assert!(
         initial

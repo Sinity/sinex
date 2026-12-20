@@ -696,6 +696,7 @@ fn an_api_visit_and_its_database_row_keep_separate_provenance() {
         &chromium::VisitParser,
         row.as_object().unwrap(),
         &sinex_source_core::RecordContext {
+            location: None,
             manifest: &manifest,
             member: None,
         },

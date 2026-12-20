@@ -59,10 +59,9 @@ pub fn complete(text: &str) -> Vec<Completion> {
                                 value: V::Scalar { text: pattern, .. },
                             },
                         ] = arguments.as_slice()
+                            && name == "event_type"
                         {
-                            if name == "event_type" {
-                                out.extend(pattern_kinds(pattern));
-                            }
+                            out.extend(pattern_kinds(pattern));
                         }
                     }
                     C::Compare {

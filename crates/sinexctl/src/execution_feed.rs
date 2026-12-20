@@ -7,9 +7,9 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sinex_protocol::{
-    Confirmed, ConfirmedConsumer, ConfirmedConsumerReply, DeliveredCompletion, ReplayQuery,
-    ReplayReply, SnapshotComplete, SnapshotCursor, SnapshotNext, SnapshotReading, SnapshotReply,
-    SnapshotStart, Subjects,
+    Confirmed, ConfirmedConsumer, ConfirmedConsumerReply, DeliveredCompletion, SnapshotComplete,
+    SnapshotCursor, SnapshotNext, SnapshotQuery, SnapshotReading, SnapshotReply, SnapshotStart,
+    Subjects,
 };
 use std::path::PathBuf;
 use std::time::Duration;
@@ -102,23 +102,17 @@ pub(crate) async fn lookup(
     args: &ArgMatches,
     request: sinex_protocol::nats::ExecutionLookup,
 ) -> Result<Value, Failure> {
-    use sinex_protocol::nats::ExecutionLookupReply;
     let (client, subjects) = connect(args).await?;
-    let reply: ExecutionLookupReply = sinex_transport::replies::request_json(
+    let reply = sinex_transport::replies::request_json(
         &client,
-        subjects.fetch_events(IDENTITY),
+        subjects.request(IDENTITY),
         IDENTITY,
-        &request,
+        &crate::execution::operation(request),
         TIMEOUT,
     )
     .await
     .map_err(|error| failure(FailureKind::NotRunning, error))?;
-    match reply {
-        ExecutionLookupReply::Execution { context } => Ok(context),
-        ExecutionLookupReply::Refused(refusal) => {
-            Err(failure(FailureKind::Refused, refusal.reason))
-        }
-    }
+    crate::execution::result(reply)
 }
 
 pub(crate) async fn run(args: &ArgMatches) -> Result<Value, Failure> {
@@ -141,20 +135,26 @@ async fn snapshot(
     subjects: &Subjects,
     cursor: Option<SnapshotCursor>,
 ) -> Result<Value, Failure> {
-    let reply: ReplayReply = sinex_transport::replies::request_json(
+    let request = command_surface::RunnableRequest::new(
+        "snapshot",
+        serde_json::to_value(SnapshotQuery { cursor }).expect("snapshot query serializes"),
+        sinex_model::OperationId::new().to_string(),
+    );
+    let answer: command_surface::Answer<SnapshotReply> = sinex_transport::replies::request_json(
         client,
-        subjects.replay_scope(IDENTITY),
+        subjects.request(IDENTITY),
         IDENTITY,
-        &ReplayQuery::Snapshot { cursor },
+        &request,
         TIMEOUT,
     )
     .await
     .map_err(|error| failure(FailureKind::NotRunning, error))?;
-    let ReplayReply::Snapshot { reply } = reply else {
-        return Err(failure(
-            FailureKind::Refused,
-            "expected an execution snapshot",
-        ));
+    let reply = match answer.outcome {
+        command_surface::Outcome::Ok(value)
+        | command_surface::Outcome::Empty(value)
+        | command_surface::Outcome::Degraded { value, .. } => value,
+        command_surface::Outcome::Error(error)
+        | command_surface::Outcome::ErrorAfter { error, .. } => return Err(error),
     };
     match reply {
         SnapshotReply::Page { events, next } => {

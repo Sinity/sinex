@@ -22,7 +22,9 @@ impl KindRef {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, crate::DbCheck)]
+#[derive(
+    schemars::JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, crate::DbCheck,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Validation {
     Validated,
@@ -344,7 +346,9 @@ impl KindDeclaration {
                         present(field)
                             .map(|value| serde_json::from_value::<Timestamp>(value.clone()))
                             .transpose()
-                            .map_err(|_| format!("invalid date-time at /{field}"))?,
+                            .map_err(|e| {
+                                format!("invalid date-time at /{field} ({:?})", e.classify())
+                            })?,
                         quality,
                     )
                 }
@@ -366,7 +370,9 @@ impl KindDeclaration {
                         present(field)
                             .map(|value| serde_json::from_value::<Timestamp>(value.clone()))
                             .transpose()
-                            .map_err(|_| format!("invalid date-time at /{field}"))?,
+                            .map_err(|e| {
+                                format!("invalid date-time at /{field} ({:?})", e.classify())
+                            })?,
                         quality,
                     )
                 }
@@ -378,8 +384,9 @@ impl KindDeclaration {
                 {
                     None => TsOrig::unknown(),
                     Some((field, value)) => {
-                        let at: Timestamp = serde_json::from_value(value.clone())
-                            .map_err(|_| format!("invalid date-time at /{field}"))?;
+                        let at: Timestamp = serde_json::from_value(value.clone()).map_err(|e| {
+                            format!("invalid date-time at /{field} ({:?})", e.classify())
+                        })?;
                         if *quality == TimeQuality::Unknown {
                             return Err("known time needs a quality".into());
                         }

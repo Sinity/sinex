@@ -26,6 +26,7 @@ fn read(format: Format, text: &[u8]) -> Result<Vec<TranscriptCue>, RecordError> 
         .collect();
     let manifest = Manifest::from_json(serde_json::json!({"file_metadata":metadata}));
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
@@ -414,6 +415,7 @@ fn archived_provider_ids_are_scoped_to_the_member_path() {
                 &br#"{"id":"same","text":"same"}"#.as_slice(),
                 &Carry::default(),
                 &RecordContext {
+                    location: None,
                     manifest: &manifest,
                     member: Some(&sinex_model::Member {
                         path: path.into(),

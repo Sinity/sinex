@@ -9,6 +9,8 @@ use sinex_source_core::{DrainInput, Limits, Source};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+type LiveReading = (u64, String, u64, Option<String>);
+
 /// One shell's history as the store would hold it.
 struct History {
     driver: AppendFile,
@@ -18,7 +20,7 @@ struct History {
     carry: Value,
     /// Live readings by where they were read: file offset, command, number
     /// and identity key.
-    live: BTreeMap<(sinex_model::MaterialId, u64), (u64, String, u64, Option<String>)>,
+    live: BTreeMap<(sinex_model::MaterialId, u64), LiveReading>,
     /// How many readings a rewrite or a grown record removed.
     removed: usize,
 }
@@ -146,7 +148,7 @@ impl History {
     }
 
     /// The live readings in file order: offset, command, number, key.
-    fn readings(&self) -> Vec<(u64, String, u64, Option<String>)> {
+    fn readings(&self) -> Vec<LiveReading> {
         let mut readings: Vec<_> = self.live.values().cloned().collect();
         readings.sort();
         readings

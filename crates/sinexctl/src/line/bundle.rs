@@ -70,7 +70,7 @@ pub(super) async fn write(
                 reply: StepReply::Trace(pages),
             } => pages.as_slice(),
             StepOutcome::Done {
-                reply: StepReply::Records(_),
+                reply: StepReply::Records(_) | StepReply::Timeline(_),
             } => &[],
             _ => return Err(invalid("read did not complete")),
         };

@@ -4,6 +4,7 @@ use serde_json::json;
 fn read(member: &str, rows: &[&[u8]]) -> Vec<RedditEvent> {
     let manifest = sinex_model::Manifest::from_json(json!({"path": member}));
     let ctx = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
@@ -71,6 +72,7 @@ fn comments_votes_saves_and_messages() {
 fn a_new_member_starts_with_its_header() {
     let manifest = sinex_model::Manifest::from_json(json!({"path": "posts.csv"}));
     let ctx = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
@@ -89,6 +91,7 @@ fn a_new_member_starts_with_its_header() {
 fn invalid_timestamp_is_a_record_error() {
     let manifest = sinex_model::Manifest::from_json(json!({"path": "comments.csv"}));
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };

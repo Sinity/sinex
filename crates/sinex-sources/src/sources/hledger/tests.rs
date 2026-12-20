@@ -82,6 +82,7 @@ fn equal_blocks_are_numbered_across_other_records_and_restart() {
         ..Default::default()
     };
     let context = RecordContext {
+        location: None,
         manifest: RecordContext::none().manifest,
         member: Some(&member),
     };

@@ -208,7 +208,7 @@ async fn watch_authoring_resolves_named_relations_within_an_inline_query(
 ) {
     let signals = serde_json::from_value(json!({
         "interrupt_budget_per_hour": 0,
-        "outlet_timeout_ms": 1000
+        "outlets":{"deadline_ms":1000}
     }))
     .unwrap();
     let w = world_with_config(

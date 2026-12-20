@@ -11,7 +11,7 @@ fn nats_is_reaped_when_a_measurement_returns_an_error() {
             .spawn()
             .map_err(|e| e.to_string())?;
         child_id = Some(child.id());
-        let _nats = Process(child, None);
+        let _nats: Process = Process(child, None);
         Err("measurement failed".into())
     })();
     assert_eq!(measured.unwrap_err(), "measurement failed");

@@ -24,6 +24,7 @@ pub mod accessibility;
 pub mod activity;
 pub mod activitywatch;
 pub mod attribution;
+pub mod bus;
 pub mod calendar;
 pub mod conversation;
 pub mod derived_event;
@@ -39,6 +40,7 @@ pub mod presence;
 pub mod session;
 pub mod state_interval;
 pub mod tags;
+pub mod terminal;
 pub mod unit_interval;
 pub mod work;
 
@@ -459,9 +461,10 @@ fn builtin(configuration: &Configuration) -> Vec<Box<dyn AnyKeyed>> {
         .iter()
         .map(|family| Box::new(fusion::Fusion(family)) as Box<dyn AnyKeyed>)
         .collect();
-    all.extend::<[Box<dyn AnyKeyed>; 24]>([
+    all.extend::<[Box<dyn AnyKeyed>; 25]>([
         Box::new(library::LibraryItems),
         Box::new(session::ShellSessions),
+        Box::new(terminal::Screens),
         Box::new(activitywatch::Windows),
         Box::new(activity::InputCoverage),
         Box::new(portfolio::input::InputWorkloads),
@@ -502,6 +505,7 @@ pub fn per_event() -> Vec<Box<dyn AnyPerEvent>> {
 pub fn per_event_with(configuration: &Configuration) -> Result<Vec<Box<dyn AnyPerEvent>>, String> {
     let mut all: Vec<Box<dyn AnyPerEvent>> = vec![
         Box::new(accessibility::Accessibility),
+        Box::new(bus::DesktopBus),
         Box::new(embedding::Embeddings),
         Box::new(library::Hints),
     ];

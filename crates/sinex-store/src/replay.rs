@@ -482,8 +482,13 @@ pub async fn record_refusals(
     refusals: &[Value],
 ) -> Result<()> {
     for refusal in refusals {
-        let material: Uuid = serde_json::from_value(refusal["material"].clone())
-            .map_err(|_| crate::Error::Invalid("replay refusal has no material".into()))?;
+        let material: Uuid =
+            serde_json::from_value(refusal["material"].clone()).map_err(|error| {
+                crate::Error::Invalid(format!(
+                    "replay refusal has no material ({:?})",
+                    error.classify()
+                ))
+            })?;
         sqlx::query!("INSERT INTO core.replay_refusals (operation_id,material_id,refusal) VALUES ($1,$2,$3) ON CONFLICT (operation_id,material_id) DO UPDATE SET refusal=EXCLUDED.refusal",operation.0,material,refusal).execute(&mut *conn).await?;
     }
     Ok(())

@@ -28,7 +28,7 @@ pub struct Development {
     #[arg(long)]
     pub sources: Option<PathBuf>,
     /// Explicit session captures. Nothing is captured when omitted.
-    #[arg(long, value_parser = ["hyprland", "notifications", "players", "clipboard", "integrations", "file-watch"])]
+    #[arg(long, value_parser = ["hyprland", "dbus", "clipboard", "integrations", "file-watch"])]
     pub session_source: Vec<String>,
     /// Stop after a bounded observation, useful for smoke runs.
     #[arg(long)]
@@ -39,8 +39,10 @@ pub(crate) fn ready(socket: &std::path::Path) -> bool {
     let Ok(mut stream) = UnixStream::connect(socket) else {
         return false;
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+    let timeout = Some(Duration::from_millis(200));
+    if stream.set_read_timeout(timeout).is_err() || stream.set_write_timeout(timeout).is_err() {
+        return false;
+    }
     if stream
         .write_all(b"GET /v1/commands HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         .is_err()
@@ -274,12 +276,12 @@ fn session_arguments(
 
 fn read_json(path: &Path) -> Result<serde_json::Value> {
     let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()).into())
+    serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn write_json(path: &Path, value: &serde_json::Value) -> Result {
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
-    fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()).into())
+    fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The deployment enables catalog derivations by default. Keep explicit overrides.

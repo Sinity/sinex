@@ -856,6 +856,7 @@ fn report(player: &str, seconds: i64, status: &str, length_s: Option<i64>, offse
     use sinex_model::event_types::session::{CaptureProgram, PlayerChanged};
     captured(
         &PlayerChanged {
+            bus_message: None,
             captured_by: CaptureProgram::Sinex,
             received_at: at(seconds),
             player: player.into(),

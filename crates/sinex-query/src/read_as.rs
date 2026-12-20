@@ -19,6 +19,17 @@ pub fn read_as(q: &Plan, zone: &TimeZone) -> String {
         }
         out.push_str(", ");
         match stage {
+            Stage::Attach { child, window, .. } => {
+                let which = match window {
+                    None => "all".to_string(),
+                    Some(ChildWindow::First(n)) => format!("first {n}"),
+                    Some(ChildWindow::Last(n)) => format!("last {n}"),
+                };
+                out.push_str(&format!(
+                    "attaching the {which} direct children in time order from ({})",
+                    read_as(child, zone)
+                ));
+            }
             Stage::Where(e) => {
                 out.push_str("keeping those where ");
                 out.push_str(&expr(e, zone));
@@ -244,8 +255,10 @@ fn atom(e: &Expr, zone: &TimeZone) -> String {
         ),
         Expr::Words(w) => {
             let text = w.words.join(" ");
-            let star = if w.prefix { "…" } else { "" };
-            if w.phrase {
+            let star = if w.prefix() { "…" } else { "" };
+            if w.approximate() {
+                format!("the text has a word similar to {text:?}")
+            } else if w.phrase() {
                 format!("the text has the phrase \"{text}{star}\"")
             } else {
                 format!("the text has the word \"{text}{star}\"")
@@ -283,12 +296,13 @@ fn write_operand(o: &Operand, zone: &TimeZone, out: &mut String) {
         Operand::Field(FieldRef::Field(f)) => out.push_str(f.phrase),
         Operand::Field(other) => out.push_str(&other.name()),
         Operand::TimeFn(func, f) => {
-            let _ = write!(
+            write!(
                 out,
                 "the {} of {}",
                 func.name().replace('_', " "),
                 field_phrase(f)
-            );
+            )
+            .expect("writing to a String");
         }
         Operand::Literal {
             value: Value::Operand(inner),
@@ -334,7 +348,7 @@ fn write_operand(o: &Operand, zone: &TimeZone, out: &mut String) {
             name,
         } => {
             write_operand(inner, zone, out);
-            let _ = write!(out, " as {name}");
+            write!(out, " as {name}").expect("writing to a String");
         }
     })
 }

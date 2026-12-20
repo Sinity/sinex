@@ -1,0 +1,94 @@
+[
+  {
+    "events": [
+      {
+        "type": "notification.shown",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Captured",
+        "state": "Present",
+        "payload": {
+          "captured_by": "sinex",
+          "received_at": "2023-11-14T22:13:20Z",
+          "app": "chat",
+          "summary": "Alice",
+          "body": "hi",
+          "icon": null,
+          "notification_id": null,
+          "replaces_id": null,
+          "actions": [
+            "default",
+            "Open"
+          ],
+          "hints": {
+            "urgency": 1
+          },
+          "expire_timeout_ms": -1,
+          "sender": ":1.9",
+          "bus_message": "fixture:1"
+        }
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "type": "notification.shown",
+        "ts": "2023-11-14T22:13:21Z",
+        "time": "Captured",
+        "state": "Present",
+        "payload": {
+          "captured_by": "sinex",
+          "received_at": "2023-11-14T22:13:21Z",
+          "app": "chat",
+          "summary": "Alice",
+          "body": "hi again",
+          "icon": null,
+          "notification_id": null,
+          "replaces_id": 12,
+          "actions": [
+            "default",
+            "Open"
+          ],
+          "hints": {
+            "urgency": 1
+          },
+          "expire_timeout_ms": -1,
+          "sender": ":1.9",
+          "bus_message": "fixture:2"
+        }
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "type": "notification.action",
+        "ts": "2023-11-14T22:13:22Z",
+        "time": "Captured",
+        "state": "Present",
+        "payload": {
+          "received_at": "2023-11-14T22:13:22Z",
+          "notification_id": 12,
+          "action": "default",
+          "bus_message": "fixture:3"
+        }
+      }
+    ]
+  },
+  {
+    "events": [
+      {
+        "type": "notification.closed",
+        "ts": "2023-11-14T22:13:23Z",
+        "time": "Captured",
+        "state": "Present",
+        "payload": {
+          "received_at": "2023-11-14T22:13:23Z",
+          "notification_id": 12,
+          "reason": "dismissed",
+          "bus_message": "fixture:4"
+        }
+      }
+    ]
+  }
+]

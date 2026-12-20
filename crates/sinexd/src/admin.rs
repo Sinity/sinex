@@ -171,7 +171,7 @@ pub(crate) async fn run(
                 .map_err(Error::from)
         }
         Admin::Catalog => {
-            emit(&format!("{}", catalog::render()));
+            emit(&catalog::render().to_string());
             Ok(())
         }
         // `sinexctl` reads the manifest, or the failure, from standard output.
@@ -409,6 +409,7 @@ async fn admin_table(
         )
         .await?;
     let local = api::Api {
+        changes: None,
         backup_copy: Default::default(),
         backup_producers: None,
         source_config: Default::default(),

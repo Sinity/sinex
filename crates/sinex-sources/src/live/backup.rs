@@ -8,22 +8,23 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+type Events = std::sync::mpsc::Receiver<notify::Result<notify::Event>>;
+
+type MediaLatch = (
+    notify::RecommendedWatcher,
+    Events,
+    BTreeMap<PathBuf, Vec<String>>,
+);
+
 /// Audio and screen capture publish one completed pair by renaming data last.
 /// Latch only generations present now. Subsequent capture continues into new
 /// generations, which cannot extend this wait indefinitely.
-fn latch_media(
-    bindings: &[Binding],
-) -> Result<
-    (
-        notify::RecommendedWatcher,
-        std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
-        BTreeMap<PathBuf, Vec<String>>,
-    ),
-    String,
-> {
+fn latch_media(bindings: &[Binding]) -> Result<MediaLatch, String> {
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     let mut watcher = notify::recommended_watcher(move |event| {
-        let _ = send.try_send(event);
+        // One pending wakeup covers all changes; once the receiver closes
+        // the backup watcher has no consumer.
+        send.try_send(event).ok();
     })
     .map_err(|e| e.to_string())?;
     let mut latched = BTreeMap::<PathBuf, Vec<String>>::new();
@@ -66,7 +67,7 @@ fn seal_media(bindings: &[Binding], cancelled: &AtomicBool) -> Result<(), String
 }
 fn wait_media(
     latched: &BTreeMap<PathBuf, Vec<String>>,
-    receive: &std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
+    receive: &Events,
     cancelled: &AtomicBool,
 ) -> Result<(), String> {
     loop {

@@ -185,13 +185,7 @@ async fn load(
         Checkpoint {
             settings_identity: host.settings_identity.into(),
             evaluator: ::signals::Evaluator::new(start, vec![], host.calendar)?,
-            host: ::signals::HostPolicy::new(
-                host.config.host_settings(),
-                ::signals::InterruptBudget {
-                    per_hour: host.config.interrupt_budget_per_hour,
-                    charged: vec![],
-                },
-            ),
+            host: host.config.host_policy(),
             notifications: Default::default(),
             rules: Default::default(),
             cancelled: Default::default(),
@@ -215,7 +209,7 @@ async fn step(
     clock: impl FnOnce() -> Timestamp,
 ) -> Result<Step> {
     let (api, config, calendar) = (host.api, host.config, host.calendar);
-    let _serial = api
+    let _serial: crate::writer::WatchTurn = api
         .writer
         .as_ref()
         .ok_or_else(|| Error::not_configured("watches require the writer"))?
@@ -225,10 +219,14 @@ async fn step(
     let now = clock();
     let (revision, mut state) = load(host, &mut conn, now).await?;
     let at = millis(now)?;
-    let settings_changed = state.settings_identity != host.settings_identity;
+    // Outlet settings are private and deliberately absent from the public identity.
+    let settings = config.host_settings();
+    let settings_changed = state.settings_identity != host.settings_identity
+        || state.host.settings() != &settings
+        || state.host.budget.per_hour != config.interrupt_budget_per_hour;
     if settings_changed {
         state.settings_identity = host.settings_identity.into();
-        state.host.set_settings(config.host_settings());
+        state.host.set_settings(settings);
         state.host.budget.per_hour = config.interrupt_budget_per_hour;
     }
     sinex_store::query::initialize_calendar(&mut conn).await?;
@@ -710,7 +708,7 @@ async fn persist(
 /// receipts append to their deliveries.
 async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -> Result<()> {
     let api = host.api;
-    let _serial = api
+    let _serial: crate::writer::WatchTurn = api
         .writer
         .as_ref()
         .ok_or_else(|| Error::not_configured("watches require the writer"))?
@@ -752,7 +750,8 @@ async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -
         &_serial,
     )
     .await?;
-    let _ = update.persisted.send(());
+    // The commit survives cancellation of its waiter.
+    update.persisted.send(()).ok();
     Ok(())
 }
 
@@ -814,7 +813,7 @@ async fn dispatch(
 /// Drop an outbox entry that owes nothing any more.
 async fn forget(host: &Host<'_>, id: &str) -> Result<()> {
     let api = host.api;
-    let _serial = api
+    let _serial: crate::writer::WatchTurn = api
         .writer
         .as_ref()
         .ok_or_else(|| Error::not_configured("watches require the writer"))?
@@ -852,7 +851,7 @@ async fn record_effect(
     result: ::signals::AttemptResult,
 ) -> Result<bool> {
     let api = host.api;
-    let _serial = api
+    let _serial: crate::writer::WatchTurn = api
         .writer
         .as_ref()
         .ok_or_else(|| Error::not_configured("watches require the writer"))?

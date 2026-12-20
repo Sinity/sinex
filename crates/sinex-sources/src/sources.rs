@@ -102,6 +102,7 @@ pub mod asciinema;
 pub mod atuin;
 #[cfg(feature = "full")]
 pub mod bash;
+pub mod bus;
 #[cfg(feature = "full")]
 pub mod calendar;
 #[cfg(feature = "full")]
@@ -110,8 +111,6 @@ pub mod chromium;
 pub mod clipboard;
 #[cfg(feature = "full")]
 pub mod coverage;
-/// Capture from the session bus, shared by the D-Bus sources.
-pub mod dbus;
 #[cfg(feature = "full")]
 pub mod documents;
 pub mod duplicate_decision;
@@ -148,12 +147,8 @@ pub mod mail_imap;
 pub mod media_capture;
 #[cfg(feature = "full")]
 pub mod messenger;
-/// Media players (MPRIS) on the session bus.
-pub mod mpris;
 #[cfg(feature = "full")]
 pub mod notes;
-/// Desktop notifications on the session bus.
-pub mod notifications;
 #[cfg(feature = "full")]
 pub mod ocr_import;
 #[cfg(feature = "full")]
@@ -254,8 +249,7 @@ pub fn formats() -> &'static [&'static InputFormat] {
         &journald::FORMAT,
         &file_watch::FORMAT,
         &kitty_scrollback::FORMAT,
-        &notifications::FORMAT,
-        &mpris::FORMAT,
+        &bus::FORMAT,
         &clipboard::FORMAT,
         &session_socket::FORMAT,
         &media_capture::FORMAT,
@@ -329,8 +323,7 @@ pub fn formats() -> &'static [&'static InputFormat] {
         &operator::RAW_LOG_FORMAT,
         &operator::STEERING_FORMAT,
         &sinnix_lake::FORMAT,
-        &notifications::FORMAT,
-        &mpris::FORMAT,
+        &bus::FORMAT,
         &clipboard::FORMAT,
         &session_socket::FORMAT,
         &media_capture::FORMAT,

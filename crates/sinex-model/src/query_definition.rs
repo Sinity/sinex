@@ -81,3 +81,16 @@ pub struct SavedQuery {
     pub template: Template,
     pub parameters: Vec<Parameter>,
 }
+
+/// Only a complete argument can select a time. Resolution belongs to the
+/// daemon's query clock, including on continuation.
+pub fn time_selection(text: &str) -> bool {
+    use query_language::time::{duration, is_time_expression};
+    if let Some((from, until)) = text.split_once("..") {
+        return is_time_expression(from) && is_time_expression(until);
+    }
+    if let Some((centre, radius)) = text.split_once('±') {
+        return is_time_expression(centre) && duration(radius.trim()).is_some();
+    }
+    is_time_expression(text)
+}

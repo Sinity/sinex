@@ -31,6 +31,7 @@ pub struct Section<S> {
 pub enum Recorded {
     /// One recorded event, described from its fields.
     Observation {
+        event: Option<uuid::Uuid>,
         event_type: String,
         source: String,
         when: Option<String>,
@@ -48,11 +49,18 @@ impl Statement for Recorded {
     fn markdown(&self) -> String {
         one_line(&match self {
             Self::Observation {
+                event,
                 event_type,
                 source,
                 when,
                 description,
-            } => observation_text(event_type, source, when.as_deref(), description),
+            } => {
+                let mut line = observation_text(event_type, source, when.as_deref(), description);
+                if let Some(id) = event {
+                    write!(line, " [e:{:08x}]", id.as_fields().0).expect("writing to a String");
+                }
+                line
+            }
             Self::NotFound { what, scope } => not_found_text(what, scope),
         })
     }
@@ -124,14 +132,14 @@ pub struct Presentation {
 }
 
 /// Compile sections into a presentation of at most `budget` bytes of
-/// findings. Findings rank observed before partly observed before unknown,
+/// Markdown, including headings, citations and omissions. Findings rank observed before partly observed before unknown,
 /// then by effect size; ties keep their given order.
 pub fn compile<S: Statement>(
     ctx: Context,
     sections: Vec<Section<S>>,
     budget: usize,
 ) -> Presentation {
-    let mut used = 0usize;
+    let mut order = Vec::new();
     let mut sections = sections;
     for section in &mut sections {
         section.findings.sort_by_key(Statement::rank);
@@ -154,19 +162,15 @@ pub fn compile<S: Statement>(
         .max()
         .unwrap_or(0);
     for round in 0..rounds {
-        for (section, output) in sections.iter().zip(&mut rendered) {
+        for (index, (section, output)) in sections.iter().zip(&mut rendered).enumerate() {
             let Some(finding) = section.findings.get(round) else {
                 continue;
             };
             let mut line = format!("- {}", finding.markdown());
             if let Some(citation) = &ctx.citation {
-                let _ = write!(line, " ({citation})");
+                write!(line, " ({citation})").expect("writing to a String");
             }
-            if used + line.len() + 1 > budget {
-                output.dropped += 1;
-                continue;
-            }
-            used += line.len() + 1;
+            order.push(index);
             output.lines.push(line);
             output.shown += 1;
         }
@@ -205,11 +209,12 @@ pub fn compile<S: Statement>(
             })
             .collect();
         if !mixed.is_empty() {
-            let _ = writeln!(
+            writeln!(
                 md,
                 "\nIncludes several producer versions: {}.",
                 mixed.join("; ")
-            );
+            )
+            .expect("writing to a String");
         }
         let mixed_parsers: Vec<_> = by_parser
             .into_iter()
@@ -226,32 +231,62 @@ pub fn compile<S: Statement>(
             })
             .collect();
         if !mixed_parsers.is_empty() {
-            let _ = writeln!(
+            writeln!(
                 md,
                 "\nIncludes several parser versions: {}.",
                 mixed_parsers.join("; ")
-            );
+            )
+            .expect("writing to a String");
         }
     }
-    for s in &rendered {
-        let _ = write!(md, "\n## {}\n\n", s.title);
-        if let Some(reason) = &s.absent {
-            let _ = writeln!(md, "Absent: {reason}.");
-            continue;
+    // Remove in reverse allocation order. The first omission in a section
+    // introduces its own line, and the count can grow by a digit.
+    fn suffix(section: &RenderedSection) -> String {
+        if let Some(reason) = &section.absent {
+            format!("Absent: {reason}.\n")
+        } else if section.dropped > 0 {
+            format!(
+                "({} more finding(s) left out to fit the budget.)\n",
+                section.dropped
+            )
+        } else if section.lines.is_empty() {
+            "Nothing to report.\n".to_owned()
+        } else {
+            String::new()
         }
-        if s.lines.is_empty() && s.dropped == 0 {
-            md.push_str("Nothing to report.\n");
+    }
+    let mut size = md.len();
+    for section in &rendered {
+        size += "\n## \n\n".len() + section.title.len() + suffix(section).len();
+        size += section
+            .lines
+            .iter()
+            .map(|line| line.len() + 1)
+            .sum::<usize>();
+    }
+    let total = order.len();
+    while size > budget {
+        let Some(index) = order.pop() else { break };
+        let section = &mut rendered[index];
+        size -= suffix(section).len();
+        size -= section.lines.pop().expect("allocated finding").len() + 1;
+        section.shown -= 1;
+        section.dropped += 1;
+        size += suffix(section).len();
+    }
+    if size > budget {
+        md = format!("({total} findings omitted; headings exceed the budget.)\n");
+        if md.len() > budget {
+            md.clear();
         }
-        for l in &s.lines {
-            md.push_str(l);
-            md.push('\n');
-        }
-        if s.dropped > 0 {
-            let _ = writeln!(
-                md,
-                "({} more finding(s) left out to fit the budget.)",
-                s.dropped
-            );
+    } else {
+        for section in &rendered {
+            write!(md, "\n## {}\n\n", section.title).expect("writing to a String");
+            for line in &section.lines {
+                md.push_str(line);
+                md.push('\n');
+            }
+            md.push_str(&suffix(section));
         }
     }
     Presentation {

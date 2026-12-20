@@ -128,8 +128,7 @@ fn session_exclusions_cover_every_unselected_catalog_capture() {
     );
     for source in [
         "desktop.hyprland",
-        "desktop.notifications",
-        "media.mpris",
+        "machine.dbus",
         "session.media",
         "machine.file-watch",
     ] {

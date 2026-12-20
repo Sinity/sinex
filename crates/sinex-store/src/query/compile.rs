@@ -59,6 +59,52 @@ fn required_words(filter: &Expr) -> Option<&Words> {
 }
 
 impl Compiled {
+    /// Join after projection and limit, before paging. The input ordinal
+    /// distinguishes even identical windows and is the leading seek key.
+    pub(super) fn join_windows(
+        &mut self,
+        windows: &[sinex_model::query_reply::QueryWindow],
+    ) -> Result<()> {
+        if self.columns.iter().any(|name| name == "window_index") {
+            return Err(invalid("window_index is the outer row of a window join"));
+        }
+        if windows.iter().any(|w| w.from >= w.until) {
+            return Err(invalid("each window needs from before until"));
+        }
+        // Bind one array regardless of the number of outer rows. Numeric
+        // nanoseconds keep a fractional boundary on its original side.
+        let bounds: Vec<_> = windows
+            .iter()
+            .map(|w| [w.from.unix_ns().to_string(), w.until.unix_ns().to_string()])
+            .collect();
+        let mut fields: Vec<_> = (0..self.columns.len())
+            .map(|index| format!("q._value{index}"))
+            .collect();
+        fields.extend(self.keys.iter().map(|(key, _)| format!("q.{key}")));
+        fields.push(format!("w.n - 1 AS _value{}", self.columns.len()));
+        let mut joined = SqlFragment::text(format!(
+            "SELECT {}, q._event_id, q._parents, q._withheld, w.n AS _outer_row,
+            jsonb_build_array('bigint'::text) || q._key_types AS _key_types,
+            jsonb_build_array(w.n, q._row_identity)::text AS _row_identity FROM (",
+            fields.join(", ")
+        ));
+        joined
+            .append(std::mem::take(&mut self.answer))
+            .push(") q JOIN jsonb_array_elements(")
+            .param(serde_json::json!(bounds).to_string())
+            .push(
+                "::jsonb) WITH ORDINALITY w(bounds,n)
+                ON extract(epoch FROM q._t) >= (w.bounds->>0)::numeric * 0.000000001
+                AND extract(epoch FROM q._t) < (w.bounds->>1)::numeric * 0.000000001",
+            );
+        self.keys.insert(0, ("_outer_row".into(), false));
+        self.columns.push("window_index".into());
+        self.count = SqlFragment::text("SELECT count(*) FROM (");
+        self.count.append(joined.clone()).push(") matches");
+        self.answer = joined;
+        Ok(())
+    }
+
     pub(crate) fn order_by(&self) -> String {
         self.keys
             .iter()
@@ -511,6 +557,17 @@ impl<'c> Compiler<'c> {
         }
     }
 
+    /// Compile with the same calendar relations as execution, without
+    /// populating them from the rows of the question.
+    pub(super) fn describe(ctx: &'c Context, seq: i64, head: i64, plan: &Plan) -> Result<Compiled> {
+        let mut compiler = Self::new(ctx, seq);
+        compiler.at_head = seq == head;
+        if calendar::needs_calendar(plan) {
+            compiler.calendar = Some(calendar::setting(ctx));
+        }
+        compiler.compile(plan)
+    }
+
     pub(super) fn for_head(ctx: &'c Context, seq: i64) -> Self {
         Self {
             at_head: true,
@@ -583,7 +640,7 @@ impl<'c> Compiler<'c> {
             )
             && q.filter
                 .as_ref()
-                .is_some_and(|filter| matches!(filter, Expr::Words(words) if !words.prefix))
+                .is_some_and(|filter| matches!(filter, Expr::Words(words) if !words.prefix()))
             && q.stages
                 .iter()
                 .all(|stage| matches!(stage, Stage::Fields(_)))
@@ -636,6 +693,11 @@ impl<'c> Compiler<'c> {
                 Stage::Join(join) => self.join_stage(state, join, join::Rows::Pairs)?,
                 Stage::Match(join) => self.join_stage(state, join, join::Rows::Optional)?,
                 Stage::Fields(operands) => self.fields_stage(state, operands)?,
+                Stage::Attach {
+                    name,
+                    child,
+                    window,
+                } => self.attach(state, name, child, *window)?,
                 Stage::AsOf(_) => {
                     self.alias("r");
                 }
@@ -955,8 +1017,11 @@ impl<'c> Compiler<'c> {
             let event = self.alias("event");
             let first = Words {
                 words: words.words.iter().take(1).cloned().collect(),
-                phrase: false,
-                prefix: words.prefix && words.words.len() == 1,
+                mode: if words.prefix() && words.words.len() == 1 {
+                    query_language::ast::TextMode::Prefix
+                } else {
+                    query_language::ast::TextMode::Word
+                },
             };
             let visible = self.alias("visible");
             // The first word is necessary on every selected row. Use the
@@ -968,11 +1033,23 @@ impl<'c> Compiler<'c> {
             if search.order_candidates {
                 from.push("SELECT * FROM (");
             }
-            from.push("SELECT DISTINCT ON (event_id) event_id, text, ts_rank(tsv, plainto_tsquery('simple', ")
-                .param(search.words.join(" "))
-                .push(")) AS rank FROM core.search_text WHERE tsv @@ (")
-                .append(Self::word_query(&first))
-                .push(") ORDER BY event_id, rank DESC, part");
+            from.push("SELECT DISTINCT ON (event_id) event_id, text, ");
+            if words.approximate() {
+                // Compare with a matching extent of each piece, so an
+                // unrelated paragraph does not dilute the word's score.
+                let term = words.words.join(" ");
+                from.push("word_similarity(")
+                    .param(term.clone())
+                    .push(", text) AS rank FROM core.search_text WHERE trigram AND text %> ")
+                    .param(term);
+            } else {
+                from.push("ts_rank(tsv, plainto_tsquery('simple', ")
+                    .param(search.words.join(" "))
+                    .push(")) AS rank FROM core.search_text WHERE tsv @@ (")
+                    .append(Self::word_query(&first))
+                    .push(")");
+            }
+            from.push(" ORDER BY event_id, rank DESC, part");
             if search.order_candidates {
                 from.push(") pieces ORDER BY rank DESC NULLS LAST");
             }
@@ -982,6 +1059,54 @@ impl<'c> Compiler<'c> {
             from.push(Self::template(base, "{t}"));
         }
         from
+    }
+
+    fn attach(
+        &mut self,
+        state: &mut CompileState,
+        name: &str,
+        child: &Plan,
+        window: Option<sinex_query::ChildWindow>,
+    ) -> Result<()> {
+        use sinex_query::ChildWindow;
+        if state.columns.iter().any(|column| column == name) {
+            return Err(invalid(format!("duplicate attached column {name}")));
+        }
+        let parent = self.alias("parent");
+        let column = self.alias("children");
+        let compiled = self.inner_compiler(child)?.compile(child)?;
+        let object = compiled.json_object();
+        // Restrict candidates to the direct edges of this parent. The
+        // normal child plan still applies visibility and the same read cut.
+        let mut attached = SqlFragment::text(format!(
+            "SELECT {parent}.*, (SELECT coalesce(jsonb_agg(child.value ORDER BY child._t NULLS LAST,child._event_id),'[]'::jsonb) FROM (SELECT {object} AS value,q._t,q._event_id FROM core.event_children_of({parent}._event_id) edge JOIN ("
+        ));
+        attached
+            .append(compiled.answer)
+            .push(") q ON q._event_id=edge.child");
+        if let Some(window) = window {
+            let count = match window {
+                ChildWindow::First(n) => {
+                    attached.push(" ORDER BY q._t NULLS LAST,q._event_id");
+                    n
+                }
+                ChildWindow::Last(n) => {
+                    attached.push(" ORDER BY q._t DESC NULLS FIRST,q._event_id DESC");
+                    n
+                }
+            };
+            attached
+                .push(" LIMIT ")
+                .param(i64::try_from(count).unwrap_or(i64::MAX));
+        }
+        attached
+            .push(format!(") child) AS {} FROM (", quote(&column)))
+            .append(std::mem::take(&mut state.rel))
+            .push(format!(") {parent}"));
+        state.rel = attached;
+        state.columns.push(name.to_owned());
+        state.set_column(name.to_owned(), column, false);
+        Ok(())
     }
 
     fn sort_stage(

@@ -69,19 +69,47 @@ async fn replay_scope_reply(
     h: &Harness,
     query: ReplayScopeQuery,
 ) -> Result<ReplayScopePage, String> {
-    let body = serde_json::to_vec(&sinex_protocol::ReplayQuery::Materials { query }).unwrap();
-    let answer = rpc(&h.client, h.subjects.replay_scope("example"), body)
-        .await
-        .unwrap();
-    let reply: Value = serde_json::from_slice(&answer.payload).unwrap();
-    if let Some(refusal) = reply["refusal"].as_str() {
-        return Err(refusal.into());
-    }
-    let sinex_protocol::ReplayReply::Materials { page } = serde_json::from_value(reply).unwrap()
-    else {
-        panic!("raw materials replay")
-    };
-    Ok(page)
+    let reply = h
+        .operation::<ReplayScopePage>("example", "replay_scope", &query)
+        .await;
+    let request = command_surface::RunnableRequest::new(
+        "replay_scope",
+        serde_json::to_value(&query).unwrap(),
+        sinex_model::OperationId::new().to_string(),
+    );
+    let http = h
+        .requests
+        .operations
+        .http_as(
+            axum::http::Request::post("/v1/replay-scope")
+                .header("content-type", "application/json")
+                .body(serde_json::to_vec(&request).unwrap())
+                .unwrap(),
+            h.requests.producer_caller("example".into()),
+            command_surface::CancellationToken::new(),
+        )
+        .await;
+    let answer: command_surface::Answer<ReplayScopePage> =
+        serde_json::from_slice(http.body()).unwrap();
+    assert_eq!(reply.value(), answer.value());
+    assert_eq!(
+        reply.failure().map(|failure| failure.kind),
+        answer.failure().map(|failure| failure.kind)
+    );
+    let host = h
+        .socket::<ReplayScopePage>("agent", "/v1/replay-scope", "replay_scope", &query)
+        .await;
+    assert_eq!(
+        host.failure().unwrap().kind,
+        command_surface::FailureKind::Refused
+    );
+    reply.value().cloned().ok_or_else(|| {
+        reply
+            .failure()
+            .expect("failed replay scope")
+            .message
+            .clone()
+    })
 }
 
 #[devkit::test]
@@ -1147,24 +1175,20 @@ async fn every_polylogue_repeat_kind_is_replaced_atomically_and_an_archived_reco
     );
     for (round, order) in [0, 0, 20].into_iter().enumerate() {
         let replacement = format!("replacement-{round}");
-        let body = serde_json::to_vec(&sinex_protocol::ReplayQuery::Materials {
-            query: ReplayScopeQuery {
-                after: None,
-                materials: vec![material],
-                event_types: None,
-                from: None,
-                until: None,
-            },
-        })
-        .unwrap();
-        let answer = rpc(&h.client, h.subjects.replay_scope("polylogue"), body.into())
-            .await
-            .unwrap();
-        let sinex_protocol::ReplayReply::Materials { page } =
-            serde_json::from_slice::<sinex_protocol::ReplayReply>(&answer.payload).unwrap()
-        else {
-            panic!("raw materials replay")
-        };
+        let reply = h
+            .operation::<ReplayScopePage>(
+                "polylogue",
+                "replay_scope",
+                ReplayScopeQuery {
+                    after: None,
+                    materials: vec![material],
+                    event_types: None,
+                    from: None,
+                    until: None,
+                },
+            )
+            .await;
+        let page = reply.value().unwrap_or_else(|| panic!("{reply:?}"));
         let selected = &page.sequences[0];
         let sequence = ProducerReplay {
             source: test_source("polylogue"),

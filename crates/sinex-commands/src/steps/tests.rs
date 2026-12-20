@@ -46,3 +46,16 @@ fn read_arguments_have_one_strict_typed_owner() {
     assert!(serde_json::from_value::<Step>(json!({"verb":"read", "veiw":"trace"})).is_err());
     assert!(steps().parse_step("read", &["unexpected".into()]).is_err());
 }
+
+#[test]
+fn read_wait_is_a_typed_query_step() {
+    let fields = ["--wait", "10s", "--hold", "2s"].map(str::to_owned);
+    let Step::Read(read) =
+        serde_json::from_value::<Step>(steps().parse_step("read", &fields).unwrap()).unwrap()
+    else {
+        panic!("expected read")
+    };
+    assert_eq!(read.wait.as_deref(), Some("10s"));
+    assert_eq!(read.hold.as_deref(), Some("2s"));
+    assert!(!read.until_empty);
+}

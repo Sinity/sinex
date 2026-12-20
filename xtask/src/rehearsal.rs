@@ -43,7 +43,16 @@ pub(crate) fn execute(options: Options) -> ExitCode {
     }
 }
 
+pub(crate) mod casts;
+
 fn run(options: &Options) -> Result<Value> {
+    with_snapshot("sinex", |dir, store| measure(options, dir, store))
+}
+
+fn with_snapshot(
+    databases: &str,
+    measure: impl FnOnce(&Path, &Path) -> Result<Value>,
+) -> Result<Value> {
     if std::env::var_os("LAB_STATE").as_deref() != Some(std::ffi::OsStr::new("/lab")) {
         return Err("requires a Sinex lab".into());
     }
@@ -59,7 +68,7 @@ fn run(options: &Options) -> Result<Value> {
     let log = dir.join("postgres.log");
     fs::write(
         dir.join("pg_hba.conf"),
-        "local sinex postgres,sinex trust\n",
+        format!("local {databases} postgres,sinex trust\n"),
     )
     .map_err(|e| e.to_string())?;
     let config = format!(
@@ -84,17 +93,31 @@ fn run(options: &Options) -> Result<Value> {
             .arg("start"),
         "PostgreSQL recovery",
     )?;
-    let measured = measure(options, dir, &store);
+    let measured = measure(dir, &store);
     let shutdown = checked(
         control().args(["-m", "fast", "stop"]),
         "PostgreSQL shutdown",
     );
-    let mut ledger = measured?;
-    shutdown?;
-    ledger["log"] = log_summary(BufReader::new(
-        fs::File::open(log).map_err(|e| e.to_string())?,
-    ))?;
-    Ok(ledger)
+    let result = finish(measured, shutdown.map(|_| ())).and_then(|mut ledger| {
+        ledger["log"] = log_summary(BufReader::new(
+            fs::File::open(log).map_err(|e| e.to_string())?,
+        ))?;
+        Ok(ledger)
+    });
+    finish(
+        result,
+        runtime
+            .close()
+            .map_err(|error| format!("lab scratch cleanup: {}", error.kind())),
+    )
+}
+
+fn finish<T>(result: Result<T>, shutdown: Result) -> Result<T> {
+    match (result, shutdown) {
+        (Err(error), Err(stop)) => Err(format!("{error}; {stop}")),
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
 }
 
 fn checked(command: &mut Command, phase: &str) -> Result<Vec<u8>> {
@@ -107,13 +130,17 @@ fn checked(command: &mut Command, phase: &str) -> Result<Vec<u8>> {
 }
 
 fn sql(dir: &Path, query: &str, phase: &str) -> Result<Value> {
+    sql_in(dir, "sinex", query, phase)
+}
+
+fn sql_in(dir: &Path, database: &str, query: &str, phase: &str) -> Result<Value> {
     let bytes = checked(
         Command::new("psql").arg("-h").arg(dir).args([
             "-X",
             "-U",
             "postgres",
             "-d",
-            "sinex",
+            database,
             "-v",
             "ON_ERROR_STOP=1",
             "-qAtc",
@@ -121,7 +148,7 @@ fn sql(dir: &Path, query: &str, phase: &str) -> Result<Value> {
         ]),
         phase,
     )?;
-    serde_json::from_slice(&bytes).map_err(|_| format!("{phase} returned no usable result"))
+    serde_json::from_slice(&bytes).map_err(|e| format!("{phase} returned no usable result: {e}"))
 }
 
 fn measure(options: &Options, dir: &Path, store: &Path) -> Result<Value> {
@@ -251,8 +278,8 @@ fn clients(
     let installed = Path::new("/run/current-system/sw/bin/sinexctl");
     let candidate = options.candidate.with_file_name("sinexctl");
     let status = request(installed, "status")?;
-    let reply: Value =
-        serde_json::from_slice(&status.stdout).map_err(|_| "invalid deployed status")?;
+    let reply: Value = serde_json::from_slice(&status.stdout)
+        .map_err(|e| format!("invalid deployed status: {e}"))?;
     let deployed = if status.status.success() {
         validate_read("status", &reply, version)?;
         "compatible"
@@ -271,7 +298,7 @@ fn clients(
             return Err(format!("candidate {verb} ({})", output.status));
         }
         let value: Value = serde_json::from_slice(&output.stdout)
-            .map_err(|_| format!("invalid {verb} response"))?;
+            .map_err(|e| format!("invalid {verb} response: {e}"))?;
         validate_read(verb, &value, version)?;
     }
     if daemon.0.try_wait().map_err(|e| e.to_string())?.is_some() {

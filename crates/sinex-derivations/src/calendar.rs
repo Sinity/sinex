@@ -19,7 +19,7 @@ use crate::derived_event::derived;
 use crate::{Computed, Env, InputQuery, KeyView, Keyed};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sinex_model::event_types::account::{CalendarEvent, CalendarInstance};
 use sinex_model::{Event, EventPayload, RecordState, Timestamp};
 

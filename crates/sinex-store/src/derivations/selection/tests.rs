@@ -127,7 +127,8 @@ async fn a_switch_needs_a_full_comparison_of_its_own_build_and_declaration(
 ) {
     let mut writer = AdmissionContext::connect(&db.url(None)).await.unwrap();
     let comparison = compared(&mut writer, true).await;
-    let cases: [(fn(&mut Selection), &str); 5] = [
+    type Change = (fn(&mut Selection), &'static str);
+    let cases: [Change; 5] = [
         (|s| s.build = "another-build".into(), "version and build"),
         (|s| s.version = 4, "version and build"),
         (

@@ -271,7 +271,7 @@ fn delimited(bytes: &[u8], delimiter: &[u8], eof: bool) -> (Vec<(usize, usize)>,
 /// next part.
 fn mbox(bytes: &[u8], eof: bool) -> (Vec<(usize, usize)>, usize) {
     let mut starts = Vec::new();
-    let mut candidate = Some(0).filter(|_| bytes.starts_with(b"From "));
+    let mut candidate = bytes.starts_with(b"From ").then_some(0);
     let mut i = 0;
     loop {
         if let Some(at) = candidate.take() {

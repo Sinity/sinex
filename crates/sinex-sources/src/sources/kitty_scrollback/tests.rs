@@ -20,6 +20,7 @@ fn read(path: &str, bytes: &[u8], windows: &Windows) -> (Vec<Snapshot>, Windows)
     let manifest = Manifest::default();
     let member = member(path, false);
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: Some(&member),
     };
@@ -161,6 +162,7 @@ fn sidecars_describe_the_window_and_removals_read_as_nothing() {
     let manifest = Manifest::default();
     let removed = member("20261026T200909Z-box-win1-x.ansi", true);
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: Some(&removed),
     };

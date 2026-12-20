@@ -84,7 +84,7 @@ fn store_unable(spool: &Path, unable: &Unable) -> std::io::Result<()> {
 
 /// The mark a previous capture process left in `spool`. A mark cut short by
 /// a crash says nothing usable and counts as none.
-fn stored_unable(spool: &Path) -> std::io::Result<Option<Unable>> {
+pub(super) fn stored_unable(spool: &Path) -> std::io::Result<Option<Unable>> {
     match std::fs::read(spool.join(UNABLE_FILE)) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -194,15 +194,15 @@ fn segment_path(dir: &Path, index: u64) -> PathBuf {
 
 /// Segment indexes present in `dir`, ascending.
 pub fn segments(dir: &Path) -> std::io::Result<Vec<u64>> {
-    segments_in(dir, &InputAccess::Local)
+    indexes(dir, SEGMENT_SUFFIX, &InputAccess::Local)
 }
 
-fn segments_in(dir: &Path, access: &InputAccess) -> std::io::Result<Vec<u64>> {
+pub(super) fn indexes(dir: &Path, suffix: &str, access: &InputAccess) -> std::io::Result<Vec<u64>> {
     let mut out = Vec::new();
     for entry in access.entries(dir)? {
         let name = entry?.file_name();
         let name = name.to_string_lossy();
-        if let Some(stem) = name.strip_suffix(SEGMENT_SUFFIX)
+        if let Some(stem) = name.strip_suffix(suffix)
             && let Ok(index) = stem.parse::<u64>()
         {
             out.push(index);
@@ -453,7 +453,7 @@ pub fn received(record: &Map<String, Value>) -> Result<(Timestamp, Vec<u8>), Str
             .step_by(2)
             .map(|i| u8::from_str_radix(hex.get(i..i + 2).unwrap_or("zz"), 16))
             .collect::<Result<_, _>>()
-            .map_err(|_| "line_hex is not hex")?,
+            .map_err(|e| format!("line_hex is not hex: {e}"))?,
         _ => return Err("spooled record has no line".into()),
     };
     Ok((at, bytes))
@@ -510,7 +510,7 @@ impl Reader for LiveStream {
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
         let access = self.staged.as_ref().unwrap_or(&InputAccess::Local);
-        let present = match segments_in(&self.spool, access) {
+        let present = match indexes(&self.spool, SEGMENT_SUFFIX, access) {
             Ok(present) => present,
             // Capture has not created its spool yet.
             Err(e) if self.staged.is_none() && e.kind() == std::io::ErrorKind::NotFound => {

@@ -40,7 +40,9 @@ struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        if let Err(error) = std::fs::remove_dir_all(&self.dir) {
+            eprintln!("failed to remove test directory: {error}");
+        }
     }
 }
 

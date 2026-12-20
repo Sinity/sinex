@@ -151,7 +151,7 @@ fn folder(binding: &Binding) -> Result<PathBuf, String> {
         .step_by(2)
         .map(|index| u8::from_str_radix(&encoded[index..index + 2], 16))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "invalid converted folder identity")?;
+        .map_err(|e| format!("invalid converted folder identity: {e}"))?;
     let path = PathBuf::from(std::ffi::OsString::from_vec(bytes));
     if path
         .components()

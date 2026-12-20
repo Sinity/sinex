@@ -402,6 +402,7 @@ async fn player_reports(
         .map(|(player, title, status, offset, length_us)| {
             Event::build(
                 &PlayerChanged {
+                    bus_message: None,
                     captured_by: CaptureProgram::Sinex,
                     received_at: Timestamp::from_unix_secs(BASE + offset).unwrap(),
                     player: format!("org.mpris.MediaPlayer2.{player}"),

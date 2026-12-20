@@ -66,3 +66,17 @@ pub struct Gap {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
+
+/// A decoded page of the selected material. Offsets count original bytes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MaterialPage {
+    /// The original source and parser are disclosed only to a granted producer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descriptor: Option<Box<crate::MaterialFrame>>,
+    pub material: sinex_model::MaterialId,
+    pub offset: u64,
+    pub bytes: Vec<u8>,
+    /// Exclusive end of the requested range.
+    pub end: u64,
+    pub next_offset: Option<u64>,
+}

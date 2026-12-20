@@ -80,14 +80,15 @@ fn robots_server(statuses: Vec<u16>) -> (String, std::sync::Arc<std::sync::atomi
         for (stream, status) in listener.incoming().zip(statuses) {
             let mut stream = stream.unwrap();
             let mut buffer = [0; 4096];
-            let _ = stream.read(&mut buffer);
+            assert!(stream.read(&mut buffer).unwrap() > 0);
             served.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let body = "User-agent: *\nDisallow: /private\n";
-            let _ = write!(
+            write!(
                 stream,
                 "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
-            );
+            )
+            .unwrap();
         }
     });
     (host, count)
@@ -149,7 +150,7 @@ fn site(responses: Vec<&'static str>) -> (String, std::sync::Arc<Mutex<Vec<(Stri
             } else {
                 responses.next().unwrap_or(OK)
             };
-            let _ = stream.write_all(response.as_bytes());
+            stream.write_all(response.as_bytes()).unwrap();
         }
     });
     (address, log)
@@ -169,6 +170,7 @@ fn attempts(reader: &mut Crawl) -> Vec<(PageFetched, usize)> {
         };
         let manifest = material.manifest.clone();
         let context = RecordContext {
+            location: None,
             manifest: &manifest,
             member: None,
         };

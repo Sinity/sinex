@@ -8,7 +8,7 @@ fn context() -> Context {
 fn recall_subjects_bind_outside_the_shared_grammar() {
     let ctx = context();
     let template = parse(
-        "recall last where cwds ^ \"/src/tide (notes)\" | limit 2",
+        "recall latest where cwds ^ \"/src/tide (notes)\" | limit 2",
         &ctx,
     )
     .unwrap();
@@ -18,7 +18,7 @@ fn recall_subjects_bind_outside_the_shared_grammar() {
         Source::RecallLast { filter: Some(_) }
     ));
     assert!(matches!(bound.stages.as_slice(), [Stage::Limit(2)]));
-    assert!(super::super::bind("recall last", &ctx).is_err());
+    assert!(super::super::bind("recall latest", &ctx).is_err());
     let mark = crate::template::bind(&parse("recall mark 2 ±5m", &ctx).unwrap(), &ctx).unwrap();
     assert!(matches!(
         mark.source,
@@ -40,7 +40,7 @@ fn recall_subjects_bind_outside_the_shared_grammar() {
 fn saved_query_runs_its_template_and_keeps_its_text() {
     let ctx = context();
     let mut saved =
-        saved::from_text("remember".into(), "recall last".into(), vec![], &ctx).unwrap();
+        saved::from_text("remember".into(), "recall latest".into(), vec![], &ctx).unwrap();
     saved.query = "The authored text is kept independently".into();
     let definitions = std::collections::BTreeMap::from([("remember".into(), saved)]);
     let bound = saved::bind_saved("query:remember", &ctx, &definitions).unwrap();
@@ -52,7 +52,7 @@ fn template_serialization_keeps_parameter_values_out_of_query_structure() {
     let ctx = context();
     let saved = saved::from_text(
         "remember".into(),
-        "recall last where cwds ^ $root".into(),
+        "recall latest where cwds ^ $root".into(),
         vec![saved::Parameter {
             name: "root".into(),
             field_type: saved::ParameterType::Text,
@@ -85,7 +85,7 @@ fn template_serialization_keeps_parameter_values_out_of_query_structure() {
 fn operation_words_reserve_only_the_product_command_boundary() {
     let ctx = context();
     for text in [
-        "recall last",
+        "recall latest",
         "TRACE 0190a0b0-0000-7000-8000-000000000001",
         "related sinex:ev/0190a0b0-0000-7000-8000-000000000001",
     ] {
@@ -154,4 +154,37 @@ fn structured_queries_refuse_empty_conditions_and_zero_row_limits() {
             .message
             .contains("positive integer")
     );
+}
+
+#[devkit::test]
+fn window_endpoints_use_the_same_logical_clock() {
+    let ctx = context();
+    let span = parse("recall yesterday..today", &ctx).unwrap();
+    let Source::Recall { from, to } = bind(&span, &ctx).unwrap().source else {
+        panic!("window")
+    };
+    assert_eq!(from.to_string(), "2026-09-13T04:00:00Z");
+    assert_eq!(to.to_string(), "2026-09-14T04:00:00Z");
+    let reversed = parse("recall today..yesterday", &ctx).unwrap();
+    assert!(bind(&reversed, &ctx).is_err());
+}
+
+#[devkit::test]
+fn recall_words_do_not_take_over_time_or_session_subjects() {
+    let ctx = context();
+    assert!(topic_selection("vacuum freeze", &ctx));
+    for subject in [
+        "now",
+        "today",
+        "2026-09-14",
+        "last 2h",
+        "latest",
+        "mark 2",
+        "yesterday where source = tide",
+        "2026-09-14 14:05 ±20m",
+        "query:saved",
+        "events | count",
+    ] {
+        assert!(!topic_selection(subject, &ctx), "{subject}");
+    }
 }

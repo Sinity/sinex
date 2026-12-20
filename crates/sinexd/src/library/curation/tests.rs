@@ -363,7 +363,7 @@ async fn repeated_current_targets_use_one_cut_and_refuse_a_changed_item(
     else {
         panic!("new request")
     };
-    assert_eq!(pins(&first), [old.clone()]);
+    assert_eq!(pins(&first), std::slice::from_ref(&old));
     assert_eq!(item(&mut w, "a.txt", "second bytes").await, a);
     assert_eq!(view(&mut w, &a).await["revision"], new);
     let Outcome::Written(stale) = plan::plan(&mut cut, None, &acts, &caller, at)
@@ -1039,7 +1039,7 @@ async fn shown_values_match_function_after_generated_history(db: devkit::pg::Tes
             if let Some(act) = act {
                 // Refusals (nothing to untag, a slot already held) are part
                 // of the sequence; they write nothing.
-                let _ = w.curate_as(author, json!([act])).await;
+                w.curate_as(author, json!([act])).await.ok();
             }
             let expected = expected_shown_values(&mut w).await;
             for item in &items {

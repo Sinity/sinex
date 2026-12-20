@@ -223,7 +223,7 @@ async fn disconnect_after_admission_does_not_revoke_the_owned_mutation(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     request.abort();
-    let _ = request.await;
+    assert!(matches!(request.await, Err(error) if error.is_cancelled()));
     sqlx::query("ROLLBACK").execute(&mut lock).await.unwrap();
     loop {
         let completed:bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM core.events e JOIN core.runs r ON r.id=e.run_id WHERE e.event_type='operator.mark' AND e.payload->>'text'='synthetic disconnected acknowledgment' AND r.ended_at IS NOT NULL)").fetch_one(&mut lock).await.unwrap();
@@ -324,7 +324,7 @@ async fn disconnect_cancels_an_unbounded_read_backend(db: devkit::pg::TestDataba
     let limit = std::time::Instant::now() + Duration::from_secs(3);
     wait_for_reader(&mut lock).await;
     read.abort();
-    let _ = read.await;
+    assert!(matches!(read.await, Err(error) if error.is_cancelled()));
     while active_readers(&mut lock).await != 0 {
         assert!(
             std::time::Instant::now() < limit,
@@ -363,7 +363,7 @@ async fn disconnect_cancels_a_typed_sql_reader(db: devkit::pg::TestDatabase) {
     let limit = std::time::Instant::now() + Duration::from_secs(3);
     wait_for_reader(&mut lock).await;
     read.abort();
-    let _ = read.await;
+    assert!(matches!(read.await, Err(error) if error.is_cancelled()));
     while active_readers(&mut lock).await != 0 {
         assert!(
             std::time::Instant::now() < limit,

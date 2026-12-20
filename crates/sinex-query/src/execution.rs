@@ -150,7 +150,7 @@ impl Clone for Expr {
         query_language::depth::deeper(|| match self {
             Expr::Order(join) => Expr::Order(join.clone()),
             Expr::Truth { value, operand } => Expr::Truth {
-                value: value.clone(),
+                value: *value,
                 operand: operand.clone(),
             },
             Expr::Similar { reference } => Expr::Similar {
@@ -161,7 +161,7 @@ impl Clone for Expr {
             Expr::Not(inner) => Expr::Not(inner.clone()),
             Expr::Compare { lhs, op, rhs } => Expr::Compare {
                 lhs: lhs.clone(),
-                op: op.clone(),
+                op: *op,
                 rhs: rhs.clone(),
             },
             Expr::Exists(operand) => Expr::Exists(operand.clone()),
@@ -282,10 +282,18 @@ impl std::fmt::Debug for Expr {
 pub struct Words {
     /// Normalized words: case-folded, NFC.
     pub words: Vec<String>,
-    /// A quoted phrase: the words in order, adjacent.
-    pub phrase: bool,
-    /// A trailing `*`: the last word is a prefix.
-    pub prefix: bool,
+    pub mode: query_language::ast::TextMode,
+}
+impl Words {
+    pub fn prefix(&self) -> bool {
+        self.mode == query_language::ast::TextMode::Prefix
+    }
+    pub fn phrase(&self) -> bool {
+        self.mode == query_language::ast::TextMode::Phrase
+    }
+    pub fn approximate(&self) -> bool {
+        self.mode == query_language::ast::TextMode::Approximate
+    }
 }
 
 /// A value a condition compares. Arithmetic and the functions nest one level
@@ -355,7 +363,7 @@ impl Clone for Operand {
     fn clone(&self) -> Self {
         query_language::depth::deeper(|| match self {
             Operand::Field(field) => Operand::Field(field.clone()),
-            Operand::TimeFn(function, field) => Operand::TimeFn(function.clone(), field.clone()),
+            Operand::TimeFn(function, field) => Operand::TimeFn(*function, field.clone()),
             Operand::Literal { value, kind } => Operand::Literal {
                 value: value.clone(),
                 kind: kind.clone(),
@@ -366,7 +374,7 @@ impl Clone for Operand {
                 right,
                 kind,
             } => Operand::Arithmetic {
-                operator: operator.clone(),
+                operator: *operator,
                 left: left.clone(),
                 right: right.clone(),
                 kind: kind.clone(),
@@ -537,10 +545,10 @@ impl Operand {
         query_language::depth::deeper(|| match self {
             Operand::Field(f) => out.push_str(&f.name()),
             Operand::TimeFn(func, f) => {
-                let _ = write!(out, "{}({})", func.name(), f.name());
+                write!(out, "{}({})", func.name(), f.name()).expect("writing to a String");
             }
             Operand::Literal { value, .. } => {
-                let _ = write!(out, "{value:?}");
+                write!(out, "{value:?}").expect("writing to a String");
             }
             Operand::Arithmetic {
                 operator,
@@ -593,7 +601,7 @@ impl Operand {
                 Self::Field(FieldRef::BuiltIn(field)) => {
                     super::syntax::field_kind(field.field_type())
                 }
-                Self::Field(FieldRef::Field(field)) => super::syntax::field_kind(field.ty),
+                Self::Field(FieldRef::Field(field)) => field.kind(),
                 Self::Field(FieldRef::Payload { ty, .. }) => super::syntax::field_kind(*ty),
                 Self::Field(FieldRef::Output(column)) => column.kind.clone(),
                 Self::TimeFn(TimeFn::Hour | TimeFn::Year, _) | Self::Length(_) => K::Integer,
@@ -848,8 +856,21 @@ pub enum Value {
     Operand(Box<Operand>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChildWindow {
+    First(u64),
+    Last(u64),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stage {
+    /// Direct provenance children, in time and identity order. The window
+    /// limits the children of each parent independently.
+    Attach {
+        name: String,
+        child: Box<Plan>,
+        window: Option<ChildWindow>,
+    },
     /// A filter on the rows of the stage before it (after a grouping, on the
     /// groups).
     Where(Expr),
@@ -1015,6 +1036,67 @@ pub enum SortBy {
 }
 
 impl Plan {
+    /// Units follow the bound expressions through renames and aggregation.
+    pub fn units(&self, columns: &[String]) -> std::collections::BTreeMap<String, String> {
+        use query_language::catalog::FieldKind;
+        let duration = |value: &Operand| value.kind() == FieldKind::Duration;
+        let mut names = self
+            .source
+            .table()
+            .fields()
+            .iter()
+            .chain(self.source.alias().into_iter().flat_map(|a| a.fields))
+            .filter(|f| f.kind() == FieldKind::Duration)
+            .map(|f| f.name.to_owned())
+            .collect::<std::collections::BTreeSet<_>>();
+        for stage in &self.stages {
+            match stage {
+                Stage::Fields(values) => {
+                    names = values
+                        .iter()
+                        .filter(|v| duration(v))
+                        .map(Operand::column)
+                        .collect()
+                }
+                Stage::Group(group) => {
+                    names = group
+                        .keys
+                        .iter()
+                        .filter(|v| duration(v))
+                        .map(Operand::column)
+                        .collect();
+                    names.extend(
+                        group
+                            .aggregates
+                            .iter()
+                            .filter(|agg| {
+                                !matches!(agg.function, AggFn::Count | AggFn::CountDistinct)
+                                    && agg.argument.as_ref().is_some_and(duration)
+                            })
+                            .map(Aggregate::column),
+                    );
+                }
+                Stage::Join(join) | Stage::Match(join) => {
+                    names.extend(
+                        join.columns
+                            .iter()
+                            .filter(|v| duration(v))
+                            .map(|v| format!("match.{}", v.column())),
+                    );
+                    if matches!(join.on, JoinOn::Order { .. }) {
+                        names.insert("match.distance".into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        columns
+            .iter()
+            .filter(|name| names.contains(*name))
+            .map(|name| (name.clone(), "seconds".into()))
+            .collect()
+    }
+
     /// Every source in binding order, without parsing a user question or
     /// consulting event payload declarations.
     pub fn sources() -> Self {

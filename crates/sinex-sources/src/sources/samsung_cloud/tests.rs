@@ -4,6 +4,7 @@ use serde_json::json;
 fn run(path: &str, rows: &[&[u8]]) -> Vec<SamsungEvent> {
     let manifest = sinex_model::Manifest::from_json(json!({"path": path}));
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
@@ -93,6 +94,7 @@ fn malformed_known_health_fields_are_record_failures() {
         json!({"path":"/x/samsungcloud_gk1/Step Count/Step Count.csv"}),
     );
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };

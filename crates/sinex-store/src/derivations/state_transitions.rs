@@ -46,11 +46,13 @@ impl Row {
             (Some(material), Some(offset)) => Some((
                 RecordLocation {
                     material: MaterialId(material),
-                    record_offset: u64::try_from(offset)
-                        .map_err(|_| crate::Error::Invalid("negative record offset".into()))?,
+                    record_offset: u64::try_from(offset).map_err(|error| {
+                        crate::Error::Invalid(format!("negative record offset: {error}"))
+                    })?,
                 },
-                u64::try_from(self.output_index)
-                    .map_err(|_| crate::Error::Invalid("negative output_index".into()))?,
+                u64::try_from(self.output_index).map_err(|error| {
+                    crate::Error::Invalid(format!("negative output_index: {error}"))
+                })?,
             )),
             _ => None,
         };
@@ -63,10 +65,9 @@ impl Row {
                 &self.payload,
                 location,
                 self.equivalence_key.as_deref(),
-                self.record_hash
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| crate::Error::Invalid("invalid record hash size".into()))?,
+                self.record_hash.as_slice().try_into().map_err(|error| {
+                    crate::Error::Invalid(format!("invalid record hash size: {error}"))
+                })?,
             )
             .ok_or_else(|| {
                 crate::Error::Invalid("state transition has no record identity".into())

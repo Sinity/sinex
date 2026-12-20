@@ -68,9 +68,11 @@ pub const QUERY_EXAMPLES: &[(&str, &str)] = &[
 pub fn query_help(program: &str) -> String {
     let mut text = format!(
         "A selection is one argument: plain words search, and UNIT where FILTER [| TRANSFORM]... reads a unit.\n\
+         Add --explain to show the clock, bounds, fields, plan and requested steps without running them.\n\
          Units include events, commands, shell-sessions, materials, runs, sources, gaps, shapes, archive and failures.\n\
          Filters: F:VALUE natural match, F = VALUE exact, F ^ PREFIX, since:7d, when in yesterday|last 7d|2026-08, F:known, F:unknown, (A | B), AND, OR, NOT.\n\
          Transforms: sort by F [desc], limit N, fields F, ..., group by F, agg FN(F) as NAME, count, fill, first N.\n\
+         On a listing or plain read, --format citation prints one event reference per line, --format schema describes the reply offline and --format json prints the complete answer.\n\
          Payload fields are payload.NAME; `{program} fields` lists the declared fields.\n\nExamples:\n"
     );
     for (selection, meaning) in QUERY_EXAMPLES {
@@ -85,7 +87,45 @@ pub fn query_help(program: &str) -> String {
 pub struct Status {}
 
 pub fn declarations() -> &'static Arc<OperationDeclarations> {
-    static DECLARATIONS: LazyLock<Arc<OperationDeclarations>> = LazyLock::new(|| {
+    &operations().table
+}
+
+/// Only operations whose handlers accept scoped producer identities can be
+/// requested over NATS. The handler checks grants for the selected inputs.
+pub fn accepts_producer(operation: &str) -> bool {
+    operations().producer.contains(operation)
+}
+
+struct Operations {
+    table: Arc<OperationDeclarations>,
+    producer: std::collections::BTreeSet<String>,
+}
+
+fn operations() -> &'static Operations {
+    static OPERATIONS: LazyLock<Operations> = LazyLock::new(|| {
+        let mut producer = std::collections::BTreeSet::new();
+        let mut shared_request = |name: &str, summary: &str, reason: &str| {
+            producer.insert(name.to_owned());
+            OperationSpec {
+                name: name.into(),
+                command: Vec::new(),
+                summary: summary.into(),
+                reason: reason.into(),
+                kind: command_surface::OperationKind::Request { tool: None },
+                http_route: Some(format!("/v1/{}", name.replace('_', "-"))),
+                latency: LatencyClass::Read,
+                failures: vec![
+                    FailureKind::BadValue,
+                    FailureKind::Refused,
+                    FailureKind::NotFound,
+                    FailureKind::Internal,
+                    FailureKind::NotRunning,
+                ],
+                access: command_surface::Access::Read,
+                arguments: vec![],
+                listed: false,
+            }
+        };
         let mut deadlines = Deadlines::default();
         for class in LatencyClass::ALL {
             deadlines.set(class, Some(sinex_protocol::default_deadline(class)));
@@ -104,6 +144,7 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
             ("no_writer", FailureKind::NotConfigured),
             ("read_pool_busy", FailureKind::Timeout),
             ("statement_timeout", FailureKind::Timeout),
+            ("material_locked", FailureKind::Refused),
             ("database_unavailable", FailureKind::NotRunning),
             ("writer_stopped", FailureKind::NotRunning),
             ("storage_refused", FailureKind::Refused),
@@ -144,6 +185,83 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
                 })
                 .expect("each tier is declared once");
         }
+        // Material bytes are a file stream. They never enter a tool family.
+        let material = shared_request(
+            "material_bytes",
+            "Read an authorized byte range of one stored material",
+            "The caller writes original bytes to a file or escapes them for a terminal",
+        );
+        table
+            .declare::<sinex_protocol::FetchMaterial, sinex_protocol::reads::MaterialPage>(
+                material,
+                |page, _| format!("{} bytes from {}", page.bytes.len(), page.material),
+            )
+            .expect("material reads have no tool surface");
+        table
+            .declare::<sinex_protocol::PublicContextRequest, sinex_protocol::PublicContext>(
+                shared_request(
+                    "public_context",
+                    "Read the public day and attention settings at one revision",
+                    "Clients need the same day, quiet hours and remaining interrupt budget",
+                ),
+                |context, _| serde_json::to_string(context).expect("public context serializes"),
+            )
+            .expect("public context binds the public policy fields");
+        table.declare::<sinex_protocol::FetchEvents, Vec<sinex_protocol::FetchedEvent>>(
+            shared_request("event_page", "Read events by ID in request order", "Each ID resolves to a visible event, an erasure or a refusal at the same snapshot"),
+            |events, _| format!("{} requested events", events.len()),
+        ).expect("event page binds the typed event list");
+        table
+            .declare::<sinex_protocol::nats::ExecutionLookup, serde_json::Value>(
+                shared_request(
+                    "execution",
+                    "Read observations for one shell execution",
+                    "Join command and terminal observations at a single read position",
+                ),
+                render_value,
+            )
+            .expect("execution binds the exact execution lookup");
+        table
+            .declare::<sinex_protocol::ReplayScopeQuery, sinex_protocol::ReplayScopePage>(
+                shared_request(
+                    "replay_scope",
+                    "Read a page of replayable materials",
+                    "Resolve the producer's ordered parts and current reading identities together",
+                ),
+                |page, _| format!("{} material sequences", page.sequences.len()),
+            )
+            .expect("replay scope binds the producer selection");
+        table
+            .declare::<sinex_protocol::SnapshotQuery, sinex_protocol::SnapshotReply>(
+                shared_request(
+                    "snapshot",
+                    "Read the consumer snapshot at its starting position",
+                    "Pin the installed catalog and stream before following changes",
+                ),
+                |page, _| match page {
+                    sinex_protocol::SnapshotReply::Page { events, .. } => {
+                        format!("{} snapshot events", events.len())
+                    }
+                    sinex_protocol::SnapshotReply::Restart { reason }
+                    | sinex_protocol::SnapshotReply::Unavailable { reason } => reason.clone(),
+                },
+            )
+            .expect("snapshot binds a consumer cursor");
+        let mut lifecycle = shared_request(
+            "lifecycle",
+            "Move or preview a named lifecycle scope",
+            "An authenticated caller can archive, restore or undo only within its grants",
+        );
+        lifecycle.access = command_surface::Access::Write;
+        lifecycle.latency = LatencyClass::Write;
+        lifecycle.failures.extend([
+            FailureKind::BadRequest,
+            FailureKind::Conflict,
+            FailureKind::StoppedEarly,
+        ]);
+        table
+            .declare::<sinex_protocol::Lifecycle, serde_json::Value>(lifecycle, render_value)
+            .expect("lifecycle binds a named scope");
         let mut rows = OperationSpec::request(
             "rows",
             &[],
@@ -342,9 +460,12 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
         table
             .set_tool_default("read", "rows")
             .expect("rows belongs to the read tool");
-        table.finish()
+        Operations {
+            table: table.finish(),
+            producer,
+        }
     });
-    &DECLARATIONS
+    &OPERATIONS
 }
 
 /// The declared verbs as help lists them: each verb's fields, and the closed
@@ -364,6 +485,7 @@ pub fn verbs_help() -> String {
         .collect();
     text.push(format!("read --view {}", views.join("|")));
     text.push("read --to DIR".into());
+    text.push("sinex:material/ID read --view raw (CLI only, redirect for exact bytes)".into());
     text.join(", ")
 }
 
@@ -380,7 +502,7 @@ fn read_description() -> String {
     text.push_str(concat!(
         "{\"arguments\":{\"selection\":\"events\",\"steps\":[{\"verb\":\"read\"}]}}\n",
         "{\"arguments\":{\"selection\":\"yesterday\",\"steps\":[{\"verb\":\"recall\"}]}}\n",
-        "{\"arguments\":{\"selection\":\"last\",\"steps\":[{\"verb\":\"recall\",\"cwd\":\"/src/tide\"}]}}\n",
+        "{\"arguments\":{\"selection\":\"latest\",\"steps\":[{\"verb\":\"recall\",\"cwd\":\"/src/tide\"}]}}\n",
         "{\"operation\":\"status\",\"arguments\":{}}\n",
         "{\"operation\":\"fields\",\"arguments\":{\"kind\":\"command.executed\"}}\n",
         "{\"operation\":\"saved\",\"arguments\":{}}\n",
@@ -390,7 +512,9 @@ fn read_description() -> String {
 }
 
 fn render_page(page: &RowsReply, _: TextStyle) -> String {
-    serde_json::to_string_pretty(page).expect("query page serializes")
+    page.recall_text()
+        .map(str::to_owned)
+        .unwrap_or_else(|| serde_json::to_string_pretty(page).expect("query page serializes"))
 }
 
 fn render_status(status: &serde_json::Value, _: TextStyle) -> String {

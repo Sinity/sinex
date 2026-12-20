@@ -32,7 +32,22 @@ pub fn steps() -> &'static StepDeclarations {
                     ArgumentSpec::new(
                         "view",
                         ArgumentForm::Named,
-                        "full content or provenance trace",
+                        "full content, provenance trace or timeline by source",
+                    ),
+                    ArgumentSpec::new(
+                        "wait",
+                        ArgumentForm::Named,
+                        "wait up to this duration for matching rows",
+                    ),
+                    ArgumentSpec::new(
+                        "hold",
+                        ArgumentForm::Named,
+                        "require a continuous match for this duration",
+                    ),
+                    ArgumentSpec::new(
+                        "until_empty",
+                        ArgumentForm::Flag,
+                        "wait for a complete empty answer",
                     ),
                     ArgumentSpec::new("direction", ArgumentForm::Named, "trace up, down or both"),
                     ArgumentSpec::new(
@@ -53,7 +68,7 @@ pub fn steps() -> &'static StepDeclarations {
                 vec![ArgumentSpec::new(
                     "cwd",
                     ArgumentForm::Named,
-                    "with last: the latest shell session with a member in this directory or below",
+                    "with latest: the latest shell session with a member in this directory or below",
                 )],
             )
             .expect("recall fields match their declaration");

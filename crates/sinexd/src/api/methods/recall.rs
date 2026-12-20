@@ -8,26 +8,38 @@ use crate::Result;
 impl Api {
     /// The recall compiler's question for a recall line: a saved recall
     /// question as itself, otherwise `recall` around the selection.
-    fn recall_question(&self, selection: Option<&str>, cwd: Option<&str>) -> Result<String> {
+    pub(super) fn recall_question(
+        &self,
+        selection: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<String> {
         let selection = selection.map(str::trim);
         if let Some(saved) =
             selection.filter(|text| query::saved::is_invocation(text, &self.context()))
         {
             if cwd.is_some() {
                 return Err(Error::bad_request(
-                    "cwd applies only to the selection last; a saved question holds its own filters",
+                    "cwd applies only to the selection latest; a saved question holds its own filters",
                 ));
             }
             return Ok(saved.to_owned());
+        }
+        if let Some(words) = selection
+            && cwd.is_none()
+            && query::template::topic_selection(words, &self.context())
+        {
+            return Ok(format!(
+                "{words} | fields id, event_type, kind_version, source, when, payload, recall_class"
+            ));
         }
         let mut text = match selection {
             Some(around) if !around.is_empty() => format!("recall {around}"),
             _ => "recall".to_owned(),
         };
         if let Some(cwd) = cwd {
-            if selection != Some("last") {
+            if selection != Some("latest") {
                 return Err(Error::bad_request(
-                    "cwd applies only to the selection last; use a session-field query for other filters",
+                    "cwd applies only to the selection latest; use a session-field query for other filters",
                 ));
             }
             text.push_str(" where cwds ^ ");
@@ -52,8 +64,14 @@ impl Api {
             size: request.page_size,
             cursor: metadata.cursor().map(str::to_owned),
         };
+        // command-surface counts one token per four UTF-8 bytes, rounded up.
+        let budget = metadata
+            .request()
+            .budget_tokens
+            .resolve(Some(1200))
+            .map_or(usize::MAX, |tokens| (tokens as usize).saturating_mul(4));
         let (mut population, mut pack) = self
-            .recall_answer(caller, &text, page, self.context())
+            .recall_answer(caller, &text, page, self.context(), budget)
             .await
             .map_err(|error| error.in_query(&text))?;
         if caller.grants.split(',').any(|grant| grant == "sealed") {
@@ -70,9 +88,20 @@ impl Api {
         let count = population.total as u64;
         let cursor = population.page.cursor.clone();
         let read_as = population.read_as.clone();
+        let references = population
+            .rows
+            .iter()
+            .filter_map(|row| {
+                row["id"]
+                    .as_str()?
+                    .parse::<uuid::Uuid>()
+                    .ok()
+                    .map(|id| format!("sinex:ev/{id}"))
+            })
+            .collect();
         let mut answer = command_surface::Answer::ok(RowsReply {
             population: Some(population),
-            references: Vec::new(),
+            references,
             steps: vec![StepReport {
                 verb: "recall".into(),
                 outcome: StepOutcome::Done {
@@ -105,12 +134,15 @@ impl Api {
         text: &str,
         page: Page,
         ctx: Context,
+        budget: usize,
     ) -> Result<(sinex_model::query_reply::QueryPage, Value)> {
         let mut conn = self.acquire(caller).await?;
         let text = text.trim();
         let selected = sinex_store::query::read_recall(&mut conn, text, &ctx, &page).await?;
         if selected.historical {
-            return self.recall_preview(&mut conn, caller, selected).await;
+            return self
+                .recall_preview(&mut conn, caller, selected, budget)
+                .await;
         }
         let read = selected.answer;
         let answer = serde_json::to_value(&read)?;
@@ -126,13 +158,17 @@ impl Api {
             sinex_model::presentation::Context {
                 citation: None,
                 producer_versions: Some(versions.clone()),
-                title: "Recorded context".into(),
+                title: if read.table == "events" {
+                    "Topic".into()
+                } else {
+                    "Recorded context".into()
+                },
                 evaluated_at: read.resolved.now.clone(),
                 as_of: read.resolved.commit_seq,
                 day_setting: format!("{} {}", read.resolved.day_start, read.resolved.zone),
             },
             crate::recall::sections(&answer),
-            4000,
+            budget,
         );
         pack["machine"] = json!({"read_as":presentation.context.as_of,
             "sections":presentation.sections.iter().filter(|section| section.title=="Machine").collect::<Vec<_>>()});
@@ -147,6 +183,7 @@ impl Api {
         conn: &mut sqlx::PgConnection,
         caller: &Caller,
         selected: sinex_store::query::RecallRead,
+        budget: usize,
     ) -> Result<(sinex_model::query_reply::QueryPage, Value)> {
         let versions = sinex_store::derivations::producer_versions(conn, &selected.parents).await?;
         let answer = serde_json::to_value(&selected.answer)?;
@@ -175,7 +212,7 @@ impl Api {
                 day_setting,
             },
             sections,
-            4000,
+            budget,
         );
         pack["historical_preview"] = json!({"materialized":false,
             "reason":"Historical read contexts use an unmaterialized preview because their selected inputs can already be archived.",

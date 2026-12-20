@@ -34,8 +34,14 @@ impl Source for PausedParser {
             if index == 5
                 && let Some(reached) = self.reached.lock().unwrap().take()
             {
-                let _ = reached.send(());
-                let _ = self.release.lock().unwrap().take().unwrap().blocking_recv();
+                reached.send(()).unwrap();
+                self.release
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .blocking_recv()
+                    .unwrap();
             }
             chunk
         })))
@@ -236,7 +242,10 @@ async fn cancelled_replay_preparation_keeps_all_old_readings_and_can_retry(
     replaying.abort();
     assert!(replaying.await.unwrap_err().is_cancelled());
     release.send(()).unwrap();
-    let _ = dropped.await;
+    assert!(
+        dropped.await.is_err(),
+        "the parser holds its sender until drop"
+    );
     assert_eq!(live_ids(&mut context.read_conn).await, original);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core.replayed_sequences")

@@ -111,12 +111,12 @@ async fn recall_last_selects_recorded_groups_and_includes_the_observed_upper_poi
         sessions["rows"][0]["cwds"],
         json!(["/src/tide", "/src/other", "/src/tide/tools"])
     );
-    let (_, latest) = recall(&w, READ, json!({"selection":"last"})).await;
+    let (_, latest) = recall(&w, READ, json!({"selection":"latest"})).await;
     assert_eq!(
         latest["value"]["population"]["recall"]["session"]["row"]["cwds"],
         json!(["/src/tidepool"])
     );
-    let (_, scoped) = recall(&w, READ, json!({"selection":"last","cwd":"/src/tide"})).await;
+    let (_, scoped) = recall(&w, READ, json!({"selection":"latest","cwd":"/src/tide"})).await;
     assert_eq!(scoped["outcome"], "ok", "{scoped}");
     let mut actual = ids(&scoped);
     actual.sort();
@@ -139,7 +139,12 @@ async fn recall_last_selects_recorded_groups_and_includes_the_observed_upper_poi
             .sum::<u64>(),
         expected.len() as u64
     );
-    let (_, written) = recall(&w, READ, json!({"selection":"last where cwds ^ /src/tide"})).await;
+    let (_, written) = recall(
+        &w,
+        READ,
+        json!({"selection":"latest where cwds ^ /src/tide"}),
+    )
+    .await;
     assert_eq!(ids(&written), ids(&scoped));
     let (_, during) = query(
         &w,
@@ -186,13 +191,13 @@ async fn recall_last_pages_keep_the_selected_commit_and_equal_start_ties_are_sta
         .min()
         .unwrap();
     admit_events(&w, events).await;
-    let (_, answer) = recall(&w, READ, json!({"selection":"last"})).await;
+    let (_, answer) = recall(&w, READ, json!({"selection":"latest"})).await;
     assert_eq!(
         answer["value"]["population"]["recall"]["session"]["row"]["id"],
         expected_session
     );
     let expected = ids(&answer);
-    let (_, first) = recall(&w, READ, json!({"selection":"last","page_size":2})).await;
+    let (_, first) = recall(&w, READ, json!({"selection":"latest","page_size":2})).await;
     let seq = first["value"]["population"]["resolved"]["commit_seq"].clone();
     let mut collected = ids(&first);
     let mut cursor = first["value"]["population"]["page"]["cursor"].clone();
@@ -201,7 +206,7 @@ async fn recall_last_pages_keep_the_selected_commit_and_equal_start_ties_are_sta
         let (_, page) = recall(
             &w,
             READ,
-            json!({"selection":"last","page_size":2,"cursor":c}),
+            json!({"selection":"latest","page_size":2,"cursor":c}),
         )
         .await;
         assert_eq!(page["value"]["population"]["resolved"]["commit_seq"], seq);
@@ -213,7 +218,7 @@ async fn recall_last_pages_keep_the_selected_commit_and_equal_start_ties_are_sta
         cursor = page["value"]["population"]["page"]["cursor"].clone();
     }
     assert_eq!(collected, expected);
-    let (_, changed) = recall(&w, READ, json!({"selection":"last"})).await;
+    let (_, changed) = recall(&w, READ, json!({"selection":"latest"})).await;
     assert_ne!(
         changed["value"]["population"]["recall"]["session"]["row"]["id"],
         expected_session
@@ -225,7 +230,7 @@ async fn recall_cwd_quotes_paths_and_rejects_incompatible_windows(db: devkit::pg
     let w = world(db).await;
     let path = "/src/tide (notes) \" where cwds = /else";
     admit_events(&w, facts("box", &[(0, path, None)], Class::Open)).await;
-    let (_, answer) = recall(&w, READ, json!({"selection":"last","cwd":path})).await;
+    let (_, answer) = recall(&w, READ, json!({"selection":"latest","cwd":path})).await;
     assert_eq!(answer["outcome"], "ok", "{answer}");
     assert_eq!(
         answer["value"]["population"]["recall"]["session"]["row"]["cwds"],
@@ -238,16 +243,16 @@ async fn recall_cwd_quotes_paths_and_rejects_incompatible_windows(db: devkit::pg
             body["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("only to the selection last")
+                .contains("only to the selection latest")
         );
     }
-    let (_, absent) = recall(&w, READ, json!({"selection":"last","cwd":"/unmatched"})).await;
+    let (_, absent) = recall(&w, READ, json!({"selection":"latest","cwd":"/unmatched"})).await;
     assert_eq!(
         absent["value"]["population"]["recall"]["status"],
         "no_known_timed_shell_session"
     );
     assert!(absent["value"]["population"]["recall"]["no_data"].is_null());
-    let (_, relative) = recall(&w, READ, json!({"selection":"last","cwd":"relative"})).await;
+    let (_, relative) = recall(&w, READ, json!({"selection":"latest","cwd":"relative"})).await;
     assert_eq!(relative["outcome"], "error");
 }
 
@@ -277,13 +282,13 @@ async fn recall_last_never_spans_untimed_or_withheld_readings(db: devkit::pg::Te
     )
     .unwrap();
     admit_events(&w, vec![untimed]).await;
-    let (_, none) = recall(&w, READ, json!({"selection":"last"})).await;
+    let (_, none) = recall(&w, READ, json!({"selection":"latest"})).await;
     assert_eq!(
         none["value"]["population"]["recall"]["status"],
         "no_known_timed_shell_session"
     );
     assert!(none["value"]["population"]["recall"]["by_source"].is_null());
-    let (_, counted) = recall(&w, READ, json!({"selection":"last | count"})).await;
+    let (_, counted) = recall(&w, READ, json!({"selection":"latest | count"})).await;
     assert_eq!(counted["value"]["population"]["total"], 1, "{counted}");
     assert_eq!(
         counted["value"]["population"]["rows"][0]["count"], 0,
@@ -313,7 +318,7 @@ async fn recall_last_never_spans_untimed_or_withheld_readings(db: devkit::pg::Te
         facts("private", &[(20, "/src/private", None)], Class::Guarded),
     )
     .await;
-    let (_, hidden) = recall(&w, READ, json!({"selection":"last"})).await;
+    let (_, hidden) = recall(&w, READ, json!({"selection":"latest"})).await;
     assert_eq!(hidden["outcome"], "error", "{hidden}");
     assert!(
         hidden["error"]["message"]
@@ -322,7 +327,7 @@ async fn recall_last_never_spans_untimed_or_withheld_readings(db: devkit::pg::Te
             .contains("unavailable")
     );
     assert!(!hidden.to_string().contains("/src/private"));
-    let (_, visible) = recall(&w, OPERATOR, json!({"selection":"last"})).await;
+    let (_, visible) = recall(&w, OPERATOR, json!({"selection":"latest"})).await;
     assert_eq!(visible["outcome"], "ok", "{visible}");
     assert_eq!(
         visible["value"]["population"]["recall"]["session"]["row"]["cwds"],
@@ -357,7 +362,7 @@ async fn recall_does_not_write(db: devkit::pg::TestDatabase) {
     };
     let before = count(&w).await;
     for line in [
-        json!({"selection":"last","cwd":"/src/tide","page_size":1}),
+        json!({"selection":"latest","cwd":"/src/tide","page_size":1}),
         json!({}),
         json!({"selection":"2026-09-14T08:00:00Z"}),
     ] {
@@ -394,7 +399,7 @@ async fn saved_recall_and_context_pages_keep_their_clock_and_grants(db: devkit::
     save_question(
         &w,
         "remember-tide",
-        "recall last where cwds ^ /src/tide",
+        "recall latest where cwds ^ /src/tide",
         &[],
     )
     .await
@@ -661,7 +666,7 @@ async fn a_stored_recall_cursor_keeps_the_callers_grants(db: devkit::pg::TestDat
         ),
     )
     .await;
-    let (_, first) = recall(&w, OPERATOR, json!({"selection":"last","page_size":1})).await;
+    let (_, first) = recall(&w, OPERATOR, json!({"selection":"latest","page_size":1})).await;
     assert_eq!(first["outcome"], "ok", "{first}");
     let cursor = first["value"]["population"]["page"]["cursor"]
         .as_str()
@@ -669,7 +674,7 @@ async fn a_stored_recall_cursor_keeps_the_callers_grants(db: devkit::pg::TestDat
     let (_, other) = recall(
         &w,
         READ,
-        json!({"selection":"last","page_size":1,"cursor":cursor}),
+        json!({"selection":"latest","page_size":1,"cursor":cursor}),
     )
     .await;
     assert_eq!(other["outcome"], "error", "{other}");
@@ -947,7 +952,7 @@ async fn archived_parent_recall_is_an_explicit_historical_preview(db: devkit::pg
     let before = sinex_store::query::current_seq(&mut w.reads.acquire().await.unwrap())
         .await
         .unwrap();
-    let (_, live_recall) = recall(&w, READ, json!({"selection":"last"})).await;
+    let (_, live_recall) = recall(&w, READ, json!({"selection":"latest"})).await;
     assert_eq!(live_recall["outcome"], "ok", "{live_recall}");
     assert!(pack(&live_recall)["historical_preview"].is_null());
     let (_, archived) = surface::rows_as(
@@ -965,7 +970,7 @@ async fn archived_parent_recall_is_an_explicit_historical_preview(db: devkit::pg
     let (_, historical) = recall(
         &w,
         READ,
-        json!({"selection":format!("last | as of seq {before}"),"page_size":1}),
+        json!({"selection":format!("latest | as of seq {before}"),"page_size":1}),
     )
     .await;
     assert_eq!(historical["outcome"], "ok", "{historical}");
@@ -1000,7 +1005,7 @@ async fn archived_parent_recall_is_an_explicit_historical_preview(db: devkit::pg
     let (_, next) = recall(
         &w,
         READ,
-        json!({"selection":format!("last | as of seq {before}"),"page_size":1,"cursor":cursor}),
+        json!({"selection":format!("latest | as of seq {before}"),"page_size":1,"cursor":cursor}),
     )
     .await;
     assert_eq!(next["outcome"], "ok", "{next}");
@@ -1010,7 +1015,7 @@ async fn archived_parent_recall_is_an_explicit_historical_preview(db: devkit::pg
     );
     // The archived command leaves the current session without rows: an
     // empty answer, still with its live pack.
-    let (_, current) = recall(&w, READ, json!({"selection":"last"})).await;
+    let (_, current) = recall(&w, READ, json!({"selection":"latest"})).await;
     assert_eq!(current["outcome"], "empty", "{current}");
     assert!(pack(&current)["historical_preview"].is_null());
 }

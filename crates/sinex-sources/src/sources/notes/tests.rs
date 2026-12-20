@@ -75,6 +75,7 @@ fn note_in_vault(text: &str, path: &str, root: &str, host: &str) -> NoteDocument
     let member =
         serde_json::from_value::<sinex_model::Member>(serde_json::json!({"path":path})).unwrap();
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: Some(&member),
     };
@@ -274,6 +275,7 @@ fn payloads_without_metadata_and_removed_markers_keep_unknown_information() {
     )
     .unwrap();
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: Some(&member),
     };
@@ -444,6 +446,7 @@ fn raw_byte_vault_roots_stay_distinct_from_equal_display_names() {
                 .parse(
                     &bytes.as_ref(),
                     &RecordContext {
+                        location: None,
                         manifest: &material.manifest,
                         member: Some(member),
                     },

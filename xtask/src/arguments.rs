@@ -257,10 +257,14 @@ pub(crate) fn test_scope(args: &[String]) -> Option<CargoSelection> {
 #[derive(Parser)]
 #[command(name = "xtask", about = "Sinex development commands")]
 pub(crate) enum Cli {
-    /// fmt, dependency boundaries and clippy against the schema database.
+    /// Lint and run every test.
     Check,
-    /// Run exported NixOS checks and record scenario results.
-    Vm(devkit::vm::Vm),
+    /// fmt, dependency boundaries and clippy against the schema database.
+    Lint,
+    /// Build selected targets against the schema database.
+    Build(Compilation),
+    #[command(flatten)]
+    Tools(devkit::cli::tools::Tools),
     /// Run isolated development services and daemon, optionally watching source edits.
     Run(crate::development::Development),
     /// LLVM line coverage with explicit output and optional threshold.
@@ -288,18 +292,13 @@ pub(crate) enum Cli {
     Boundaries { dir: Option<std::path::PathBuf> },
     /// Measure an installed-to-candidate upgrade on an isolated lab snapshot.
     RehearseUpgrade(crate::rehearsal::Options),
+    /// Compare prebuilt daemons on the same retained recordings in a disposable lab.
+    RehearseCasts(crate::rehearsal::casts::Options),
     /// Backfill and derivation on a fixed sample of the real inputs.
     #[command(subcommand)]
     Bench(crate::bench::Bench),
-    /// Build against a local checkout of polylogue-sinex-common instead of
-    /// the commit Cargo.lock pins.
-    LinkCommon {
-        /// The checkout; by default `$POLYLOGUE_SINEX_COMMON`, else
-        /// `../polylogue-sinex-common`.
-        checkout: Option<std::path::PathBuf>,
-    },
-    /// Return to the commit of polylogue-sinex-common that Cargo.lock pinned.
-    UnlinkCommon,
+    #[command(flatten)]
+    CommonLink(devkit::cli::CommonLink),
     #[command(flatten)]
     Shared(devkit::cli::Command),
 }
@@ -309,14 +308,14 @@ pub(crate) enum Cli {
 pub(crate) fn parse(args: Vec<String>) -> Result<Cli, clap::Error> {
     let attached: &[&str] = match args.get(1).map(String::as_str) {
         Some("test") => &["-j"],
-        Some("compile") => &["-p", "-F"],
+        Some("compile" | "build") => &["-p", "-F"],
         _ => return Cli::try_parse_from(args),
     };
     let (mut cli, after) = devkit::cli::parse_with_pass_through::<Cli>(args, attached)?;
     if let Some(after) = after {
         match &mut cli {
             Cli::Test { run, .. } => run.rest.extend(after),
-            Cli::Compile(compilation) => compilation.rest.extend(after),
+            Cli::Compile(compilation) | Cli::Build(compilation) => compilation.rest.extend(after),
             _ => {}
         }
     }

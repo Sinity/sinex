@@ -435,8 +435,9 @@ pub fn recorded_removals(
     if start as u64 == end || admitted.is_some_and(|through| through < end) {
         return Ok(Vec::new());
     }
-    let end = usize::try_from(end)
-        .map_err(|_| DriverError::Read("SQLite rows part exceeds addressable size".into()))?;
+    let end = usize::try_from(end).map_err(|e| {
+        DriverError::Read(format!("SQLite rows part exceeds addressable size: {e}"))
+    })?;
     let bytes = RecordBytes::Reader(body);
     let reader = bytes.reader(start, end)?;
     let pass: FullPass<'_> = serde_json::from_reader(std::io::BufReader::new(reader))

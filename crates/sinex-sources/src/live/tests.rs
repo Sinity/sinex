@@ -1120,28 +1120,29 @@ async fn capture_recovers_when_nats_returns(initially_unavailable: bool) {
             })
     })
     .await;
-    // Check every captured event across both server lifetimes.
-    let frames = received.lock().unwrap();
-    let events: Vec<_> = frames
-        .values()
-        .filter_map(|frame| match frame {
-            Ingress::Events { events, .. } => Some(events),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    let payloads: std::collections::HashSet<_> = events
-        .iter()
-        .map(|event| event.payload.to_string())
-        .collect();
-    assert_eq!(payloads.len(), events.len());
-    assert_eq!(events.len(), captured.len());
-    assert!(!events.is_empty());
-    assert!(
-        !ingress.is_finished(),
-        "the daemon survived its interrupted reply"
-    );
-    drop(frames);
+    {
+        // Check every captured event across both server lifetimes.
+        let frames = received.lock().unwrap();
+        let events: Vec<_> = frames
+            .values()
+            .filter_map(|frame| match frame {
+                Ingress::Events { events, .. } => Some(events),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let payloads: std::collections::HashSet<_> = events
+            .iter()
+            .map(|event| event.payload.to_string())
+            .collect();
+        assert_eq!(payloads.len(), events.len());
+        assert_eq!(events.len(), captured.len());
+        assert!(!events.is_empty());
+        assert!(
+            !ingress.is_finished(),
+            "the daemon survived its interrupted reply"
+        );
+    }
     ingress.abort();
     assert!(ingress.await.unwrap_err().is_cancelled());
     drop(held_recipient);

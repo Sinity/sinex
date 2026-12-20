@@ -15,7 +15,7 @@ impl Parser for Lines {
         _context: &crate::RecordContext<'_>,
     ) -> Result<(Vec<CommandImported>, u32), RecordError> {
         let text = std::str::from_utf8(record)
-            .map_err(|_| RecordError::new("utf8"))?
+            .map_err(|e| RecordError::new(format!("utf8: {e}")))?
             .trim_end();
         if text == "panic" {
             panic!("boom");
@@ -479,6 +479,61 @@ fn an_export_tar_member_can_hold_several_records() {
     )
     .unwrap();
     assert_eq!(commands(&chunks), [(0, "a".into()), (2, "b".into())]);
+}
+
+#[devkit::test]
+fn parser_carry_cites_the_record_location_used_by_the_drain() {
+    use std::io::Write;
+    struct Remember;
+    impl Parser for Remember {
+        type Record<'a> = serde_json::Map<String, Value>;
+        type Carry = Option<RecordLocation>;
+        type Payload = CommandImported;
+        fn parse(
+            &self,
+            _: &Self::Record<'_>,
+            _: &Self::Carry,
+            context: &RecordContext<'_>,
+        ) -> Result<(Vec<Self::Payload>, Self::Carry), RecordError> {
+            Ok((vec![], context.location))
+        }
+    }
+    let raw = b"prefix{} {}";
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(raw).unwrap();
+    for bytes in [RecordBytes::Slice(raw), RecordBytes::File(&file)] {
+        let material = MaterialId::new();
+        let chunks = drain(
+            &Remember,
+            DrainInput {
+                source: "synthetic",
+                class: Class::Open,
+                material,
+                bytes,
+                records: &[(6, 8), (9, 11)],
+                carry: Value::Null,
+                reading_order: &|_| ReadingOrder(100),
+                limits: Limits {
+                    max_bytes: 2,
+                    ..Limits::default()
+                },
+                manifest: RecordContext::none().manifest,
+            },
+        )
+        .unwrap();
+        assert_eq!(chunks.len(), 2);
+        for (chunk, record_offset) in chunks.iter().zip([6, 9]) {
+            let expected = RecordLocation {
+                material,
+                record_offset,
+            };
+            assert_eq!(chunk.carry, serde_json::json!(expected));
+            let [RecordOutcome::Events { location, .. }] = chunk.outcomes.as_slice() else {
+                panic!("expected one record");
+            };
+            assert_eq!(*location, Some(expected));
+        }
+    }
 }
 
 #[devkit::test]

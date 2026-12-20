@@ -158,6 +158,9 @@ impl World {
 fn answer(tool: &str, reply: &Value) -> Value {
     let result = &reply["result"];
     assert_eq!(result["isError"], false, "{tool}: {reply}");
+    if let Some(answer) = result.get("structuredContent") {
+        return answer.clone();
+    }
     let text = result["content"][0]["text"].as_str().unwrap();
     let value = serde_json::Deserializer::from_str(text)
         .into_iter::<Value>()
@@ -185,7 +188,7 @@ async fn every_moved_read_command_has_a_line() {
     let saved = world.line(OPERATOR, &["events", "save", "synthetic-events"]);
     assert_eq!(saved["outcome"], "ok", "{saved}");
 
-    let recall = |selection: &str| json!({"arguments":{"selection":selection,"page_size":2,"steps":[{"verb":"recall"}]},"deadline":null});
+    let recall = |selection: &str| json!({"format":"json","arguments":{"selection":selection,"page_size":2,"steps":[{"verb":"recall"}]},"deadline":null});
     let read = |reference: &str| json!({"arguments":{"selection":reference,"steps":[{"verb":"read"}]},"deadline":null});
     let operation = |name: &str, arguments: Value| json!({"operation":name,"arguments":arguments,"deadline":null});
     // `recall` around a window and `context` as a relative window.
@@ -373,7 +376,9 @@ async fn every_moved_read_command_has_a_line() {
     let (ready, started) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in stderr.lines() {
-            let _ = ready.send(line.unwrap());
+            // Continue draining stderr after the readiness probe returns to
+            // avoid blocking the client on a full pipe.
+            ready.send(line.unwrap()).ok();
         }
     });
     // The notice says the stream holds its starting position.
@@ -384,7 +389,15 @@ async fn every_moved_read_command_has_a_line() {
         serde_json::from_str(&received.recv_timeout(Duration::from_secs(30)).unwrap()).unwrap();
     // Shell history is guarded, so a read credential sees the row without its
     // command; the later command is the one recorded at its own instant.
-    let when: jiff::Timestamp = row["when"].as_str().unwrap().parse().unwrap();
+    assert_eq!(row["change"], "event", "{row}");
+    assert!(
+        row["position"]
+            .as_i64()
+            .is_some_and(|position| position > 0),
+        "{row}"
+    );
+    assert!(row["row"]["payload"].get("command").is_none(), "{row}");
+    let when: jiff::Timestamp = row["row"]["when"].as_str().unwrap().parse().unwrap();
     assert_eq!(when.as_second(), FIRST + 180, "{row}");
     follow.kill().unwrap();
     follow.wait().unwrap();
@@ -451,11 +464,9 @@ async fn displayed_next_page_command_reaches_the_next_page() {
             .lines()
             .find(|line| line.starts_with("next: "))
             .unwrap_or_else(|| panic!("{args:?}: {text}"));
-        let (first, _) = serde_json::Deserializer::from_str(&text)
-            .into_iter::<Value>()
-            .next()
-            .map(|first| (first.unwrap(), ()))
-            .unwrap();
+        let first_json = world.cli(READ).arg("--json").args(&args).output().unwrap();
+        assert!(first_json.status.success(), "{first_json:?}");
+        let first: Value = serde_json::from_slice(&first_json.stdout).unwrap();
         // The printed line names this connection, and its request the
         // original arguments, deadline and the returned cursor.
         assert!(
@@ -466,7 +477,13 @@ async fn displayed_next_page_command_reaches_the_next_page() {
             printed.contains(&world.token(READ).display().to_string()),
             "{printed}"
         );
-        let request: Value = serde_json::from_value(first["next"][0]["request"].clone()).unwrap();
+        let quoted = printed.rsplit_once(" --request ").unwrap().1;
+        let decoded = Command::new("sh")
+            .args(["-c", &format!("printf '%s' {quoted}")])
+            .output()
+            .unwrap();
+        assert!(decoded.status.success());
+        let mut request: Value = serde_json::from_slice(&decoded.stdout).unwrap();
         assert_eq!(request["deadline"], 60000, "{request}");
         assert!(request["cursor"].is_string(), "{request}");
         if args.contains(&"recall") {
@@ -480,11 +497,22 @@ async fn displayed_next_page_command_reaches_the_next_page() {
         }
         let next = run_printed(&world.cli, printed);
         assert!(next.status.success(), "{printed}: {next:?}");
-        let second: Value = serde_json::Deserializer::from_slice(&next.stdout)
-            .into_iter::<Value>()
-            .next()
-            .unwrap()
+        if args.contains(&"recall") {
+            assert!(text.starts_with("# Recorded context"), "{text}");
+            assert!(
+                String::from_utf8_lossy(&next.stdout).starts_with("# Recorded context"),
+                "{next:?}"
+            );
+        }
+        request["format"] = json!("json");
+        let second_json = world
+            .cli(READ)
+            .arg("--request")
+            .arg(request.to_string())
+            .output()
             .unwrap();
+        assert!(second_json.status.success(), "{second_json:?}");
+        let second: Value = serde_json::from_slice(&second_json.stdout).unwrap();
         let pick = |answer: &Value| {
             rows_of
                 .iter()
@@ -492,5 +520,182 @@ async fn displayed_next_page_command_reaches_the_next_page() {
         };
         assert_eq!(pick(&second).as_array().unwrap().len(), 1, "{second}");
         assert_ne!(pick(&second), pick(&first), "{second}");
+    }
+}
+
+#[devkit::test]
+async fn windows_continue_over_the_public_reader() {
+    let world = World::start().await;
+    let interval = json!({"from":"2026-09-14T08:00:00Z","until":"2026-09-14T08:01:00Z"});
+    let windows = json!([interval, interval]);
+    let request = json!({"arguments":{
+        "selection":"events where event_type = command.imported | fields id",
+        "windows":windows,"page_size":1
+    },"deadline":null});
+    let first = &world.mcp(READ, &[("sinex_read", request)])[0];
+    assert_eq!(rows(first)[0]["window_index"], 0, "{first}");
+    let next = &first["next"][0]["request"];
+    assert_eq!(next["arguments"]["windows"], windows);
+    let last = &world.mcp(READ, &[("sinex_read", next.clone())])[0];
+    assert_eq!(rows(last)[0]["window_index"], 1, "{last}");
+    assert_eq!(rows(first)[0]["id"], rows(last)[0]["id"]);
+    assert_eq!(last["next"], json!([]));
+}
+
+#[devkit::test]
+async fn citation_output_uses_selected_identities_even_after_projection() {
+    let world = World::start().await;
+    let query = "events where event_type = command.imported | sort by when";
+    let expected = world.line(READ, &[query]);
+    let output = world
+        .cli(READ)
+        .args([
+            &format!("{query} | fields text as id"),
+            "read",
+            "--format",
+            "citation",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let citations: Vec<_> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(citations.len(), 3);
+    assert_eq!(json!(citations), expected["value"]["references"]);
+}
+
+#[devkit::test]
+fn schema_output_needs_no_daemon() {
+    let cli = PathBuf::from(env!("CARGO_BIN_EXE_sinexd")).with_file_name("sinexctl");
+    let output = Command::new(cli)
+        .args([
+            "--endpoint",
+            "unix:/missing/socket",
+            "events",
+            "read",
+            "--format=schema",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let schema: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        schema["$defs"]["RowsReply"]["properties"]["references"]["items"]["type"],
+        "string"
+    );
+}
+
+#[devkit::test]
+async fn time_listing_is_timeline_by_lane() {
+    let world = World::start().await;
+    let day = "2026-09-14";
+    let listing = world.line(READ, &[day]);
+    let reply = &listing["value"]["steps"][0]["outcome"]["reply"];
+    assert_eq!(reply["kind"], "timeline", "{listing}");
+    let mut citations = Vec::new();
+    for lane in reply["reply"].as_array().unwrap() {
+        assert!(lane["source"].is_string());
+        let points = lane["points"].as_array().unwrap();
+        assert!(points.iter().all(|point| point.get("payload").is_none()));
+        citations.extend(
+            points
+                .iter()
+                .filter(|point| point["event_type"] == "command.imported")
+                .map(|point| point["citation"].clone()),
+        );
+    }
+    assert_eq!(citations.len(), 3);
+    let restricted = world.line(READ, &[day, "read"]);
+    let visible = restricted["value"]["steps"][0]["outcome"]["reply"]["reply"]
+        .as_array()
+        .unwrap();
+    let guarded: Vec<_> = visible
+        .iter()
+        .filter(|row| row["event_type"] == "command.imported")
+        .collect();
+    assert_eq!(guarded.len(), 3);
+    for row in guarded {
+        assert_eq!(row["payload"], json!({"withheld":"guarded"}));
+    }
+    let full = world.line(OPERATOR, &[day, "read"]);
+    let records = full["value"]["steps"][0]["outcome"]["reply"]["reply"]
+        .as_array()
+        .unwrap();
+    let commands: Vec<_> = records
+        .iter()
+        .filter(|row| row["event_type"] == "command.imported")
+        .map(|row| row["payload"]["command"].clone())
+        .collect();
+    assert_eq!(
+        commands,
+        ["synthetic one", "synthetic two", "synthetic three"]
+    );
+}
+
+#[devkit::test]
+async fn raw_material_output_preserves_the_selected_file() {
+    let world = World::start().await;
+    let page = world.line(
+        OPERATOR,
+        &["events where event_type = command.imported | fields material"],
+    );
+    let id = rows(&page)[0]["material"].as_str().unwrap();
+    let reference = format!("sinex:material/{id}");
+    let output = world
+        .cli(OPERATOR)
+        .args([&reference, "read", "--view", "raw"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        std::fs::read(world.daemon.root().join("history")).unwrap()
+    );
+}
+
+#[devkit::test]
+async fn recall_budget_changes_only_the_presentation() {
+    let world = World::start().await;
+    let limited = world.line(OPERATOR, &[WINDOW, "recall", "--budget", "0"]);
+    let full = world.line(OPERATOR, &[WINDOW, "recall", "--budget", "none"]);
+    assert_eq!(rows(&limited), rows(&full));
+    let pack = |answer: &Value| {
+        answer["value"]["steps"][0]["outcome"]["reply"]["reply"]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(pack(&limited), "");
+    assert!(pack(&full).contains("[e:"), "{full}");
+}
+
+#[devkit::test]
+async fn topic_recall_keeps_search_order_and_grants() {
+    let world = World::start().await;
+    for token in [READ, OPERATOR] {
+        let search = world.line(token, &["synthetic", "read"]);
+        let topic = world.line(token, &["synthetic", "recall"]);
+        let ids = |answer: &Value| {
+            rows(answer)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&search), ids(&topic), "{topic}");
+        let text = topic["value"]["steps"][0]["outcome"]["reply"]["reply"]["text"]
+            .as_str()
+            .unwrap();
+        if token == OPERATOR {
+            assert!(!ids(&topic).is_empty(), "{topic}");
+            assert!(text.contains("## Did"), "{text}");
+            assert!(text.contains("synthetic one"), "{text}");
+        } else {
+            assert!(!text.contains("synthetic one"), "{text}");
+        }
     }
 }

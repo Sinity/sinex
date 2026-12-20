@@ -1,7 +1,7 @@
 use super::*;
 use sinex_protocol::{
-    ConfirmedConsumer, ConfirmedConsumerReply, ReplayQuery, ReplayReply, SnapshotComplete,
-    SnapshotCursor, SnapshotNext, SnapshotReading, SnapshotReply, SnapshotStart,
+    ConfirmedConsumer, ConfirmedConsumerReply, SnapshotComplete, SnapshotCursor, SnapshotNext,
+    SnapshotQuery, SnapshotReading, SnapshotReply, SnapshotStart,
 };
 
 fn declaration() -> sinex_model::KindDeclaration {
@@ -99,19 +99,10 @@ async fn setup(
 }
 
 async fn page(h: &Harness, producer: &str, cursor: Option<SnapshotCursor>) -> SnapshotReply {
-    let reply: ReplayReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.replay_scope(producer),
-        producer,
-        &ReplayQuery::Snapshot { cursor },
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
-    let ReplayReply::Snapshot { reply } = reply else {
-        panic!("snapshot reply")
-    };
-    reply
+    let reply = h
+        .operation::<SnapshotReply>(producer, "snapshot", SnapshotQuery { cursor })
+        .await;
+    reply.value().unwrap_or_else(|| panic!("{reply:?}")).clone()
 }
 
 fn ids(events: &[sinex_protocol::SnapshotEvent]) -> Vec<EventId> {

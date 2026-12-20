@@ -27,6 +27,11 @@ pub enum ReplyError {
     #[error("reply JSON: {0}")]
     Json(String),
 }
+impl From<tokio::time::error::Elapsed> for ReplyError {
+    fn from(_: tokio::time::error::Elapsed) -> Self {
+        Self::Idle
+    }
+}
 fn transport(error: impl std::fmt::Display) -> ReplyError {
     ReplyError::Transport(error.to_string())
 }
@@ -101,9 +106,7 @@ impl ChunkWriter {
         let bytes = std::mem::replace(&mut self.bytes, Vec::with_capacity(self.limit));
         self.send
             .blocking_send(Serialized::Data(bytes))
-            .map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "reply receiver closed")
-            })
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e.to_string()))
     }
     fn finish(mut self) -> std::io::Result<()> {
         self.emit()?;
@@ -112,9 +115,7 @@ impl ChunkWriter {
                 total: self.total,
                 hash: self.hash.finalize().to_hex().to_string(),
             })
-            .map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "reply receiver closed")
-            })
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e.to_string()))
     }
 }
 impl Write for ChunkWriter {
@@ -160,8 +161,7 @@ async fn flow(
         }
         Err(ReplyError::Closed)
     })
-    .await
-    .map_err(|_| ReplyError::Idle)?
+    .await?
 }
 /// Start cancellation observation before loading the response DTO, then serialize it once.
 pub async fn respond_json<T, F>(
@@ -231,7 +231,7 @@ where
                         }
                     }
                     Err(ReplyError::Closed)
-                }).await.map_err(|_|ReplyError::Idle)??;
+                }).await??;
             }
         }
     }
@@ -265,8 +265,7 @@ async fn publish_with_acks<T: Serialize + Send + 'static>(
         let (mut sequence, mut offset) = (0u64, 0u64);
         loop {
             let item = tokio::time::timeout(idle, receive.recv())
-                .await
-                .map_err(|_| ReplyError::Idle)?
+                .await?
                 .ok_or(ReplyError::Closed)?;
             let end = matches!(item, Serialized::End { .. });
             let frame = match item {
@@ -340,7 +339,17 @@ async fn publish_with_acks<T: Serialize + Send + 'static>(
     }
     .await;
     drop(receive);
-    let serialized = serializer.await.map_err(transport)?;
+    let serialized = serializer.await.map_err(|e| {
+        // Panic payloads can contain private reply data.
+        ReplyError::Json(
+            if e.is_panic() {
+                "serializer panicked"
+            } else {
+                "serializer cancelled"
+            }
+            .into(),
+        )
+    })?;
     result.and(serialized)
 }
 struct ChunkReader {
@@ -422,8 +431,7 @@ pub(crate) async fn request_inbox<T: DeserializeOwned + Send + 'static>(
         let (mut sequence, mut offset, mut hash) = (0u64, 0u64, blake3::Hasher::new());
         loop {
             let message = tokio::time::timeout(idle, messages.next())
-                .await
-                .map_err(|_| ReplyError::Idle)?
+                .await?
                 .ok_or(ReplyError::Closed)?;
             if let Some(status) = message.status {
                 return Err(if status == async_nats::StatusCode::NO_RESPONDERS {
@@ -473,7 +481,7 @@ pub(crate) async fn request_inbox<T: DeserializeOwned + Send + 'static>(
                     hash.update(&data);
                     send.send(data)
                         .await
-                        .map_err(|_| protocol("reply JSON decoder stopped"))?;
+                        .map_err(|e| protocol(format!("reply JSON decoder stopped: {e}")))?;
                 }
                 ReplyFrame::End {
                     stream: found,

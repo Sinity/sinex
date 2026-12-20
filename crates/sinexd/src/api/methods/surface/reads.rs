@@ -4,7 +4,7 @@ use sinex_protocol::reads::{Complete, Coverage, CoverageReply, Discover, Kinds, 
 
 /// Run `read` under the request's accepted read deadline and attach the
 /// data notice; a returned cursor becomes the ready request for the next page.
-async fn answered<T: Send + 'static, F>(
+pub(super) async fn answered<T: Send + 'static, F>(
     context: &RequestContext,
     arguments: &Value,
     read: F,
@@ -164,8 +164,10 @@ impl Operation for CoverageOperation {
             let api = self.0.clone();
             answered(&context, &Value::Null, async move {
                 let day = |s: &str| {
-                    s.parse::<jiff::civil::Date>().map_err(|_| {
-                        Error::bad_value(format!("expected a logical day like 2026-09-14, got {s}"))
+                    s.parse::<jiff::civil::Date>().map_err(|error| {
+                        Error::bad_value(format!(
+                            "expected a logical day like 2026-09-14, got {s}: {error}"
+                        ))
                     })
                 };
                 let first = day(&request.first)?;
@@ -186,6 +188,106 @@ impl Operation for CoverageOperation {
                         .await?;
                 tx.commit().await?;
                 Ok((reply, None))
+            })
+            .await
+        })
+    }
+}
+
+pub(super) struct MaterialBytes(pub Api);
+impl Operation for MaterialBytes {
+    type Request = sinex_protocol::FetchMaterial;
+    type Response = sinex_protocol::reads::MaterialPage;
+    fn execute(
+        &self,
+        mut request: Self::Request,
+        context: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Self::Response>> {
+        Box::pin(async move {
+            let scope = match events::Scope::authenticated(&context) {
+                Ok(caller) => caller,
+                Err(error) => return SurfaceAnswer::error(error.failure()),
+            };
+            if context.request().cursor.is_some() {
+                return SurfaceAnswer::error(
+                    Error::bad_value("use the returned byte offset to continue").failure(),
+                );
+            }
+            let api = self.0.clone();
+            let arguments = context.request().arguments.clone();
+            // Same page size as the producer client. The next offset reaches
+            // the rest even when the caller asks for a larger range.
+            request.byte_budget = request
+                .byte_budget
+                .min(sinex_protocol::FetchMaterial::new(request.material).byte_budget);
+            answered(&context, &arguments, async move {
+                use sinex_protocol::FetchRefusalKind as Kind;
+                let mut conn = crate::request_deadline::acquire(&api.reads).await?;
+                sinex_store::query::set_grants(&mut conn, &scope.classes()).await?;
+                let mut tx = conn.begin().await?;
+                sinex_store::query::read_one_snapshot(&mut tx).await?;
+                let page =
+                    crate::material_access::read::page(&mut tx, &api.blobs, &request, &scope)
+                        .await
+                        .map_err(|failure| match failure.kind {
+                            Kind::Invalid => Error::bad_value(failure.reason),
+                            Kind::Missing => Error::not_found(failure.reason),
+                            Kind::Denied => Error::refused(failure.reason),
+                            Kind::Locked => Error::from(
+                                command_surface::Failure::new(
+                                    command_surface::FailureKind::Refused,
+                                    failure.reason,
+                                )
+                                .with_code("material_locked"),
+                            ),
+                            Kind::Unavailable => {
+                                Error::new(command_surface::FailureKind::NotRunning, failure.reason)
+                            }
+                        })?;
+                tx.commit().await?;
+                Ok((page, None))
+            })
+            .await
+        })
+    }
+}
+
+pub(super) struct PublicContext(pub Api);
+impl Operation for PublicContext {
+    type Request = sinex_protocol::PublicContextRequest;
+    type Response = sinex_protocol::PublicContext;
+
+    fn execute(
+        &self,
+        sinex_protocol::PublicContextRequest {}: Self::Request,
+        context: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Self::Response>> {
+        Box::pin(async move {
+            let api = self.0.clone();
+            if let Some(producer) = context.caller().identity::<crate::ingress::Producer>() {
+                if !producer
+                    .requests
+                    .read_grants
+                    .get(&producer.name)
+                    .is_some_and(|grant| grant.public_context)
+                {
+                    return SurfaceAnswer::error(
+                        Error::refused("public context is not granted to this producer").failure(),
+                    );
+                }
+            } else if let Err(error) = caller(&context, "public_context") {
+                return SurfaceAnswer::error(error.failure());
+            }
+            answered(&context, &context.request().arguments, async move {
+                let provider = api.public_context()?;
+                let mut conn = api.reads.acquire().await?;
+                let mut tx = conn.begin().await?;
+                sinex_store::query::read_one_snapshot(&mut tx).await?;
+                let policy = provider
+                    .snapshot(&mut tx, sinex_model::Timestamp::now())
+                    .await?;
+                tx.commit().await?;
+                Ok((policy, None))
             })
             .await
         })

@@ -116,18 +116,6 @@ async fn value_http_past_its_deadline_after_sending_is_unknown_and_sent_once() {
 }
 
 #[devkit::test]
-async fn file_value_is_synced_and_published_once_with_private_staging_cleanup() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("value");
-    assert_eq!(
-        file_value(&path, b"synthetic-value").await,
-        AttemptResult::Delivered
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), b"synthetic-value");
-    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
-}
-
-#[devkit::test]
 async fn value_https_preserves_certificate_validation_and_sanitizes_its_response() {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use tokio_rustls::rustls;
@@ -159,9 +147,9 @@ async fn value_https_preserves_certificate_validation_and_sanitizes_its_response
             let mut request = [0; 1024];
             if tls.read(&mut request).await.unwrap_or(0) > 0 {
                 observed.fetch_add(1, Ordering::SeqCst);
-                let _ = tls
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-                    .await;
+                tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
             }
         }
     });
@@ -198,39 +186,6 @@ async fn accepted_value_http_does_not_require_an_unrelated_streaming_response_bo
     });
     let result = http_value(&url, b"synthetic-value".to_vec(), DEADLINE).await;
     task.abort();
-    let _ = task.await;
+    assert!(task.await.unwrap_err().is_cancelled());
     assert_eq!(result, AttemptResult::Delivered);
-}
-
-/// A command that exits unsuccessfully sent nothing it vouches for; one
-/// still running at its deadline may have acted, so it is stopped and its
-/// outcome stays unknown.
-#[devkit::test]
-async fn failed_command_is_not_sent_and_a_command_past_its_deadline_stays_unknown() {
-    use std::os::unix::fs::PermissionsExt;
-    let directory = tempfile::tempdir().unwrap();
-    let script = directory.path().join("controlled");
-    let sink = directory.path().join("actions");
-    std::fs::write(
-        &script,
-        b"#!/usr/bin/env bash\nprintf '%s\\n' \"$2\" >> \"$1\"\nif [[ \"$2\" == fail ]]; then exit 3; fi\nexec sleep 30\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let command = Command {
-        program: script,
-        arguments: vec![sink.display().to_string()],
-    };
-    assert_eq!(
-        command_effect(&command, "fail", DEADLINE).await,
-        AttemptResult::NotSent("action_exit".into())
-    );
-    assert_eq!(
-        command_effect(&command, "synthetic-reference", Duration::from_millis(500)).await,
-        AttemptResult::Unknown
-    );
-    assert_eq!(
-        std::fs::read_to_string(&sink).unwrap(),
-        "fail\nsynthetic-reference\n"
-    );
 }

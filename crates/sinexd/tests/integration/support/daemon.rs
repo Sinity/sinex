@@ -241,12 +241,13 @@ pub(crate) fn derivations() -> serde_json::Map<String, Value> {
 fn source_config(allowed: &[&str]) -> Value {
     let excluded: serde_json::Map<String, Value> = sinex_sources::sources::specs()
         .iter()
-        .filter(|spec| !allowed.contains(&spec.name))
         .map(|spec| {
-            (
-                spec.name.to_owned(),
-                serde_json::json!({"reason": "fixture selects synthetic inputs only"}),
-            )
+            let exclusion = if allowed.contains(&spec.name) {
+                Value::Null
+            } else {
+                serde_json::json!({"reason": "fixture selects synthetic inputs only"})
+            };
+            (spec.name.to_owned(), exclusion)
         })
         .collect();
     serde_json::json!({"exclude": excluded, "derivations": derivations()})

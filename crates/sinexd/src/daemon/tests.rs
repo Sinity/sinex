@@ -363,7 +363,10 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
         let result = source_handle
             .submit_source(writer::Priority::Bulk, submitted, Arc::new(|| Ok(())), None)
             .await;
-        let _ = source_done.send(result);
+        assert!(
+            source_done.send(result).is_ok(),
+            "source result receiver closed"
+        );
         Ok(())
     });
     // The source owns an admitted writer and publication read guard.
@@ -392,6 +395,7 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
         .unwrap();
     let (stop, stopped) = watch::channel(false);
     let api = Api {
+        changes: None,
         backup_copy: Default::default(),
         backup_producers: Some((client, subjects, vec![producer])),
         source_config: Default::default(),
@@ -425,9 +429,16 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
     let mut api_stop = stopped;
     tasks.spawn(
         "API",
-        api::serve(config, api, commits, models, async move {
-            let _ = api_stop.wait_for(|s| *s).await;
-        }),
+        api::serve(
+            config,
+            api.clone(),
+            std::sync::Arc::new(api::operation_table(api)),
+            commits,
+            models,
+            async move {
+                crate::daemon::wait_for_stop(&mut api_stop).await;
+            },
+        ),
     );
     // The real API listener accepts.
     let mut request = loop {

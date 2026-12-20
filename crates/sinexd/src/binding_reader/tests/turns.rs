@@ -123,7 +123,7 @@ async fn normal_turn_visits_second_binding_while_first_always_has_more(
     let first = dir.path().join("first");
     let second = dir.path().join("second");
     let growing = capture(&first, 1);
-    let _second = capture(&second, 1);
+    let _second: SpoolWriter = capture(&second, 1);
     let original_first = std::fs::read(first.join("000000000000.ndjson")).unwrap();
     let original_second = std::fs::read(second.join("000000000000.ndjson")).unwrap();
     let first_binding = binding(&first);
@@ -211,7 +211,7 @@ async fn normal_turn_retry_and_restart_keep_originals_and_committed_cursor(
     };
     let dir = tempfile::tempdir().unwrap();
     let spool = dir.path().join("spool");
-    let _capture = capture(&spool, 2);
+    let _capture: SpoolWriter = capture(&spool, 2);
     let original = std::fs::read(spool.join("000000000000.ndjson")).unwrap();
     let b = binding(&spool);
     let store = dir.path().join("store");
@@ -416,8 +416,8 @@ async fn closed_segment_turn_uses_record_budget_then_visits_other_binding(
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first");
     let second = dir.path().join("second");
-    let _first_capture = capture(&first, 3);
-    let _second_capture = capture(&second, 1);
+    let _first_capture: SpoolWriter = capture(&first, 3);
+    let _second_capture: SpoolWriter = capture(&second, 1);
     let first_binding = binding(&first);
     let second_binding = binding(&second);
     let polls = Arc::new(AtomicUsize::new(0));
@@ -490,7 +490,7 @@ async fn closed_segment_turn_cancellation_keeps_next_original_unacknowledged(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let spool = dir.path().join("spool");
-    let _capture = capture(&spool, 2);
+    let _capture: SpoolWriter = capture(&spool, 2);
     let retained = std::fs::read(spool.join("000000000001.ndjson")).unwrap();
     let binding = binding(&spool);
     let (stop, cancelled) = watch::channel(false);

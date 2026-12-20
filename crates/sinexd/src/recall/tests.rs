@@ -40,3 +40,78 @@ fn recall_presentation_uses_its_selected_zone_and_keeps_raw_utc_rows() {
     assert!(when.starts_with("2026-09-14T10:00:00+02:00"), "{when}");
     assert_eq!(answer["rows"][0]["when"], "2026-09-14T08:00:00Z");
 }
+
+#[devkit::test]
+fn recall_budget_cuts_whole_lines_with_handles() {
+    use sinex_model::presentation::{Context, compile};
+    let answer = json!({"rows":[
+        {"id":"4f2a91c0-0000-4000-8000-000000000001","event_type":"command.executed","source":"shell","payload":{"command":"one\ntwo"}},
+        {"id":"73aa1122-0000-4000-8000-000000000002","event_type":"command.executed","source":"shell","payload":{"command":"x".repeat(500)}}
+    ]});
+    let render = |budget| {
+        compile(
+            Context {
+                title: "Moment".into(),
+                citation: None,
+                producer_versions: None,
+                evaluated_at: "2026-09-14T08:00:00Z".into(),
+                as_of: 7,
+                day_setting: "04:00 UTC".into(),
+            },
+            sections(&answer),
+            budget,
+        )
+    };
+    let full = render(usize::MAX);
+    let limited = render(320);
+    assert!(limited.markdown.len() <= 320);
+    let line = full
+        .markdown
+        .lines()
+        .find(|line| line.ends_with("[e:4f2a91c0]"))
+        .unwrap();
+    assert!(line.contains("one\\ntwo"));
+    assert!(limited.markdown.lines().any(|shown| shown == line));
+    assert!(limited.markdown.contains("1 more finding"));
+    assert!(!limited.markdown.contains("xxxx"));
+    assert!(full.markdown.contains("[e:73aa1122]"));
+    for size in 0..=full.markdown.len() {
+        let page = render(size);
+        assert!(page.markdown.len() <= size);
+        for shown in page.markdown.lines().filter(|line| line.starts_with("- ")) {
+            assert!(full.markdown.lines().any(|line| line == shown));
+        }
+    }
+}
+
+#[devkit::test]
+fn topic_recall_groups_read_did_noted() {
+    let answer = json!({"table":"events","rows":[
+        {"event_type":"command.executed","recall_class":"act","payload":{"command":"did first"}},
+        {"event_type":"operator.mark","recall_class":"act","payload":{"text":"noted this"}},
+        {"event_type":"browser.visit","recall_class":"act","payload":{"text":"read this"}},
+        {"event_type":"outside.observation","recall_class":"ambient","payload":{"text":"observed"}},
+        {"event_type":"page.fetched","recall_class":"act","payload":{"text":"crawl"}},
+        {"event_type":"outside.action","recall_class":"act","payload":{"text":"did second"}}
+    ]});
+    let groups = sections(&answer);
+    let descriptions = |title: &str| {
+        groups
+            .iter()
+            .find(|s| s.title == title)
+            .unwrap()
+            .findings
+            .iter()
+            .map(|item| {
+                let Recorded::Observation { description, .. } = item else {
+                    panic!("expected a ranked event")
+                };
+                description.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(descriptions("Did"), ["did first", "did second"]);
+    assert_eq!(descriptions("Read"), ["read this"]);
+    assert_eq!(descriptions("Other matches"), ["observed", "crawl"]);
+    assert_eq!(descriptions("Noted"), ["noted this"]);
+}
