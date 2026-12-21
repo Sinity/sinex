@@ -16,10 +16,32 @@ impl Echo {
     }
 }
 
+/// A private session bus configured entirely here, so it starts the same
+/// with or without the host's D-Bus files (a hosted runner has no
+/// `/etc/dbus-1/session.conf`). The standard session policy allows the
+/// monitor to eavesdrop.
 pub(in crate::sources::bus) fn private_bus() -> (Child, String) {
+    // The daemon reads its configuration once, before it prints the address.
+    let configuration = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        configuration.path(),
+        r#"<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>"#,
+    )
+    .unwrap();
     let mut daemon = Child::spawn(
         Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
+            .arg("--config-file")
+            .arg(configuration.path())
+            .args(["--nofork", "--print-address=1"])
             .stdout(Stdio::piped()),
     )
     .unwrap();

@@ -1,3 +1,4 @@
+pub(crate) mod bus;
 pub(crate) mod daemon;
 pub(crate) mod producer;
 

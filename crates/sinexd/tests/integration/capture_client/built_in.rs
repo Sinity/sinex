@@ -1,10 +1,9 @@
 //! Built-in source declarations and host attestations are exercised through real clients.
 use super::*;
+use crate::support::bus::Bus;
 use serde_json::json;
 use std::{
     collections::HashMap,
-    io::BufRead,
-    process::Stdio,
     sync::atomic::{AtomicU32, Ordering},
 };
 use zbus::zvariant::OwnedValue;
@@ -80,28 +79,6 @@ pub(super) fn server(
         .arg(root.join("api.sock")),
         root.join("daemon.log"),
     )
-}
-struct Bus {
-    _daemon: sinex_process::Child,
-    address: String,
-}
-impl Bus {
-    fn start() -> Self {
-        let mut process = sinex_process::Child::spawn(
-            Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address=1"])
-                .stdout(Stdio::piped()),
-        )
-        .unwrap();
-        let mut address = String::new();
-        std::io::BufReader::new(process.stdout().unwrap())
-            .read_line(&mut address)
-            .unwrap();
-        Self {
-            _daemon: process,
-            address: address.trim().into(),
-        }
-    }
 }
 struct Notifications(AtomicU32);
 #[zbus::interface(name = "org.freedesktop.Notifications")]

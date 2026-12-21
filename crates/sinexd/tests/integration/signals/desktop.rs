@@ -1,46 +1,14 @@
 //! A private freedesktop service observes the desktop outlet.
 use super::*;
+use crate::support::bus::Bus;
 use std::{
     collections::HashMap,
-    io::BufRead,
-    process::{Child, Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
 use zbus::zvariant::OwnedValue;
-struct Bus {
-    process: Child,
-    address: String,
-}
-impl Bus {
-    fn start() -> Self {
-        let mut process = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut address = String::new();
-        std::io::BufReader::new(process.stdout.take().unwrap())
-            .read_line(&mut address)
-            .unwrap();
-        Self {
-            process,
-            address: address.trim().into(),
-        }
-    }
-}
-impl Drop for Bus {
-    fn drop(&mut self) {
-        if let Err(error) = self.process.kill() {
-            eprintln!("failed to stop test bus: {error}");
-        }
-        if let Err(error) = self.process.wait() {
-            eprintln!("failed to reap test bus: {error}");
-        }
-    }
-}
 struct Server {
     calls: Arc<AtomicUsize>,
     entered: Arc<tokio::sync::Notify>,
