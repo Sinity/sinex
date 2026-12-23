@@ -419,6 +419,9 @@ async fn resolve_range(
 
 /// Keep both event-time bounds on the index even in a generic plan. Unknown
 /// times are a disjoint read, requested only for an unbounded selection.
+/// The rows come in no particular order: [`read_window`] orders them with the
+/// inputs it adds, and a sort of whole events here would spill to disk on
+/// every read of a large window.
 async fn read_range(
     conn: &mut PgConnection,
     w: &InputQuery,
@@ -443,8 +446,7 @@ async fn read_range(
                          WHERE k.event_type = e.event_type AND (k.contains = '{}'::jsonb OR (e.payload @> k.contains
                            AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
                                            WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))))
-             AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
-           ORDER BY e.ts_orig, e.commit_seq"#,
+             AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
         &types,
         bounds.start,
         bounds.end,
@@ -453,7 +455,6 @@ async fn read_range(
     )
     .fetch_all(&mut *conn)
     .await?;
-    // The reaching intervals start before the window, so they come first.
     let mut out = Vec::with_capacity(reaching.len() + rows.len());
     for r in reaching.into_iter().chain(rows) {
         out.push(Committed::try_from(r)?);

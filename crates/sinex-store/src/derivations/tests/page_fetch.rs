@@ -1,7 +1,8 @@
 use super::*;
 use crate::{AdmissionContext, NoDerivations};
 use sinex_model::{
-    Batch, BatchKind, EventPayload, RecordOutcome, RunId, event_types::operator::LogEntry,
+    Batch, BatchKind, EventPayload, RecordOutcome, RunId,
+    event_types::{CommandExecuted, operator::LogEntry},
 };
 
 async fn fixture(conn: &mut AdmissionContext) -> Vec<EventId> {
@@ -470,4 +471,106 @@ async fn backward_neighbour_skips_only_disjoint_compressed_history(db: devkit::p
             .collect();
         assert_eq!(visited, [true, false, millis == 750], "{scans:?}");
     }
+}
+
+/// A window's rows arrive by kind and in the order they were admitted. The
+/// read returns them in event time without PostgreSQL writing a temporary
+/// file, though they are many times its working memory.
+#[devkit::test]
+async fn a_window_larger_than_work_mem_is_ordered_without_temporary_files(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::{Connection, Executor};
+    const EVENTS: i64 = 400;
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let base = 1_800_000_000;
+    let text = "x".repeat(1024);
+    // The two kinds alternate in time and the latest event is admitted first.
+    let events: Vec<_> = (0..EVENTS)
+        .rev()
+        .map(|second| {
+            let at = Timestamp::from_unix_secs(base + second).unwrap();
+            let origin = Origin::Record {
+                location: RecordLocation {
+                    material: MaterialId::new(),
+                    record_offset: 0,
+                },
+                output_index: 0,
+            };
+            let hash = *blake3::hash(&second.to_le_bytes()).as_bytes();
+            if second % 2 == 0 {
+                Event::build(
+                    &LogEntry {
+                        written_at: Some(at),
+                        label: None,
+                        text: text.clone(),
+                    },
+                    "fixture.window-order",
+                    origin,
+                    ReadingOrder(1),
+                    hash,
+                    Class::Open,
+                )
+            } else {
+                Event::build(
+                    &CommandExecuted {
+                        native_id: second.to_string(),
+                        command: text.clone(),
+                        cwd: "/".into(),
+                        session: "s".into(),
+                        hostname: "h".into(),
+                        started_at: at,
+                        duration_ns: None,
+                        exit_code: Some(0),
+                        deleted_at: None,
+                        author: None,
+                        intent: None,
+                        shell: None,
+                        extra: Default::default(),
+                    },
+                    "fixture.window-order",
+                    origin,
+                    ReadingOrder(1),
+                    hash,
+                    Class::Open,
+                )
+            }
+            .unwrap()
+        })
+        .collect();
+    let mut tx = conn.begin().await.unwrap();
+    tx.admit_fixture(
+        &Batch {
+            run: RunId::new(),
+            kind: BatchKind::Api {
+                actor: "fixture".into(),
+            },
+            records: vec![RecordOutcome::Events {
+                location: None,
+                events,
+            }],
+            archive: vec![],
+        },
+        &NoDerivations,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let mut read = PgConnection::connect(&db.url(None)).await.unwrap();
+    // Any temporary file now fails the statement that writes it.
+    read.execute("SET work_mem = '64kB'; SET temp_file_limit = 0")
+        .await
+        .unwrap();
+    let window = InputQuery::window(
+        &[LogEntry::EVENT_TYPE, CommandExecuted::EVENT_TYPE],
+        Timestamp::from_unix_secs(base).unwrap(),
+        Timestamp::from_unix_secs(base + EVENTS).unwrap(),
+    );
+    let inputs = read_window(&mut read, &window).await.unwrap().inputs;
+    let seconds: Vec<_> = inputs
+        .iter()
+        .map(|input| input.event.ts_orig.at.unwrap().0.unix_timestamp() - base)
+        .collect();
+    assert_eq!(seconds, (0..EVENTS).collect::<Vec<_>>());
 }
