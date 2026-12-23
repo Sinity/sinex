@@ -75,7 +75,8 @@ such as `needs_all` are codes under a shared kind.
   names the endpoint and the service-start command.
 - MCP answers a failure as a tool error with its caret and correction, never a success
   with empty rows. An MCP server older than its daemon hands its client and unanswered
-  requests to the installed program, at most once (common `mcp-relaunch`).
+  requests to the installed program, again whenever another program file is
+  installed (common `mcp-relaunch`).
 
 ## Callers
 
