@@ -596,3 +596,47 @@ async fn transitions_match_whole_history_across_ties_gaps_and_corrections(
         compare_history(&mut conn, 42).await;
     }
 }
+
+/// The last transition before a day is usually hours old. Finding it must not
+/// unpack and sort the compressed history behind it.
+#[devkit::test]
+async fn a_predecessor_hours_before_the_day_leaves_old_history_unsorted(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::{Connection, Executor};
+
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let title = "x".repeat(1024);
+    let old = (1..=2048)
+        .map(|n| {
+            let mut event = focus(-300 * DAY + n, Some("seat"), Some("old"), None);
+            event.payload["title"] = title.as_str().into();
+            event
+        })
+        .collect();
+    admit(&mut conn, old).await;
+    conn.execute("SELECT compress_chunk(c) FROM show_chunks('core.events') c")
+        .await
+        .unwrap();
+    let prior = focus(-5 * 3600, Some("seat"), Some("prior"), None);
+    let opening = focus(100, Some("seat"), Some("a"), None);
+    let expected = [opening.id.0];
+    admit(&mut conn, vec![prior, opening]).await;
+
+    let mut read = PgConnection::connect(&db.url(None)).await.unwrap();
+    // The planner may merge compressed batches in order or sort their rows,
+    // by cost. Make it sort, and fail any statement whose sort spills.
+    read.execute(
+        "SET timescaledb.enable_decompression_sorted_merge = off;
+         SET work_mem = '64kB';
+         SET temp_file_limit = 0",
+    )
+    .await
+    .unwrap();
+    let selection = resolve(&mut read, &rule(kinds(None)), at(0), at(DAY))
+        .await
+        .unwrap();
+    assert_eq!(selection.ids, expected);
+    assert!(depends_on(&selection, -5 * 3600, "seat"));
+    assert!(!depends_on(&selection, -5 * 3600 - 1, "seat"));
+}

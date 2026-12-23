@@ -7,12 +7,15 @@
 //! interruptions up to the day. Full events are then loaded by ID in bounded
 //! groups for the openings, every refresh (a refresh can change a label
 //! outside the candidate fields) and their first closers; a shared closer is
-//! loaded once. Both directions probe the adjacent hour first and then the
-//! remaining history for unresolved scopes, which gives the time index and
-//! compressed batches concrete bounds when imports put many dates in one UUID
-//! chunk; complete timestamps stream and the batch grows for long refresh
-//! runs. SQL candidates may be a superset; the shared Rust interpretation
-//! decides membership.
+//! loaded once. Both directions probe the adjacent hour first, which gives the
+//! time index and compressed batches concrete bounds when imports put many
+//! dates in one UUID chunk. For unresolved scopes the forward read then takes
+//! the remaining history. The backward read widens in steps before it does: a
+//! day usually starts after hours without a transition, and a probe without a
+//! lower bound can unpack and sort a scope's whole compressed history to
+//! return one row. Complete timestamps stream and the batch grows for long
+//! refresh runs. SQL candidates may be a superset; the shared Rust
+//! interpretation decides membership.
 use super::*;
 use futures::TryStreamExt;
 use sinex_model::state_transition::{self, Fold, Order, RecordOrder, Step, Transitions};
@@ -21,6 +24,10 @@ use sinex_model::{MaterialId, ReadingOrder, RecordLocation};
 // Probe disjoint ranges close to the day first. In particular a UUID chunk
 // can hold imports from many dates. The open last range is essential.
 const NEAR: time::Duration = time::Duration::hours(1);
+/// How much further back each probe for a predecessor reaches than the last,
+/// and the furthest that still has a lower bound.
+const WIDEN: i32 = 8;
+const FURTHEST: time::Duration = time::Duration::hours(8 * 8 * 8 * 8);
 const MAX_PAGE: i64 = 4096;
 
 struct Row {
@@ -152,7 +159,8 @@ pub(super) async fn resolve(
     // earlier observations are superseded for the purpose of day ownership.
     let (types, contains) = kind_arrays(&rule.kinds);
     let mut before = start;
-    let mut lower = start.checked_sub(NEAR);
+    let mut back = NEAR;
+    let mut lower = start.checked_sub(back);
     let mut take = 1_i64;
     loop {
         let missing = candidates(
@@ -190,8 +198,12 @@ pub(super) async fn resolve(
         }
         if count >= take {
             take = (take * 2).min(MAX_PAGE);
-        } else if let Some(edge) = lower.take() {
+        } else if let Some(edge) = lower {
             before = edge;
+            back *= WIDEN;
+            lower = (back <= FURTHEST)
+                .then(|| start.checked_sub(back))
+                .flatten();
             take = 1;
         } else {
             break;
