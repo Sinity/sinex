@@ -91,7 +91,7 @@ async fn public_policy_is_available_only_for_one_committed_config_and_exposes_co
     for private in [
         "evaluator",
         "host",
-        "handoffs", // plain-words: allow (stored budget field name)
+        "handoffs",
         "consumed",
         "pending",
         "notifications",

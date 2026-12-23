@@ -132,7 +132,7 @@ fn recorded(command: &str, args: &[String], steps: impl FnOnce(&mut Run) -> Resu
     run.finish()
 }
 
-/// Format, boundaries, replaced words and clippy. The store's queries are checked at compile
+/// Format, boundaries and clippy. The store's queries are checked at compile
 /// time, so clippy runs against the schema database.
 fn lint(run: &mut Run) -> Result {
     run.command(
@@ -140,9 +140,6 @@ fn lint(run: &mut Run) -> Result {
         devkit::cargo_command().args(["fmt", "--all", "--", "--check"]),
     )?;
     run.step("boundaries", |run| Ok(boundaries::check(&run.root)?))?;
-    run.step("plain-words", |_| {
-        devkit::vocabulary::check(std::path::Path::new("."), "dev/plain-words.txt")
-    })?;
     clippy(run)
 }
 

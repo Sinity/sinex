@@ -30,7 +30,7 @@ pub struct DeliveryRecorded {
 
 // The registered signal.outcome schema carries this text; changing it needs a
 // new kind version.
-#[doc = " What happened to a delivery after its handoff: an outlet's attempt, shown,"] // plain-words: allow
+/// What happened to a delivery after its handoff: an outlet's attempt, shown,
 /// opened, acknowledged, snoozed, released, cleared, closed or seen.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
 #[serde(deny_unknown_fields)]
