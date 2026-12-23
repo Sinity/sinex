@@ -100,6 +100,7 @@ fn disposition(case: &Case) -> Disposition {
         "ql.filter.count-known"
         | "ql.filter.membership"
         | "ql.aggregate.nearest-rank"
+        | "ql.aggregate.share"
         | "ql.covered"
         | "ql.diff.watch"
         | "ql.rank.unranked-kept"

@@ -119,6 +119,9 @@ impl Substitution<'_> {
                             for argument in &mut aggregate.arguments {
                                 self.expression(argument, upper)?;
                             }
+                            if let AggregateFunction::Share(condition) = &mut aggregate.function {
+                                self.condition(condition, upper)?;
+                            }
                         }
                     }
                     T::AsOf { value, .. } => self.value(value, upper)?,
