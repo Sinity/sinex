@@ -124,6 +124,18 @@ struct Harness {
     _db: devkit::pg::TestDatabase,
 }
 
+/// A request without a deadline: these tests are about the answer, which a
+/// busy machine may take longer to give.
+fn request(operation: &str, arguments: impl serde::Serialize) -> command_surface::RunnableRequest {
+    let mut request = command_surface::RunnableRequest::new(
+        operation,
+        serde_json::to_value(arguments).unwrap(),
+        sinex_model::OperationId::new().to_string(),
+    );
+    request.deadline = command_surface::Deadline::None;
+    request
+}
+
 impl Harness {
     async fn socket<T: serde::de::DeserializeOwned>(
         &self,
@@ -145,11 +157,7 @@ impl Harness {
             watch::channel(0).1,
             watch::channel(()).1,
         );
-        let request = command_surface::RunnableRequest::new(
-            operation,
-            serde_json::to_value(arguments).unwrap(),
-            sinex_model::OperationId::new().to_string(),
-        );
+        let request = request(operation, arguments);
         let reply = socket
             .oneshot(
                 axum::http::Request::post(path)
@@ -173,13 +181,7 @@ impl Harness {
         operation: &str,
         arguments: impl serde::Serialize,
     ) -> command_surface::Answer<T> {
-        let mut request = command_surface::RunnableRequest::new(
-            operation,
-            serde_json::to_value(arguments).unwrap(),
-            sinex_model::OperationId::new().to_string(),
-        );
-        // These tests are about the answer; a busy machine may take longer.
-        request.deadline = command_surface::Deadline::None;
+        let request = request(operation, arguments);
         sinex_transport::replies::request_json(
             &self.client,
             self.subjects.request(producer),
@@ -1557,11 +1559,7 @@ async fn a_producer_archives_through_a_lifecycle_request(db: devkit::pg::TestDat
         scope: materials,
         compare: false,
     };
-    let request = command_surface::RunnableRequest::new(
-        "lifecycle",
-        serde_json::to_value(&archive).unwrap(),
-        sinex_model::OperationId::new().to_string(),
-    );
+    let request = request("lifecycle", &archive);
     let send = async || {
         sinex_transport::replies::request_json::<command_surface::Answer<Value>>(
             &h.client,
@@ -2371,12 +2369,7 @@ async fn daemon_status_counts_refusals_by_producer_source_and_event_type(
             api.caller(sinex_protocol::Access::Read).await,
         )
         .with_access(command_surface::Access::Read);
-        let mut request = command_surface::RunnableRequest::new(
-            "status",
-            json!({}),
-            sinex_model::OperationId::new().to_string(),
-        );
-        request.deadline = command_surface::Deadline::None;
+        let request = request("status", json!({}));
         let answer = h
             .requests
             .operations
@@ -2745,12 +2738,7 @@ async fn a_request_right_after_ready_finds_its_responder(db: devkit::pg::TestDat
     let reply = rpc(
         &h.observer,
         h.subjects.request("kitty"),
-        serde_json::to_vec(&command_surface::RunnableRequest::new(
-            "public_context",
-            json!({}),
-            sinex_model::OperationId::new().to_string(),
-        ))
-        .unwrap(),
+        serde_json::to_vec(&request("public_context", json!({}))).unwrap(),
     )
     .await;
     assert!(reply.is_ok(), "{:?}", reply.err());

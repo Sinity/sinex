@@ -72,11 +72,7 @@ async fn replay_scope_reply(
     let reply = h
         .operation::<ReplayScopePage>("example", "replay_scope", &query)
         .await;
-    let request = command_surface::RunnableRequest::new(
-        "replay_scope",
-        serde_json::to_value(&query).unwrap(),
-        sinex_model::OperationId::new().to_string(),
-    );
+    let request = request("replay_scope", &query);
     let http = h
         .requests
         .operations
