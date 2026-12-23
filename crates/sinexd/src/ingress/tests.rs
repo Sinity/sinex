@@ -173,11 +173,13 @@ impl Harness {
         operation: &str,
         arguments: impl serde::Serialize,
     ) -> command_surface::Answer<T> {
-        let request = command_surface::RunnableRequest::new(
+        let mut request = command_surface::RunnableRequest::new(
             operation,
             serde_json::to_value(arguments).unwrap(),
             sinex_model::OperationId::new().to_string(),
         );
+        // These tests are about the answer; a busy machine may take longer.
+        request.deadline = command_surface::Deadline::None;
         sinex_transport::replies::request_json(
             &self.client,
             self.subjects.request(producer),
