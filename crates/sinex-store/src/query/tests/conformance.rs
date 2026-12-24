@@ -102,6 +102,7 @@ fn disposition(case: &Case) -> Disposition {
         | "ql.aggregate.nearest-rank"
         | "ql.aggregate.share"
         | "ql.covered"
+        | "ql.diff.changed"
         | "ql.diff.watch"
         | "ql.rank.unranked-kept"
         | "ql.match-order"
