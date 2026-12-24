@@ -17,7 +17,7 @@ const CURRENT_KINDS: &[(&str, u64)] = &[
     ("context.pack", 2),
     ("activity.day", 2),
     ("activity.project_span", 2),
-    ("analysis.request", 3),
+    ("analysis.request", 4),
     ("analysis.panel", 2),
     ("recipe.answer", 2),
     ("analysis.finding", 2),

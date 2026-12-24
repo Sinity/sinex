@@ -22,7 +22,7 @@ pub const REQUEST: SourceSpec = SourceSpec {
     expect: Expectation::OnDemand,
     purpose: "moment marks and saved queries",
     parser: "query-request",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["operator.mark", "query.saved"],
     framer: Framer::export(frame_lines, Framing::Lines),
     ..SourceSpec::of_class(Class::Guarded)

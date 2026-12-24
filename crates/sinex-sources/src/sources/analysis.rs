@@ -21,7 +21,7 @@ pub const REQUEST: SourceSpec = SourceSpec {
     expect: Expectation::OnDemand,
     purpose: "authored analysis questions",
     parser: "analysis-request",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["analysis.request"],
     framer: Framer::export(frame_lines, Framing::Lines),
     ..SourceSpec::of_class(Class::Open)
