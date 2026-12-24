@@ -374,8 +374,8 @@ the evidence without firing again; an unknown start stays unknown.
   (another product's forwarded report). Each delivery stores its decision, holds and
   attention, so why something fired or did not interrupt is a query.
 - **Acts:** read, accept, reject or defer a delivery and set quiet hours. `--wait D`
-  blocks until a query first matches or empties; `read --view backtest` replays a rule
-  over history. Neither writes anything.
+  blocks until a query first matches or empties; `read --view backtest`, which is not
+  built, is to replay a rule over history. Neither writes anything.
 - **Three deliveries, one mechanism:** a notice, a value, or an action naming a
   configured command, run outside `sinexd` with the triggering citation as its last
   argument, whose result returns as events.
