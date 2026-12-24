@@ -3,7 +3,7 @@
 //! `at` and `window`.
 use super::{QueryError, Reference};
 use jiff::Timestamp;
-use references::{Product, Target};
+use references::{Object, ObjectError, Product};
 use uuid::Uuid;
 
 pub(super) fn parse_id(raw: &str) -> Option<Uuid> {
@@ -14,11 +14,9 @@ pub(super) fn parse_id(raw: &str) -> Option<Uuid> {
 /// The global citation `sinex:<kind>/<identity>`, with the identity escaped
 /// by the shared grammar so it parses back unchanged whatever it holds.
 pub fn citation(kind: &str, identity: &str) -> String {
-    references::Reference::object(
-        references::Object::new(Product::Sinex, kind, identity, None)
-            .expect("Sinex citation kinds are kind names and identities are nonempty"),
-    )
-    .global()
+    Object::new(Product::Sinex, kind, identity)
+        .expect("Sinex citation kinds are kind names and identities are nonempty")
+        .to_string()
 }
 
 /// A citation: `sinex:ev/<id>`, a bare event ID, `sinex:record/...`,
@@ -33,20 +31,11 @@ pub fn parse_reference(raw: &str) -> Result<Reference, QueryError> {
         ))
     };
     // Offer the same Sinex syntax help for malformed and foreign references.
-    let Ok(parsed) = references::Reference::parse(raw) else {
-        return Err(unknown());
+    let object = match Object::parse(raw) {
+        Ok(object) if object.product() == Product::Sinex => object,
+        Err(error @ ObjectError::NotWhole(_)) => return Err(QueryError::new(error.to_string())),
+        _ => return Err(unknown()),
     };
-    let Target::Object(object) = parsed.target() else {
-        return Err(unknown());
-    };
-    if object.product() != Product::Sinex {
-        return Err(unknown());
-    }
-    if object.revision().is_some() || parsed.selector().is_some() {
-        return Err(QueryError::new(format!(
-            "`{raw}` names a revision or a place; a Sinex citation names a whole reading"
-        )));
-    }
     let identity = object.id();
     match object.kind() {
         "ev" => Uuid::parse_str(identity)

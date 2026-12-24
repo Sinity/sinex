@@ -37,8 +37,8 @@ test.
 | [development.md](development.md) | building, the dev shell, xtask, CI, the test database |
 | [vocabulary.md](vocabulary.md) | each concept and its one name |
 
-Shared mechanics (the segment container, the query grammar, references and
-locators, the operation and answer contract, authored-record rules, ranking,
+Shared mechanics (the segment container, the query grammar, references,
+the operation and answer contract, authored-record rules, ranking,
 forecast scoring, the web shell, watches, the development tools) are
 documented with their crates in
 [polylogue-sinex-common](https://github.com/Sinity/polylogue-sinex-common).

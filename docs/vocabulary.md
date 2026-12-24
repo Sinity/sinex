@@ -6,9 +6,9 @@ error text, comments and docs use these names. The values of closed sets
 generated [catalog](../nix/catalog.json); the shared mechanics (blob, segment, extent,
 day setting, operation, failure kind, deadline class) are named in common's
 [vocabulary](https://github.com/Sinity/polylogue-sinex-common/blob/master/docs/vocabulary.md)
-(including reference, locator, selector, authored record, current, order key, answer,
+(including reference, authored record, current, order key, answer,
 envelope, section status, value state, seen mark, transform, order relation, coverage
-state, delivery, outcome, decision function, attention, inhibition, lane and series row).
+state, delivery, outcome, decision function, attention and inhibition).
 
 ## Capture
 

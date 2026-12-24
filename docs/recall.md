@@ -133,7 +133,7 @@ Recall reads a span by recall class: states holding at its start and inside it (
 
 ## Lanes
 
-A **lane** is a timeline row defined by a query: a named query plus a render (`interval`, `point` or `count`, defaulted by the unit's recall class) and a grouping key (application for focus, project for episodes). The timeline element and its series row are common [`web-shell`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/web-shell/README.md)'s. A lane is a saved query with one more field; saving one is `sinex 'QUERY' save NAME --lane RENDER`.
+A **lane** is a timeline row defined by a query: a named query plus a render (`interval`, `point` or `count`, defaulted by the unit's recall class) and a grouping key (application for focus, project for episodes). No shared crate has a timeline element or its series row. A lane is a saved query with one more field; saving one is `sinex 'QUERY' save NAME --lane RENDER`.
 
 The shipped Day lanes, in order: rest; presence and agency (one strip, coloured by agency, hatched where unknown); work episodes; focus; commands (with exit status); pages; communication; media; places (when location capture exists); agents (delegated work by session, from Polylogue's kinds); incidents; notes. A lane whose sources were not observing draws the coverage hatch, never an empty band. In primary mode the AI lanes come from the Polylogue kinds already in Sinex, so drawing them reads no message text and calls no Polylogue.
 

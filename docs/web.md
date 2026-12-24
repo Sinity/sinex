@@ -15,8 +15,9 @@ own their own views. They may reuse the shell and link to core evidence.
 `sinexd` renders HTML with `maud` from the same typed answers that feed the CLI and MCP,
 so a page and the command behind it cannot disagree. Pages are plain links and GET
 forms; writes are POSTs of operation-table requests. The shared TypeScript shell from
-`web-shell` handles keys, the palette, copy, SSE fragment swaps, one event connection per
-browser, and the timeline element, which draws lanes in the client from typed series
+`web-shell` handles keys, the palette and copy. It has no fragment swaps, event connection
+or timeline element. Sinex needs SSE fragment swaps, one event connection per browser, and
+a timeline element that draws lanes in the client from typed series
 rows that Sinex bins server-side (at most one mark per pixel); live updates arrive as server-rendered fragments over SSE with the commit
 position as the event ID, so the browser never assembles a view from JSON; the timeline
 element is the one exception, drawing typed series rows. The web is
@@ -95,8 +96,8 @@ note returned: "check bench"     1 library comparison               typing time 
 - The logical day is shown first; the wake view (`since woke`) is offered beside it
   ([clocks](query.md#clocks-and-the-logical-day)).
 - **Seen marks.** "Since you were last here" reads the consumer's seen mark (common
-  `command-surface`'s type, written only when the target was displayed, under
-  `web-shell`'s display rule). Building, polling, an agent's read, a preview, a hidden
+  `command-surface`'s type, written only when the target was displayed: in a
+  visible tab, for the display time). Building, polling, an agent's read, a preview, a hidden
   tab and a failed render do not acknowledge it; an explicit `since` never moves it.
 - Counts are neutral. Defer and skip are explicit. A reduced-demand mode asks less of
   the operator without changing any task or judgment state. No copy assigns guilt.
