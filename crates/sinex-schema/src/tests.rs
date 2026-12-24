@@ -52,6 +52,56 @@ fn declarations_are_deterministic_and_named() {
     assert!(all.contains("CREATE VIEW event_types.\"command_executed\""));
 }
 
+/// The daemon starts only on the declarations its database was installed
+/// with, so a changed kind, table or view needs a step in `upgrades::STEPS`
+/// before the next release, even one without statements. Without the step a
+/// build refuses every database the build before it made. Once the version
+/// here has been deployed, only a new version may bring a new identity.
+#[devkit::test]
+fn changed_declarations_come_with_a_schema_version() {
+    assert_eq!(
+        (VERSION, declaration_identity()),
+        (
+            85,
+            "5a84cab9e667678d7019e26a835ea64c239b76dff1da6a99b77c1c7734d2bf0d"
+        ),
+        "the declarations changed: add an upgrade step, then record its version and identity here"
+    );
+}
+
+/// An installed kind keeps its definition, and the upgrade adds the versions
+/// this build raised.
+#[devkit::test]
+async fn an_upgrade_without_statements_registers_the_raised_kinds(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let kinds = "SELECT name, version FROM registry.event_types
+        WHERE name IN ('query.saved', 'analysis.request') ORDER BY name, version";
+    let raised: Vec<(String, i64)> = sqlx::query_as(kinds).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(raised.len(), 2);
+    conn.execute(
+        "ALTER TABLE registry.event_types DISABLE TRIGGER USER;
+         DELETE FROM registry.event_types WHERE name IN ('query.saved', 'analysis.request');
+         ALTER TABLE registry.event_types ENABLE TRIGGER USER;
+         UPDATE sinex_schema.applied SET version = version - 1, declaration_hash = 'before'",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        initialize(&mut conn, &KindPrefixes::default()).await,
+        Err(Error::UpgradeNeeded { found }) if found == VERSION - 1
+    ));
+    assert_eq!(
+        apply(&mut conn).await.unwrap(),
+        Applied::Upgraded {
+            from: VERSION - 1,
+            to: VERSION
+        }
+    );
+    require_current(&mut conn).await.unwrap();
+    let after: Vec<(String, i64)> = sqlx::query_as(kinds).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(after, raised);
+}
+
 async fn applied_version(conn: &mut PgConnection) -> Option<i32> {
     sqlx::query_scalar("SELECT max(version) FROM sinex_schema.applied")
         .fetch_one(conn)
