@@ -247,6 +247,12 @@ pub(crate) const STEPS: &[Step] = &[
             )]
         },
     },
+    // query.saved and analysis.request have new versions, and no table or
+    // stored row changes: the installer registers the kinds after the steps.
+    Step::Sql {
+        name: "request_kinds_with_deadlines",
+        statements: Vec::new,
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and
