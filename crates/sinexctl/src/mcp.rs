@@ -20,9 +20,17 @@ const PREFIX: &str = "sinex_";
 
 pub(crate) struct Sinex {
     client: Client,
-    /// This process relaunched as the installed program: a daemon that
-    /// still refuses its protocol is not the installed build.
-    relaunched: bool,
+    relaunching: Option<mcp_relaunch::Relaunching>,
+}
+
+impl Sinex {
+    /// Whether this process relaunched as the program installed now: a
+    /// daemon that still refuses its protocol is not the installed build.
+    fn is_installed_program(&self) -> bool {
+        self.relaunching
+            .as_ref()
+            .is_some_and(mcp_relaunch::Relaunching::is_installed_program)
+    }
 }
 
 /// The daemon refused this build's protocol (`sinexd`'s `same_protocol`, or
@@ -195,7 +203,7 @@ impl Sinex {
             .failure()
             .filter(|failure| refused_by_protocol(failure))
         {
-            if self.relaunched {
+            if self.is_installed_program() {
                 return transport(
                     declarations.mcp_refusal(&arguments, daemon_not_installed(refusal)),
                 );
@@ -316,7 +324,7 @@ impl ServerHandler for Sinex {
         if !refused_by_protocol(&failure) {
             return Ok(failure_result(&failure, moved).into());
         }
-        if self.relaunched {
+        if self.is_installed_program() {
             return Ok(failure_result(&daemon_not_installed(&failure), None).into());
         }
         let mut result = failure_result(&failure, moved);
@@ -350,9 +358,7 @@ pub(crate) async fn serve(client: Client) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let server = Sinex {
         client,
-        relaunched: relaunching
-            .as_ref()
-            .is_some_and(mcp_relaunch::Relaunching::relaunched),
+        relaunching: relaunching.clone(),
     };
     let transport = mcp_relaunch::Transport::new(
         rmcp::transport::async_rw::AsyncRwTransport::new_server(input, tokio::io::stdout()),
