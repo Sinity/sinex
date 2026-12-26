@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 hashed-blobs.workspace = true
+rustix = { version = "1", features = ["fs"] }
 sinex-protocol.workspace = true
 sinex-model.workspace = true
 serde.workspace = true

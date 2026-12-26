@@ -36,8 +36,9 @@ use crate::{Error, Result};
 use sinex_model::OperationId;
 use sinex_model::backup::{File as ManifestFile, Manifest};
 use sinex_store::backup::{self, Snapshot};
+use sinex_transport::sparse;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Component, Path};
 use tokio::sync::watch;
@@ -271,22 +272,21 @@ async fn sync_file(path: &Path) -> Result<()> {
 
 fn digest(root: &Path, relative: &str, stop: &watch::Receiver<bool>) -> Result<ManifestFile> {
     let mut input = File::open(root.join(relative))?;
-    let mut buffer = [0; 64 * 1024];
-    let mut hasher = blake3::Hasher::new();
-    let mut bytes = 0;
-    loop {
-        stopped(stop)?;
-        let size = input.read(&mut buffer)?;
-        if size == 0 {
-            break;
-        }
-        hasher.update(&buffer[..size]);
-        bytes += size as u64;
+    let bytes = input.metadata()?.len();
+    let digest = sparse::copy(
+        &mut input,
+        None,
+        bytes,
+        || stopped(stop),
+        sparse::data_range,
+    )?;
+    if input.metadata()?.len() != bytes {
+        return Err(Error::bad_request("backup file changed while hashing"));
     }
     Ok(ManifestFile {
         path: relative.into(),
         bytes,
-        blake3: hasher.finalize().to_hex().to_string(),
+        blake3: digest.to_hex().to_string(),
     })
 }
 

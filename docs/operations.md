@@ -207,6 +207,8 @@ Worktrees, caches and scratch are outside backups. NATS state is not backed up: 
 
 **Capture continues during a backup.** Preparing a backup pauses publication and spool removal, then takes the hold and the database snapshot; acquisition and parsing continue, and admission continues while the dump runs. A source holds publication only while a batch waits for its acknowledgment, so a backup can start between batches of a long read. Compression jobs a backup pauses are resumed by that backup's completion or by startup recovery, and only those; jobs paused before the copy stay paused.
 
+Local segment and producer copies preserve holes when the filesystem reports them. The digest covers the entire held prefix, including holes as zero bytes. A shorter source fails the copy. A filesystem without extent reporting uses a dense copy.
+
 **Producer state is part of the copy.** Preparation copies the daemon's stored source spools and the state of every configured producer with write access: its checkpoint, pending frames and the bytes needed to resume from that checkpoint. Media generations in progress finish before their files are copied. The manifest names the required producers and each copied file, and `producers_complete` is true only when every required producer was copied. A missing producer list, a failed pause, or a spool whose format cannot be determined stops preparation before any dump; only a complete producer set publishes a backup manifest. A directory staged as an import is not a spool: its bytes are already materials, and backup neither writes into it nor copies it.
 
 ### Holds and the boundary

@@ -391,6 +391,30 @@ fn located_media_is_recorded_without_bytes_and_other_files_keep_their_bytes() {
 }
 
 #[devkit::test]
+fn located_sparse_media_hashes_the_logical_file_without_tar_extents() {
+    use std::os::unix::fs::FileExt;
+    let root = tempfile::tempdir().unwrap();
+    let file = std::fs::File::create(root.path().join("movie.bin")).unwrap();
+    let head = b"\0\0\0\x20ftypisom";
+    file.write_all_at(head, 0).unwrap();
+    file.write_all_at(b"tail", 1 << 20).unwrap();
+    file.set_len(2 << 20).unwrap();
+    let mut expected = vec![0; 2 << 20];
+    expected[..head.len()].copy_from_slice(head);
+    expected[1 << 20..(1 << 20) + 4].copy_from_slice(b"tail");
+
+    let acquired = located_driver(root.path().into())
+        .poll(&Value::Null, &mut DirState::default())
+        .unwrap();
+    let listed = &acquired.material.as_ref().unwrap().manifest.members[0];
+    assert_eq!(listed.length, 0);
+    assert_eq!(listed.details["located"], true);
+    let node = listed.node.as_ref().unwrap();
+    assert!(node.sparse.is_none());
+    assert_eq!(node.content_hash, *blake3::hash(&expected).as_bytes());
+}
+
+#[devkit::test]
 fn a_moved_located_file_keeps_its_hash_and_records_the_old_path_removed() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("before.mp4"), media_fixture()).unwrap();

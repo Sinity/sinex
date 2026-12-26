@@ -36,7 +36,7 @@ fn main() {
         command
             .args(["check", "--offline", "--quiet"])
             .current_dir(root)
-            .env("CARGO_TARGET_DIR", root.join("target"))
+            .envs(crate::tests::fixture_build(root))
             .env("BUILD_RUN_LOG", &log)
             .env("DATABASE_URL", url)
             .env_remove("SINEX_SCHEMA_IDENTITY");
