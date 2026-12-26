@@ -77,9 +77,12 @@ cargo xtask test -p sinex-model -p sinex-query -p sinex-store -p sinex-sources -
 The daemon's unit tests live in its binary target, so `--lib` alone omits
 them, even if `-E` names `api::tests`. Select `--bin sinexd` when checking
 the daemon API. The combined commands include those tests while excluding integration
-targets and their separately built executables. Integration tests that use
-`CARGO_BIN_EXE_*` still need their integration target selected; the full
-workspace run includes them.
+targets and their separately built executables. For focused integration
+runs, xtask builds missing sibling executables without adding their tests.
+The daemon suite launches `sinexctl` and `sinex-capture`, and the CLI suite
+uses `sinexd` for offline commands. Merge checks plan package builds from
+the same base as `--base`. Report-only reruns keep the workspace build
+and execute only the failed cases.
 
 For repeated edits, put `--incremental` before the test selection to keep
 Cargo's incremental state for the selected targets.

@@ -237,9 +237,17 @@ fn with_services(
 /// workspace.
 fn test(run: &mut Run, selection: &TestRun) -> Result {
     let mut options = test_options(selection);
-    let services = if let Some(base) = test_selection::plain_affected_base(&selection.rest)
-        && selection.test_threads.is_none()
-    {
+    // Devkit narrows a merge check inside nextest, after our setup inputs
+    // are chosen. Use the same package and feature plan as an explicit base
+    // so setup sees the binaries the affected tests actually need.
+    let inherited = std::env::var("DEVKIT_TEST_BASE")
+        .ok()
+        .filter(|base| !base.is_empty());
+    let base = match selection.rest.as_slice() {
+        [] => inherited.as_deref(),
+        args => test_selection::plain_affected_base(args),
+    };
+    let services = if let Some(base) = base {
         let Some(affected) = run.step("affected targets", |run| {
             Ok(test_selection::affected_arguments(&run.root, base)?)
         })?
@@ -247,8 +255,26 @@ fn test(run: &mut Run, selection: &TestRun) -> Result {
             return run.step("test", |_| Ok(())).map_err(Into::into);
         };
         options.args = affected.args;
+        if let Some(threads) = &selection.test_threads {
+            options
+                .args
+                .extend(["--test-threads".into(), threads.clone()]);
+        }
+        // Devkit already applies the inherited filter during nextest setup.
+        if !selection.rest.is_empty()
+            && let Some(filter) = affected.filter
+        {
+            options.args.extend(["-E".into(), filter]);
+        }
         Some(affected.services)
     } else {
+        // With only failed-test reports there is no comparison to plan
+        // against. Keep the workspace build and let devkit filter execution.
+        if selection.rest.is_empty()
+            && std::env::var_os("DEVKIT_TEST_RERUN").is_some_and(|path| !path.is_empty())
+        {
+            options.args.push("--workspace".into());
+        }
         None
     };
     run_tests(run, &options, services)
@@ -263,12 +289,9 @@ fn run_tests(run: &mut Run, options: &Nextest, planned: Option<Services>) -> Res
                 Ok(test_selection::test_services(&run.root, &options.args))
             })?,
         };
-        // sinexctl's offline commands run the sinexd beside it, which only
-        // a selection that includes sinexd would otherwise build. Building
-        // it checks its queries against the schema database.
-        let daemon = test_selection::needs_daemon_binary(&options.args);
-        needs.database |= daemon;
-        if needs == Services::default() {
+        let binaries = test_selection::missing_binaries(&options.args);
+        needs.database |= binaries.contains(&"sinexd");
+        if needs == Services::default() && binaries.is_empty() {
             return Ok(Vec::new());
         }
         let services = Running::start(run, needs)?;
@@ -276,14 +299,14 @@ fn run_tests(run: &mut Run, options: &Nextest, planned: Option<Services>) -> Res
             server.prepare_test_run();
         }
         let env = services.env();
-        if daemon {
+        if !binaries.is_empty() {
             let mut build_env = options.env.clone();
             build_env.extend(env.iter().cloned());
-            run.cargo_with(
-                "sinexd for sinexctl",
-                &["build", "--locked", "-p", "sinexd"],
-                &build_env,
-            )?;
+            let mut args = vec!["build", "--locked"];
+            for name in binaries {
+                args.extend(["-p", name, "--bin", name]);
+            }
+            run.cargo_with("integration binaries", &args, &build_env)?;
         }
         running = Some(services);
         Ok(env)

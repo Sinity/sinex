@@ -125,11 +125,11 @@ Dropping the fixture reaps the child and removes its
 streams and temporary files. Devkit owns the database clone and retains
 failed test databases under its normal diagnostic policy.
 
-Run the integration tests with the default nextest profile. Select all three
-packages so the CLI, MCP and capture cases run the candidate binaries.
+Run the integration tests with the default nextest profile. xtask builds the
+CLI and capture executables beside the daemon for this selection.
 
 ```sh
-cargo xtask test -p sinexd -p sinexctl -p sinex-capture -E 'binary_id(=sinexd::integration)'
+cargo xtask test -p sinexd --test integration
 ```
 
 ## Development runs and reports
