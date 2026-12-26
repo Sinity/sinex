@@ -37,32 +37,17 @@ impl Server {
     fn close_notification(&self, _id: u32) {}
 }
 
-fn desktop(root: &Path, bus: &Bus) {
-    daemon::sources(
-        &root.join("sources.json"),
-        &["sinex.telemetry", "sinex.signals"],
-    );
-    let mut config: Value =
-        serde_json::from_slice(&std::fs::read(root.join("sources.json")).unwrap()).unwrap();
-    config["signals"] = json!({"interrupt_budget_per_hour":1,"quiet_hours":null,"notifications":{"bus_address":bus.address},"outlets":{"values":{},"actions":{},"deadline_ms":1500}});
-    std::fs::write(
-        root.join("sources.json"),
-        serde_json::to_vec(&config).unwrap(),
-    )
-    .unwrap();
+async fn desktop(bus: &Bus) -> (Daemon, PgConnection) {
+    let mut daemon = Daemon::new(&["sinex.telemetry", "sinex.signals"]);
+    daemon.config["signals"] = json!({"interrupt_budget_per_hour":1,"quiet_hours":null,"notifications":{"bus_address":bus.address},"outlets":{"values":{},"actions":{},"deadline_ms":1500}});
+    let conn = start_signals(&mut daemon).await;
+    (daemon, conn)
 }
 
 /// A notification call that never answers leaves its attempt unknown;
 /// admission goes on while it waits.
 #[devkit::test]
 async fn an_unanswered_notification_stays_unknown_and_never_holds_admission() {
-    let db = devkit::pg::test_database().unwrap();
-    let database = db.url(None);
-    let nats = devkit::nats::test_nats().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let root = root.path();
-    let store = root.join("store");
-    let socket = root.join("api.sock");
     let bus = Bus::start();
     let calls = Arc::new(AtomicUsize::new(0));
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -81,32 +66,27 @@ async fn an_unanswered_notification_stays_unknown_and_never_holds_admission() {
         .build()
         .await
         .unwrap();
-    std::fs::create_dir(root.join("tokens")).unwrap();
-    std::fs::write(root.join("tokens/operator.token"), TOKEN).unwrap();
-    desktop(root, &bus);
-    let process = start(&database, &store, root, &nats).await;
-    let mut conn = PgConnection::connect(&database).await.unwrap();
-    wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints", 1).await;
+    let (mut daemon, mut conn) = desktop(&bus).await;
     let mut rule = rule("desktop-guard", "notice");
     rule["interrupt"] = json!(true);
-    ok(
-        &socket,
+    daemon.call(
+        OPERATOR,
         json!({"method":"watch","action":"add","name":"desktop-guard","rule":rule.to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
-    moment_note(&socket, "synthetic controlled desktop delivery");
+    moment_note(&daemon, "synthetic controlled desktop delivery");
     if let Err(elapsed) = tokio::time::timeout(Duration::from_secs(30), entered.notified()).await {
         panic!(
             "first desktop Notify: {elapsed}; observed calls: {}; daemon log:\n{}",
             calls.load(Ordering::SeqCst),
-            process.log()
+            daemon.log()
         );
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     // The issued platform call shares no admission lock.
-    let another = moment_note(&socket, "synthetic admission during desktop timeout");
+    let another = moment_note(&daemon, "synthetic admission during desktop timeout");
     assert!(another["event"].as_str().is_some());
-    let mut policy_conn = PgConnection::connect(&database).await.unwrap();
+    let mut policy_conn = daemon.fault_connection().await;
     let policy = tokio::spawn(async move {
         sinex_store::privacy::set_source_class(
             &mut policy_conn,
@@ -144,7 +124,7 @@ async fn an_unanswered_notification_stays_unknown_and_never_holds_admission() {
         1,
         "an unknown attempt is terminal and never sent again"
     );
-    process.stop().await;
+    daemon.stop().await;
 }
 
 struct ImmediateServer {
@@ -179,32 +159,20 @@ impl ImmediateServer {
 /// selected.
 #[devkit::test]
 async fn a_missing_server_is_retried_once_when_it_appears() {
-    let db = devkit::pg::test_database().unwrap();
-    let database = db.url(None);
-    let nats = devkit::nats::test_nats().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let root = root.path();
     let bus = Bus::start();
-    let store = root.join("store");
-    let socket = root.join("api.sock");
-    std::fs::create_dir(root.join("tokens")).unwrap();
-    std::fs::write(root.join("tokens/operator.token"), TOKEN).unwrap();
-    desktop(root, &bus);
-    let process = start(&database, &store, root, &nats).await;
-    let mut conn = PgConnection::connect(&database).await.unwrap();
-    wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints", 1).await;
+    let (mut daemon, mut conn) = desktop(&bus).await;
     let mut watched = rule("held-group", "notice");
     watched["interrupt"] = json!(true);
     watched["query"] = json!(
         "events where event_type = operator.mark AND payload.text = \"synthetic watched input\" | group by event_type | count"
     );
-    ok(
-        &socket,
+    daemon.call(
+        OPERATOR,
         json!({"method":"watch","action":"add","name":"held-group","rule":watched.to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
-    let original = moment_note(&socket, "synthetic watched input");
-    let matched = daemon::rows(&socket, TOKEN, watched["query"].as_str().unwrap(), 50);
+    let original = moment_note(&daemon, "synthetic watched input");
+    let matched = daemon.rows_page(OPERATOR, watched["query"].as_str().unwrap(), 50);
     assert_eq!(
         matched["total"], 1,
         "the watched payload creates one group: {matched}"
@@ -263,14 +231,14 @@ async fn a_missing_server_is_retried_once_when_it_appears() {
         deliveries, 1,
         "server appearance retries the original delivery"
     );
-    process.stop().await;
-    let process = start(&database, &store, root, &nats).await;
-    moment_note(&socket, "synthetic unrelated input");
+    daemon.stop().await;
+    daemon.start().await;
+    moment_note(&daemon, "synthetic unrelated input");
     wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints WHERE (state->>'observed_seq')::bigint >= (SELECT max(commit_seq) FROM core.events WHERE event_type='operator.mark')", 1).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
         "restart keeps the delivered notice terminal"
     );
-    process.stop().await;
+    daemon.stop().await;
 }

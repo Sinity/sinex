@@ -239,30 +239,13 @@ impl ShutdownFixture {
         std::fs::create_dir(root.path().join("tokens")).unwrap();
         let history = root.path().join("history");
         std::fs::File::create(&history).unwrap();
-        let excluded: serde_json::Map<String, serde_json::Value> = sinex_sources::sources::specs()
-            .iter()
-            .filter(|source| source.name != "terminal.zsh-history")
-            .map(|source| {
-                (
-                    source.name.into(),
-                    serde_json::json!({"reason": "synthetic zsh only"}),
-                )
-            })
-            .collect();
-        // Only the history readings belong in the expected confirmed stream.
-        let mut derivations = crate::support::daemon::derivations();
-        for enabled in derivations.values_mut() {
-            *enabled = false.into();
-        }
+        let mut config = crate::support::daemon::source_config(&["terminal.zsh-history"]);
+        crate::support::daemon::disable_derivations(&mut config);
+        config["discovery"] = serde_json::json!({"inputs": {"zsh": [history]}});
+        config["sources"] = serde_json::json!({"terminal.zsh-history": {"class": "open"}});
         std::fs::write(
             root.path().join("sources.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "exclude": excluded,
-                "discovery": {"inputs": {"zsh": [history]}},
-                "sources": {"terminal.zsh-history": {"class": "open"}},
-                "derivations": derivations
-            }))
-            .unwrap(),
+            serde_json::to_vec(&config).unwrap(),
         )
         .unwrap();
         Self { root, database }

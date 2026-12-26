@@ -297,21 +297,8 @@ impl Target {
             "--host",
             HOST,
         ]);
-        let excluded: serde_json::Map<String, serde_json::Value> = sinex_sources::sources::specs()
-            .into_iter()
-            .map(|spec| {
-                (
-                    spec.name.to_owned(),
-                    serde_json::json!({"reason": "publisher fixture has no live sources"}),
-                )
-            })
-            .collect();
         let config = inputs.dir.join("sources.json");
-        std::fs::write(
-            &config,
-            serde_json::to_vec(&serde_json::json!({"exclude": excluded, "derivations": crate::support::daemon::derivations()})).unwrap(),
-        )
-        .unwrap();
+        crate::support::daemon::sources(&config, &[]);
         c.arg("--tokens")
             .arg(&tokens)
             .arg("--sources")
