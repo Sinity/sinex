@@ -107,13 +107,15 @@ through the relevant clients and retire disposable run data.
 
 Change all connected callers, tests and docs together. Branch from
 `origin/master`; preserve other changes and stage explicit paths. Commits
-explain why. Master requires `local-check` on the exact pull request head:
+explain why. Master requires `local-check` on the commit submitted for landing:
 the host's signed merge check of a clean committed snapshot (lint, build and
 the tests the change can affect; a test that also fails at the merge base
-does not block). The queue checks the combined tree the same way. Passing
-every test is not a merge prerequisite: the full check and fuzzing run on
+does not block).
+Passing every test is not a merge prerequisite. The full check and fuzzing run on
 master several times a day, packaging on every push, and their failures
 become Beads issues fixed forward. After a failure rerun only what failed.
+The queue checks the combined tree once and splits only failed groups.
+Do not pre-check each head or open manual integration PRs for batching.
 Run the queue only through the declared `land_queue` operation.
 Leave unfinished work as a draft PR, which the queue skips. Rebase for actual conflicts.
 Retain hooks and protection. A PR description states the changed behavior,

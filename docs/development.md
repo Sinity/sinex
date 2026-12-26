@@ -155,19 +155,24 @@ declarations in memory. Neither command refreshes the registry history.
 
 ## Landing
 
-Leave pull requests in draft until review passes. The queue runs the
-host's merge check of each head in a clean copy of the commit inside the
-locked Nix environment: `cargo xtask check` with every test step narrowed to
-the tests the change can affect since its merge base with master. Nextest
-retries a failed test once; tests that still fail run again, alone, at the
-merge base, and a test that fails there too does not count against the
-change. The host verifies the signed result before reporting
-`local-check`.
+Leave pull requests in draft until review passes. The queue stages ready
+changes together on master and checks that proposal once in a clean,
+locked Nix environment. The host verifies the signed result before
+reporting `local-check` on the checked commit.
 
-The queue checks the proposed merge tree the same way. For one pull request
-it uses a protected squash merge and compares the resulting tree. For
-several it fast-forwards master once to the signed, tested commit, then
-closes the included pull requests with a link to that commit.
+The merge check runs `cargo xtask check` with tests selected by changes
+since the merge base. Nextest retries a failure once. A test that also
+fails in isolation at the merge base does not block landing.
+
+A failed group splits in half, older changes first. Only a change that
+fails alone is sent back. After the first passing group lands, the queue
+stages the remaining changes on the new master. A host error stops the
+cycle without blaming a pull request.
+
+When a single head already has the proposed tree, the queue checks that
+head and compares the protected squash result with the proposal. Otherwise
+it advances master atomically to the checked commit and closes the included
+requests with a link to it. Source heads inherit no batch status.
 
 The scheduled workflows on master (the full `check` four times a day,
 `fuzz` twice a day and `package` on every push) are the thorough checks. A
