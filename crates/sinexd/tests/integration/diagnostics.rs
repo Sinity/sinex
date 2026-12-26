@@ -2,7 +2,7 @@ use std::process::Command;
 
 #[test]
 fn doctor_reports_unavailable_database_and_store_without_the_daemon() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::support::scenario_dir();
     let output = Command::new(env!("CARGO_BIN_EXE_sinexd"))
         .args([
             "admin",
@@ -61,7 +61,7 @@ fn status_refuses_an_unavailable_database() {
 
 #[test]
 fn daemon_requires_a_named_zone_before_connecting_to_its_database() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::support::scenario_dir();
     let run = |zone: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sinexd"));
         command
@@ -121,7 +121,7 @@ fn commands_without_day_settings_do_not_require_a_named_system_zone() {
 
 #[devkit::test]
 async fn doctor_keeps_search_lag_and_past_failures_informational(db: devkit::pg::TestDatabase) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::support::scenario_dir();
     let store = directory.path().join("store");
     let history = directory.path().join("history.zsh");
     std::fs::write(

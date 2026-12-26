@@ -108,8 +108,9 @@ in the clone. Use `crash()` to kill and reap the child before restarting
 with the same state, and `stop().await` to assert graceful shutdown.
 Use `Daemon::with_database` for offline commands sharing the daemon clone.
 For offline-only scenarios, [the offline fixture](../crates/sinexd/tests/integration/support/offline.rs)
-creates a fresh store per clone. Its input directory resolves the runner's
-temporary root before passing paths to confined readers.
+creates a fresh store per clone. Use `support::scenario_dir()` for test
+inputs, spools and stores. It resolves the runner's temporary root before
+passing paths to confined readers.
 The publisher crash and shutdown scenarios share the source configuration
 helpers but control the process directly to test signal handling and recovery.
 

@@ -108,7 +108,7 @@ async fn capture_only_binary_spools_before_daemon_and_resumes_over_nats_once() {
     let db = devkit::pg::test_database().unwrap();
     let database = db.url(None);
     let nats = devkit::nats::test_nats().unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::support::scenario_dir();
     let root = dir.path();
     let watched = root.join("watched");
     std::fs::create_dir(&watched).unwrap();

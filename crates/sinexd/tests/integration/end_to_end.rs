@@ -2,11 +2,7 @@
 //! small generated inputs: staging, replay, archive, tombstone. Run through `xtask
 //! test`, which provides the development database.
 
-use crate::support::{
-    self,
-    daemon::finish,
-    offline::{self, Target},
-};
+use crate::support::{self, daemon::finish, offline::Target};
 use sqlx::{Connection, PgConnection, Row};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +15,7 @@ struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new() -> Self {
-        Self(offline::inputs())
+        Self(support::scenario_dir())
     }
 
     fn path(&self) -> &Path {

@@ -39,7 +39,7 @@ async fn a_stage_of_nothing_readable_is_refused() {
 #[devkit::test]
 async fn an_agent_stages_only_under_the_allowed_roots() {
     let mut w = Daemon::new(&[]);
-    let root = std::fs::canonicalize(w.root()).unwrap();
+    let root = w.root();
     let home = root.join("home");
     let secret = home.join(".ssh/id_synthetic");
     std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
@@ -82,7 +82,7 @@ async fn an_agent_stages_only_under_the_allowed_roots() {
 #[devkit::test]
 async fn library_add_outside_declared_roots_refused() {
     let mut w = Daemon::new(&[]);
-    let root = std::fs::canonicalize(w.root()).unwrap();
+    let root = w.root();
     let allowed = root.join("allowed");
     let outside = root.join("outside");
     std::fs::create_dir(&allowed).unwrap();

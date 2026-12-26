@@ -347,8 +347,7 @@ impl Daemon {
     /// The same clone can be prepared and queried with offline admin commands.
     pub(crate) fn with_database(allowed: &[&str], database: devkit::pg::TestDatabase) -> Self {
         let nats = devkit::nats::test_nats().unwrap();
-        // Short: the API and notification socket paths must fit `sun_path`.
-        let dir = tempfile::Builder::new().prefix("sxd").tempdir().unwrap();
+        let dir = super::scenario_dir();
         let tokens = dir.path().join("tokens");
         std::fs::create_dir(&tokens).unwrap();
         for (file, token) in [
@@ -404,7 +403,7 @@ impl Daemon {
     }
 
     pub(crate) fn staging_root(&mut self) -> PathBuf {
-        let path = std::fs::canonicalize(self.root()).unwrap().join("inputs");
+        let path = self.root().join("inputs");
         std::fs::create_dir(&path).unwrap();
         self.config["staging_roots"] = serde_json::json!([path]);
         path

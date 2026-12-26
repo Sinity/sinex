@@ -5,12 +5,6 @@ use sqlx::{Connection, PgConnection};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The runner may expose TMPDIR through /proc/.../fd. Give child processes
-/// real paths so confined readers never have to follow that symlink.
-pub(crate) fn inputs() -> tempfile::TempDir {
-    tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
-}
-
 /// One clone and a fresh store under the scenario's temporary directory.
 /// Clone names can be reused before the scenario ends.
 pub(crate) struct Target {

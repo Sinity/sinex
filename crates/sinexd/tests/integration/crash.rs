@@ -12,11 +12,7 @@
 mod private_history;
 mod progress;
 
-use crate::support::{
-    self,
-    daemon::finish,
-    offline::{self, Target},
-};
+use crate::support::{self, daemon::finish, offline::Target};
 use sqlx::{PgConnection, Row};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -126,7 +122,7 @@ impl Inputs {
     }
 
     fn new(zsh_lines: usize, atuin_rows: usize) -> Self {
-        let dir = offline::inputs();
+        let dir = support::scenario_dir();
         let zsh = dir.path().join("zsh_history");
         let mut text = String::new();
         for i in 0..zsh_lines {

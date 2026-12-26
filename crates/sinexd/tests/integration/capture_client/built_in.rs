@@ -178,7 +178,7 @@ async fn stream_bytes_are_stored_before_their_events_commit() {
     let db = devkit::pg::test_database().unwrap();
     let database = db.url(None);
     let nats = devkit::nats::test_nats().unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::support::scenario_dir();
     let root = dir.path();
     let bus = Bus::start();
     let service = zbus::connection::Builder::address(bus.address.as_str())

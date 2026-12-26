@@ -174,7 +174,7 @@ async fn assert_provenance(
 #[devkit::test]
 async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision() {
     let mut daemon = Daemon::new(&[]);
-    let root = std::fs::canonicalize(daemon.root()).unwrap();
+    let root = daemon.root();
     let library = root.join("documents");
     std::fs::create_dir(&library).unwrap();
     let fixtures = fixtures();
@@ -275,7 +275,7 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
 #[devkit::test]
 async fn captured_documents_are_searchable() {
     let mut daemon = Daemon::new(&["knowledge.documents"]);
-    let root = std::fs::canonicalize(daemon.root()).unwrap();
+    let root = daemon.root();
     let documents = root.join("documents");
     std::fs::create_dir_all(documents.join("nested")).unwrap();
     let fixtures = fixtures();

@@ -40,7 +40,7 @@ async fn sigterm_finishes_empty_source_daemon_and_releases_writer_for_restart() 
     let db = devkit::pg::test_database().expect("run through xtask test");
     let database = db.url(None);
     let nats = devkit::nats::test_nats().expect("run through xtask test");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::support::scenario_dir();
     let store = dir.path().join("store");
     let tokens = dir.path().join("tokens");
     std::fs::create_dir(&tokens).unwrap();
@@ -227,7 +227,7 @@ struct ShutdownFixture {
 
 impl ShutdownFixture {
     fn new(database: String) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::support::scenario_dir();
         std::fs::create_dir(root.path().join("tokens")).unwrap();
         let history = root.path().join("history");
         std::fs::File::create(&history).unwrap();
