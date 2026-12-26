@@ -39,6 +39,19 @@ impl Process {
         std::fs::read_to_string(&self.log).unwrap()
     }
 
+    async fn exited(&mut self) -> std::process::ExitStatus {
+        // Subscribe before checking the child. A signal can refer to another
+        // child or several at once, so only try_wait proves this one's exit.
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut changed = signal(SignalKind::child()).unwrap();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            changed.recv().await.expect("child signal listener");
+        }
+    }
+
     /// Leave the runtime free to serve the test's proxy during shutdown.
     pub(crate) async fn stop(mut self) {
         tokio::task::spawn_blocking(move || {
