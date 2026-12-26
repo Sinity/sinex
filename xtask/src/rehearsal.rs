@@ -1,7 +1,7 @@
 //! Run only inside a disposable whole-state lab. PostgreSQL and the daemon
 //! never see production sockets, configuration, tokens or ingress.
-use crate::bench::measurements::Process;
 use crate::{Result, development};
+use devkit::daemon::Daemon;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -216,22 +216,17 @@ fn measure(options: &Options, dir: &Path, store: &Path) -> Result<Value> {
     )
 }
 
-fn clients(
-    options: &Options,
-    dir: &Path,
-    store: &Path,
+fn run_daemon<T>(
+    binary: &Path,
     database: &str,
-    version: u64,
-) -> Result<&'static str> {
+    store: &Path,
+    dir: &Path,
+    sources: Option<&Path>,
+    run: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
     let nats = devkit::nats::Server::start()?;
     let socket = dir.join("api.sock");
-    let token = dir.join("read.token");
-    fs::write(
-        &token,
-        fs::read_to_string("/proc/sys/kernel/random/uuid").map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    let mut command = Command::new(&options.candidate);
+    let mut command = Command::new(binary);
     development::daemon_arguments(
         &mut command,
         database,
@@ -239,76 +234,96 @@ fn clients(
         nats.url(),
         dir,
         &socket,
-        None,
+        sources,
     );
-    let mut daemon = Process(
+    let mut daemon = Daemon::spawn(
         command
             .args(["--zone", "UTC"])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?,
-        None,
-    );
+            .stderr(Stdio::null()),
+    )
+    .map_err(|e| e.to_string())?;
     let started = Instant::now();
     while !development::ready(&socket) {
-        if let Some(status) = daemon.0.try_wait().map_err(|e| e.to_string())? {
-            return Err(format!("candidate exited before readiness ({status})"));
+        if let Some(status) = daemon.try_wait().map_err(|e| e.to_string())? {
+            return Err(format!("daemon exited before readiness ({status})"));
         }
         if started.elapsed() > Duration::from_secs(90) {
-            return Err("candidate readiness timeout".into());
+            return Err("daemon readiness timeout".into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let request = |client: &Path, verb: &str| {
-        Command::new(client)
-            .args([
-                verb,
-                "--json",
-                "--deadline",
-                "60000",
-                "--endpoint",
-                &format!("unix:{}", socket.display()),
-                "--token-file",
-            ])
-            .arg(&token)
-            .output()
-            .map_err(|e| format!("{verb}: {e}"))
-    };
-    let installed = Path::new("/run/current-system/sw/bin/sinexctl");
-    let candidate = options.candidate.with_file_name("sinexctl");
-    let status = request(installed, "status")?;
-    let reply: Value = serde_json::from_slice(&status.stdout)
-        .map_err(|e| format!("invalid deployed status: {e}"))?;
-    let deployed = if status.status.success() {
-        validate_read("status", &reply, version)?;
-        "compatible"
-    } else if status.status.code() == Some(6)
-        && protocol_refusal(&reply)
-        && installed.canonicalize().map_err(|e| e.to_string())?
-            != candidate.canonicalize().map_err(|e| e.to_string())?
-    {
-        "restart_required"
-    } else {
-        return Err(format!("deployed status ({})", status.status));
-    };
-    for verb in ["status", "analysis-catalog"] {
-        let output = request(&candidate, verb)?;
-        if !output.status.success() {
-            return Err(format!("candidate {verb} ({})", output.status));
+    let result = run(&socket);
+    let shutdown = daemon
+        .stop(Instant::now() + Duration::from_secs(30))
+        .map_err(|e| format!("daemon shutdown: {e}"))
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("daemon shutdown ({status})"))
+            }
+        });
+    finish(result, shutdown)
+}
+
+fn clients(
+    options: &Options,
+    dir: &Path,
+    store: &Path,
+    database: &str,
+    version: u64,
+) -> Result<&'static str> {
+    let token = dir.join("read.token");
+    fs::write(
+        &token,
+        fs::read_to_string("/proc/sys/kernel/random/uuid").map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    run_daemon(&options.candidate, database, store, dir, None, |socket| {
+        let request = |client: &Path, verb: &str| {
+            Command::new(client)
+                .args([
+                    verb,
+                    "--json",
+                    "--deadline",
+                    "60000",
+                    "--endpoint",
+                    &format!("unix:{}", socket.display()),
+                    "--token-file",
+                ])
+                .arg(&token)
+                .output()
+                .map_err(|e| format!("{verb}: {e}"))
+        };
+        let installed = Path::new("/run/current-system/sw/bin/sinexctl");
+        let candidate = options.candidate.with_file_name("sinexctl");
+        let status = request(installed, "status")?;
+        let reply: Value = serde_json::from_slice(&status.stdout)
+            .map_err(|e| format!("invalid deployed status: {e}"))?;
+        let deployed = if status.status.success() {
+            validate_read("status", &reply, version)?;
+            "compatible"
+        } else if status.status.code() == Some(6)
+            && protocol_refusal(&reply)
+            && installed.canonicalize().map_err(|e| e.to_string())?
+                != candidate.canonicalize().map_err(|e| e.to_string())?
+        {
+            "restart_required"
+        } else {
+            return Err(format!("deployed status ({})", status.status));
+        };
+        for verb in ["status", "analysis-catalog"] {
+            let output = request(&candidate, verb)?;
+            if !output.status.success() {
+                return Err(format!("candidate {verb} ({})", output.status));
+            }
+            let value: Value = serde_json::from_slice(&output.stdout)
+                .map_err(|e| format!("invalid {verb} response: {e}"))?;
+            validate_read(verb, &value, version)?;
         }
-        let value: Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| format!("invalid {verb} response: {e}"))?;
-        validate_read(verb, &value, version)?;
-    }
-    if daemon.0.try_wait().map_err(|e| e.to_string())?.is_some() {
-        return Err("candidate exited during client checks".into());
-    }
-    let stopped = daemon.stop()?;
-    if !stopped.success() {
-        return Err(format!("candidate shutdown ({stopped})"));
-    }
-    Ok(deployed)
+        Ok(deployed)
+    })
 }
 
 // A stale client can also synthesize daemon_protocol_mismatch when it

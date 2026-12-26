@@ -83,6 +83,11 @@ test run and reaped on every exit path.
 
 ### Integration tests through a running daemon
 
+Use `devkit::daemon::Daemon` for a child outside the full fixture. Keep
+readiness and protocol checks with the caller. On Linux a killed test
+takes its daemon with it. For a clean shutdown, check the exit status from
+`stop(deadline)` and keep stderr available for diagnostics.
+
 Use [the integration fixture](../crates/sinexd/tests/integration/support/daemon.rs)
 for behavior that crosses the daemon boundary. `Daemon::new(&[])` selects no
 live sources. Populate its staging root with synthetic files and set times

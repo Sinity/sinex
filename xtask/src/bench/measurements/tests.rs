@@ -4,14 +4,15 @@ use super::*;
 fn nats_is_reaped_when_a_measurement_returns_an_error() {
     let mut child_id = None;
     let measured = (|| -> Result<(), String> {
-        let child = Command::new("nats-server")
-            .args(["-a", "127.0.0.1", "-p", &free_port()?.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        let child = Daemon::spawn(
+            Command::new("nats-server")
+                .args(["-a", "127.0.0.1", "-p", &free_port()?.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .map_err(|e| e.to_string())?;
         child_id = Some(child.id());
-        let _nats: Process = Process(child, None);
+
         Err("measurement failed".into())
     })();
     assert_eq!(measured.unwrap_err(), "measurement failed");
@@ -22,24 +23,22 @@ fn nats_is_reaped_when_a_measurement_returns_an_error() {
 fn readiness_waits_for_the_termination_handler() {
     use std::io::{BufRead, Write as _};
 
-    let child = Command::new("python3")
+    let mut child = Daemon::spawn(Command::new("python3")
         .args([
             "-c",
             "import signal, sys\nsignal.signal(signal.SIGTERM, signal.SIG_DFL)\nprint('starting', flush=True)\nsys.stdin.readline()\nsignal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\nprint('ready', flush=True)\nsignal.pause()\n",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()
+        )
         .unwrap();
-    let mut child = Process(child, None);
-    let mut output = std::io::BufReader::new(child.0.stdout.take().unwrap());
-    let status = PathBuf::from(format!("/proc/{}/status", child.0.id()));
+    let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+    let status = PathBuf::from(format!("/proc/{}/status", child.id()));
     let mut line = String::new();
     output.read_line(&mut line).unwrap();
     assert_eq!(line, "starting\n");
     assert!(!handles_termination(&fs::read_to_string(&status).unwrap()));
     child
-        .0
         .stdin
         .as_mut()
         .unwrap()
@@ -49,7 +48,12 @@ fn readiness_waits_for_the_termination_handler() {
     output.read_line(&mut line).unwrap();
     assert_eq!(line, "ready\n");
     assert!(handles_termination(&fs::read_to_string(&status).unwrap()));
-    assert!(child.stop().unwrap().success());
+    assert!(
+        child
+            .stop(Instant::now() + Duration::from_secs(10))
+            .unwrap()
+            .success()
+    );
 }
 
 #[devkit::test]

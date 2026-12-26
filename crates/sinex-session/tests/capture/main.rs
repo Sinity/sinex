@@ -1,9 +1,10 @@
 #[path = "../../../sinex-source-core/tests/support/hello.rs"]
 mod hello;
+use devkit::daemon::Daemon;
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 fn hello_runtime() -> tokio::runtime::Runtime {
@@ -23,10 +24,9 @@ fn fixture_deadline() -> Instant {
 }
 
 struct Session {
-    child: Option<Child>,
+    child: Daemon,
     stderr: tempfile::NamedTempFile,
     stderr_read: u64,
-    reaped: bool,
     until: Instant,
 }
 
@@ -34,21 +34,19 @@ impl Session {
     fn spawn(command: &mut Command, until: Instant) -> Self {
         // A stalled child must not block on stderr before its failure can be reported.
         let stderr = tempfile::NamedTempFile::new().unwrap();
-        let child = command.stderr(stderr.reopen().unwrap()).spawn().unwrap();
+        let child = Daemon::spawn(command.stderr(stderr.reopen().unwrap())).unwrap();
         Self {
-            child: Some(child),
+            child,
             stderr,
             stderr_read: 0,
-            reaped: false,
             until,
         }
     }
 
     fn diagnostics(&mut self, phase: &str) -> String {
-        let child = self.child.as_mut().unwrap();
+        let child = &mut self.child;
         let pid = child.id();
         let status = child.try_wait();
-        self.reaped |= matches!(status, Ok(Some(_)));
         let wchan = std::fs::read_to_string(format!("/proc/{pid}/wchan"));
         let tail = (|| -> std::io::Result<String> {
             let mut file = self.stderr.reopen()?;
@@ -65,24 +63,8 @@ impl Session {
         format!("phase={phase}; pid={pid}; try_wait={status:?}; wchan={wchan:?}; stderr={tail:?}")
     }
 
-    fn signal(&self, signal: &str) {
-        assert!(
-            Command::new("sh")
-                .args([
-                    "-c",
-                    "kill -$1 $2",
-                    "fixture",
-                    signal,
-                    &self.child.as_ref().unwrap().id().to_string(),
-                ])
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
-
-    fn stop(self) -> Output {
-        self.signal("TERM");
+    fn stop(mut self) -> Output {
+        self.child.signal(libc::SIGTERM).unwrap();
         self.finish()
     }
 
@@ -102,8 +84,7 @@ impl Session {
             let read = reader.read_line(&mut line).unwrap();
             self.stderr_read += read as u64;
             if read == 0 || !line.ends_with('\n') {
-                let status = self.child.as_mut().unwrap().try_wait().unwrap();
-                self.reaped |= status.is_some();
+                let status = self.child.try_wait().unwrap();
                 if status.is_none() {
                     std::thread::sleep(Duration::from_millis(10));
                     continue;
@@ -126,48 +107,32 @@ impl Session {
     }
 
     fn finish(mut self) -> Output {
-        loop {
-            if self.child.as_mut().unwrap().try_wait().unwrap().is_some() {
-                let mut output = self.child.take().unwrap().wait_with_output().unwrap();
-                let mut stderr = self.stderr.reopen().unwrap();
-                stderr.seek(SeekFrom::Start(self.stderr_read)).unwrap();
-                stderr.read_to_end(&mut output.stderr).unwrap();
-                return output;
-            }
-            assert!(
-                Instant::now() < self.until,
-                "session did not stop on its own; {}",
+        let status = self.child.wait_until(self.until).unwrap_or_else(|e| {
+            panic!(
+                "session did not stop: {e}; {}",
                 self.diagnostics("waiting for session exit")
-            );
-            std::thread::sleep(Duration::from_millis(10));
+            )
+        });
+        let mut output = Output {
+            status,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        if let Some(mut stdout) = self.child.stdout.take() {
+            stdout.read_to_end(&mut output.stdout).unwrap();
         }
+        let mut stderr = self.stderr.reopen().unwrap();
+        stderr.seek(SeekFrom::Start(self.stderr_read)).unwrap();
+        stderr.read_to_end(&mut output.stderr).unwrap();
+        output
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
-            // Failure reporting may already have observed and reaped an exited child.
-            if self.reaped {
-                return;
-            }
-            // The fixture may have exited before TERM. The wait loop below
-            // checks that it is gone and escalates if necessary.
-            Command::new("sh")
-                .args(["-c", "kill -TERM $1", "fixture", &child.id().to_string()])
-                .status()
-                .ok();
-            let until = Instant::now() + Duration::from_secs(1);
-            while child.try_wait().ok().flatten().is_none() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            // Drop must still reap a child that exited just before kill.
-            if let Err(error) = child.kill() {
-                eprintln!("could not stop session fixture: {error}");
-            }
-            if let Err(error) = child.wait() {
-                eprintln!("could not reap session fixture: {error}");
-            }
+        // Give the session a chance to join its own capture children on panic.
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.stop(Instant::now() + Duration::from_secs(1));
         }
     }
 }
@@ -335,13 +300,7 @@ exec sleep 3600
             == before
         {
             assert!(
-                session
-                    .child
-                    .as_mut()
-                    .unwrap()
-                    .try_wait()
-                    .unwrap()
-                    .is_none(),
+                session.child.try_wait().unwrap().is_none(),
                 "publishing failure ended the session"
             );
             assert!(
@@ -351,15 +310,7 @@ exec sleep 3600
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(
-            session
-                .child
-                .as_mut()
-                .unwrap()
-                .try_wait()
-                .unwrap()
-                .is_none()
-        );
+        assert!(session.child.try_wait().unwrap().is_none());
         for pid in self.pids().into_iter().chain(self.descendants()) {
             assert!(
                 Path::new(&format!("/proc/{pid}")).exists(),
@@ -501,7 +452,7 @@ fn run_deadline_reaps_both_clipboard_selections() {
 #[devkit::test]
 fn run_signals_join_capture_threads_and_reap_children() {
     let until = fixture_deadline();
-    for signal in ["INT", "TERM"] {
+    for signal in [libc::SIGINT, libc::SIGTERM] {
         let nats = devkit::nats::test_nats().unwrap();
         let runtime = hello_runtime();
         let _hello: tokio::task::JoinHandle<()> = runtime.block_on(hello::hello(
@@ -512,7 +463,7 @@ fn run_signals_join_capture_threads_and_reap_children() {
         let fixture = Fixture::new();
         let mut session = Session::spawn(&mut fixture.run(&nats), until);
         fixture.started(&mut session, 2);
-        session.signal(signal);
+        session.child.signal(signal).unwrap();
         let output = session.finish();
         assert!(
             output.status.success(),
@@ -697,7 +648,7 @@ async fn capture_stops_its_child_when_only_the_command_receives_sigterm() {
     );
     let child = loop {
         assert!(
-            daemon.child.as_mut().unwrap().try_wait().unwrap().is_none(),
+            daemon.child.try_wait().unwrap().is_none(),
             "capture stopped before its reader started"
         );
         if let Ok(pid) = std::fs::read_to_string(&child_pid_file)
@@ -712,25 +663,12 @@ async fn capture_stops_its_child_when_only_the_command_receives_sigterm() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
+    let output = daemon.stop();
     assert!(
-        Command::new("kill")
-            .args(["-TERM", &daemon.child.as_mut().unwrap().id().to_string()])
-            .status()
-            .unwrap()
-            .success()
+        output.status.success(),
+        "capture exited with {}",
+        output.status
     );
-    loop {
-        if let Some(status) = daemon.child.as_mut().unwrap().try_wait().unwrap() {
-            assert!(status.success(), "capture exited with {status}");
-            break;
-        }
-        assert!(
-            Instant::now() < daemon.until,
-            "capture did not stop after SIGTERM; {}",
-            daemon.diagnostics("waiting for journal command exit")
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
     assert!(
         !Path::new(&format!("/proc/{child}")).exists(),
         "journal reader was not reaped"

@@ -17,6 +17,7 @@ serde_json.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+libc = "0.2"
 # tests/capture includes sinex-source-core's NATS test support.
 sinex-transport.workspace = true
 async-nats.workspace = true

@@ -99,14 +99,14 @@ impl World {
     /// The structured answers of `sinex_*` tool calls made by one
     /// `sinexctl mcp` server, in order.
     fn mcp(&self, token: &str, calls: &[(&str, Value)]) -> Vec<Value> {
-        let mut child = self
-            .cli(token)
-            .arg("mcp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = devkit::daemon::Daemon::spawn(
+            self.cli(token)
+                .arg("mcp")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null()),
+        )
+        .unwrap();
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let mut send = |message: Value| {
@@ -141,8 +141,6 @@ impl World {
         send(json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}));
         let listed = receive(0);
         answers.push(listed["result"]["tools"].clone());
-        child.kill().unwrap();
-        child.wait().unwrap();
         answers
     }
 }
@@ -344,20 +342,21 @@ async fn every_moved_read_command_has_a_line() {
     }
 
     // `follow` is `read --follow`: a later matching row arrives once.
-    let mut follow = world
-        .cli(READ)
-        .args([
-            "--json",
-            "--deadline",
-            "none",
-            "events where event_type = command.imported",
-            "read",
-            "--follow",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut follow = devkit::daemon::Daemon::spawn(
+        world
+            .cli(READ)
+            .args([
+                "--json",
+                "--deadline",
+                "none",
+                "events where event_type = command.imported",
+                "read",
+                "--follow",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .unwrap();
     let (sender, received) = std::sync::mpsc::channel();
     let stdout = BufReader::new(follow.stdout.take().unwrap());
     std::thread::spawn(move || {
@@ -394,8 +393,6 @@ async fn every_moved_read_command_has_a_line() {
     assert!(row["row"]["payload"].get("command").is_none(), "{row}");
     let when: jiff::Timestamp = row["row"]["when"].as_str().unwrap().parse().unwrap();
     assert_eq!(when.as_second(), FIRST + 180, "{row}");
-    follow.kill().unwrap();
-    follow.wait().unwrap();
 }
 
 #[devkit::test]

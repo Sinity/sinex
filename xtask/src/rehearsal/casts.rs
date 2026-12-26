@@ -106,7 +106,6 @@ fn with_daemon<T>(
     run: impl FnOnce(&Path, &Path) -> Result<T>,
 ) -> Result<T> {
     let runtime = tempfile::tempdir_in(dir).map_err(io)?;
-    let socket = runtime.path().join("api.sock");
     let token = runtime.path().join("operator.token");
     fs::write(
         &token,
@@ -122,45 +121,14 @@ fn with_daemon<T>(
         consumer_sources(&catalog, &Default::default())?.to_string(),
     )
     .map_err(io)?;
-    let nats = devkit::nats::Server::start()?;
-    let mut command = Command::new(binary);
-    development::daemon_arguments(
-        &mut command,
+    run_daemon(
+        binary,
         database,
         store,
-        nats.url(),
         runtime.path(),
-        &socket,
         Some(&config),
-    );
-    let mut daemon = Process(
-        command
-            .args(["--zone", "UTC"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(io)?,
-        None,
-    );
-    let started = Instant::now();
-    while !development::ready(&socket) {
-        if let Some(status) = daemon.0.try_wait().map_err(io)? {
-            return Err(format!("daemon exited before readiness ({status})"));
-        }
-        if started.elapsed() > Duration::from_secs(90) {
-            return Err("daemon readiness timeout".into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let result = run(&socket, &token);
-    let stop = daemon.stop().and_then(|status| {
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("daemon shutdown ({status})"))
-        }
-    });
-    finish(result, stop)
+        |socket| run(socket, &token),
+    )
 }
 
 #[derive(serde::Deserialize)]

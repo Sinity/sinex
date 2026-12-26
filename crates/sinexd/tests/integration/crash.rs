@@ -16,48 +16,10 @@ use crate::support::{self, daemon::finish, offline::Target};
 use sqlx::{PgConnection, Row};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-/// Reap an owned command also when an assertion aborts the fault-point wait.
-struct Process(Option<Child>);
-impl Process {
-    fn start(command: &mut Command) -> Self {
-        Self(Some(command.spawn().unwrap()))
-    }
-    fn wait_with_output(mut self) -> std::process::Output {
-        self.0.take().unwrap().wait_with_output().unwrap()
-    }
-}
-impl std::ops::Deref for Process {
-    type Target = Child;
-    fn deref(&self) -> &Child {
-        self.0.as_ref().unwrap()
-    }
-}
-impl std::ops::DerefMut for Process {
-    fn deref_mut(&mut self) -> &mut Child {
-        self.0.as_mut().unwrap()
-    }
-}
-impl Drop for Process {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            match child.try_wait() {
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    if let Err(error) = child.kill() {
-                        eprintln!("killing owned test process: {error}");
-                    }
-                    if let Err(error) = child.wait() {
-                        eprintln!("reaping owned test process: {error}");
-                    }
-                }
-                Err(error) => eprintln!("checking owned test process: {error}"),
-            }
-        }
-    }
-}
+use devkit::daemon::Daemon as Process;
 
 const HOST: &str = "crash";
 /// One fault-point wait; leave 30 seconds below nextest's two-minute deadline
@@ -402,7 +364,7 @@ async fn kill_at(target: &Target, command: &mut Command, ready: Option<&str>, lo
     let mut harness = target.connect().await;
     let mut child: Option<Process> = None;
     if let Some(ready) = ready {
-        child = Some(Process::start(command));
+        child = Some(Process::spawn(command).unwrap());
         let deadline = Instant::now() + WAIT_LIMIT;
         loop {
             let ok: bool = sqlx::query_scalar(ready)
@@ -444,7 +406,7 @@ async fn kill_at(target: &Target, command: &mut Command, ready: Option<&str>, lo
         lock
     };
     sqlx::query(held_lock).execute(&mut harness).await.unwrap();
-    let mut child = child.unwrap_or_else(|| Process::start(command));
+    let mut child = child.unwrap_or_else(|| Process::spawn(command).unwrap());
     let me: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut harness)
         .await
@@ -1182,7 +1144,7 @@ async fn publisher_survives(between_pages: bool) {
         .unwrap();
     }
 
-    let mut daemon = Process::start(&mut run());
+    let mut daemon = Process::spawn(&mut run()).unwrap();
     let mut c = target.connect().await;
     let deadline = Instant::now() + WAIT_LIMIT;
     loop {
@@ -1196,7 +1158,7 @@ async fn publisher_survives(between_pages: bool) {
             }
         }
         if let Some(status) = daemon.try_wait().unwrap() {
-            let output = daemon.wait_with_output();
+            let output = daemon.wait_with_output().unwrap();
             panic!(
                 "the daemon stopped ({status}):\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
@@ -1407,7 +1369,7 @@ async fn partial_segment_append_recovers_without_advancing_its_cursor() {
         .fetch_one(&mut harness)
         .await
         .unwrap();
-    let mut child = Process::start(&mut input(&target, "zsh", &inputs.zsh));
+    let mut child = Process::spawn(&mut input(&target, "zsh", &inputs.zsh)).unwrap();
     let mut observer = target.connect().await;
     let deadline = Instant::now() + WAIT_LIMIT;
     loop {
@@ -1434,7 +1396,7 @@ async fn partial_segment_append_recovers_without_advancing_its_cursor() {
         .unwrap();
     assert!(constrained.success());
     sqlx::query("ROLLBACK").execute(&mut harness).await.unwrap();
-    let output = child.wait_with_output();
+    let output = child.wait_with_output().unwrap();
     assert_eq!(
         output.status.signal(),
         Some(25),

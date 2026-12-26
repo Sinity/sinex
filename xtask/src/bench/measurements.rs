@@ -1,8 +1,9 @@
 use super::*;
+use devkit::daemon::Daemon;
 use std::collections::BTreeMap;
 use std::io::{BufWriter, Read, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 pub(super) fn save(out: &Path, name: &str, value: &Value) -> Result<(), String> {
@@ -360,57 +361,43 @@ pub(super) fn complete_population(counts: &Value, events: u64) -> Result<bool, S
         && counts["failures"].as_u64() == Some(0))
 }
 
-pub(crate) struct Process(pub(crate) Child, pub(crate) Option<String>);
-impl Process {
+/// The scope owns descendants even if the launcher dies. Signal it before
+/// the shared guard reaps the launcher.
+struct Scope(Daemon, String);
+impl Scope {
     fn signal(&mut self, signal: &str) -> Result<(), String> {
-        let status = if let Some(unit) = &self.1 {
-            Command::new("systemctl")
-                .args(["--user", "kill", &format!("--signal={signal}"), unit])
-                .status()
-        } else {
-            Command::new("kill")
-                .args([&format!("-{signal}"), &self.0.id().to_string()])
-                .status()
-        }
-        .map_err(|e| e.to_string())?;
+        let status = Command::new("systemctl")
+            .args(["--user", "kill", &format!("--signal={signal}"), &self.1])
+            .status()
+            .map_err(|e| e.to_string())?;
         if status.success() || self.0.try_wait().map_err(|e| e.to_string())?.is_some() {
             Ok(())
         } else {
-            Err(format!("benchmark process did not receive {signal}"))
+            Err(format!("benchmark scope did not receive {signal}"))
         }
     }
 
-    pub(crate) fn stop(&mut self) -> Result<std::process::ExitStatus, String> {
+    fn stop(&mut self) -> Result<std::process::ExitStatus, String> {
         if let Some(status) = self.0.try_wait().map_err(|e| e.to_string())? {
             return Ok(status);
         }
         self.signal("TERM")?;
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(30) {
-            if let Some(status) = self.0.try_wait().map_err(|e| e.to_string())? {
-                return Ok(status);
+        match self.0.wait_until(Instant::now() + Duration::from_secs(30)) {
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                self.signal("KILL")?;
+                self.0.wait().map_err(|e| e.to_string())
             }
-            std::thread::sleep(Duration::from_millis(20));
+            result => result.map_err(|e| e.to_string()),
         }
-        // A daemon scope owns its descendants even if its launcher is killed.
-        self.signal("KILL")?;
-        self.0.wait().map_err(|e| e.to_string())
     }
 }
 
-impl Drop for Process {
+impl Drop for Scope {
     fn drop(&mut self) {
         if let Err(error) = self.stop() {
             eprintln!("{error}");
-            // A failed scope kill must not prevent reaping the launcher.
             if let Err(e) = self.signal("KILL") {
-                eprintln!("killing benchmark process group: {e}");
-            }
-            if let Err(e) = self.0.kill() {
-                eprintln!("killing benchmark launcher: {e}");
-            }
-            if let Err(e) = self.0.wait() {
-                eprintln!("reaping benchmark launcher: {e}");
+                eprintln!("killing benchmark scope: {e}");
             }
         }
     }
@@ -601,7 +588,7 @@ pub(super) fn with_consumers(
     let port = free_port()?;
     let monitoring = free_port()?;
     let nats_log = fs::File::create(out.join("nats.log")).map_err(|e| e.to_string())?;
-    let mut nats = Process(
+    let mut nats = Daemon::spawn(
         Command::new("nats-server")
             .args([
                 "-js",
@@ -615,13 +602,11 @@ pub(super) fn with_consumers(
             ])
             .arg(work.join("nats"))
             .stdout(Stdio::null())
-            .stderr(nats_log)
-            .spawn()
-            .map_err(|e| e.to_string())?,
-        None,
-    );
+            .stderr(nats_log),
+    )
+    .map_err(|e| e.to_string())?;
     while !nats_ready(port, monitoring) {
-        if let Some(status) = nats.0.try_wait().map_err(|e| e.to_string())? {
+        if let Some(status) = nats.try_wait().map_err(|e| e.to_string())? {
             return Err(format!("NATS exited: {status}"));
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -669,48 +654,49 @@ pub(super) fn with_consumers(
     );
     let setup_s = setup_started.elapsed().as_secs_f64();
     let started = Instant::now();
-    let mut daemon = Process(
-        Command::new("systemd-run")
-            .args([
-                "--user",
-                "--scope",
-                "--quiet",
-                "--unit",
-                &unit,
-                "-p",
-                &format!("MemoryMax={memory_max}"),
-                "-p",
-                "MemorySwapMax=0",
-                "--",
-            ])
-            .arg(binary)
-            .args([
-                "--report-timings",
-                "run",
-                "--zone",
-                "UTC",
-                "--database",
-                &cluster.url(),
-                "--nats",
-                &format!("nats://127.0.0.1:{port}"),
-                "--host",
-                "bench",
-                "--subject-root",
-                "bench",
-                "--store",
-            ])
-            .arg(work.join("store"))
-            .arg("--socket")
-            .arg(runtime.path().join("api.sock"))
-            .arg("--tokens")
-            .arg(runtime.path())
-            .arg("--sources")
-            .arg(out.join("sources.json"))
-            .stdout(daemon_log.try_clone().map_err(|e| e.to_string())?)
-            .stderr(daemon_log)
-            .spawn()
-            .map_err(|e| e.to_string())?,
-        Some(format!("{unit}.scope")),
+    let mut daemon = Scope(
+        Daemon::spawn(
+            Command::new("systemd-run")
+                .args([
+                    "--user",
+                    "--scope",
+                    "--quiet",
+                    "--unit",
+                    &unit,
+                    "-p",
+                    &format!("MemoryMax={memory_max}"),
+                    "-p",
+                    "MemorySwapMax=0",
+                    "--",
+                ])
+                .arg(binary)
+                .args([
+                    "--report-timings",
+                    "run",
+                    "--zone",
+                    "UTC",
+                    "--database",
+                    &cluster.url(),
+                    "--nats",
+                    &format!("nats://127.0.0.1:{port}"),
+                    "--host",
+                    "bench",
+                    "--subject-root",
+                    "bench",
+                    "--store",
+                ])
+                .arg(work.join("store"))
+                .arg("--socket")
+                .arg(runtime.path().join("api.sock"))
+                .arg("--tokens")
+                .arg(runtime.path())
+                .arg("--sources")
+                .arg(out.join("sources.json"))
+                .stdout(daemon_log.try_clone().map_err(|e| e.to_string())?)
+                .stderr(daemon_log),
+        )
+        .map_err(|e| e.to_string())?,
+        format!("{unit}.scope"),
     );
     let measured = (|| {
         if !histories.is_empty() {
@@ -835,7 +821,9 @@ pub(super) fn with_consumers(
         }
     })();
     let daemon_status = daemon.stop();
-    let nats_status = nats.stop();
+    let nats_status = nats
+        .stop(Instant::now() + Duration::from_secs(30))
+        .map_err(|e| e.to_string());
     let measured = measured?;
     let status = daemon_status?;
     if !status.success() {

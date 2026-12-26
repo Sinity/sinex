@@ -1,33 +1,11 @@
 //! Signal handling must release the writer without the forced-abort delay.
 
 use crate::support::daemon::run;
+use devkit::daemon::Daemon;
 use sqlx::{Connection, PgConnection};
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-struct Daemon(Child);
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        if self.0.try_wait().unwrap().is_none() {
-            if !signal(self.0.id(), "KILL") {
-                eprintln!("could not signal test daemon group");
-            }
-            if let Err(error) = self.0.wait() {
-                eprintln!("failed to reap test daemon: {error}");
-            }
-        }
-    }
-}
-fn signal(group: u32, signal: &str) -> bool {
-    Command::new("kill")
-        .args([&format!("-{signal}"), "--", &format!("-{group}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .unwrap()
-        .success()
-}
 async fn source_rows(
     conn: &mut PgConnection,
 ) -> Vec<(uuid::Uuid, serde_json::Value, uuid::Uuid, i64, i64)> {
@@ -93,23 +71,21 @@ async fn sigterm_finishes_empty_source_daemon_and_releases_writer_for_restart() 
                 "shutdown",
             ],
         );
-        let mut daemon = Daemon(
+        let mut daemon = Daemon::group(
             command
                 .arg("--tokens")
                 .arg(&tokens)
                 .arg("--socket")
                 .arg(&socket)
-                .process_group(0)
                 .stdout(Stdio::null())
-                .stderr(std::fs::File::create(&log).unwrap())
-                .spawn()
-                .unwrap(),
-        );
-        let pid = daemon.0.id();
+                .stderr(std::fs::File::create(&log).unwrap()),
+        )
+        .unwrap();
+        let pid = daemon.id();
         let startup = Instant::now();
         loop {
             assert!(
-                daemon.0.try_wait().unwrap().is_none(),
+                daemon.try_wait().unwrap().is_none(),
                 "daemon failed: {}",
                 std::fs::read_to_string(&log).unwrap()
             );
@@ -136,18 +112,15 @@ async fn sigterm_finishes_empty_source_daemon_and_releases_writer_for_restart() 
             .unwrap();
         assert!(!locked, "the daemon owns the writer lock");
         let started = Instant::now();
-        assert!(signal(pid, "TERM"));
-        let status = loop {
-            if let Some(status) = daemon.0.try_wait().unwrap() {
-                break status;
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "daemon did not stop: {}",
-                std::fs::read_to_string(&log).unwrap()
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
+        let group = rustix::process::Pid::from_child(&daemon);
+        let status = daemon
+            .stop(started + Duration::from_secs(10))
+            .unwrap_or_else(|e| {
+                panic!(
+                    "daemon did not stop: {e}: {}",
+                    std::fs::read_to_string(&log).unwrap()
+                )
+            });
         let elapsed = started.elapsed();
         eprintln!("round {round}: SIGTERM to reaped exit {elapsed:?}");
         assert!(
@@ -156,7 +129,7 @@ async fn sigterm_finishes_empty_source_daemon_and_releases_writer_for_restart() 
             std::fs::read_to_string(&log).unwrap()
         );
         assert!(
-            !signal(pid, "0"),
+            rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH),
             "daemon process group still contains a process"
         );
         tokio::time::timeout(Duration::from_secs(5), async {

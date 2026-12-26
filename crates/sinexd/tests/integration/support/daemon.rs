@@ -1,21 +1,17 @@
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// A child process that is killed and reaped when dropped.
 pub(crate) struct Process {
-    child: Child,
+    child: devkit::daemon::Daemon,
     log: PathBuf,
 }
 
 impl Process {
     pub(crate) fn start(command: &mut Command, log: PathBuf) -> Self {
-        let child = command
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&log).unwrap())
-            .spawn()
-            .unwrap();
+        let child = devkit::daemon::Daemon::logged(command, &log).unwrap();
         Self { child, log }
     }
 
@@ -43,45 +39,23 @@ impl Process {
         std::fs::read_to_string(&self.log).unwrap()
     }
 
-    async fn exited(&mut self) -> std::process::ExitStatus {
-        // Subscribe before checking the child. A signal can refer to another
-        // child or several at once, so only try_wait proves this one's exit.
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut changed = signal(SignalKind::child()).unwrap();
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return status;
-            }
-            changed.recv().await.expect("child signal listener");
-        }
-    }
-
-    /// SIGTERM, then the daemon's own ten-second stop bound for a clean exit.
+    /// Leave the runtime free to serve the test's proxy during shutdown.
     pub(crate) async fn stop(mut self) {
-        let started = Instant::now();
-        rustix::process::kill_process(
-            rustix::process::Pid::from_child(&self.child),
-            rustix::process::Signal::TERM,
-        )
+        tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            let status = self
+                .child
+                .stop(started + Duration::from_secs(10))
+                .unwrap_or_else(|e| panic!("process did not stop: {e}: {}", self.log()));
+            eprintln!("SIGTERM to exit: {:?}", started.elapsed());
+            assert!(
+                status.success(),
+                "process stopped unsuccessfully: {}",
+                self.log()
+            );
+        })
+        .await
         .unwrap();
-        let status = tokio::time::timeout(Duration::from_secs(10), self.exited())
-            .await
-            .unwrap_or_else(|_| panic!("process did not stop: {}", self.log()));
-        eprintln!("SIGTERM to exit: {:?}", started.elapsed());
-        assert!(
-            status.success(),
-            "process stopped unsuccessfully: {}",
-            self.log()
-        );
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.child.try_wait().unwrap().is_none() {
-            self.child.kill().unwrap();
-            self.child.wait().unwrap();
-        }
     }
 }
 

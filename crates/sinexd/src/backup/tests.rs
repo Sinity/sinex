@@ -1465,13 +1465,11 @@ async fn leader_crash_reaps_real_dump_waiting_on_a_relation_lock(db: devkit::pg:
             .map(|pid| pid.parse().unwrap())
             .collect();
         let leader = pids[0];
-        assert!(
-            std::process::Command::new("kill")
-                .args(["-KILL", &leader.to_string()])
-                .status()
-                .unwrap()
-                .success()
-        );
+        rustix::process::kill_process(
+            rustix::process::Pid::from_raw(leader.try_into().unwrap()).unwrap(),
+            rustix::process::Signal::KILL,
+        )
+        .unwrap();
         process.await.unwrap()
     };
     let status = tokio::time::timeout(std::time::Duration::from_secs(30), crashed)
