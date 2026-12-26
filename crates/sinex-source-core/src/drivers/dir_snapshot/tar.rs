@@ -1,6 +1,7 @@
 //! PAX members keep raw file names, file metadata and sparse data ranges.
 use super::{DriverError, metadata_mtime, same_file};
 use sinex_model::manifest::{ExtendedAttribute, FileExtent, FileNode};
+use sinex_transport::sparse;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -82,31 +83,18 @@ pub(super) fn capture(
         if let Err(error) = input.read_exact(&mut head[..count]) {
             return Ok(Err(error.to_string()));
         }
-        let media_type = classify(&head[..count]);
-        if let Err(error) = input.rewind() {
-            return Ok(Err(error.to_string()));
-        }
-        media_type
+        classify(&head[..count])
     } else {
         None
     };
     if located.is_some() {
         // These extents describe the external file, not bytes in this tar.
         node.sparse = None;
-        let mut hash = blake3::Hasher::new();
-        let mut buffer = [0; 64 * 1024];
-        let mut left = size;
-        while left > 0 {
-            let limit = usize::try_from(left.min(buffer.len() as u64)).expect("bounded read");
-            let count = match input.read(&mut buffer[..limit]) {
-                Ok(0) => return Ok(Ok(None)),
-                Ok(count) => count,
-                Err(error) => return Ok(Err(error.to_string())),
-            };
-            hash.update(&buffer[..count]);
-            left -= count as u64;
-        }
-        node.content_hash = *hash.finalize().as_bytes();
+        node.content_hash = match digest(&mut input, size) {
+            Ok(hash) => hash,
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(Ok(None)),
+            Err(error) => return Ok(Err(error.to_string())),
+        };
     }
     let mut fields = BTreeMap::from([
         (b"path".to_vec(), relative.as_os_str().as_bytes().to_vec()),
@@ -184,67 +172,57 @@ pub(super) fn capture(
         before.gid(),
         before.mtime().max(0) as u64,
     )?;
-    if node.sparse.is_some() {
-        header.set_path("GNUSparseFile/data")?;
-    }
-    header.set_cksum();
     let offset = position(output)?
         .checked_add(512)
         .ok_or_else(|| DriverError::Read("tar offset exceeds addressable size".into()))?;
     if located.is_some() {
         // Keep a distinct tar coordinate for each zero-length listing record.
         output.append(&header, std::io::empty())?;
-        return match input.metadata() {
-            Ok(after) if same_file(&before, &after) => Ok(Ok(Some(Captured {
-                offset,
-                length: 0,
-                node,
-                located,
-            }))),
-            Ok(_) => Ok(Ok(None)),
-            Err(error) => Ok(Err(error.to_string())),
+    } else {
+        let path = if node.sparse.is_some() {
+            "GNUSparseFile/data"
+        } else {
+            "file"
         };
-    }
-    let mut ranges = Ranges {
-        input: &mut input,
-        ranges: node
-            .sparse
-            .clone()
-            .unwrap_or_else(|| {
-                vec![FileExtent {
-                    offset: 0,
-                    length: size,
-                }]
-            })
-            .into_iter(),
-        left: 0,
-        failure: None,
-        hash: blake3::Hasher::new(),
-        logical: 0,
-    };
-    if let Err(error) = output.append(&header, &mut ranges) {
-        if let Some(reason) = ranges.failure {
-            if ranges
-                .input
-                .metadata()
-                .ok()
-                .is_some_and(|after| !same_file(&before, &after))
-            {
-                return Ok(Ok(None));
+        let mut member = output.append_writer(&mut header, path)?;
+        let mut extents = node.sparse.as_deref().map(|ranges| ranges.iter());
+        let result = sparse::transfer(
+            &mut input,
+            size,
+            |_, position, size| {
+                Ok(match &mut extents {
+                    None => (position, size),
+                    Some(ranges) => match ranges.next() {
+                        Some(range) => (range.offset, range.offset + range.length),
+                        None => (size, size),
+                    },
+                })
+            },
+            || Ok(()),
+            |_, bytes| member.write_all(bytes).map_err(MemberError::Archive),
+        );
+        member.finish()?;
+        match result {
+            Ok(hash) => node.content_hash = *hash.as_bytes(),
+            Err(MemberError::Archive(error)) => return Err(error.into()),
+            Err(MemberError::Input(error)) => {
+                if input
+                    .metadata()
+                    .is_ok_and(|after| !same_file(&before, &after))
+                {
+                    return Ok(Ok(None));
+                }
+                return Ok(Err(error.to_string()));
             }
-            return Ok(Err(reason));
         }
-        return Err(DriverError::from(error));
     }
-    ranges.zeroes(size - ranges.logical);
-    node.content_hash = *ranges.hash.finalize().as_bytes();
-    match ranges.input.metadata() {
+    match input.metadata() {
         Ok(after) if same_file(&before, &after) => Ok(Ok(Some(Captured {
             offset,
             length: usize::try_from(length)
                 .map_err(|e| DriverError::Read(format!("file exceeds addressable size: {e}")))?,
             node,
-            located: None,
+            located,
         }))),
         Ok(_) => Ok(Ok(None)),
         Err(error) => Ok(Err(error.to_string())),
@@ -286,19 +264,22 @@ pub(super) fn observe_hash(
     if !before.is_file() || before.len() != size || change_time(&before) != changed {
         return Ok(None);
     }
-    let mut hash = blake3::Hasher::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let count = input.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-    }
+    let hash = digest(&mut input, size);
     if !same_file(&before, &input.metadata()?) {
         return Ok(None);
     }
-    Ok(Some(*hash.finalize().as_bytes()))
+    hash.map(Some)
+}
+
+fn digest(input: &mut File, size: u64) -> std::io::Result<[u8; 32]> {
+    let hash = sparse::copy(
+        input,
+        None,
+        size,
+        || Ok::<_, std::io::Error>(()),
+        sparse::data_range,
+    )?;
+    Ok(*hash.as_bytes())
 }
 
 fn header(
@@ -406,24 +387,16 @@ fn attributes(input: &File) -> std::io::Result<Vec<Attribute>> {
 }
 
 fn extents(input: &File, size: u64) -> std::io::Result<Option<Vec<FileExtent>>> {
-    use rustix::fs::{SeekFrom, seek};
     let mut at = 0;
     let mut ranges = Vec::new();
     while at < size {
-        let data = match seek(input, SeekFrom::Data(at)) {
-            Ok(data) => data.min(size),
-            Err(rustix::io::Errno::NXIO) => break,
-            Err(rustix::io::Errno::INVAL | rustix::io::Errno::OPNOTSUPP) => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let (data, end) = match sparse::data_range(input, at, size) {
+            Ok(range) => range,
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => return Ok(None),
+            Err(error) => return Err(error),
         };
         if data == size {
             break;
-        }
-        let end = seek(input, SeekFrom::Hole(data))?.min(size);
-        if end <= data {
-            return Err(std::io::Error::other(
-                "filesystem returned an invalid data range",
-            ));
         }
         ranges.push(FileExtent {
             offset: data,
@@ -438,63 +411,12 @@ fn extents(input: &File, size: u64) -> std::io::Result<Option<Vec<FileExtent>>> 
     }
 }
 
-struct Ranges<'a> {
-    input: &'a mut File,
-    ranges: std::vec::IntoIter<FileExtent>,
-    left: u64,
-    failure: Option<String>,
-    hash: blake3::Hasher,
-    logical: u64,
-}
-impl Ranges<'_> {
-    fn zeroes(&mut self, mut length: u64) {
-        let zeroes = [0; 64 * 1024];
-        while length != 0 {
-            let count = length.min(zeroes.len() as u64) as usize;
-            self.hash.update(&zeroes[..count]);
-            self.logical += count as u64;
-            length -= count as u64;
-        }
-    }
-}
-impl Read for Ranges<'_> {
-    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        if bytes.is_empty() {
-            return Ok(0);
-        }
-        while self.left == 0 {
-            let Some(range) = self.ranges.next() else {
-                return Ok(0);
-            };
-            self.zeroes(range.offset - self.logical);
-            if let Err(error) = self.input.seek(SeekFrom::Start(range.offset)) {
-                self.failure = Some(error.to_string());
-                return Err(error);
-            }
-            self.left = range.length;
-        }
-        let length = bytes
-            .len()
-            .min(usize::try_from(self.left).unwrap_or(usize::MAX));
-        let count = match self.input.read(&mut bytes[..length]) {
-            Ok(0) => {
-                self.failure = Some("file changed while capturing".into());
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "file changed while capturing",
-                ));
-            }
-            Ok(count) => count,
-            Err(error) => {
-                self.failure = Some(error.to_string());
-                return Err(error);
-            }
-        };
-        self.hash.update(&bytes[..count]);
-        self.logical += count as u64;
-        self.left -= count as u64;
-        Ok(count)
-    }
+#[derive(Debug, thiserror::Error)]
+enum MemberError {
+    #[error(transparent)]
+    Input(#[from] std::io::Error),
+    #[error(transparent)]
+    Archive(std::io::Error),
 }
 
 pub(super) fn change_time(metadata: &std::fs::Metadata) -> i128 {

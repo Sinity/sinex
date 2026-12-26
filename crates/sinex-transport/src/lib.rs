@@ -11,3 +11,4 @@ pub mod producer;
 pub mod backup;
 
 pub mod durable;
+pub mod sparse;

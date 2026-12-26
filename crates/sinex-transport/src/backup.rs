@@ -7,7 +7,7 @@ use sinex_protocol::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom},
     path::{Component, Path},
     sync::Arc,
     time::Duration,
@@ -252,7 +252,7 @@ fn validate(captured: &Captured, cancelled: &AtomicBool) -> Result<(), String> {
         if input.metadata().map_err(|e| e.to_string())?.len() != file.bytes {
             return Err("captured file length differs".into());
         }
-        let hash = copy_prefix(&mut input, &mut std::io::sink(), file.bytes, cancelled)?;
+        let hash = copy_prefix(&mut input, None, file.bytes, cancelled)?;
         if hash != file.blake3 {
             return Err("captured file identity differs".into());
         }
@@ -269,30 +269,20 @@ fn cancelled(flag: &AtomicBool) -> Result<(), String> {
 }
 
 fn copy_prefix(
-    input: &mut impl Read,
-    output: &mut impl Write,
+    input: &mut std::fs::File,
+    output: Option<&mut std::fs::File>,
     length: u64,
     flag: &AtomicBool,
 ) -> Result<String, String> {
-    let mut remaining = length;
-    let mut hash = blake3::Hasher::new();
-    let mut buffer = [0; 64 * 1024];
-    cancelled(flag)?;
-    while remaining != 0 {
-        cancelled(flag)?;
-        let bytes =
-            usize::try_from(remaining.min(buffer.len() as u64)).map_err(|e| e.to_string())?;
-        input
-            .read_exact(&mut buffer[..bytes])
-            .map_err(|e| format!("short or unreadable captured prefix: {e}"))?;
-        output
-            .write_all(&buffer[..bytes])
-            .map_err(|e| e.to_string())?;
-        hash.update(&buffer[..bytes]);
-        remaining -= bytes as u64;
-    }
-    cancelled(flag)?;
-    Ok(hash.finalize().to_hex().to_string())
+    crate::sparse::copy(
+        input,
+        output,
+        length,
+        || cancelled(flag).map_err(std::io::Error::other),
+        crate::sparse::data_range,
+    )
+    .map(|hash| hash.to_hex().to_string())
+    .map_err(|error| error.to_string())
 }
 
 /// Copy each open file's bounded prefix; appending acquisition may continue.
@@ -327,7 +317,7 @@ pub fn capture_tree(
                     .write(true)
                     .open(&output)
                     .map_err(|e| e.to_string())?;
-                let hash = match copy_prefix(&mut input, &mut output_file, bytes, flag) {
+                let hash = match copy_prefix(&mut input, Some(&mut output_file), bytes, flag) {
                     Ok(hash) => hash,
                     Err(error) => {
                         drop(output_file);

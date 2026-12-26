@@ -144,26 +144,50 @@ fn captured_bytes_survive_source_deletion_and_reject_symlinks() {
 }
 
 #[devkit::test]
+fn captured_spool_preserves_holes_and_hashes_logical_bytes() {
+    use std::os::unix::fs::MetadataExt;
+    let source = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let mut file = std::fs::File::create(source.path().join("spool")).unwrap();
+    file.seek(SeekFrom::Start(1 << 20)).unwrap();
+    std::io::Write::write_all(&mut file, b"record").unwrap();
+    file.set_len(3 << 20).unwrap();
+    file.sync_all().unwrap();
+    let mut expected = vec![0; 3 << 20];
+    expected[1 << 20..(1 << 20) + 6].copy_from_slice(b"record");
+    let files = capture_tree(source.path(), output.path(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(
+        files[0].blake3,
+        blake3::hash(&expected).to_hex().to_string()
+    );
+    let copy = output.path().join("spool");
+    assert_eq!(std::fs::read(&copy).unwrap(), expected);
+    if let Ok((start, _)) = crate::sparse::data_range(&file, 0, 3 << 20)
+        && start > 0
+    {
+        assert!(copy.metadata().unwrap().blocks() * 512 < 1 << 20);
+    }
+}
+
+#[devkit::test]
 fn cancellation_stops_copy_at_a_transfer_unit() {
-    struct CancellingReader<'a> {
-        bytes: std::io::Cursor<Vec<u8>>,
-        flag: &'a AtomicBool,
-    }
-    impl Read for CancellingReader<'_> {
-        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-            let bytes = self.bytes.read(buffer)?;
-            self.flag.store(true, Ordering::Release);
-            Ok(bytes)
-        }
-    }
     let flag = AtomicBool::new(false);
-    let mut input = CancellingReader {
-        bytes: std::io::Cursor::new(vec![7; 128 * 1024]),
-        flag: &flag,
-    };
+    let mut input = tempfile::tempfile().unwrap();
+    std::io::Write::write_all(&mut input, &vec![7; 128 * 1024]).unwrap();
     let mut output = Vec::new();
-    let error = copy_prefix(&mut input, &mut output, 128 * 1024, &flag).unwrap_err();
-    assert!(error.contains("cancelled"));
+    let error = crate::sparse::transfer(
+        &mut input,
+        128 * 1024,
+        crate::sparse::data_range,
+        || cancelled(&flag).map_err(std::io::Error::other),
+        |_, bytes| {
+            output.extend_from_slice(bytes);
+            flag.store(true, Ordering::Release);
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("cancelled"));
     assert_eq!(output, vec![7; 64 * 1024]);
     let source = tempfile::tempdir().unwrap();
     let destination = tempfile::tempdir().unwrap();

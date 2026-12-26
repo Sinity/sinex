@@ -4684,6 +4684,7 @@ dependencies = [
  "devkit",
  "futures",
  "hashed-blobs",
+ "rustix",
  "serde",
  "serde_json",
  "sinex-model",
