@@ -131,8 +131,10 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         // Give the session a chance to join its own capture children on panic.
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.stop(Instant::now() + Duration::from_secs(1));
+        if matches!(self.child.try_wait(), Ok(None))
+            && let Err(error) = self.child.stop(Instant::now() + Duration::from_secs(1))
+        {
+            eprintln!("stopping capture session during cleanup: {error}");
         }
     }
 }
