@@ -116,6 +116,15 @@ impl CargoSelection {
         self.targets.includes_development_targets()
     }
 
+    /// Cargo builds integration targets by default unless a target flag
+    /// selects something else.
+    pub(crate) fn runs_integration(&self) -> bool {
+        self.targets.tests
+            || self.targets.all_targets
+            || self.targets.test.iter().any(|name| name == "integration")
+            || self.targets.arguments().is_empty()
+    }
+
     /// The feature flags, as `cargo metadata` and `cargo check` take them.
     pub(crate) fn feature_arguments(&self) -> Vec<String> {
         let mut arguments = Vec::new();

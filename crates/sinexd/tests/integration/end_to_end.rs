@@ -1,39 +1,32 @@
 //! Whole-system rules checked end to end through the real `sinexd` binary on
 //! small generated inputs: staging, replay, archive, tombstone. Run through `xtask
 //! test`, which provides the development database.
-use crate::support;
 
-use devkit::pg::TestDatabase;
+use crate::support::{self, daemon::finish, offline::Target};
 use sqlx::{Connection, PgConnection, Row};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 const HOST: &str = "end-to-end";
 
 /// A directory of inputs, removed afterwards.
-struct Dir(PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new() -> Self {
-        let d = std::env::temp_dir().join(format!("sinex-end-to-end-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&d).unwrap();
-        Self(d)
+        Self(support::scenario_dir())
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
     }
 
     fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
-        let p = self.0.join(name);
+        let p = self.path().join(name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, bytes).unwrap();
         p
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.0) {
-            eprintln!("failed to remove test directory: {error}");
-        }
     }
 }
 
@@ -76,43 +69,7 @@ fn atuin_row(i: usize) -> AtuinRow {
     )
 }
 
-struct Target {
-    _db: TestDatabase,
-    url: String,
-    store: PathBuf,
-}
-
 impl Target {
-    fn new(dir: &Dir) -> Self {
-        let db = devkit::pg::test_database().expect("run through `xtask test`");
-        let url = db.url(None);
-        let store = dir.0.join(format!("store-{}", db.name));
-        Self {
-            _db: db,
-            url,
-            store,
-        }
-    }
-
-    fn sinexd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_sinexd"));
-        c.args(args.get(..2).unwrap_or(args));
-        if args.first() == Some(&"admin")
-            && !args.contains(&"--deadline")
-            && args
-                .get(1)
-                .is_some_and(|name| sinex_protocol::command(name).is_some())
-        {
-            c.args(["--deadline", "none"]);
-        }
-        c.args(args.get(2..).unwrap_or_default())
-            .args(["--database", &self.url, "--store"])
-            .arg(&self.store)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        c
-    }
-
     /// Stage a zsh history, then an Atuin database, each with its parser
     /// named, as `sinexd admin stage` with the daemon stopped.
     fn stage(&self, zsh: Option<&Path>, atuin: Option<&Path>) -> String {
@@ -134,40 +91,6 @@ impl Target {
         finish(&mut self.sinexd(&all))
     }
 
-    fn typed_lifecycle(&self, selection: &str, verb: &str, preview: bool) -> Command {
-        let request = serde_json::json!({
-            "operation":"rows", "request_id":sinex_model::OperationId::new(), "deadline":null,
-            "arguments":{"selection":selection,"steps":[{"verb":verb,"all":true,"dry_run":preview}]},
-        });
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sinexd"));
-        command
-            .args(["admin", "request", "--database", &self.url, "--store"])
-            .arg(&self.store)
-            .arg("--request")
-            .arg(request.to_string())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        command
-    }
-
-    fn lifecycle(&self, verb: &str, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_sinexd"));
-        c.args([
-            "admin",
-            verb,
-            "--deadline",
-            "none",
-            "--database",
-            &self.url,
-            "--store",
-        ])
-        .arg(&self.store)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-        c
-    }
-
     fn typed_lifecycle_done(
         &self,
         selection: &str,
@@ -185,38 +108,6 @@ impl Target {
     fn lifecycle_done(&self, verb: &str, args: &[&str]) -> serde_json::Value {
         serde_json::from_str(&finish(&mut self.lifecycle(verb, args))).unwrap()
     }
-
-    /// The answer of one typed request run through the public local command.
-    fn request(&self, operation: &str, arguments: serde_json::Value) -> serde_json::Value {
-        let mut c = self.sinexd(&["admin", "request"]);
-        c.arg("--request")
-            .arg(crate::support::daemon::typed(operation, arguments));
-        serde_json::from_str(&finish(&mut c)).unwrap()
-    }
-
-    /// The population a typed rows read of `text` selects, in pages of 1000.
-    fn query(&self, text: &str) -> serde_json::Value {
-        self.request(
-            "rows",
-            serde_json::json!({"selection": text, "page_size": 1000}),
-        )["value"]["population"]
-            .clone()
-    }
-
-    async fn connect(&self) -> PgConnection {
-        PgConnection::connect(&self.url).await.unwrap()
-    }
-}
-
-fn finish(command: &mut Command) -> String {
-    let out = command.output().unwrap();
-    assert!(
-        out.status.success(),
-        "sinexd failed: {}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 async fn scalar(conn: &mut PgConnection, sql: &str) -> i64 {
@@ -319,7 +210,7 @@ fn small_zsh() -> String {
 #[devkit::test]
 async fn an_event_has_exactly_one_origin() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     t.stage(Some(&dir.file("zsh", small_zsh().as_bytes())), None);
     let mut c = t.connect().await;
     for (material, parents) in [
@@ -360,8 +251,8 @@ async fn an_event_has_exactly_one_origin() {
 #[devkit::test]
 async fn replay_keeps_occurrences_and_one_live_reading() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
-    let atuin = dir.0.join("history.db");
+    let t = Target::new(dir.path());
+    let atuin = dir.path().join("history.db");
     atuin_db(&atuin, &(0..30).map(atuin_row).collect::<Vec<_>>());
     let zsh = dir.file("zsh", small_zsh().as_bytes());
     t.stage(Some(&zsh), Some(&atuin));
@@ -423,9 +314,9 @@ async fn replay_keeps_occurrences_and_one_live_reading() {
 #[devkit::test]
 async fn delivering_everything_twice_changes_nothing() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let zsh = dir.file("zsh", small_zsh().as_bytes());
-    let atuin = dir.0.join("history.db");
+    let atuin = dir.path().join("history.db");
     atuin_db(&atuin, &(0..30).map(atuin_row).collect::<Vec<_>>());
     t.stage(Some(&zsh), Some(&atuin));
     let mut c = t.connect().await;
@@ -469,9 +360,9 @@ async fn delivering_everything_twice_changes_nothing() {
 #[devkit::test]
 async fn reread_and_copied_inputs_share_live_readings() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let text = small_zsh();
-    let atuin = dir.0.join("a/history.db");
+    let atuin = dir.path().join("a/history.db");
     std::fs::create_dir_all(atuin.parent().unwrap()).unwrap();
     atuin_db(&atuin, &(0..30).map(atuin_row).collect::<Vec<_>>());
     t.stage(Some(&dir.file("a/zsh", text.as_bytes())), Some(&atuin));
@@ -481,7 +372,7 @@ async fn reread_and_copied_inputs_share_live_readings() {
         .execute(&mut c)
         .await
         .unwrap();
-    t.stage(Some(&dir.0.join("a/zsh")), Some(&atuin));
+    t.stage(Some(&dir.path().join("a/zsh")), Some(&atuin));
     assert_eq!(
         live(&mut c).await,
         before,
@@ -493,7 +384,7 @@ async fn reread_and_copied_inputs_share_live_readings() {
     )
     .await;
 
-    let atuin2 = dir.0.join("b/history.db");
+    let atuin2 = dir.path().join("b/history.db");
     std::fs::create_dir_all(atuin2.parent().unwrap()).unwrap();
     std::fs::copy(&atuin, &atuin2).unwrap();
     t.stage(Some(&dir.file("b/zsh", text.as_bytes())), Some(&atuin2));
@@ -544,7 +435,7 @@ async fn reread_and_copied_inputs_share_live_readings() {
 #[devkit::test]
 async fn stated_times_are_kept_whatever_their_value() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let text = [
         zsh_line(-2_177_452_800, "in 1901"),
         zsh_line(86_400, "in 1970"),
@@ -617,7 +508,7 @@ async fn chrono_now(c: &mut PgConnection) -> String {
 #[devkit::test]
 async fn a_long_history_is_a_few_materials() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let text: String = (0..20_000)
         .map(|i| zsh_line(1_600_000_000 + i, &format!("command number {i}")))
         .collect();
@@ -650,8 +541,8 @@ async fn a_long_history_is_a_few_materials() {
 #[devkit::test]
 async fn rows_that_change_are_read_to_their_final_values() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
-    let path = dir.0.join("history.db");
+    let t = Target::new(dir.path());
+    let path = dir.path().join("history.db");
     let mut rows: Vec<AtuinRow> = vec![(
         "running".into(),
         1_600_000_000,
@@ -722,7 +613,7 @@ async fn rows_that_change_are_read_to_their_final_values() {
 #[devkit::test]
 async fn a_bad_record_is_a_failure_and_its_neighbours_are_stored() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let mut bytes = zsh_line(1_600_000_001, "before").into_bytes();
     bytes.extend_from_slice(b": 1600000002:0;bad \xff\xfe bytes\n");
     bytes.extend_from_slice(zsh_line(1_600_000_003, "after").as_bytes());
@@ -742,7 +633,7 @@ async fn a_bad_record_is_a_failure_and_its_neighbours_are_stored() {
 #[devkit::test]
 async fn repeated_commands_are_kept() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let mut text = String::new();
     for i in 0..499 {
         text.push_str(&zsh_line(1_600_000_000 + i * 60, "git status"));
@@ -768,8 +659,8 @@ async fn repeated_commands_are_kept() {
 #[devkit::test]
 async fn archive_is_not_hiding_across_replay_reread_and_independent_copies() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
-    let path = dir.0.join("a/history.db");
+    let t = Target::new(dir.path());
+    let path = dir.path().join("a/history.db");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     atuin_db(&path, &(0..10).map(atuin_row).collect::<Vec<_>>());
     t.stage(None, Some(&path));
@@ -821,7 +712,7 @@ async fn archive_is_not_hiding_across_replay_reread_and_independent_copies() {
         reread,
         "rereading the same original input repeats the live reading"
     );
-    let copy = dir.0.join("b/history.db");
+    let copy = dir.path().join("b/history.db");
     std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
     std::fs::copy(&path, &copy).unwrap();
     t.stage(None, Some(&copy));
@@ -966,7 +857,7 @@ fn clipboard_spool(dir: &Dir, name: &str, texts: &[&str]) -> PathBuf {
 #[devkit::test]
 async fn comparisons_change_nothing_and_shared_bytes_survive_a_material_tombstone() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let texts = ["synthetic one"];
     for spool in [
         clipboard_spool(&dir, "a", &texts),
@@ -1080,7 +971,7 @@ async fn comparisons_change_nothing_and_shared_bytes_survive_a_material_tombston
 #[devkit::test]
 async fn a_tombstoned_shell_history_record_is_read_again_by_replay() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let zsh = dir.file("zsh", small_zsh().as_bytes());
     t.stage(Some(&zsh), None);
     let mut c = t.connect().await;
@@ -1158,7 +1049,7 @@ async fn a_tombstoned_shell_history_record_is_read_again_by_replay() {
 #[devkit::test]
 async fn a_second_writer_is_refused() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let zsh = dir.file("zsh", small_zsh().as_bytes());
     t.stage(Some(&zsh), None);
     let mut holder = t.connect().await;
@@ -1205,7 +1096,7 @@ async fn a_second_writer_is_refused() {
 #[devkit::test]
 async fn a_fresh_schema_matches_the_existing_one() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let mut c = t.connect().await;
     assert_eq!(
         sinex_schema::apply(&mut c).await.unwrap(),
@@ -1243,16 +1134,6 @@ async fn a_fresh_schema_matches_the_existing_one() {
         "schema descriptions differ: only existing {only_existing:#?}, only fresh {only_fresh:#?}"
     );
     sinex_schema::require_current(&mut c).await.unwrap();
-}
-
-impl Target {
-    fn derive(&self) -> String {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_sinexd"));
-        c.args(["derive", "--database", &self.url, "--host", HOST])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        finish(&mut c)
-    }
 }
 
 /// The derived part of a dump: live derived readings by type and payload,
@@ -1318,7 +1199,7 @@ fn derivation_inputs(dir: &Dir) -> (PathBuf, PathBuf) {
         ));
     }
     let zsh = dir.file("zsh", text.as_bytes());
-    let atuin = dir.0.join("history.db");
+    let atuin = dir.path().join("history.db");
     atuin_db(&atuin, &rows);
     (zsh, atuin)
 }
@@ -1331,10 +1212,10 @@ async fn derived_results_do_not_depend_on_arrival_order() {
     let dir = Dir::new();
     let (zsh, atuin) = derivation_inputs(&dir);
 
-    let late = Target::new(&dir);
+    let late = Target::new(dir.path());
     late.stage(Some(&zsh), None);
     late.stage(None, Some(&atuin));
-    late.derive();
+    finish(&mut late.derive_command(HOST));
     let expected = derived(&mut late.connect().await).await;
     assert!(!expected.is_empty(), "the inputs produce derived events");
     assert!(
@@ -1344,11 +1225,11 @@ async fn derived_results_do_not_depend_on_arrival_order() {
         "fusion pairs the two shells' records"
     );
 
-    let live = Target::new(&dir);
+    let live = Target::new(dir.path());
     live.stage(None, Some(&atuin));
-    live.derive();
+    finish(&mut live.derive_command(HOST));
     live.stage(Some(&zsh), None);
-    live.derive();
+    finish(&mut live.derive_command(HOST));
     let got = derived(&mut live.connect().await).await;
     let only_expected: Vec<_> = expected
         .iter()
@@ -1374,10 +1255,10 @@ async fn derived_results_do_not_depend_on_arrival_order() {
 async fn every_parent_resolves_and_committed_first() {
     let dir = Dir::new();
     let (zsh, atuin) = derivation_inputs(&dir);
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     t.stage(Some(&zsh), Some(&atuin));
     let started = chrono_now(&mut t.connect().await).await;
-    t.derive();
+    finish(&mut t.derive_command(HOST));
     let mut c = t.connect().await;
     let run_time: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM core.events WHERE material_id IS NULL AND ts_orig >= $1::timestamptz",
@@ -1430,8 +1311,8 @@ fn atuin_binding(path: &Path) -> String {
 #[devkit::test]
 async fn every_revision_reads_back_after_later_ones() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
-    let atuin = dir.0.join("history.db");
+    let t = Target::new(dir.path());
+    let atuin = dir.path().join("history.db");
     let mut rows: Vec<AtuinRow> = (0..30).map(atuin_row).collect();
     atuin_db(&atuin, &rows);
     let mut text = small_zsh();
@@ -1483,7 +1364,7 @@ async fn every_revision_reads_back_after_later_ones() {
 async fn telemetry_samples_use_admission_replay_and_the_event_queries() {
     use sinex_source_core::drivers::live_stream;
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let zsh = dir.file("zsh", small_zsh().as_bytes());
     t.stage(Some(&zsh), None);
     let mut spooled = Vec::new();
@@ -1518,7 +1399,7 @@ async fn telemetry_samples_use_admission_replay_and_the_event_queries() {
         )
     };
     read(&t);
-    t.derive();
+    finish(&mut t.derive_command(HOST));
     let mut c = t.connect().await;
     let samples = "SELECT count(*) FROM core.events e WHERE event_type = 'sinex.telemetry'
         AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)";
@@ -1540,7 +1421,7 @@ async fn telemetry_samples_use_admission_replay_and_the_event_queries() {
         "--binding",
         &format!("sinex.telemetry:{}@{HOST}", spool.display()),
     ]);
-    t.derive();
+    finish(&mut t.derive_command(HOST));
     assert_eq!(scalar(&mut c, samples).await, 3);
     assert_eq!(scalar(&mut c, sample_readings).await, 6);
     assert_eq!(scalar(&mut c, committed).await, 6);
@@ -1592,7 +1473,7 @@ fn zsh_facts(t: &Target) -> Vec<(i64, String)> {
 #[devkit::test]
 async fn replay_after_the_history_file_is_gone_gives_the_same_facts() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let mut history = Vec::new();
     history.extend_from_slice(b": 1700000000:0;git status\n");
     history.extend_from_slice(b": 1700000060:0;git status\n");
@@ -1643,12 +1524,12 @@ fn copied(text: &str) -> String {
 #[devkit::test]
 async fn every_lake_line_is_read_once() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
+    let t = Target::new(dir.path());
     let day = "lake/activity/desktop/clipboard/clipboard-20251009.jsonl";
     let mut text = lake_line(1, &copied("one")) + &lake_line(-1, r#"{"text":4}"#);
     text += &lake_line(3, &copied("three"));
     let path = dir.file(day, text.as_bytes());
-    let read = ("sinnix-lake", dir.0.join("lake"));
+    let read = ("sinnix-lake", dir.path().join("lake"));
     let stage = || {
         finish(
             t.sinexd(&["admin", "stage", "--host", HOST, "--parser", read.0])
@@ -1742,8 +1623,8 @@ fn activitywatch_db(path: &Path, events: &[(i64, i64, &str, &str)]) {
 #[devkit::test]
 async fn a_growing_activitywatch_event_replaces_its_reading_downstream() {
     let dir = Dir::new();
-    let t = Target::new(&dir);
-    let path = dir.0.join("aw.db");
+    let t = Target::new(dir.path());
+    let path = dir.path().join("aw.db");
     let start = 1_760_000_000;
     let read = ("activitywatch", path.clone());
     let stage = || {
@@ -1760,7 +1641,7 @@ async fn a_growing_activitywatch_event_replaces_its_reading_downstream() {
         ],
     );
     stage();
-    t.derive();
+    finish(&mut t.derive_command(HOST));
     activitywatch_db(
         &path,
         &[
@@ -1769,7 +1650,7 @@ async fn a_growing_activitywatch_event_replaces_its_reading_downstream() {
         ],
     );
     stage();
-    t.derive();
+    finish(&mut t.derive_command(HOST));
     let mut c = t.connect().await;
     let ends = |event_type: &'static str| {
         format!(
@@ -1814,7 +1695,7 @@ fn schema_admin(verb: &str, database: &str) -> Command {
 #[devkit::test]
 async fn warm_schema_command_is_read_only_while_a_writer_holds_the_claim() {
     let dir = Dir::new();
-    let target = Target::new(&dir);
+    let target = Target::new(dir.path());
     let mut writer = target.connect().await;
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(sinex_schema::WRITER_LOCK)
@@ -1848,7 +1729,7 @@ async fn warm_schema_command_is_read_only_while_a_writer_holds_the_claim() {
 #[devkit::test]
 async fn schema_upgrade_requires_the_writer_claim_and_preserves_kind_declarations() {
     let dir = Dir::new();
-    let target = Target::new(&dir);
+    let target = Target::new(dir.path());
     let mut connection = target.connect().await;
     let declaration = sinex_model::KindDeclaration::schemaless(
         sinex_model::KindRef {
@@ -1944,9 +1825,9 @@ async fn schema_upgrade_requires_the_writer_claim_and_preserves_kind_declaration
 #[devkit::test]
 async fn a_note_keeps_its_identity_when_renamed_between_stages() {
     let dir = Dir::new();
-    let target = Target::new(&dir);
+    let target = Target::new(dir.path());
     let first = dir.file("vault/first.md", b"---\nid: synthetic-note\n---\nA note\n");
-    let read = ("notes", dir.0.join("vault"));
+    let read = ("notes", dir.path().join("vault"));
     let stage = || {
         finish(
             target
@@ -1955,7 +1836,7 @@ async fn a_note_keeps_its_identity_when_renamed_between_stages() {
         )
     };
     stage();
-    std::fs::rename(&first, dir.0.join("vault/renamed.md")).unwrap();
+    std::fs::rename(&first, dir.path().join("vault/renamed.md")).unwrap();
     stage();
     let mut connection = target.connect().await;
     let notes: Vec<(String, String)> = sqlx::query_as(
@@ -1966,7 +1847,7 @@ async fn a_note_keeps_its_identity_when_renamed_between_stages() {
     .await
     .unwrap();
     assert_eq!(notes, [("renamed.md".to_string(), "present".to_string())]);
-    std::fs::remove_file(dir.0.join("vault/renamed.md")).unwrap();
+    std::fs::remove_file(dir.path().join("vault/renamed.md")).unwrap();
     stage();
     let states: Vec<String> = sqlx::query_scalar(
         "SELECT e.record_state FROM core.live_equivalence l JOIN core.events e ON e.id = l.event_id
@@ -1982,7 +1863,7 @@ async fn a_note_keeps_its_identity_when_renamed_between_stages() {
 #[devkit::test]
 async fn maildir_flag_renames_keep_messages_present_and_later_deletions_remove_them() {
     let dir = Dir::new();
-    let target = Target::new(&dir);
+    let target = Target::new(dir.path());
     let mut connection = target.connect().await;
     for (name, header) in [
         ("with-id", "Message-ID: <synthetic-mail@example.org>\n"),
@@ -1993,9 +1874,9 @@ async fn maildir_flag_renames_keep_messages_present_and_later_deletions_remove_t
             "{header}Subject: {subject}\nDate: Mon, 18 Mar 2024 08:00:00 +0000\n\nA message\n"
         );
         let first = dir.file(&format!("{name}/new/one"), bytes.as_bytes());
-        std::fs::create_dir_all(dir.0.join(name).join("cur")).unwrap();
-        let renamed = dir.0.join(name).join("cur/one:2,S");
-        let read = ("maildir", dir.0.join(name));
+        std::fs::create_dir_all(dir.path().join(name).join("cur")).unwrap();
+        let renamed = dir.path().join(name).join("cur/one:2,S");
+        let read = ("maildir", dir.path().join(name));
         let stage = || {
             finish(
                 target
@@ -2025,7 +1906,7 @@ async fn maildir_flag_renames_keep_messages_present_and_later_deletions_remove_t
 #[devkit::test]
 async fn freedom_exports_read_completed_and_rewritten_days() {
     let dir = Dir::new();
-    let target = Target::new(&dir);
+    let target = Target::new(dir.path());
     let partial = br#"{"stat_2025-02-01":{"example.org":2},"stat_2025-02-02":{"example.org":"#;
     let path = dir.file("freedom.json", partial);
     let read = ("freedom", path.clone());
@@ -2094,7 +1975,7 @@ async fn freedom_exports_read_completed_and_rewritten_days() {
 async fn outlook_conversion_uses_own_scratch_and_stores_exact_bytes() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new();
-    let target = Target::new(&dir);
+    let target = Target::new(dir.path());
     let first_mbox = b"From sender@example.test Tue Sep 15 10:00:00 2026\nMessage-ID: <first@example.test>\nFrom: sender@example.test\nDate: Tue, 15 Sep 2026 10:00:00 +0000\nSubject: first synthetic export\n\nfirst original bytes\n\n";
     let second_mbox = b"From sender@example.test Tue Sep 15 10:00:00 2026\nMessage-ID: <second@example.test>\nFrom: sender@example.test\nDate: Tue, 15 Sep 2026 10:00:00 +0000\nSubject: second synthetic export\n\nsecond original bytes\n\n";
     let first = [
@@ -2119,14 +2000,14 @@ sed '1d' "$3" > "$2/Inbox/mbox"
 "##,
     );
     std::fs::set_permissions(&converter, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let scratch = dir.0.join("managed-scratch");
+    let scratch = dir.path().join("managed-scratch");
     std::fs::create_dir(&scratch).unwrap();
     let mut path = vec![converter.parent().unwrap().to_owned()];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     finish(
         target
             .sinexd(&["admin", "stage", "--host", HOST, "--parser", "outlook"])
-            .arg(dir.0.join("inputs"))
+            .arg(dir.path().join("inputs"))
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("TMPDIR", &scratch),
     );
@@ -2206,11 +2087,11 @@ sed '1d' "$3" > "$2/Inbox/mbox"
 #[devkit::test]
 async fn sequence_gaps_are_public_events_and_restart_preserves_the_stream_head() {
     let dir = Dir::new();
-    let target = Target::new(&dir);
+    let target = Target::new(dir.path());
     let day = "lake/activity/desktop/clipboard/clipboard-20251009.jsonl";
     let mut text = lake_line(1, &copied("one")) + &lake_line(3, &copied("three"));
     let path = dir.file(day, text.as_bytes());
-    let input = ("sinnix-lake", dir.0.join("lake"));
+    let input = ("sinnix-lake", dir.path().join("lake"));
     let stage = || {
         finish(
             target

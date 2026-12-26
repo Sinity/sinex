@@ -30,7 +30,7 @@ async fn an_older_schema_exits_78() {
 async fn a_segment_this_database_cannot_claim_exits_65_and_keeps_its_bytes() {
     let db = devkit::pg::test_database().expect("run through `xtask test`");
     let url = db.url(None);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::support::scenario_dir();
     let store = dir.path().join("store");
     let segment = store.join("segments/current.hb");
     std::fs::create_dir_all(segment.parent().unwrap()).unwrap();
@@ -61,7 +61,7 @@ async fn a_segment_this_database_cannot_claim_exits_65_and_keeps_its_bytes() {
 /// `sinexd run` against `store`, waiting for it to exit on its own.
 fn run_daemon(url: &str, store: &std::path::Path) -> std::process::Output {
     let nats = devkit::nats::test_nats().expect("run through `xtask test`");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::support::scenario_dir();
     let tokens = dir.path().join("tokens");
     std::fs::create_dir(&tokens).unwrap();
     Command::new(env!("CARGO_BIN_EXE_sinexd"))
@@ -88,7 +88,7 @@ async fn the_daemon_exits_78_on_an_older_schema() {
     .execute(&mut conn)
     .await
     .unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::support::scenario_dir();
     let output = run_daemon(&url, &dir.path().join("store"));
     assert_eq!(output.status.code(), Some(78), "{output:?}");
 }
@@ -97,7 +97,7 @@ async fn the_daemon_exits_78_on_an_older_schema() {
 async fn the_daemon_exits_65_on_a_segment_its_database_cannot_claim() {
     let db = devkit::pg::test_database().expect("run through `xtask test`");
     let url = db.url(None);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::support::scenario_dir();
     let store = dir.path().join("store");
     let segment = store.join("segments/current.hb");
     std::fs::create_dir_all(segment.parent().unwrap()).unwrap();

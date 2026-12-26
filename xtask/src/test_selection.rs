@@ -27,6 +27,7 @@ impl Services {
 /// A focused test command and its already resolved fixture requirements.
 pub(crate) struct Affected {
     pub args: Vec<String>,
+    pub filter: Option<String>,
     pub services: Services,
 }
 
@@ -52,14 +53,28 @@ pub(crate) fn test_services(root: &Path, args: &[String]) -> Services {
     }
 }
 
-/// Whether the selected tests include sinexctl's but not sinexd's, whose
-/// build would supply the daemon binary sinexctl's offline commands run.
-pub(crate) fn needs_daemon_binary(args: &[String]) -> bool {
-    crate::arguments::test_scope(args).is_some_and(|scope| {
-        let packages = scope.packages();
-        packages.iter().any(|name| name == "sinexctl")
-            && !packages.iter().any(|name| name == "sinexd")
-    })
+/// Integration tests launch these workspace binaries beside their own.
+/// Cargo supplies the selected packages' binaries, but has no dependency
+/// edge for a sibling executable launched at runtime.
+pub(crate) fn missing_binaries(args: &[String]) -> Vec<&'static str> {
+    let Some(scope) = crate::arguments::test_scope(args) else {
+        return Vec::new();
+    };
+    if !scope.runs_integration() {
+        return Vec::new();
+    }
+    let selected = |name: &str| scope.packages().iter().any(|package| package == name);
+    let mut missing = Vec::new();
+    if selected("sinexd") {
+        missing.extend(
+            ["sinexctl", "sinex-capture"]
+                .into_iter()
+                .filter(|name| !selected(name)),
+        );
+    } else if selected("sinexctl") {
+        missing.push("sinexd");
+    }
+    missing
 }
 
 pub(crate) fn plain_affected_base(args: &[String]) -> Option<&str> {
@@ -90,10 +105,16 @@ pub(crate) fn affected_arguments(root: &Path, base: &str) -> Result<Option<Affec
             services = needs;
         }
     }
-    if let Some(filter) = selection.filterset() {
-        args.extend(["-E".into(), filter]);
+    if args.len() == 1 {
+        // Keep devkit from narrowing a workspace fallback back to the
+        // packages whose feature resolution we just rejected.
+        args.push("--workspace".into());
     }
-    Ok(Some(Affected { args, services }))
+    Ok(Some(Affected {
+        args,
+        services,
+        filter: selection.filterset(),
+    }))
 }
 
 /// Retain the full test run's local features. Cargo can reject a qualified

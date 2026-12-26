@@ -320,15 +320,87 @@ fn fixture_requirements_follow_features_in_focused_and_affected_builds() {
         .unwrap();
     assert_eq!(affected.services, Services::ALL);
     assert_eq!(
-        affected.args,
-        [
-            "--locked",
-            "-p",
-            "app",
-            "--features",
-            "app/jetstream",
-            "-E",
-            "(package(=app) & binary(=sample))"
-        ]
+        affected.filter.as_deref(),
+        Some("(package(=app) & binary(=sample))")
     );
+    assert_eq!(
+        affected.args,
+        ["--locked", "-p", "app", "--features", "app/jetstream",]
+    );
+}
+
+#[devkit::test]
+fn daemon_integration_launches_current_clients_without_running_their_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers=['sinexd','sinexctl','sinex-capture','unrelated']\nresolver='3'\n",
+    )
+    .unwrap();
+    package(
+        root,
+        "unrelated",
+        "unrelated",
+        "",
+        "compile_error!(\"unselected\");",
+        true,
+    );
+    package(root, "sinexd", "sinexd", "", "fn main() {}", true);
+    for name in ["sinexctl", "sinex-capture"] {
+        package(
+            root,
+            name,
+            name,
+            "",
+            "#[cfg(test)] compile_error!(\"client tests not selected\"); fn main() { print!(\"candidate\"); }",
+            true,
+        );
+    }
+    fs::create_dir(root.join("sinexd/tests")).unwrap();
+    fs::write(
+        root.join("sinexd/tests/integration.rs"),
+        r#"
+        #[test]
+        fn launches_both() {
+            for name in ["sinexctl", "sinex-capture"] {
+                let path = std::path::Path::new(env!("CARGO_BIN_EXE_sinexd")).with_file_name(name);
+                let out = std::process::Command::new(path).output().unwrap();
+                assert!(out.status.success());
+                assert_eq!(out.stdout, b"candidate");
+            }
+        }
+    "#,
+    )
+    .unwrap();
+    let (mut run, options) = fixture_run(root, &["-p", "sinexd", "--test", "integration"]);
+    run_tests(&mut run, &options, None).unwrap();
+    assert!(
+        run.tests
+            .iter()
+            .any(|test| test.name == "launches_both" && test.status == devkit::TestStatus::Passed)
+    );
+}
+
+#[test]
+fn integration_binaries_follow_package_and_target_selection() {
+    let missing = |args: &[&str]| test_selection::missing_binaries(&options(args).args);
+    assert_eq!(missing(&["-p", "sinexd"]), ["sinexctl", "sinex-capture"]);
+    assert_eq!(
+        missing(&["-p", "sinexd", "-p", "sinexctl", "--tests"]),
+        ["sinex-capture"]
+    );
+    assert_eq!(
+        missing(&["-p", "sinexctl", "-E", "test(offline)"]),
+        ["sinexd"]
+    );
+    for args in [
+        &["-p", "sinexd", "--bin", "sinexd"][..],
+        &["-p", "sinexctl", "--lib"],
+        &["-p", "sinexd", "-p", "sinexctl", "-p", "sinex-capture"],
+        &["--workspace"],
+        &["-p", "sinex-store"],
+    ] {
+        assert!(missing(args).is_empty(), "{args:?}");
+    }
 }

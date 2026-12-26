@@ -101,11 +101,18 @@ broker publish acknowledgment alone does not prove admission.
 Keep the startup database login inside the fixture. For a checkpoint or
 pending key with no public query, `inspect().await` connects as
 `sinex_inspector`, with SELECT on the required relations in the clone.
-Use the lower-level harness for lock injection, crashes and independent
-SQL expectations. The signal, deadline, document and restart tests need
-custom launches for their broker configuration, write locks or service
-arguments. They wait for the same readiness notification. The process-group
-shutdown test also observes signal handling directly.
+The [signal scenarios](../crates/sinexd/tests/integration/signals.rs) use
+the same fixture with a private notification bus or an authenticated broker.
+Use `fault_connection().await` only to inject a lock, trigger or state change
+in the clone. Use `crash()` to kill and reap the child before restarting
+with the same state, and `stop().await` to assert graceful shutdown.
+Use `Daemon::with_database` for offline commands sharing the daemon clone.
+For offline-only scenarios, [the offline fixture](../crates/sinexd/tests/integration/support/offline.rs)
+creates a fresh store per clone. Use `support::scenario_dir()` for test
+inputs, spools and stores. It resolves the runner's temporary root before
+passing paths to confined readers.
+The publisher crash and shutdown scenarios share the source configuration
+helpers but control the process directly to test signal handling and recovery.
 
 Keep transaction-level ingress tests for stored acknowledgments under
 faults, broker authorization, streaming and replay boundaries. Reader
@@ -118,11 +125,11 @@ Dropping the fixture reaps the child and removes its
 streams and temporary files. Devkit owns the database clone and retains
 failed test databases under its normal diagnostic policy.
 
-Run the integration tests with the default nextest profile. Include `sinexctl`
-when selecting the CLI and MCP cases.
+Run the integration tests with the default nextest profile. xtask builds the
+CLI and capture executables beside the daemon for this selection.
 
 ```sh
-cargo xtask test -p sinexd -p sinexctl -E 'binary_id(=sinexd::integration) & (test(fixture::) | test(staging::) | test(ingress::) | test(staged_derivation::) | test(moved_reads::) | test(paused_derivation::))'
+cargo xtask test -p sinexd --test integration
 ```
 
 ## Development runs and reports

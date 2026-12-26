@@ -4,7 +4,7 @@ use super::*;
 const WITHDRAWN: &str = "SELECT count(*) FROM core.events WHERE event_type='signal.outcome' AND payload->'outcome'->'result'->>'reason'='basis_changed'";
 
 async fn watch_pair(
-    socket: &Path,
+    daemon: &Daemon,
     conn: &mut PgConnection,
     query: &str,
 ) -> Vec<::signals::RuleVersion> {
@@ -13,8 +13,8 @@ async fn watch_pair(
     let mut affected = rule("affected", "notice");
     affected["query"] = json!(query);
     for watch in [affected, rule("healthy", "notice")] {
-        ok(
-            socket,
+        daemon.call(
+            OPERATOR,
             json!({"method":"watch","action":"add","rule":watch.to_string()}),
         );
     }
@@ -76,39 +76,32 @@ async fn assert_isolated(conn: &mut PgConnection, expected: &[&str]) {
 }
 
 #[devkit::test]
-async fn a_sql_expression_refusal_leaves_the_next_watch_running(db: devkit::pg::TestDatabase) {
-    let nats = devkit::nats::test_nats().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let (process, socket, mut conn) =
-        quiet_daemon(&db.url(None), root.path(), &nats, &["sinex.signals"]).await;
+async fn a_sql_expression_refusal_leaves_the_next_watch_running() {
+    let (mut daemon, mut conn) = quiet_daemon(&["sinex.signals"]).await;
     // Valid on the empty baseline. The first mark supplies an object to
     // PostgreSQL's string-only text() expression.
     let incomplete = watch_pair(
-        &socket,
+        &daemon,
         &mut conn,
         "events where event_type = operator.mark | fields text(payload) as checked",
     )
     .await;
     assert!(incomplete.is_empty());
-    moment_note(&socket, "first");
+    moment_note(&daemon, "first");
     assert_isolated(&mut conn, &["first"]).await;
-    moment_note(&socket, "second");
+    moment_note(&daemon, "second");
     assert_isolated(&mut conn, &["first", "second"]).await;
-    process.stop().await;
+    daemon.stop().await;
 }
 
 #[devkit::test]
-async fn an_out_of_range_json_result_leaves_the_next_watch_running(db: devkit::pg::TestDatabase) {
-    let nats = devkit::nats::test_nats().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let (process, socket, mut conn) = quiet_daemon(
-        &db.url(None),
-        root.path(),
-        &nats,
-        &["sinex.signals", "terminal.zsh-history"],
-    )
-    .await;
-    stage_history(&socket, &root.path().join("history"), "synthetic command\n");
+async fn an_out_of_range_json_result_leaves_the_next_watch_running() {
+    let (mut daemon, mut conn) = quiet_daemon(&["sinex.signals", "terminal.zsh-history"]).await;
+    stage_history(
+        &daemon,
+        &daemon.root().join("history"),
+        "synthetic command\n",
+    );
     wait_scalar(
         &mut conn,
         "SELECT count(*) FROM core.events WHERE event_type='command.imported'",
@@ -119,31 +112,23 @@ async fn an_out_of_range_json_result_leaves_the_next_watch_running(db: devkit::p
     // PostgreSQL can compute the score on the existing row. Only decoding
     // the evaluated answer into JSON fails, so registration still succeeds.
     let incomplete = watch_pair(
-        &socket,
+        &daemon,
         &mut conn,
         "commands | fields len(command) + 1e1000 as score",
     )
     .await;
     assert_eq!(incomplete.len(), 1);
-    moment_note(&socket, "after result overflow");
+    moment_note(&daemon, "after result overflow");
     assert_isolated(&mut conn, &["after result overflow"]).await;
-    process.stop().await;
+    daemon.stop().await;
 }
 
 #[devkit::test]
-async fn archived_revisions_leave_only_the_archive_watch_incomplete(db: devkit::pg::TestDatabase) {
-    let nats = devkit::nats::test_nats().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let (process, socket, mut conn) = quiet_daemon(
-        &db.url(None),
-        root.path(),
-        &nats,
-        &["sinex.signals", "query.request"],
-    )
-    .await;
+async fn archived_revisions_leave_only_the_archive_watch_incomplete() {
+    let (mut daemon, mut conn) = quiet_daemon(&["sinex.signals", "query.request"]).await;
     let archive = "archive where event_type = operator.mark | fields id";
-    assert!(watch_pair(&socket, &mut conn, archive).await.is_empty());
-    moment_note(&socket, "original");
+    assert!(watch_pair(&daemon, &mut conn, archive).await.is_empty());
+    moment_note(&daemon, "original");
     wait_scalar(
         &mut conn,
         "SELECT count(*) FROM core.events WHERE event_type='signal.delivery'",
@@ -153,13 +138,16 @@ async fn archived_revisions_leave_only_the_archive_watch_incomplete(db: devkit::
     // Two historical readings share a logical occurrence. Both remain
     // queryable, neither is a live delivery parent.
     for count in 1..=2 {
-        ok(&socket, json!({"method":"replay","kind":["operator.mark"]}));
-        assert_eq!(daemon::rows(&socket, TOKEN, archive, 10)["total"], count);
+        daemon.call(
+            OPERATOR,
+            json!({"method":"replay","kind":["operator.mark"]}),
+        );
+        assert_eq!(daemon.rows_page(OPERATOR, archive, 10)["total"], count);
         assert_isolated(&mut conn, &["original"]).await;
     }
-    moment_note(&socket, "later");
+    moment_note(&daemon, "later");
     assert_isolated(&mut conn, &["original", "later"]).await;
-    process.stop().await;
+    daemon.stop().await;
 }
 
 /// Replaying the mark a pending firing cites archives that reading and makes a
@@ -167,22 +155,13 @@ async fn archived_revisions_leave_only_the_archive_watch_incomplete(db: devkit::
 /// citing the archived reading, and fires again citing the new one.
 #[devkit::test]
 async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_reading() {
-    let db = devkit::pg::test_database().unwrap();
-    let database = db.url(None);
-    let nats = devkit::nats::test_nats().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let (mut process, socket, mut conn) = quiet_daemon(
-        &database,
-        root.path(),
-        &nats,
-        &["sinex.signals", "query.request"],
-    )
-    .await;
+    let (mut daemon, mut conn) = quiet_daemon(&["sinex.signals", "query.request"]).await;
     // Hold only the original reading's pending firing until the public replay
     // has archived it. The evaluator persists millisecond deadlines; the next
     // checkpoint then releases that firing, while a rearmed firing keeps
     // the rule's genuine five-second delay. i64::MAX is the evaluator's
     // no-wakeup boundary; the replay's commit wakes the next step.
+    let mut writer = daemon.fault_connection().await;
     for statement in [
         r#"CREATE FUNCTION test_hold_original_firing() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
         DECLARE original uuid; pending record; replayed boolean; due bigint;
@@ -205,16 +184,16 @@ async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_rea
         END $$"#,
         "CREATE TRIGGER test_hold_original_firing BEFORE UPDATE ON core.signal_checkpoints FOR EACH ROW EXECUTE FUNCTION test_hold_original_firing()",
     ] {
-        sqlx::query(statement).execute(&mut conn).await.unwrap();
+        sqlx::query(statement).execute(&mut writer).await.unwrap();
     }
     let mut held = rule("held", "notice");
     held["for"] = json!(5000);
-    ok(
-        &socket,
+    daemon.call(
+        OPERATOR,
         json!({"method":"watch","action":"add","name":"held","rule":held.to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
-    moment_note(&socket, "synthetic replayed occurrence");
+    moment_note(&daemon, "synthetic replayed occurrence");
     wait_scalar(
         &mut conn,
         "SELECT count(*) FROM core.signal_checkpoints WHERE state#>'{evaluator,pending}' <> '{}'::jsonb",
@@ -232,7 +211,10 @@ async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_rea
         vec![i64::MAX],
         "the original firing is still held before replay"
     );
-    ok(&socket, json!({"method":"replay","kind":["operator.mark"]}));
+    daemon.call(
+        OPERATOR,
+        json!({"method":"replay","kind":["operator.mark"]}),
+    );
     let replaced: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit.archived a JOIN core.events e ON e.id = a.event_id WHERE e.event_type = 'operator.mark' AND a.reason = 'replay'",
     )
@@ -270,8 +252,8 @@ async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_rea
         .await
         .unwrap();
     assert_eq!(withdrawn, 1, "withdrawn once, never retried");
-    process.running();
-    process.stop().await;
+    daemon.assert_running();
+    daemon.stop().await;
 }
 
 /// A step refused for a conflict that is not about its basis (here its
@@ -279,28 +261,23 @@ async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_rea
 /// delivers once.
 #[devkit::test]
 async fn a_step_refused_for_a_changed_checkpoint_is_taken_again() {
-    let db = devkit::pg::test_database().unwrap();
-    let database = db.url(None);
-    let nats = devkit::nats::test_nats().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let (mut process, socket, mut conn) =
-        quiet_daemon(&database, root.path(), &nats, &["sinex.signals"]).await;
-    ok(
-        &socket,
+    let (mut daemon, mut conn) = quiet_daemon(&["sinex.signals"]).await;
+    daemon.call(OPERATOR,
         json!({"method":"watch","action":"add","name":"plain","rule":rule("plain","notice").to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
     // The next checkpoint save finds no row to update, as when another step
     // committed first. A sequence counts saves outside the refused
     // transaction, so exactly one is refused.
+    let mut writer = daemon.fault_connection().await;
     for statement in [
         "CREATE SEQUENCE test_checkpoint_saves",
         "CREATE FUNCTION test_refuse_one_save() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN IF nextval('test_checkpoint_saves') = 1 THEN RETURN NULL; END IF; RETURN NEW; END $$",
         "CREATE TRIGGER test_refuse_one_save BEFORE UPDATE ON core.signal_checkpoints FOR EACH ROW EXECUTE FUNCTION test_refuse_one_save()",
     ] {
-        sqlx::query(statement).execute(&mut conn).await.unwrap();
+        sqlx::query(statement).execute(&mut writer).await.unwrap();
     }
-    moment_note(&socket, "synthetic contested occurrence");
+    moment_note(&daemon, "synthetic contested occurrence");
     wait_scalar(
         &mut conn,
         "SELECT count(*) FROM core.events WHERE event_type='signal.delivery'",
@@ -308,7 +285,7 @@ async fn a_step_refused_for_a_changed_checkpoint_is_taken_again() {
     )
     .await;
     let saves: i64 = sqlx::query_scalar("SELECT last_value FROM test_checkpoint_saves")
-        .fetch_one(&mut conn)
+        .fetch_one(&mut writer)
         .await
         .unwrap();
     assert!(saves >= 2, "one save was refused and a later one committed");
@@ -323,8 +300,8 @@ async fn a_step_refused_for_a_changed_checkpoint_is_taken_again() {
         .await
         .unwrap();
     assert_eq!(withdrawn, 0, "a conflict is not a changed basis");
-    process.running();
-    process.stop().await;
+    daemon.assert_running();
+    daemon.stop().await;
 }
 
 /// Change attention in the fixture's checkpoint without clock-dependent quiet hours.
@@ -352,32 +329,30 @@ async fn archiving_the_second_contributor_withdraws_the_held_threshold() {
 }
 
 async fn held_threshold(archive_second: bool) {
-    let db = devkit::pg::test_database().unwrap();
-    let database = db.url(None);
-    let nats = devkit::nats::test_nats().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let root = root.path();
-    let (process, socket, mut conn) =
-        quiet_daemon(&database, root, &nats, &["sinex.signals"]).await;
-    moment_note(&socket, "first");
+    let (mut daemon, mut conn) = quiet_daemon(&["sinex.signals"]).await;
+    moment_note(&daemon, "first");
     let mut crossing = rule("crossing", "notice");
     crossing["query"] = json!("events where event_type = operator.mark | count");
     crossing["fires"] = json!({"on_threshold":{"value":1,"compare":">"}});
     crossing["interrupt"] = json!(true);
-    ok(
-        &socket,
+    daemon.call(
+        OPERATOR,
         json!({"method":"watch","action":"add","name":"crossing","rule":crossing.to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
-    presence(&mut conn, ::signals::Presence::Away).await;
-    moment_note(&socket, "second");
+    presence(
+        &mut daemon.fault_connection().await,
+        ::signals::Presence::Away,
+    )
+    .await;
+    moment_note(&daemon, "second");
     wait_scalar(
         &mut conn,
         "SELECT count(*) FROM core.signal_checkpoints WHERE state#>'{host,pending}' <> '{}'::jsonb",
         1,
     )
     .await;
-    moment_note(&socket, "third");
+    moment_note(&daemon, "third");
     wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints WHERE (state->>'observed_seq')::bigint >= (SELECT max(commit_seq) FROM core.events WHERE event_type='operator.mark')", 1).await;
     if archive_second {
         // The current count stays above one. Only the original crossing
@@ -389,15 +364,19 @@ async fn held_threshold(archive_second: bool) {
             "operation":"rows", "request_id":sinex_model::OperationId::new(), "deadline":null,
             "arguments":{"selection":second.to_string(),"steps":[{"verb":"archive","all":true}]}
         });
-        let reply = call_route_as(&socket, "/v1/rows", request, TOKEN);
+        let reply = daemon.line(OPERATOR, request);
         assert_eq!(
             reply["value"]["steps"][0]["outcome"]["status"], "done",
             "{reply}"
         );
     }
-    process.stop().await;
-    presence(&mut conn, ::signals::Presence::Present).await;
-    let process = start(&database, &root.join("store"), root, &nats).await;
+    daemon.stop().await;
+    presence(
+        &mut daemon.fault_connection().await,
+        ::signals::Presence::Present,
+    )
+    .await;
+    daemon.start().await;
     if archive_second {
         wait_scalar(&mut conn, WITHDRAWN, 1).await;
         wait_scalar(
@@ -414,7 +393,7 @@ async fn held_threshold(archive_second: bool) {
         )
         .await;
     }
-    process.stop().await;
+    daemon.stop().await;
     let deliveries: i64 =
         sqlx::query_scalar("SELECT count(*) FROM core.events WHERE event_type='signal.delivery'")
             .fetch_one(&mut conn)
@@ -448,22 +427,17 @@ async fn held_threshold(archive_second: bool) {
 
 #[devkit::test]
 async fn disjoint_groups_cite_only_their_own_mark_readings() {
-    let db = devkit::pg::test_database().unwrap();
-    let database = db.url(None);
-    let nats = devkit::nats::test_nats().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let (process, socket, mut conn) =
-        quiet_daemon(&database, root.path(), &nats, &["sinex.signals"]).await;
+    let (mut daemon, mut conn) = quiet_daemon(&["sinex.signals"]).await;
     for i in 0..16 {
-        moment_note(&socket, &format!("group-{i}"));
-        moment_note(&socket, &format!("group-{i}"));
+        moment_note(&daemon, &format!("group-{i}"));
+        moment_note(&daemon, &format!("group-{i}"));
     }
     let mut grouped = rule("grouped", "notice");
     grouped["query"] = json!(
         "events where event_type = operator.mark | group by payload.text | count | fields count"
     );
-    ok(
-        &socket,
+    daemon.call(
+        OPERATOR,
         json!({"method":"watch","action":"add","name":"grouped","rule":grouped.to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
@@ -472,14 +446,14 @@ async fn disjoint_groups_cite_only_their_own_mark_readings() {
     ).fetch_one(&mut conn).await.unwrap();
     eprintln!("32 readings, 16 groups: {references} reading IDs in {bytes} checkpoint JSON bytes");
     assert_eq!(references, 32, "one reading ID per disjoint contribution");
-    moment_note(&socket, "new group");
+    moment_note(&daemon, "new group");
     wait_scalar(
         &mut conn,
         "SELECT count(*) FROM core.events WHERE event_type='signal.delivery'",
         1,
     )
     .await;
-    process.stop().await;
+    daemon.stop().await;
     let cited: Vec<String> = sqlx::query_scalar("SELECT p.payload->>'text' FROM core.events d JOIN core.events p ON p.id=ANY(core.event_parent_ids(d.id)) WHERE d.event_type='signal.delivery' AND p.event_type='operator.mark'").fetch_all(&mut conn).await.unwrap();
     assert_eq!(cited, ["new group"]);
 }

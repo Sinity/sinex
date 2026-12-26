@@ -1,29 +1,19 @@
 //! Documents enter through the public library command and become searchable
 //! derived readings whose selectors and parents still name the stored bytes.
-#[allow(dead_code)]
-use crate::support::daemon;
-
+use crate::support::daemon::{Daemon, OPERATOR};
 use serde_json::{Value, json};
-use sqlx::Connection;
 use std::io::Write;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
-const TOKEN: &str = "synthetic-document-operator";
-
-fn call(socket: &Path, request: Value) -> Value {
-    daemon::call(socket, TOKEN, request)
+fn read(daemon: &Daemon, selection: &str) -> Value {
+    daemon.rows_page(OPERATOR, selection, 100)
 }
 
-fn read(socket: &Path, selection: &str) -> Value {
-    daemon::rows(socket, TOKEN, selection, 100)
-}
-
-async fn wait_rows(socket: &Path, words: &str, count: usize) -> Vec<Value> {
+async fn wait_rows(daemon: &Daemon, words: &str, count: usize) -> Vec<Value> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let answer = read(
-            socket,
+            daemon,
             &format!("events where event_type = document.text AND {words}"),
         );
         let rows = answer["rows"].as_array().unwrap();
@@ -116,8 +106,7 @@ fn fixtures() -> Vec<Fixture> {
 }
 
 async fn assert_provenance(
-    socket: &Path,
-    store: &Path,
+    daemon: &Daemon,
     committed: &mut sqlx::PgConnection,
     row: &Value,
     fixture: &Fixture,
@@ -131,7 +120,7 @@ async fn assert_provenance(
     let content = format!("blake3:{}", blake3::hash(&fixture.bytes));
     assert_eq!(payload["content"], content);
     let trace = read(
-        socket,
+        daemon,
         &format!("trace sinex:ev/{}", row["id"].as_str().unwrap()),
     );
     let lineage = trace["rows"].as_array().unwrap();
@@ -152,7 +141,7 @@ async fn assert_provenance(
         .find(|event| event["id"] == row["id"])
         .unwrap();
     assert_eq!(child["parents"], json!([copy["id"].clone()]));
-    let blobs = sinex_store::Blobs::open(store).unwrap();
+    let blobs = sinex_store::Blobs::open(&daemon.store()).unwrap();
     blobs.load(committed).await.unwrap();
     assert_eq!(
         blobs
@@ -184,83 +173,39 @@ async fn assert_provenance(
 
 #[devkit::test]
 async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision() {
-    let db = devkit::pg::test_database().expect("run through xtask test");
-    let nats = devkit::nats::test_nats().expect("run through xtask test");
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
-    let store = root.join("store");
+    let mut daemon = Daemon::new(&[]);
+    let root = daemon.root();
     let library = root.join("documents");
     std::fs::create_dir(&library).unwrap();
     let fixtures = fixtures();
     for fixture in &fixtures {
         std::fs::write(library.join(fixture.name), &fixture.bytes).unwrap();
     }
-    let tokens = root.join("tokens");
-    std::fs::create_dir(&tokens).unwrap();
-    std::fs::write(tokens.join("operator.token"), TOKEN).unwrap();
-    let sources = root.join("sources.json");
-    daemon::sources(&sources, &[]);
-    let socket = root.join("api.sock");
-    let process = daemon::Process::start_daemon(
-        daemon::run(
-            Path::new(env!("CARGO_BIN_EXE_sinexd")),
-            &db.url(None),
-            &store,
-            &[
-                "run",
-                "--nats",
-                nats.url(),
-                "--subject-root",
-                nats.prefix(),
-                "--host",
-                "documents",
-                "--zone",
-                "UTC",
-                "--day-start",
-                "04:00",
-            ],
-        )
-        .arg("--tokens")
-        .arg(&tokens)
-        .arg("--sources")
-        .arg(&sources)
-        .arg("--socket")
-        .arg(&socket),
-        root.join("daemon.log"),
-    )
-    .await;
-    call(&socket, json!({"method":"library-add","path":library}));
-    let mut committed = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    daemon.args.extend(["--day-start".into(), "04:00".into()]);
+    daemon.start().await;
+    daemon.call(OPERATOR, json!({"method":"library-add","path":library}));
+    let mut committed = daemon.inspect().await;
     let mut originals = Vec::new();
     let mut materials = std::collections::BTreeSet::new();
     for fixture in &fixtures {
         for (part, text) in &fixture.parts {
             let word = text.split_whitespace().find(|word| word.len() > 8).unwrap();
-            let rows = wait_rows(&socket, word, 1).await;
+            let rows = wait_rows(&daemon, word, 1).await;
             materials.insert(
-                assert_provenance(
-                    &socket,
-                    &store,
-                    &mut committed,
-                    &rows[0],
-                    fixture,
-                    *part,
-                    text,
-                )
-                .await,
+                assert_provenance(&daemon, &mut committed, &rows[0], fixture, *part, text).await,
             );
             originals.push((fixture.name, *part, word.to_owned(), rows[0].clone()));
         }
     }
     assert!(
-        read(&socket, "events where hiddenhtmlscript")["rows"]
+        read(&daemon, "events where hiddenhtmlscript")["rows"]
             .as_array()
             .unwrap()
             .is_empty()
     );
     std::fs::remove_dir_all(&library).unwrap();
-    call(
-        &socket,
+    daemon.call(
+        OPERATOR,
         json!({"method":"replay","material":materials.into_iter().collect::<Vec<_>>() }),
     );
     for (name, part, word, old) in &originals {
@@ -270,19 +215,10 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let rows = wait_rows(&socket, word, 1).await;
+            let rows = wait_rows(&daemon, word, 1).await;
             if rows[0]["id"] != old["id"] {
                 let text = fixture.parts.iter().find(|(p, _)| p == part).unwrap().1;
-                assert_provenance(
-                    &socket,
-                    &store,
-                    &mut committed,
-                    &rows[0],
-                    fixture,
-                    *part,
-                    text,
-                )
-                .await;
+                assert_provenance(&daemon, &mut committed, &rows[0], fixture, *part, text).await;
                 break;
             }
             assert!(
@@ -295,11 +231,10 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
     std::fs::create_dir(&library).unwrap();
     let revised = markdown("# Neutral notes\n\ngoldennotes second revision\n");
     std::fs::write(library.join(revised.name), &revised.bytes).unwrap();
-    call(&socket, json!({"method":"library-add","path":library}));
-    let rows = wait_rows(&socket, "goldennotes", 1).await;
+    daemon.call(OPERATOR, json!({"method":"library-add","path":library}));
+    let rows = wait_rows(&daemon, "goldennotes", 1).await;
     assert_provenance(
-        &socket,
-        &store,
+        &daemon,
         &mut committed,
         &rows[0],
         &revised,
@@ -315,7 +250,7 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
         rows[0]["payload"]["content"],
         format!("blake3:{}", blake3::hash(&original.bytes))
     );
-    let blobs = sinex_store::Blobs::open(&store).unwrap();
+    let blobs = sinex_store::Blobs::open(&daemon.store()).unwrap();
     blobs.load(&mut committed).await.unwrap();
     assert_eq!(
         blobs
@@ -331,7 +266,7 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
             .unwrap(),
         original.bytes
     );
-    process.stop().await;
+    daemon.stop().await;
 }
 
 /// A file under a declared documents root is captured into a directory
@@ -339,76 +274,23 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
 /// the captured document as its parent.
 #[devkit::test]
 async fn captured_documents_are_searchable() {
-    let db = devkit::pg::test_database().expect("run through xtask test");
-    let nats = devkit::nats::test_nats().expect("run through xtask test");
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
-    let store = root.join("store");
+    let mut daemon = Daemon::new(&["knowledge.documents"]);
+    let root = daemon.root();
     let documents = root.join("documents");
     std::fs::create_dir_all(documents.join("nested")).unwrap();
     let fixtures = fixtures();
     let pdf = fixtures.iter().find(|f| f.name == "pages.pdf").unwrap();
     let markdown = fixtures.iter().find(|f| f.name == "notes.md").unwrap();
-    let tokens = root.join("tokens");
-    std::fs::create_dir(&tokens).unwrap();
-    std::fs::write(tokens.join("operator.token"), TOKEN).unwrap();
     let spool = root.join("spool");
     std::fs::create_dir(&spool).unwrap();
-    let excluded: serde_json::Map<String, Value> = sinex_sources::sources::specs()
-        .iter()
-        .filter(|spec| spec.name != "knowledge.documents")
-        .map(|spec| {
-            (
-                spec.name.to_owned(),
-                json!({"reason": "fixture reads one documents root"}),
-            )
-        })
-        .collect();
-    let sources = root.join("sources.json");
-    std::fs::write(
-        &sources,
-        serde_json::to_vec(&json!({
-            "exclude": excluded,
-            "derivations": daemon::derivations(),
-            "discovery": {"inputRoots": {"documents": [documents]}, "spool": spool},
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let socket = root.join("api.sock");
-    let mut process = daemon::Process::start_daemon(
-        daemon::run(
-            Path::new(env!("CARGO_BIN_EXE_sinexd")),
-            &db.url(None),
-            &store,
-            &[
-                "run",
-                "--nats",
-                nats.url(),
-                "--subject-root",
-                nats.prefix(),
-                "--host",
-                "documents",
-                "--zone",
-                "UTC",
-                "--day-start",
-                "04:00",
-            ],
-        )
-        .arg("--tokens")
-        .arg(&tokens)
-        .arg("--sources")
-        .arg(&sources)
-        .arg("--socket")
-        .arg(&socket),
-        root.join("daemon.log"),
-    )
-    .await;
+    daemon.config["discovery"] = json!({"inputRoots": {"documents": [documents]}, "spool": spool});
+    daemon.args.extend(["--day-start".into(), "04:00".into()]);
+    daemon.start().await;
     let deadline = Instant::now() + Duration::from_secs(30);
     // Documents written once the daemon follows the empty root are new
     // activity; ones already there when it was found would wait for
     // acceptance.
-    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let mut conn = daemon.inspect().await;
     loop {
         let bound: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM raw.bindings WHERE source = 'knowledge.documents')",
@@ -419,8 +301,8 @@ async fn captured_documents_are_searchable() {
         if bound {
             break;
         }
-        process.running();
-        assert!(Instant::now() < deadline, "{}", process.log());
+        daemon.assert_running();
+        assert!(Instant::now() < deadline, "{}", daemon.log());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     std::fs::write(documents.join(pdf.name), &pdf.bytes).unwrap();
@@ -442,7 +324,7 @@ async fn captured_documents_are_searchable() {
         ),
     ];
     for (fixture, path, part, word) in expected {
-        let rows = wait_rows(&socket, word, 1).await;
+        let rows = wait_rows(&daemon, word, 1).await;
         let payload = &rows[0]["payload"];
         assert_eq!(payload["format"], fixture.format);
         assert_eq!(payload["part"], part);
@@ -450,7 +332,7 @@ async fn captured_documents_are_searchable() {
         let content = format!("blake3:{}", blake3::hash(&fixture.bytes));
         assert_eq!(payload["content"], content);
         // Plain word search, the same read a person or agent makes.
-        let found = read(&socket, &format!("events where {word}"));
+        let found = read(&daemon, &format!("events where {word}"));
         assert!(
             found["rows"]
                 .as_array()
@@ -460,7 +342,7 @@ async fn captured_documents_are_searchable() {
             "{word}: {found}"
         );
         let trace = read(
-            &socket,
+            &daemon,
             &format!("trace sinex:ev/{}", rows[0]["id"].as_str().unwrap()),
         );
         let lineage = trace["rows"].as_array().unwrap();
@@ -476,10 +358,10 @@ async fn captured_documents_are_searchable() {
         assert_eq!(child["parents"], json!([captured["id"].clone()]));
     }
     assert!(
-        read(&socket, "events where hiddencsvvalue")["rows"]
+        read(&daemon, "events where hiddencsvvalue")["rows"]
             .as_array()
             .unwrap()
             .is_empty()
     );
-    process.stop().await;
+    daemon.stop().await;
 }

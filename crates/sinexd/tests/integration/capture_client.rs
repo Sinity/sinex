@@ -18,8 +18,7 @@ fn capture_node(
     host: &str,
     bus: Option<&str>,
 ) -> Process {
-    let mut command =
-        Command::new(Path::new(env!("CARGO_BIN_EXE_sinexd")).with_file_name("sinex-capture"));
+    let mut command = Command::new(client_binary("sinex-capture"));
     command
         .args([
             "--nats",
@@ -106,17 +105,10 @@ async fn path_events(conn: &mut PgConnection, path: &Path) -> Vec<(String, Strin
 
 #[devkit::test]
 async fn capture_only_binary_spools_before_daemon_and_resumes_over_nats_once() {
-    // Both packages must be selected so this is the candidate's daemon.
-    let daemon_binary = Path::new(env!("CARGO_BIN_EXE_sinexd")).to_path_buf();
-    let capture_binary = daemon_binary.with_file_name("sinex-capture");
-    assert!(
-        capture_binary.is_file(),
-        "select -p sinex-capture -p sinexd to build both clients"
-    );
     let db = devkit::pg::test_database().unwrap();
     let database = db.url(None);
     let nats = devkit::nats::test_nats().unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::support::scenario_dir();
     let root = dir.path();
     let watched = root.join("watched");
     std::fs::create_dir(&watched).unwrap();
@@ -153,7 +145,6 @@ async fn capture_only_binary_spools_before_daemon_and_resumes_over_nats_once() {
     let mut observer = PgConnection::connect(&database).await.unwrap();
     let store = root.join("daemon-store");
     let mut server = built_in::server(
-        &daemon_binary,
         &database,
         &store,
         root,
@@ -249,12 +240,7 @@ async fn capture_only_binary_spools_before_daemon_and_resumes_over_nats_once() {
     let duplicates: i64 = sqlx::query_scalar("SELECT count(*) FROM (SELECT material_id,record_offset,output_index FROM core.events WHERE source='machine.file-watch' GROUP BY 1,2,3 HAVING count(*)<>1) duplicates").fetch_one(&mut conn).await.unwrap();
     assert_eq!(duplicates, 0);
     server.stop().await;
-    let answer = query(
-        &daemon_binary,
-        &database,
-        &store,
-        "events where event_type = file.changed",
-    );
+    let answer = query(&database, &store, "events where event_type = file.changed");
     assert!(answer["total"].as_u64().unwrap() >= 3, "{answer}");
     let acknowledged: i64 =
         sqlx::query_scalar("SELECT count(*) FROM core.ingress_frames WHERE producer='satellite'")

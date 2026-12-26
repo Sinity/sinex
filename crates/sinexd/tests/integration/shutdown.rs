@@ -1,8 +1,8 @@
 //! Signal handling must release the writer without the forced-abort delay.
 
+use crate::support::daemon::run;
 use sqlx::{Connection, PgConnection};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -28,14 +28,6 @@ fn signal(group: u32, signal: &str) -> bool {
         .unwrap()
         .success()
 }
-fn run(database: &str, store: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sinexd"));
-    command
-        .args(args)
-        .args(["--database", database, "--store"])
-        .arg(store);
-    command
-}
 async fn source_rows(
     conn: &mut PgConnection,
 ) -> Vec<(uuid::Uuid, serde_json::Value, uuid::Uuid, i64, i64)> {
@@ -48,7 +40,7 @@ async fn sigterm_finishes_empty_source_daemon_and_releases_writer_for_restart() 
     let db = devkit::pg::test_database().expect("run through xtask test");
     let database = db.url(None);
     let nats = devkit::nats::test_nats().expect("run through xtask test");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::support::scenario_dir();
     let store = dir.path().join("store");
     let tokens = dir.path().join("tokens");
     std::fs::create_dir(&tokens).unwrap();
@@ -235,34 +227,17 @@ struct ShutdownFixture {
 
 impl ShutdownFixture {
     fn new(database: String) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::support::scenario_dir();
         std::fs::create_dir(root.path().join("tokens")).unwrap();
         let history = root.path().join("history");
         std::fs::File::create(&history).unwrap();
-        let excluded: serde_json::Map<String, serde_json::Value> = sinex_sources::sources::specs()
-            .iter()
-            .filter(|source| source.name != "terminal.zsh-history")
-            .map(|source| {
-                (
-                    source.name.into(),
-                    serde_json::json!({"reason": "synthetic zsh only"}),
-                )
-            })
-            .collect();
-        // Only the history readings belong in the expected confirmed stream.
-        let mut derivations = crate::support::daemon::derivations();
-        for enabled in derivations.values_mut() {
-            *enabled = false.into();
-        }
+        let mut config = crate::support::daemon::source_config(&["terminal.zsh-history"]);
+        crate::support::daemon::disable_derivations(&mut config);
+        config["discovery"] = serde_json::json!({"inputs": {"zsh": [history]}});
+        config["sources"] = serde_json::json!({"terminal.zsh-history": {"class": "open"}});
         std::fs::write(
             root.path().join("sources.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "exclude": excluded,
-                "discovery": {"inputs": {"zsh": [history]}},
-                "sources": {"terminal.zsh-history": {"class": "open"}},
-                "derivations": derivations
-            }))
-            .unwrap(),
+            serde_json::to_vec(&config).unwrap(),
         )
         .unwrap();
         Self { root, database }

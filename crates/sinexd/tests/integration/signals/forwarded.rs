@@ -100,9 +100,8 @@ async fn decisions(conn: &mut PgConnection) -> Vec<Value> {
 /// product's reports.
 #[devkit::test]
 async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progress() {
-    let db = devkit::pg::test_database().unwrap();
-    let database = db.url(None);
-    let subjects = Subjects::new(format!("t{}", uuid::Uuid::now_v7().simple()));
+    let mut daemon = Daemon::new(&["sinex.telemetry", "sinex.signals"]);
+    let subjects = Subjects::new(daemon.nats.prefix());
     let config = subjects.authorization(
         ("sinexd", "synthetic-sinexd"),
         &[
@@ -113,8 +112,7 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
         &["polylogue", "capture"],
     );
     let server = devkit::nats::Server::start_with(&devkit::nats::Options { config }).unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let root = root.path();
+    let root = daemon.root().to_owned();
     for user in ["sinexd", "polylogue", "capture"] {
         std::fs::write(
             root.join(format!("{user}.password")),
@@ -122,61 +120,17 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
         )
         .unwrap();
     }
-    let store = root.join("store");
-    let socket = root.join("api.sock");
-    std::fs::create_dir(root.join("tokens")).unwrap();
-    std::fs::write(root.join("tokens/operator.token"), TOKEN).unwrap();
-    daemon::sources(
-        &root.join("sources.json"),
-        &["sinex.telemetry", "sinex.signals"],
-    );
-    let mut config: Value =
-        serde_json::from_slice(&std::fs::read(root.join("sources.json")).unwrap()).unwrap();
-    config["signals"] = json!({"interrupt_budget_per_hour":1,"quiet_hours":null,"notifications":null,"outlets":{"values":{},"actions":{},"deadline_ms":2000}});
-    std::fs::write(
-        root.join("sources.json"),
-        serde_json::to_vec(&config).unwrap(),
-    )
-    .unwrap();
-    let grants = json!({
+    daemon.config["signals"] = json!({"interrupt_budget_per_hour":1,"quiet_hours":null,"notifications":null,"outlets":{"values":{},"actions":{},"deadline_ms":2000}});
+    daemon.grants = Some(json!({
         "polylogue":{"public_context":false,"kind_prefixes":[],"classes":[],"write":{"family":"polylogue","kind_prefixes":["polylogue"],"classes":["open"],"canonical_prefixes":["polylogue.summary"],"forward_signals":true}},
         "capture":{"public_context":false,"kind_prefixes":[],"classes":[],"write":{"family":"capture","kind_prefixes":["capture"],"classes":["open"],"canonical_prefixes":[],"forward_signals":false}}
-    });
-    std::fs::write(
-        root.join("grants.json"),
-        serde_json::to_vec(&grants).unwrap(),
-    )
-    .unwrap();
-    let process = daemon::Process::start_daemon(
-        daemon::run(
-            Path::new(env!("CARGO_BIN_EXE_sinexd")),
-            &database,
-            &store,
-            &[
-                "run",
-                "--nats",
-                &url(&server, "sinexd"),
-                "--subject-root",
-                subjects.root(),
-                "--host",
-                "fixture",
-            ],
-        )
-        .arg("--nats-password-file")
-        .arg(root.join("sinexd.password"))
-        .arg("--tokens")
-        .arg(root.join("tokens"))
-        .arg("--sources")
-        .arg(root.join("sources.json"))
-        .arg("--producer-grants")
-        .arg(root.join("grants.json"))
-        .arg("--socket")
-        .arg(&socket),
-        root.join("daemon.log"),
-    )
-    .await;
-    let mut conn = PgConnection::connect(&database).await.unwrap();
-    wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints", 1).await;
+    }));
+    daemon.nats_url = Some(url(&server, "sinexd"));
+    daemon.args.extend([
+        "--nats-password-file".into(),
+        root.join("sinexd.password").into_os_string(),
+    ]);
+    let mut conn = start_signals(&mut daemon).await;
     let polylogue = sinex_source_core::nats::connect(
         &url(&server, "polylogue"),
         Some(&root.join("polylogue.password")),
@@ -333,7 +287,7 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
         3,
     )
     .await;
-    process.stop().await;
+    daemon.stop().await;
     let cited: Vec<uuid::Uuid> = sqlx::query_scalar(
         "SELECT core.event_parent_ids(id) FROM core.events WHERE event_type='signal.delivery' ORDER BY commit_seq DESC LIMIT 1"
     ).fetch_one(&mut conn).await.unwrap();

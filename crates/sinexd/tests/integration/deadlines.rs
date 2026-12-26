@@ -1,8 +1,7 @@
 //! The real CLI budget reaches the real daemon and releases its query backend.
-use crate::support::daemon;
+use crate::support::daemon::{Daemon, client_binary};
 use serde_json::Value;
-use sqlx::{Connection, PgConnection};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 fn cli(binary: &Path, root: &Path, budget: &str) -> std::process::Command {
@@ -22,50 +21,24 @@ fn cli(binary: &Path, root: &Path, budget: &str) -> std::process::Command {
         ]);
     command
 }
-fn clients() -> (PathBuf, PathBuf) {
-    let daemon = PathBuf::from(env!("CARGO_BIN_EXE_sinexd"));
-    let cli = daemon.with_file_name("sinexctl");
-    assert!(
-        cli.is_file(),
-        "select -p sinexd -p sinexctl to build both clients"
-    );
-    (daemon, cli)
-}
-
 #[devkit::test]
 async fn cli_deadline_cancels_a_locked_read_and_none_waits_for_release() {
-    let (binary, client) = clients();
-    let db = devkit::pg::test_database().unwrap();
-    let database = db.url(None);
-    let nats = devkit::nats::test_nats().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir(root.path().join("tokens")).unwrap();
-    std::fs::write(
-        root.path().join("tokens/read.token"),
-        "deadline-test-read-token",
-    )
-    .unwrap();
-    let process = daemon::daemon(
-        &binary,
-        &database,
-        &root.path().join("store"),
-        root.path(),
-        &nats,
-    )
-    .await;
-    let mut lock = PgConnection::connect(&database).await.unwrap();
+    let client = client_binary("sinexctl");
+    let mut daemon = Daemon::new(&["sinex.telemetry"]);
+    daemon.start().await;
+    let mut lock = daemon.fault_connection().await;
     // Check the same client succeeds before the lock is held.
-    let mut initial = cli(&client, root.path(), "none");
+    let mut initial = cli(&client, daemon.root(), "none");
     let initial = tokio::task::spawn_blocking(move || initial.output().unwrap())
         .await
         .unwrap();
-    assert!(initial.status.success(), "{initial:?}: {}", process.log());
+    assert!(initial.status.success(), "{initial:?}: {}", daemon.log());
     sqlx::query("BEGIN").execute(&mut lock).await.unwrap();
     sqlx::query("LOCK TABLE core.events IN ACCESS EXCLUSIVE MODE")
         .execute(&mut lock)
         .await
         .unwrap();
-    let mut bounded = cli(&client, root.path(), "200");
+    let mut bounded = cli(&client, daemon.root(), "200");
     let result = tokio::task::spawn_blocking(move || bounded.output().unwrap())
         .await
         .unwrap();
@@ -75,7 +48,7 @@ async fn cli_deadline_cancels_a_locked_read_and_none_waits_for_release() {
     assert_eq!(answer["error"]["retryable"], true, "{answer}");
     let active:i64=sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='sinex.api' AND state='active'").fetch_one(&mut lock).await.unwrap();
     assert_eq!(active, 0, "the timed-out CLI read released its backend");
-    let mut unbounded = cli(&client, root.path(), "none");
+    let mut unbounded = cli(&client, daemon.root(), "none");
     let unbounded = tokio::task::spawn_blocking(move || unbounded.output().unwrap());
     let limit = std::time::Instant::now() + Duration::from_secs(3);
     loop {
@@ -96,7 +69,7 @@ async fn cli_deadline_cancels_a_locked_read_and_none_waits_for_release() {
     // A read bounded by the longest class default, started after the
     // unbounded one, times out; a default applied to `none` would have
     // ended the unbounded read first.
-    let mut longest = cli(&client, root.path(), "500");
+    let mut longest = cli(&client, daemon.root(), "500");
     let longest = tokio::task::spawn_blocking(move || longest.output().unwrap())
         .await
         .unwrap();
@@ -126,5 +99,5 @@ async fn cli_deadline_cancels_a_locked_read_and_none_waits_for_release() {
     sqlx::query("ROLLBACK").execute(&mut lock).await.unwrap();
     let answer = unbounded.await.unwrap();
     assert!(answer.status.success(), "{answer:?}");
-    process.stop().await;
+    daemon.stop().await;
 }

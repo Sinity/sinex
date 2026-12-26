@@ -85,8 +85,20 @@ impl Drop for Process {
     }
 }
 
-pub(crate) fn run(binary: &Path, database: &str, store: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(binary);
+/// Launch the selected build's client, never an installed one from PATH.
+#[track_caller]
+pub(crate) fn client_binary(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_BIN_EXE_sinexd")).with_file_name(name);
+    assert!(
+        path.is_file(),
+        "missing {}: select -p sinexd -p {name}",
+        path.display()
+    );
+    path
+}
+
+pub(crate) fn run(database: &str, store: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sinexd"));
     command.args(args.get(..2).unwrap_or(args));
     if args.first() == Some(&"admin")
         && !args.contains(&"--deadline")
@@ -126,15 +138,9 @@ pub(crate) fn typed(operation: &str, arguments: Value) -> String {
 }
 
 /// The answer of one typed request run locally by `sinexd admin request`.
-pub(crate) fn request(
-    binary: &Path,
-    database: &str,
-    store: &Path,
-    operation: &str,
-    arguments: Value,
-) -> Value {
+pub(crate) fn request(database: &str, store: &Path, operation: &str, arguments: Value) -> Value {
     serde_json::from_str(&finish(
-        run(binary, database, store, &["admin", "request"])
+        run(database, store, &["admin", "request"])
             .arg("--request")
             .arg(typed(operation, arguments)),
     ))
@@ -142,9 +148,8 @@ pub(crate) fn request(
 }
 
 /// The population a typed rows read of `text` selects, in pages of 1000.
-pub(crate) fn query(binary: &Path, database: &str, store: &Path, text: &str) -> Value {
+pub(crate) fn query(database: &str, store: &Path, text: &str) -> Value {
     request(
-        binary,
         database,
         store,
         "rows",
@@ -155,7 +160,7 @@ pub(crate) fn query(binary: &Path, database: &str, store: &Path, text: &str) -> 
 
 /// One POST of `body` to `route` on the daemon's API socket, as the bearer
 /// of `token` when given: the status code and response body.
-fn exchange(socket: &Path, token: Option<&str>, route: &str, body: &[u8]) -> (u16, Vec<u8>) {
+fn exchange(socket: &Path, token: Option<&str>, route: &str, body: &[u8]) -> (u16, Value) {
     use std::io::{Read, Write};
     let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
     stream
@@ -178,53 +183,17 @@ fn exchange(socket: &Path, token: Option<&str>, route: &str, body: &[u8]) -> (u1
         .nth(1)
         .and_then(|code| code.parse().ok())
         .unwrap_or_else(|| panic!("{headers}"));
-    (status, response.split_off(split + 4))
+    let body = &response[split + 4..];
+    let answer = serde_json::from_slice(body).unwrap_or_else(|e| {
+        panic!(
+            "POST {route} HTTP {status}: invalid reply: {e}: {}",
+            String::from_utf8_lossy(body)
+        )
+    });
+    (status, answer)
 }
 
-/// One POST of `body` to `route` as the bearer of `token`: the response body,
-/// after checking it answered 200.
-fn post(socket: &Path, token: &str, route: &str, body: &[u8]) -> Vec<u8> {
-    let (status, body) = exchange(socket, Some(token), route, body);
-    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-    body
-}
-
-/// The population a typed rows read of `selection` selects through the
-/// daemon's API socket, in pages of `page_size`.
-pub(crate) fn rows(socket: &Path, token: &str, selection: &str, page_size: u64) -> Value {
-    let request = typed(
-        "rows",
-        serde_json::json!({"selection": selection, "page_size": page_size}),
-    );
-    let answer: Value =
-        serde_json::from_slice(&post(socket, token, "/v1/rows", request.as_bytes())).unwrap();
-    assert!(
-        matches!(answer["outcome"].as_str(), Some("ok" | "empty")),
-        "{selection}: {answer}"
-    );
-    answer["value"]["population"].clone()
-}
-
-/// One request to the daemon's API socket as the bearer of `token`: its
-/// result, or a panic naming the failure.
-pub(crate) fn call(socket: &Path, token: &str, mut request: Value) -> Value {
-    // These fixtures assert delivered facts, not the operation's latency.
-    request
-        .as_object_mut()
-        .unwrap()
-        .entry("deadline")
-        .or_insert(Value::Null);
-    let body = serde_json::to_vec(&request).unwrap();
-    let reply: sinex_protocol::Reply =
-        serde_json::from_slice(&post(socket, token, "/v1", &body)).unwrap();
-    match reply {
-        sinex_protocol::Reply::Ok { result } => result,
-        sinex_protocol::Reply::Failed { failure }
-        | sinex_protocol::Reply::StoppedEarly { failure, .. } => panic!("{request}: {failure:?}"),
-    }
-}
-
-pub(crate) fn derivations() -> serde_json::Map<String, Value> {
+fn derivations() -> serde_json::Map<String, Value> {
     let catalog: Value =
         serde_json::from_str(include_str!("../../../../../nix/catalog.json")).unwrap();
     catalog["derivations"]
@@ -238,7 +207,7 @@ pub(crate) fn derivations() -> serde_json::Map<String, Value> {
         .collect()
 }
 
-fn source_config(allowed: &[&str]) -> Value {
+pub(crate) fn source_config(allowed: &[&str]) -> Value {
     let excluded: serde_json::Map<String, Value> = sinex_sources::sources::specs()
         .iter()
         .map(|spec| {
@@ -253,45 +222,15 @@ fn source_config(allowed: &[&str]) -> Value {
     serde_json::json!({"exclude": excluded, "derivations": derivations()})
 }
 
-pub(crate) fn sources(path: &Path, allowed: &[&str]) {
-    std::fs::write(path, serde_json::to_vec(&source_config(allowed)).unwrap()).unwrap();
+/// Keep the confirmed stream limited to the scenario's own inputs.
+pub(crate) fn disable_derivations(config: &mut Value) {
+    for enabled in config["derivations"].as_object_mut().unwrap().values_mut() {
+        *enabled = false.into();
+    }
 }
 
-pub(crate) async fn daemon(
-    binary: &Path,
-    database: &str,
-    store: &Path,
-    root: &Path,
-    nats: &devkit::nats::TestNats,
-) -> Process {
-    let tokens = root.join("tokens");
-    std::fs::create_dir_all(&tokens).unwrap();
-    let config = root.join("sources.json");
-    sources(&config, &["sinex.telemetry"]);
-    Process::start_daemon(
-        run(
-            binary,
-            database,
-            store,
-            &[
-                "run",
-                "--nats",
-                nats.url(),
-                "--subject-root",
-                nats.prefix(),
-                "--host",
-                "fixture",
-            ],
-        )
-        .arg("--tokens")
-        .arg(tokens)
-        .arg("--sources")
-        .arg(config)
-        .arg("--socket")
-        .arg(root.join("api.sock")),
-        root.join("daemon.log"),
-    )
-    .await
+pub(crate) fn sources(path: &Path, allowed: &[&str]) {
+    std::fs::write(path, serde_json::to_vec(&source_config(allowed)).unwrap()).unwrap();
 }
 
 pub(crate) const READ: &str = "fixture-read-token";
@@ -402,10 +341,13 @@ impl Daemon {
     /// A daemon configuration reading only the `allowed` sources, with the
     /// deployment's derivation defaults.
     pub(crate) fn new(allowed: &[&str]) -> Self {
-        let database = devkit::pg::test_database().unwrap();
+        Self::with_database(allowed, devkit::pg::test_database().unwrap())
+    }
+
+    /// The same clone can be prepared and queried with offline admin commands.
+    pub(crate) fn with_database(allowed: &[&str], database: devkit::pg::TestDatabase) -> Self {
         let nats = devkit::nats::test_nats().unwrap();
-        // Short: the API and notification socket paths must fit `sun_path`.
-        let dir = tempfile::Builder::new().prefix("sxd").tempdir().unwrap();
+        let dir = super::scenario_dir();
         let tokens = dir.path().join("tokens");
         std::fs::create_dir(&tokens).unwrap();
         for (file, token) in [
@@ -461,7 +403,7 @@ impl Daemon {
     }
 
     pub(crate) fn staging_root(&mut self) -> PathBuf {
-        let path = std::fs::canonicalize(self.root()).unwrap().join("inputs");
+        let path = self.root().join("inputs");
         std::fs::create_dir(&path).unwrap();
         self.config["staging_roots"] = serde_json::json!([path]);
         path
@@ -485,7 +427,6 @@ impl Daemon {
         )
         .unwrap();
         let mut command = run(
-            Path::new(env!("CARGO_BIN_EXE_sinexd")),
             &self.database.url(None),
             &self.store(),
             &[
@@ -538,6 +479,20 @@ impl Daemon {
         self.started().process.log()
     }
 
+    pub(crate) fn assert_running(&mut self) {
+        self.started
+            .as_mut()
+            .expect("the daemon is running")
+            .process
+            .running();
+    }
+
+    /// Kill and reap without a graceful shutdown, retaining state for restart.
+    pub(crate) fn crash(&mut self) {
+        self.assert_running();
+        drop(self.started.take());
+    }
+
     /// Stop the daemon with SIGTERM within its stop bound; it can be started
     /// again over the same database, store and subjects.
     pub(crate) async fn stop(&mut self) {
@@ -545,50 +500,69 @@ impl Daemon {
         started.process.stop().await;
     }
 
-    /// The answer to a typed request as the bearer of `token`, or a panic
-    /// naming its failure.
+    /// One request to the daemon's API socket as the bearer of `token`: its
+    /// result, or a panic naming the failure.
+    #[track_caller]
     pub(crate) fn call(&self, token: &str, request: Value) -> Value {
-        call(&self.socket(), token, request)
+        let (status, body) = self.reply(Some(token), request);
+        assert_eq!(status, 200, "{body}");
+        let reply: sinex_protocol::Reply = serde_json::from_value(body).unwrap();
+        match reply {
+            sinex_protocol::Reply::Ok { result } => result,
+            sinex_protocol::Reply::Failed { failure }
+            | sinex_protocol::Reply::StoppedEarly { failure, .. } => {
+                panic!("{failure:?}")
+            }
+        }
     }
 
     /// The HTTP status and reply of one request, refusals included.
     pub(crate) fn reply(&self, token: Option<&str>, mut request: Value) -> (u16, Value) {
+        // These scenarios assert delivered facts unless they set an explicit budget.
         request
             .as_object_mut()
             .unwrap()
             .entry("deadline")
             .or_insert(Value::Null);
-        let (status, body) = exchange(
+        exchange(
             &self.socket(),
             token,
             "/v1",
             &serde_json::to_vec(&request).unwrap(),
-        );
-        (
-            status,
-            serde_json::from_slice(&body).unwrap_or_else(|e| {
-                panic!(
-                    "HTTP {status}: invalid reply: {e}: {}",
-                    String::from_utf8_lossy(&body)
-                )
-            }),
         )
     }
 
     /// A typed rows read as the bearer of `token`.
     pub(crate) fn rows(&self, token: &str, selection: &str) -> Value {
-        rows(&self.socket(), token, selection, 1000)
+        self.rows_page(token, selection, 1000)
+    }
+
+    /// The population a typed rows read of `selection` selects through the
+    /// daemon's API socket, in pages of `page_size`.
+    pub(crate) fn rows_page(&self, token: &str, selection: &str, page_size: u64) -> Value {
+        let request = typed(
+            "rows",
+            serde_json::json!({"selection": selection, "page_size": page_size}),
+        );
+        let (status, answer) =
+            exchange(&self.socket(), Some(token), "/v1/rows", request.as_bytes());
+        assert_eq!(status, 200, "{selection}: {answer}");
+        assert!(
+            matches!(answer["outcome"].as_str(), Some("ok" | "empty")),
+            "{selection}: {answer}"
+        );
+        answer["value"]["population"].clone()
     }
 
     /// A selection line, including its continuation and any refusal.
     pub(crate) fn line(&self, token: &str, request: Value) -> Value {
-        let (_, body) = exchange(
+        let (_, answer) = exchange(
             &self.socket(),
             Some(token),
             "/v1/rows",
             &serde_json::to_vec(&request).unwrap(),
         );
-        serde_json::from_slice(&body).unwrap()
+        answer
     }
 
     /// Committed changes on the confirmed stream, from its first message.
@@ -611,13 +585,24 @@ impl Daemon {
         }
     }
 
+    /// For injecting locks, triggers or policy changes into the disposable clone.
+    /// Use inspect for observations.
+    pub(crate) async fn fault_connection(&self) -> sqlx::PgConnection {
+        use sqlx::Connection;
+        sqlx::PgConnection::connect(&self.database.url(None))
+            .await
+            .unwrap()
+    }
+
     /// Only the relations needed for inspection in this disposable clone.
     pub(crate) async fn inspect(&self) -> sqlx::PgConnection {
         self.database
             .sql(
                 "GRANT USAGE ON SCHEMA core, raw, derivation, audit TO sinex_inspector;
                  GRANT SELECT ON core.events, core.counters, raw.positions, raw.materials,
-                    derivation.dirty, audit.archived TO sinex_inspector;",
+                    derivation.dirty, audit.archived, core.signal_checkpoints,
+                    core.runs, core.manifests, core.event_parent_block, core.parent_block,
+                    raw.bindings, core.blob_segments, core.blob_extents, core.blob_chunks TO sinex_inspector;",
             )
             .unwrap();
         use sqlx::Connection;

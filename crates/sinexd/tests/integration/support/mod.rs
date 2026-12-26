@@ -1,8 +1,19 @@
 pub(crate) mod bus;
 pub(crate) mod daemon;
+pub(crate) mod offline;
 pub(crate) mod producer;
 
 use sqlx::PgConnection;
+
+/// The runner can expose TMPDIR through /proc/.../fd. Resolve it before
+/// handing paths to children whose confined readers reject symlinks.
+/// Keep the name short for the daemon's Unix sockets.
+pub(crate) fn scenario_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("sx")
+        .tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap())
+        .unwrap()
+}
 
 async fn count(conn: &mut PgConnection, sql: &str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(conn).await.unwrap()

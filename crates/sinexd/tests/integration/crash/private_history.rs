@@ -21,16 +21,16 @@ async fn an_external_history_survives_a_stopped_admission_and_remains_queryable(
 
     let inputs = Inputs::new(0, 0);
     std::fs::copy(directory.join("history.db"), &inputs.atuin).unwrap();
-    let target = Target::new(&inputs);
+    let target = Target::new(inputs.dir.path());
     kill_at(
         &target,
-        &mut target.stage(&inputs),
+        &mut target.stage_inputs(&inputs),
         None,
         &lock("core.events"),
     )
     .await;
     consistent(&target).await;
-    finish(&mut target.stage(&inputs));
+    finish(&mut target.stage_inputs(&inputs));
     consistent(&target).await;
 
     let mut connection = target.connect().await;
@@ -92,7 +92,7 @@ async fn an_external_history_survives_a_stopped_admission_and_remains_queryable(
         "the public query did not return the expected record"
     );
 
-    finish(&mut target.stage(&inputs));
+    finish(&mut target.stage_inputs(&inputs));
     consistent(&target).await;
     assert_eq!(
         scalar(&mut connection, SOURCE_EVENTS).await,
