@@ -155,7 +155,10 @@ declarations in memory. Neither command refreshes the registry history.
 
 ## Landing
 
-Leave pull requests in draft until review passes. The queue stages ready
+Submit finished changes as ready pull requests. Keep unfinished work in
+draft. Push fixes to the same ready PR to requeue it.
+
+The queue stages ready
 changes together on master and checks that proposal once in a clean,
 locked Nix environment. The host verifies the signed result before
 reporting `local-check` on the checked commit.
@@ -166,8 +169,9 @@ fails in isolation at the merge base does not block landing.
 
 A failed group splits in half, older changes first. Only a change that
 fails alone is sent back. After the first passing group lands, the queue
-stages the remaining changes on the new master. A host error stops the
-cycle without blaming a pull request.
+immediately stages the remaining changes on the new master. Without an
+advance it waits one minute. Transient reads get two retries with backoff.
+A host error stops the cycle without blaming a pull request.
 
 When a single head already has the proposed tree, the queue checks that
 head and compares the protected squash result with the proposal. Otherwise
