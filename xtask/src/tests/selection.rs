@@ -185,10 +185,7 @@ fn fixture_run(root: &Path, args: &[&str]) -> (Run, Nextest) {
     let mut selected = options(args);
     // The nested fixture owns its build output and does not need durability scratch.
     selected.tmpfs = false;
-    selected.env.push((
-        "CARGO_TARGET_DIR".into(),
-        root.join("build").display().to_string(),
-    ));
+    selected.env.extend(fixture_build(root));
     let mut run = Run::unrecorded("test-selection", "test", &[]);
     run.root = root.to_owned();
     (run, selected)

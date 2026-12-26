@@ -3,6 +3,18 @@ use crate::arguments::parse;
 
 mod selection;
 
+/// Nested Cargo fixtures build in private scratch. A compiler cache server
+/// outside the test namespace cannot reliably open their working directory.
+pub(crate) fn fixture_build(root: &Path) -> [(String, String); 2] {
+    [
+        (
+            "CARGO_TARGET_DIR".into(),
+            root.join("build").display().to_string(),
+        ),
+        ("RUSTC_WRAPPER".into(), String::new()),
+    ]
+}
+
 fn command(args: &[&str]) -> Cli {
     let args = ["xtask"].into_iter().chain(args.iter().copied());
     match parse(args.map(String::from).collect()) {
