@@ -41,10 +41,23 @@ pub(super) fn capture(
             return Ok(None);
         }
         let attributes = attributes(&input)?;
-        let sparse = extents(&input, size)?;
-        Ok(Some((before, attributes, sparse)))
+        let located = if let Some(classify) = locate {
+            let mut head = [0; 4096];
+            let count = usize::try_from(size.min(head.len() as u64)).expect("bounded head");
+            input.read_exact(&mut head[..count])?;
+            classify(&head[..count])
+        } else {
+            None
+        };
+        // Only packed members need an extent map before writing their header.
+        let (sparse, content_hash) = if located.is_some() {
+            (None, digest(&mut input, size)?)
+        } else {
+            (extents(&input, size)?, [0; 32])
+        };
+        Ok(Some((before, attributes, located, sparse, content_hash)))
     })();
-    let (before, attributes, sparse) = match facts {
+    let (before, attributes, located, sparse, content_hash) = match facts {
         Ok(Some(facts)) => facts,
         Ok(None) => return Ok(Ok(None)),
         Err(error) => {
@@ -69,33 +82,10 @@ pub(super) fn capture(
         mtime_ns: metadata_mtime(&before).to_string(),
         atime_ns: nanos(before.atime(), before.atime_nsec()).to_string(),
         ctime_ns: change_time(&before).to_string(),
-        content_hash: [0; 32],
+        content_hash,
         extended_attributes: Vec::new(),
         sparse,
     };
-    let located = if let Some(classify) = locate {
-        // Sparse extent discovery uses seek and may leave this descriptor at EOF.
-        if let Err(error) = input.rewind() {
-            return Ok(Err(error.to_string()));
-        }
-        let mut head = [0; 4096];
-        let count = usize::try_from(size.min(head.len() as u64)).expect("bounded head");
-        if let Err(error) = input.read_exact(&mut head[..count]) {
-            return Ok(Err(error.to_string()));
-        }
-        classify(&head[..count])
-    } else {
-        None
-    };
-    if located.is_some() {
-        // These extents describe the external file, not bytes in this tar.
-        node.sparse = None;
-        node.content_hash = match digest(&mut input, size) {
-            Ok(hash) => hash,
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(Ok(None)),
-            Err(error) => return Ok(Err(error.to_string())),
-        };
-    }
     let mut fields = BTreeMap::from([
         (b"path".to_vec(), relative.as_os_str().as_bytes().to_vec()),
         (
