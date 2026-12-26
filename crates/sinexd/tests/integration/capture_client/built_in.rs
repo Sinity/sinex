@@ -19,7 +19,6 @@ fn built_in_spec(name: &str) -> &'static sinex_source_core::SourceSpec {
 }
 
 pub(super) fn server(
-    binary: &Path,
     database: &str,
     store: &Path,
     root: &Path,
@@ -56,7 +55,6 @@ pub(super) fn server(
     sources(&config, &["sinex.telemetry"]);
     Process::start(
         run(
-            binary,
             database,
             store,
             &[
@@ -196,11 +194,9 @@ async fn stream_bytes_are_stored_before_their_events_commit() {
         .await
         .unwrap();
     let built_in = ["machine.file-watch", "machine.dbus"];
-    let binary = Path::new(env!("CARGO_BIN_EXE_sinexd"));
     let mut conn = PgConnection::connect(&database).await.unwrap();
     hold_replies(&mut conn).await;
     let mut server = server(
-        binary,
         &database,
         &root.join("daemon-store"),
         root,

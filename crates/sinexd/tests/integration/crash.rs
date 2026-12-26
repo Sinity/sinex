@@ -8,16 +8,19 @@
 //! in the same state as a run that was never interrupted: the same live
 //! readings, no reading twice, every event live or archived, the commit log
 //! dense, every material that is not tombstoned has its bytes present.
-use crate::support;
 
 mod private_history;
 mod progress;
 
-use devkit::pg::TestDatabase;
-use sqlx::{Connection, PgConnection, Row};
+use crate::support::{
+    self,
+    daemon::finish,
+    offline::{self, Target},
+};
+use sqlx::{PgConnection, Row};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 /// Reap an owned command also when an assertion aborts the fault-point wait.
@@ -66,7 +69,7 @@ const HOST: &str = "crash";
 const WAIT_LIMIT: Duration = Duration::from_secs(90);
 /// Inputs generated once per test: a zsh history and an Atuin database.
 struct Inputs {
-    dir: PathBuf,
+    dir: tempfile::TempDir,
     zsh: PathBuf,
     atuin: PathBuf,
     expected_events: usize,
@@ -123,9 +126,8 @@ impl Inputs {
     }
 
     fn new(zsh_lines: usize, atuin_rows: usize) -> Self {
-        let dir = std::env::temp_dir().join(format!("sinex-crash-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let zsh = dir.join("zsh_history");
+        let dir = offline::inputs();
+        let zsh = dir.path().join("zsh_history");
         let mut text = String::new();
         for i in 0..zsh_lines {
             if i % 97 == 0 {
@@ -138,7 +140,7 @@ impl Inputs {
             }
         }
         std::fs::write(&zsh, text).unwrap();
-        let atuin = dir.join("history.db");
+        let atuin = dir.path().join("history.db");
         let c = rusqlite::Connection::open(&atuin).unwrap();
         c.execute_batch(
             "CREATE TABLE history (id TEXT PRIMARY KEY, timestamp INTEGER, duration INTEGER, exit INTEGER, command TEXT, cwd TEXT, session TEXT, hostname TEXT, deleted_at INTEGER); BEGIN;",
@@ -171,60 +173,10 @@ impl Inputs {
     }
 }
 
-impl Drop for Inputs {
-    fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.dir) {
-            eprintln!("failed to remove test directory: {error}");
-        }
-    }
-}
-
-/// A database and a content store for one run.
-struct Target {
-    /// Dropped with the target, which drops the database.
-    _db: TestDatabase,
-    url: String,
-    store: PathBuf,
-}
-
 impl Target {
-    fn new(inputs: &Inputs) -> Self {
-        let db = devkit::pg::test_database().expect("run through `xtask test`");
-        let url = db.url(None);
-        // Test database names are reused once dropped; a store belongs to one
-        // database, so each target gets its own directory.
-        static TARGETS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = TARGETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let store = inputs.dir.join(format!("store-{}-{n}", db.name));
-        Self {
-            _db: db,
-            url,
-            store,
-        }
-    }
-
-    fn sinexd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_sinexd"));
-        c.args(args.get(..2).unwrap_or(args));
-        if args.first() == Some(&"admin")
-            && !args.contains(&"--deadline")
-            && args
-                .get(1)
-                .is_some_and(|name| sinex_protocol::command(name).is_some())
-        {
-            c.args(["--deadline", "none"]);
-        }
-        c.args(args.get(2..).unwrap_or_default())
-            .args(["--database", &self.url, "--store"])
-            .arg(&self.store)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        c
-    }
-
     /// Stage the Atuin database and the zsh history in one operation, each
     /// recognised by its declared structure.
-    fn stage(&self, inputs: &Inputs) -> Command {
+    fn stage_inputs(&self, inputs: &Inputs) -> Command {
         let mut c = self.sinexd(&["admin", "stage", "--host", HOST]);
         if let Some(n) = inputs.batch_events {
             c.args(["--batch-events", &n.to_string()]);
@@ -243,40 +195,6 @@ impl Target {
         self.sinexd(&args)
     }
 
-    fn typed_lifecycle(&self, selection: &str, verb: &str, preview: bool) -> Command {
-        let request = serde_json::json!({
-            "operation":"rows", "request_id":sinex_model::OperationId::new(), "deadline":null,
-            "arguments":{"selection":selection,"steps":[{"verb":verb,"all":true,"dry_run":preview}]},
-        });
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sinexd"));
-        command
-            .args(["admin", "request", "--database", &self.url, "--store"])
-            .arg(&self.store)
-            .arg("--request")
-            .arg(request.to_string())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        command
-    }
-
-    fn lifecycle(&self, verb: &str, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_sinexd"));
-        c.args([
-            "admin",
-            verb,
-            "--deadline",
-            "none",
-            "--database",
-            &self.url,
-            "--store",
-        ])
-        .arg(&self.store)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-        c
-    }
-
     fn stage_clipboard(&self, spool: &Path) -> Command {
         let mut c = self.sinexd(&["admin", "stage", "--host", HOST, "--parser", "clipboard"]);
         c.arg(spool);
@@ -286,7 +204,7 @@ impl Target {
     /// The daemon on a test NATS server. No token files: the API serves no
     /// level, which these tests do not use.
     fn daemon(&self, inputs: &Inputs, nats: &devkit::nats::TestNats) -> Command {
-        let tokens = inputs.dir.join("tokens");
+        let tokens = inputs.dir.path().join("tokens");
         std::fs::create_dir_all(&tokens).unwrap();
         let mut c = self.sinexd(&[
             "run",
@@ -297,31 +215,16 @@ impl Target {
             "--host",
             HOST,
         ]);
-        let config = inputs.dir.join("sources.json");
+        let config = inputs.dir.path().join("sources.json");
         crate::support::daemon::sources(&config, &[]);
         c.arg("--tokens")
             .arg(&tokens)
             .arg("--sources")
             .arg(config)
             .arg("--socket")
-            .arg(inputs.dir.join("sinexd.sock"));
+            .arg(inputs.dir.path().join("sinexd.sock"));
         c
     }
-
-    async fn connect(&self) -> PgConnection {
-        PgConnection::connect(&self.url).await.unwrap()
-    }
-}
-
-fn finish(command: &mut Command) -> String {
-    let out = command.output().unwrap();
-    assert!(
-        out.status.success(),
-        "sinexd failed: {}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// What must match between an interrupted and an uninterrupted run.
@@ -725,8 +628,8 @@ async fn checked_unchanged_coverage(target: &Target, bindings: &[String], before
 }
 
 async fn stage_survives(inputs: Inputs, ready: Option<&str>, lock_sql: &str) {
-    let reference = Target::new(&inputs);
-    finish(&mut reference.stage(&inputs));
+    let reference = Target::new(inputs.dir.path());
+    finish(&mut reference.stage_inputs(&inputs));
     let verify = ready.is_some();
     let expected = if verify {
         consistent(&reference).await;
@@ -736,10 +639,10 @@ async fn stage_survives(inputs: Inputs, ready: Option<&str>, lock_sql: &str) {
     };
     assert_eq!(expected.events as usize, inputs.expected_events);
 
-    let target = Target::new(&inputs);
-    kill_at(&target, &mut target.stage(&inputs), ready, lock_sql).await;
+    let target = Target::new(inputs.dir.path());
+    kill_at(&target, &mut target.stage_inputs(&inputs), ready, lock_sql).await;
     consistent(&target).await;
-    finish(&mut target.stage(&inputs));
+    finish(&mut target.stage_inputs(&inputs));
     consistent(&target).await;
     let actual = if verify {
         verified_stage_state(&target, &inputs).await
@@ -755,7 +658,7 @@ async fn stage_survives(inputs: Inputs, ready: Option<&str>, lock_sql: &str) {
         for (store, before) in [(&reference, &expected), (&target, &actual)] {
             let binding_materials = material_ids(store, Some(&bindings)).await;
             let all_materials = material_ids(store, None).await;
-            finish(&mut store.stage(&inputs));
+            finish(&mut store.stage_inputs(&inputs));
             consistent(store).await;
             same(
                 &verified_stage_state(store, &inputs).await,
@@ -842,8 +745,8 @@ stage_steps! { Inputs::multiple_batches();
 #[devkit::test]
 async fn an_unparsed_stage_resumes_with_its_committed_material() {
     let inputs = Inputs::first_transaction();
-    let target = Target::new(&inputs);
-    let path = inputs.dir.join("unknown.bin");
+    let target = Target::new(inputs.dir.path());
+    let path = inputs.dir.path().join("unknown.bin");
     let bytes = b"synthetic bytes no parser declares";
     std::fs::write(&path, bytes).unwrap();
 
@@ -963,16 +866,16 @@ async fn replay_survives(lock_sql: &str) {
     let inputs = Inputs::zsh_batches();
     note("inputs ready");
     let expected = {
-        let reference = Target::new(&inputs);
-        finish(&mut reference.stage(&inputs));
+        let reference = Target::new(inputs.dir.path());
+        finish(&mut reference.stage_inputs(&inputs));
         note("reference stage complete");
         finish(&mut reference.replay(&inputs, &["--binding", &inputs.zsh_binding()]));
         note("reference replay complete");
         state(&mut reference.connect().await).await
     };
 
-    let target = Target::new(&inputs);
-    finish(&mut target.stage(&inputs));
+    let target = Target::new(inputs.dir.path());
+    finish(&mut target.stage_inputs(&inputs));
     note("target stage complete");
     let before = state(&mut target.connect().await).await;
     assert_eq!(before.live, expected.live, "replay changes no content");
@@ -1023,8 +926,8 @@ replay_steps! {
 #[devkit::test]
 async fn an_interrupted_replay_resumes_where_it_stopped() {
     let inputs = Inputs::multiple_batches();
-    let target = Target::new(&inputs);
-    finish(&mut target.stage(&inputs));
+    let target = Target::new(inputs.dir.path());
+    finish(&mut target.stage_inputs(&inputs));
     // Two sequences: the zsh history and the Atuin rows.
     let scope = ["--kind", "command.imported", "--kind", "command.executed"];
     let before = state(&mut target.connect().await).await;
@@ -1096,8 +999,8 @@ async fn clipboard_bytes(target: &Target, c: &mut PgConnection, nth: i64) -> Vec
 /// other material is untouched.
 async fn tombstone_survives(lock_sql: &str) {
     let inputs = Inputs::first_transaction();
-    let target = Target::new(&inputs);
-    let spool = clipboard_spool(&inputs.dir, 64);
+    let target = Target::new(inputs.dir.path());
+    let spool = clipboard_spool(inputs.dir.path(), 64);
     finish(&mut target.stage_clipboard(&spool));
     let mut c = target.connect().await;
     let (event, material, blob): (uuid::Uuid, uuid::Uuid, String) = sqlx::query_as(
@@ -1213,7 +1116,7 @@ tombstone_steps! {
 /// and the stream drops the copies by message ID.
 async fn publisher_survives(between_pages: bool) {
     let inputs = Inputs::publisher_pages();
-    let target = Target::new(&inputs);
+    let target = Target::new(inputs.dir.path());
     let nats = devkit::nats::test_nats().expect("run through `xtask test`");
     let subjects = sinex_protocol::Subjects::new(nats.prefix());
     let mut start_conn = target.connect().await;
@@ -1238,7 +1141,7 @@ async fn publisher_survives(between_pages: bool) {
         serde_json::to_string(&stream_start).unwrap(),
     );
     let stream = js.create_stream(config).await.unwrap();
-    finish(&mut target.stage(&inputs));
+    finish(&mut target.stage_inputs(&inputs));
     let consumer = format!(
         "publisher/{}/{}",
         stream.cached_info().config.name,
@@ -1408,14 +1311,14 @@ async fn publisher_killed_between_pages() {
 async fn synced_uncommitted_segment_tail_is_truncated_on_restart() {
     let inputs = Inputs::first_transaction();
     let expected = {
-        let reference = Target::new(&inputs);
-        finish(&mut reference.stage(&inputs));
+        let reference = Target::new(inputs.dir.path());
+        finish(&mut reference.stage_inputs(&inputs));
         state(&mut reference.connect().await).await
     };
-    let target = Target::new(&inputs);
+    let target = Target::new(inputs.dir.path());
     kill_at(
         &target,
-        &mut target.stage(&inputs),
+        &mut target.stage_inputs(&inputs),
         None,
         &lock("core.blob_segments"),
     )
@@ -1440,7 +1343,7 @@ async fn synced_uncommitted_segment_tail_is_truncated_on_restart() {
         0
     );
     // A local stage reopens through the same recovery path as daemon startup.
-    finish(&mut target.stage(&inputs));
+    finish(&mut target.stage_inputs(&inputs));
     consistent(&target).await;
     same(
         &state(&mut conn).await,
@@ -1467,7 +1370,7 @@ async fn partial_segment_append_recovers_without_advancing_its_cursor() {
         command
     };
     let (expected, append_bytes, largest_preparation) = {
-        let reference = Target::new(&inputs);
+        let reference = Target::new(inputs.dir.path());
         finish(&mut input(&reference, "atuin", &inputs.atuin));
         finish(&mut input(&reference, "zsh", &inputs.zsh));
         let mut conn = reference.connect().await;
@@ -1487,7 +1390,7 @@ async fn partial_segment_append_recovers_without_advancing_its_cursor() {
             extents.iter().map(|extent| extent.len).max().unwrap(),
         )
     };
-    let target = Target::new(&inputs);
+    let target = Target::new(inputs.dir.path());
     finish(&mut input(&target, "atuin", &inputs.atuin));
     let mut harness = target.connect().await;
     let initial_end: i64 = sqlx::query_scalar("SELECT max(committed_end) FROM core.blob_segments")
@@ -1577,16 +1480,6 @@ async fn partial_segment_append_recovers_without_advancing_its_cursor() {
     assert_eq!(std::fs::metadata(segment).unwrap().len(), end as u64);
 }
 
-impl Target {
-    fn derive(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_sinexd"));
-        c.args(["derive", "--database", &self.url, "--host", HOST])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        c
-    }
-}
-
 /// The live derived readings by type and payload, IDs left out: material IDs
 /// and event IDs differ between two runs by design.
 async fn derived_state(conn: &mut PgConnection) -> (BTreeMap<String, i64>, i64) {
@@ -1620,16 +1513,16 @@ async fn derived_state(conn: &mut PgConnection) -> (BTreeMap<String, i64>, i64) 
 async fn derive_survives(ready: Option<&str>, lock_sql: &str) {
     let inputs = Inputs::first_transaction();
     let expected = {
-        let reference = Target::new(&inputs);
-        finish(&mut reference.stage(&inputs));
-        finish(&mut reference.derive());
+        let reference = Target::new(inputs.dir.path());
+        finish(&mut reference.stage_inputs(&inputs));
+        finish(&mut reference.derive_command(HOST));
         derived_state(&mut reference.connect().await).await
     };
     assert!(expected.1 > 0, "the inputs produce derived events");
 
-    let target = Target::new(&inputs);
-    finish(&mut target.stage(&inputs));
-    kill_at(&target, &mut target.derive(), ready, lock_sql).await;
+    let target = Target::new(inputs.dir.path());
+    finish(&mut target.stage_inputs(&inputs));
+    kill_at(&target, &mut target.derive_command(HOST), ready, lock_sql).await;
     consistent(&target).await;
     let mut c = target.connect().await;
     let orphans = scalar(
@@ -1639,7 +1532,7 @@ async fn derive_survives(ready: Option<&str>, lock_sql: &str) {
     )
     .await;
     assert_eq!(orphans, 0, "a derived event committed without its parents");
-    finish(&mut target.derive());
+    finish(&mut target.derive_command(HOST));
     consistent(&target).await;
     let actual = derived_state(&mut c).await;
     let differ: Vec<_> = expected

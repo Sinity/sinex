@@ -1,7 +1,7 @@
 //! The real CLI budget reaches the real daemon and releases its query backend.
-use crate::support::daemon::Daemon;
+use crate::support::daemon::{Daemon, client_binary};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 fn cli(binary: &Path, root: &Path, budget: &str) -> std::process::Command {
@@ -21,19 +21,9 @@ fn cli(binary: &Path, root: &Path, budget: &str) -> std::process::Command {
         ]);
     command
 }
-fn client_binary() -> PathBuf {
-    let daemon = PathBuf::from(env!("CARGO_BIN_EXE_sinexd"));
-    let cli = daemon.with_file_name("sinexctl");
-    assert!(
-        cli.is_file(),
-        "select -p sinexd -p sinexctl to build both clients"
-    );
-    cli
-}
-
 #[devkit::test]
 async fn cli_deadline_cancels_a_locked_read_and_none_waits_for_release() {
-    let client = client_binary();
+    let client = client_binary("sinexctl");
     let mut daemon = Daemon::new(&["sinex.telemetry"]);
     daemon.start().await;
     let mut lock = daemon.fault_connection().await;

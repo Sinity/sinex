@@ -1,5 +1,6 @@
 pub(crate) mod bus;
 pub(crate) mod daemon;
+pub(crate) mod offline;
 pub(crate) mod producer;
 
 use sqlx::PgConnection;

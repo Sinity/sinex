@@ -85,8 +85,20 @@ impl Drop for Process {
     }
 }
 
-pub(crate) fn run(binary: &Path, database: &str, store: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(binary);
+/// Launch the selected build's client, never an installed one from PATH.
+#[track_caller]
+pub(crate) fn client_binary(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_BIN_EXE_sinexd")).with_file_name(name);
+    assert!(
+        path.is_file(),
+        "missing {}: select -p sinexd -p {name}",
+        path.display()
+    );
+    path
+}
+
+pub(crate) fn run(database: &str, store: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sinexd"));
     command.args(args.get(..2).unwrap_or(args));
     if args.first() == Some(&"admin")
         && !args.contains(&"--deadline")
@@ -126,15 +138,9 @@ pub(crate) fn typed(operation: &str, arguments: Value) -> String {
 }
 
 /// The answer of one typed request run locally by `sinexd admin request`.
-pub(crate) fn request(
-    binary: &Path,
-    database: &str,
-    store: &Path,
-    operation: &str,
-    arguments: Value,
-) -> Value {
+pub(crate) fn request(database: &str, store: &Path, operation: &str, arguments: Value) -> Value {
     serde_json::from_str(&finish(
-        run(binary, database, store, &["admin", "request"])
+        run(database, store, &["admin", "request"])
             .arg("--request")
             .arg(typed(operation, arguments)),
     ))
@@ -142,9 +148,8 @@ pub(crate) fn request(
 }
 
 /// The population a typed rows read of `text` selects, in pages of 1000.
-pub(crate) fn query(binary: &Path, database: &str, store: &Path, text: &str) -> Value {
+pub(crate) fn query(database: &str, store: &Path, text: &str) -> Value {
     request(
-        binary,
         database,
         store,
         "rows",
@@ -423,7 +428,6 @@ impl Daemon {
         )
         .unwrap();
         let mut command = run(
-            Path::new(env!("CARGO_BIN_EXE_sinexd")),
             &self.database.url(None),
             &self.store(),
             &[

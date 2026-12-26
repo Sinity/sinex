@@ -8,7 +8,7 @@
 //!   writes nothing again, and an MCP call without one gets a stable identity;
 //! - a ready continuation repeats only the read, and the printed CLI form
 //!   runs verbatim with the original connection, deadline and arguments.
-use crate::support::daemon::{Daemon, OPERATOR, READ};
+use crate::support::daemon::{Daemon, OPERATOR, READ, client_binary};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -30,12 +30,7 @@ struct World {
 
 impl World {
     async fn start() -> Self {
-        let binary = PathBuf::from(env!("CARGO_BIN_EXE_sinexd"));
-        let cli = binary.with_file_name("sinexctl");
-        assert!(
-            cli.is_file(),
-            "select -p sinexd -p sinexctl to build both clients"
-        );
+        let cli = client_binary("sinexctl");
         let mut daemon = Daemon::new(&["sinex.telemetry"]);
         daemon.start().await;
         let world = Self { daemon, cli };
@@ -569,7 +564,7 @@ async fn citation_output_uses_selected_identities_even_after_projection() {
 
 #[devkit::test]
 fn schema_output_needs_no_daemon() {
-    let cli = PathBuf::from(env!("CARGO_BIN_EXE_sinexd")).with_file_name("sinexctl");
+    let cli = client_binary("sinexctl");
     let output = Command::new(cli)
         .args([
             "--endpoint",

@@ -1,6 +1,5 @@
 //! The daemon samples observed admission and failures through its own source.
 use crate::support::daemon::{Daemon, finish, query, request, run};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[devkit::test]
@@ -16,10 +15,8 @@ async fn daemon_samples_admission_and_failures_through_public_commands(
         b": 1600000000:0;synthetic admitted command\n: invalid:0;synthetic malformed command\n",
     )
     .unwrap();
-    let binary = Path::new(env!("CARGO_BIN_EXE_sinexd"));
     finish(
         run(
-            binary,
             &database,
             &store,
             &["admin", "stage", "--host", "fixture", "--parser", "zsh"],
@@ -27,13 +24,12 @@ async fn daemon_samples_admission_and_failures_through_public_commands(
         .arg(&history),
     );
     let events = query(
-        binary,
         &database,
         &store,
         "events where event_type = command.imported",
     );
     assert_eq!(events["total"], 1, "{events}");
-    let failures = query(binary, &database, &store, "failures");
+    let failures = query(&database, &store, "failures");
     assert_eq!(failures["total"], 1, "{failures}");
     daemon.start().await;
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -58,22 +54,19 @@ async fn daemon_samples_admission_and_failures_through_public_commands(
     }
     daemon.stop().await;
     let answer = query(
-        binary,
         &database,
         &store,
         "telemetry where payload.component = writer",
     );
     assert_eq!(answer["total"], 1, "{answer}");
     let by_kind = query(
-        binary,
         &database,
         &store,
         "events where event_type = sinex.telemetry AND payload.component = writer",
     );
     assert_eq!(by_kind["total"], 1, "{by_kind}");
-    let status =
-        request(binary, &database, &store, "status", serde_json::json!({}))["value"].clone();
-    let samples = query(binary, &database, &store, "telemetry | fields payload");
+    let status = request(&database, &store, "status", serde_json::json!({}))["value"].clone();
+    let samples = query(&database, &store, "telemetry | fields payload");
     let latest: Vec<_> = samples["rows"]
         .as_array()
         .unwrap()

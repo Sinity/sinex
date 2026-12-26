@@ -107,6 +107,9 @@ Use `fault_connection().await` only to inject a lock, trigger or state change
 in the clone. Use `crash()` to kill and reap the child before restarting
 with the same state, and `stop().await` to assert graceful shutdown.
 Use `Daemon::with_database` for offline commands sharing the daemon clone.
+For offline-only scenarios, [the offline fixture](../crates/sinexd/tests/integration/support/offline.rs)
+creates a fresh store per clone. Its input directory resolves the runner's
+temporary root before passing paths to confined readers.
 The publisher crash and shutdown scenarios share the source configuration
 helpers but control the process directly to test signal handling and recovery.
 
@@ -121,11 +124,11 @@ Dropping the fixture reaps the child and removes its
 streams and temporary files. Devkit owns the database clone and retains
 failed test databases under its normal diagnostic policy.
 
-Run the integration tests with the default nextest profile. Include `sinexctl`
-when selecting the CLI and MCP cases.
+Run the integration tests with the default nextest profile. Select all three
+packages so the CLI, MCP and capture cases run the candidate binaries.
 
 ```sh
-cargo xtask test -p sinexd -p sinexctl -E 'binary_id(=sinexd::integration)'
+cargo xtask test -p sinexd -p sinexctl -p sinex-capture -E 'binary_id(=sinexd::integration)'
 ```
 
 ## Development runs and reports

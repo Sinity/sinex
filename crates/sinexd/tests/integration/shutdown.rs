@@ -1,8 +1,8 @@
 //! Signal handling must release the writer without the forced-abort delay.
 
+use crate::support::daemon::run;
 use sqlx::{Connection, PgConnection};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -27,14 +27,6 @@ fn signal(group: u32, signal: &str) -> bool {
         .status()
         .unwrap()
         .success()
-}
-fn run(database: &str, store: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sinexd"));
-    command
-        .args(args)
-        .args(["--database", database, "--store"])
-        .arg(store);
-    command
 }
 async fn source_rows(
     conn: &mut PgConnection,
