@@ -131,7 +131,7 @@ discloses only references and lifecycle state. Use the exact execution lookup to
 General Kitty observations with a cwd include the repository identity
 observed at capture time. Failed probes leave that identity unknown.
 
-Run the watcher and worktree checks with
+`cargo xtask check` runs the portable watcher and worktree tests. Run them separately with
 `python3 -B integrations/kitty/test_watcher.py`.
 Use Kitty's Python for native span checks and the four-PTY zsh and Atuin test.
 The PTY test uses temporary history databases and intercepts both queue writes.

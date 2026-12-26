@@ -11,7 +11,7 @@ The [shared command guide](https://github.com/Sinity/polylogue-sinex-common/blob
 
 | Command | Does |
 |---|---|
-| `cargo xtask check` | generated file checks, lint, PostgreSQL provider checks and the full test suite |
+| `cargo xtask check` | [portable Kitty watcher tests](../integrations/README.md), generated file checks, lint, PostgreSQL provider checks and the full Rust test suite |
 | `cargo xtask lint` | formatting, boundaries and workspace Clippy for all targets against the schema database |
 | `cargo xtask compile -p <crate> [--tests]` | compile selected packages, preparing the schema database when needed |
 | `cargo xtask test -p <crate> -E 'test(<name>)'` | selected Rust tests under nextest |

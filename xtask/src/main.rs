@@ -47,6 +47,11 @@ fn main() -> ExitCode {
         }),
         Cli::Lint => recorded("lint", &[], lint),
         Cli::Check => recorded("check", &[], |run| {
+            run.command(
+                "Kitty watcher",
+                std::process::Command::new("python3")
+                    .args(["-B", "integrations/kitty/test_watcher.py"]),
+            )?;
             lint(run)?;
             run.step("generated files", |_| Ok(generate::generate(true)?))?;
             run.command(
