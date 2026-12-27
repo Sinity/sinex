@@ -1168,7 +1168,7 @@ async fn accepting_one_whole_history_reads_existing_and_later_visits_once(
     db: devkit::pg::TestDatabase,
 ) {
     let root = tempfile::tempdir().unwrap();
-    let profile = root.path().join("Default");
+    let profile = root.path().canonicalize().unwrap().join("Default");
     std::fs::create_dir(&profile).unwrap();
     let history = profile.join("History");
     let browser = rusqlite::Connection::open(&history).unwrap();
