@@ -50,6 +50,8 @@ enum Disposition {
 const NOT_PRODUCED: &[(&str, &str)] = &[
     ("ql.group.relation", "count"),
     ("ql.group.relation", "unknown_exit_code"),
+    ("ql.group.first-after-aggregate", "count"),
+    ("ql.group.first-after-aggregate", "unknown_exit_code"),
 ];
 
 fn has_condition(case: &Case, kind: impl Fn(&ConditionKind) -> bool) -> bool {
@@ -75,14 +77,18 @@ fn disposition(case: &Case) -> Disposition {
         | "ql.prefix.unknown"
         | "ql.prefix.path"
         | "ql.prefix.projected-path"
-        | "ql.prefix.path-as-text" => Run(Shape::Events),
+        | "ql.prefix.path-as-text"
+        | "ql.order.unknown-last"
+        | "ql.group.first"
+        | "ql.fields.shadow"
+        | "ql.filter.text-literal" => Run(Shape::Events),
         "ql.filter.three-valued"
             if has_condition(case, |kind| matches!(kind, ConditionKind::Exists { .. })) =>
         {
             Refused
         }
         "ql.filter.three-valued" => Run(Shape::Events),
-        "ql.group.relation" => Run(Shape::Groups(&["session"])),
+        "ql.group.relation" | "ql.group.first-after-aggregate" => Run(Shape::Groups(&["session"])),
         // A paired coarse row is left out of the fixture with its pair; the
         // precise pairs still run.
         "ql.order.join-grain" => Run(Shape::Pairs),
@@ -382,6 +388,7 @@ async fn shared_compiler_cases(db: devkit::pg::TestDatabase) {
     let mut cases = compiler_cases::cases(&v);
     cases.extend(compiler_cases::prefix_cases(&v));
     cases.extend(compiler_cases::path_prefix_cases(&v, "cwd"));
+    cases.extend(compiler_cases::literal_cases(&v));
     let unclassified: Vec<_> = cases
         .iter()
         .filter(|case| disposition(case) == Disposition::Unclassified)
@@ -461,6 +468,23 @@ async fn shared_compiler_cases(db: devkit::pg::TestDatabase) {
         }
     }
     assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+/// What no product may accept, refused with the same kind of error.
+#[test]
+fn shared_refusals_keep_their_kind() {
+    use query_language::Error as LanguageError;
+    let failures =
+        compiler_cases::check_refusals(&compiler_cases::refusals(&vocabulary()), |text| {
+            bind(text, &ctx()).map(drop).map_err(|error| {
+                let kind = match error.kind {
+                    sinex_query::QueryErrorKind::Language(kind) => kind,
+                    sinex_query::QueryErrorKind::NotBuilt => panic!("{text}: {error}"),
+                };
+                LanguageError::new(kind, error.message, error.at.unwrap_or_default())
+            })
+        });
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[devkit::test]
