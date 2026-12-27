@@ -66,8 +66,15 @@ async fn ingest(ctx: &mut ReaderContext, path: &Path, state: &mut AppendState) {
     ingest_with(ctx, |cursor| driver.poll(cursor, state).unwrap()).await;
 }
 
-async fn ingest_with(ctx: &mut ReaderContext, mut poll: impl FnMut(&Value) -> drivers::Acquired) {
-    let source = zsh::source("h".into());
+async fn ingest_with(ctx: &mut ReaderContext, poll: impl FnMut(&Value) -> drivers::Acquired) {
+    ingest_as(ctx, &zsh::source("h".into()), poll).await;
+}
+
+async fn ingest_as(
+    ctx: &mut ReaderContext,
+    source: &dyn Source,
+    mut poll: impl FnMut(&Value) -> drivers::Acquired,
+) {
     let sink = Sink(ctx.blobs.clone());
     loop {
         let (cursor, carry) = positions::load(&mut ctx.read_conn, "zsh@h")
@@ -78,7 +85,7 @@ async fn ingest_with(ctx: &mut ReaderContext, mut poll: impl FnMut(&Value) -> dr
         drivers::note_previous_through(&cursor, &mut acquired);
         let more = acquired.material.is_some();
         for batch in drivers::batches(
-            &source,
+            source,
             "zsh@h",
             RunId::new(),
             acquired,
@@ -1141,6 +1148,76 @@ async fn undo_after_a_partly_failed_replay_restores_the_prior_readings(
         live_commands(&mut f.ctx.read_conn).await,
         vec!["first", "second"]
     );
+}
+
+/// A live reading by its place, without IDs, positions and reading times.
+type Placed = (i64, String, Option<String>, Value, String, Option<i64>);
+
+async fn placed(conn: &mut PgConnection) -> (Vec<Placed>, Vec<(i64, String)>) {
+    let readings = sqlx::query_as(
+        "SELECT e.record_offset, e.event_type, e.equivalence_key,
+                e.payload, e.class, extract(epoch FROM e.ts_orig)::bigint
+         FROM (SELECT event_id FROM core.live_locations
+               UNION SELECT event_id FROM core.live_equivalence) l
+         JOIN core.events e ON e.id = l.event_id ORDER BY e.record_offset",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    // A replay reads a failed record again and records that it still fails.
+    let failures =
+        sqlx::query_as("SELECT DISTINCT record_offset, reason FROM raw.failures ORDER BY 1")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    (readings, failures)
+}
+
+/// Reading stored bytes again with a parser that says something else about
+/// every record gives what a new store reads with that parser alone.
+#[devkit::test]
+async fn a_replay_under_a_changed_parser_equals_a_new_store_read_with_it(
+    db: devkit::pg::TestDatabase,
+) {
+    // The host is part of every payload and key.
+    let changed = || zsh::source("renamed".into());
+    let bytes = b": 1:0;first\n: 2:0;bad \xff\xfe bytes\n: 3:0;second\n: 3:0;second\n";
+    let write = |dir: &Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join("zsh_history");
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+
+    let mut replayed = fixture(db).await;
+    let path = write(&replayed.dir);
+    ingest(&mut replayed.ctx, &path, &mut AppendState::default()).await;
+    let before = placed(&mut replayed.ctx.read_conn).await;
+    let (mut reader, scope) = preparation::reader(&mut replayed.ctx).await;
+    reader.parsers = vec![LocalReplaySource {
+        source: Box::new(changed()),
+        host: Some("h".into()),
+    }];
+    reader
+        .replace(&replayed.ctx.writer, "t".into(), scope, false)
+        .await
+        .unwrap();
+
+    let mut clean = fixture(devkit::pg::test_database().unwrap()).await;
+    let driver = zsh::driver(write(&clean.dir), "h".into());
+    let mut state = AppendState::default();
+    ingest_as(&mut clean.ctx, &changed(), |cursor| {
+        driver.poll(cursor, &mut state).unwrap()
+    })
+    .await;
+
+    let after = placed(&mut replayed.ctx.read_conn).await;
+    assert_eq!(after, placed(&mut clean.ctx.read_conn).await);
+    assert_eq!((after.0.len(), after.1.len()), (3, 1));
+    for (old, new) in before.0.iter().zip(&after.0) {
+        assert_eq!(old.0, new.0);
+        assert!(old.2 != new.2 && old.3 != new.3, "{old:?} {new:?}");
+    }
 }
 
 /// Two runs resuming one operation can both read a sequence as unfinished;

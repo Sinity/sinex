@@ -145,6 +145,28 @@ fn pause(
     (wait, release, dropped)
 }
 
+/// One command of another binding, admitted as live capture.
+async fn admit_live(context: &mut ReaderContext, directory: &Path, command: &str) {
+    let path = history(&directory.join("live"), &format!(": 20:0;{command}\n"));
+    let acquired = zsh::driver(path, "h".into())
+        .poll(&Value::Null, &mut AppendState::default())
+        .unwrap();
+    let sink = Sink(context.blobs.clone());
+    for batch in drivers::batches(
+        &zsh::source("h".into()),
+        "live@h",
+        RunId::new(),
+        acquired,
+        Value::Null,
+        &sink,
+        Limits::default(),
+    )
+    .unwrap()
+    {
+        context.writer.submit(Priority::Live, batch).await.unwrap();
+    }
+}
+
 #[devkit::test]
 async fn live_admission_commits_while_replay_parser_is_paused_then_replay_resumes_after_restart(
     db: devkit::pg::TestDatabase,
@@ -158,29 +180,7 @@ async fn live_admission_commits_while_replay_parser_is_paused_then_replay_resume
     let replaying =
         tokio::spawn(async move { reader.replace(&writer, "test".into(), scope, false).await });
     reached.await.unwrap();
-    let live_path = history(
-        &directory.path().join("live"),
-        ": 20:0;live-during-replay\n",
-    );
-    let source = zsh::source("h".into());
-    let acquired = zsh::driver(live_path, "h".into())
-        .poll(&Value::Null, &mut AppendState::default())
-        .unwrap();
-    let sink = Sink(context.blobs.clone());
-    for batch in drivers::batches(
-        &source,
-        "live@h",
-        RunId::new(),
-        acquired,
-        Value::Null,
-        &sink,
-        Limits::default(),
-    )
-    .unwrap()
-    {
-        context.writer.submit(Priority::Live, batch).await.unwrap();
-    }
-    drop(sink);
+    admit_live(&mut context, directory.path(), "live-during-replay").await;
     let during = live_ids(&mut context.read_conn).await;
     assert!(original.iter().all(|id| during.contains(id)));
     assert_eq!(during.len(), original.len() + 1);
@@ -559,6 +559,148 @@ async fn replay_during_material_archive_preserves_its_committed_prefix_and_grant
         query::current_seq(&mut context.read_conn).await.unwrap(),
         after_replay
     );
+    context.close().await.unwrap();
+}
+
+/// Readings that are live although their material is not.
+async fn live_readings_of_archived_materials(context: &mut ReaderContext) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM raw.material_state m JOIN core.events e ON e.material_id = m.id
+         WHERE m.status <> 'live'
+           AND (EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)
+             OR EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id))",
+    )
+    .fetch_one(&mut context.read_conn)
+    .await
+    .unwrap()
+}
+
+/// Readings `operation` archived, as the audit log holds them.
+async fn archived_by(context: &mut ReaderContext, operation: OperationId) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM audit.archived WHERE operation_id = $1")
+        .bind(operation.0)
+        .fetch_one(&mut context.read_conn)
+        .await
+        .unwrap()
+}
+
+/// A replay of the whole material and live input of another binding both
+/// commit between two batches of the material's archive. The archive stops
+/// with what it moved; accepted again it moves everything, and its restore
+/// lets the material be replayed.
+#[devkit::test]
+async fn a_material_archive_overtaken_by_a_replay_can_be_accepted_again_and_restored(
+    db: devkit::pg::TestDatabase,
+) {
+    let (directory, mut context) = context(&db).await;
+    let (material, scope) = material_scope(&mut context).await;
+    let operation =
+        store_lifecycle::begin(&mut context.read_conn, Act::Archive, "test", scope.clone())
+            .await
+            .unwrap();
+    let paused = context
+        .writer
+        .lifecycle_batch(&operation, store_lifecycle::Roots::Query(4), None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            paused.step,
+            store_lifecycle::Step::Moved { done: false, .. }
+        ),
+        "{:?}",
+        paused.step
+    );
+    admit_live(&mut context, directory.path(), "live-while-archiving").await;
+    let whole = || Scope {
+        materials: vec![material],
+        ..Scope::default()
+    };
+    let replayed = run(
+        &mut context.read_conn,
+        &context.blobs,
+        &context.writer,
+        options(whole(), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!((replayed.admitted, replayed.archived), (10, 6));
+    assert_eq!(archived_by(&mut context, replayed.operation).await, 6);
+
+    let stopped = lifecycle::resume(&mut context.read_conn, &context.writer, operation.id, None)
+        .await
+        .unwrap();
+    let Answer::StoppedEarly(_, receipt) = stopped else {
+        panic!("the replacements are outside the accepted archive: {stopped:?}");
+    };
+    assert_eq!(
+        receipt["cascade"]["archived"],
+        json!({"command.imported": 4})
+    );
+    assert_eq!(receipt["cascade"]["materials"], 0);
+    assert_eq!(archived_by(&mut context, operation.id).await, 4);
+    assert_eq!(live_ids(&mut context.read_conn).await.len(), 11);
+    assert_eq!(live_readings_of_archived_materials(&mut context).await, 0);
+
+    let again = lifecycle::run(
+        &mut context.read_conn,
+        &context.writer,
+        Act::Archive,
+        "test",
+        scope,
+        false,
+    )
+    .await
+    .unwrap();
+    let Answer::Done(receipt) = again else {
+        panic!("{again:?}");
+    };
+    assert_eq!(
+        live_commands(&mut context.read_conn).await,
+        ["live-while-archiving"]
+    );
+    assert_eq!(
+        material_and_bytes(&mut context, material).await.0,
+        "archived"
+    );
+    assert_eq!(live_readings_of_archived_materials(&mut context).await, 0);
+    let refused = run(
+        &mut context.read_conn,
+        &context.blobs,
+        &context.writer,
+        options(whole(), false),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("restore it before replaying"),
+        "{refused}"
+    );
+
+    let restored = lifecycle::run(
+        &mut context.read_conn,
+        &context.writer,
+        Act::Restore,
+        "test",
+        LifecycleScope::Operation {
+            operation: serde_json::from_value(receipt["operation"].clone()).unwrap(),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(restored, Answer::Done(_)), "{restored:?}");
+    let replayed = run(
+        &mut context.read_conn,
+        &context.blobs,
+        &context.writer,
+        options(whole(), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!((replayed.admitted, replayed.archived), (10, 10));
+    assert_eq!(live_ids(&mut context.read_conn).await.len(), 11);
+    assert_eq!(live_readings_of_archived_materials(&mut context).await, 0);
     context.close().await.unwrap();
 }
 

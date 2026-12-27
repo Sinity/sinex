@@ -230,7 +230,18 @@ impl Harness {
 
     async fn start_with_grants(
         db: devkit::pg::TestDatabase,
+        grants: crate::ingress::fetch::ProducerGrants,
+    ) -> Self {
+        Self::launch(db, grants, devkit::nats::test_nats().unwrap(), None).await
+    }
+
+    /// Start on `nats`, the daemon side using `daemon` when it needs its own
+    /// connection.
+    async fn launch(
+        db: devkit::pg::TestDatabase,
         mut grants: crate::ingress::fetch::ProducerGrants,
+        nats: devkit::nats::TestNats,
+        daemon: Option<async_nats::Client>,
     ) -> Self {
         let configured_sources: std::collections::BTreeSet<_> = grants
             .values()
@@ -264,7 +275,6 @@ impl Harness {
                 .get_or_insert_with(|| test_write(producer, vec![imported_kind()]));
         }
         let grants = Arc::new(grants);
-        let nats = devkit::nats::test_nats().unwrap();
         let subjects = Subjects::new(nats.prefix());
         let client = async_nats::connect(nats.url()).await.unwrap();
         let url = db.url(None);
@@ -351,7 +361,7 @@ impl Harness {
         let observed_requests = requests.clone();
         let observer = async_nats::connect(nats.url()).await.unwrap();
         let (ready, responders_ready) = tokio::sync::oneshot::channel();
-        let task_client = client.clone();
+        let task_client = daemon.unwrap_or_else(|| client.clone());
         tokio::spawn(async move {
             run(task_client, ingest, requests, stopped, ready)
                 .await
@@ -1671,6 +1681,7 @@ async fn frames_flow_while_a_request_waits(db: devkit::pg::TestDatabase) {
     assert_eq!(acks[0].frame, "m1");
 }
 
+mod broken_link;
 mod nothing_lost;
 
 mod kinds;
