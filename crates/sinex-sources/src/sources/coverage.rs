@@ -1,8 +1,7 @@
 //! Source reader outcomes stored as JSON-line materials.
 use serde_json::{Map, Value, json};
-use sinex_model::Class;
 use sinex_model::{
-    InputRef, MaterialId, ObservationFacts, ReadingOrder, RevisionChange,
+    Class, InputRef,
     event_types::coverage::{CoverageState, SourceCoverage},
 };
 use sinex_source_core::{
@@ -10,7 +9,7 @@ use sinex_source_core::{
     SourceSpec, Stateless, StatelessParser,
     discovery::DiscoverySpec,
     drivers::{
-        Acquired, NewMaterial,
+        Acquired,
         export_archive::{Framing, frame_lines},
     },
 };
@@ -59,46 +58,22 @@ pub fn observation_source() -> DeclaredSource<Stateless<ObservationParser>> {
 }
 
 pub fn observation_material(observation: SourceCoverage) -> Acquired {
-    let host = observation.host.clone();
-    let binding = observation.binding.clone();
     let at = observation.ended_at;
-    let mut bytes = serde_json::to_vec(&observation).expect("coverage serializes");
-    bytes.push(b'\n');
-    let length = bytes.len();
-    let order = i64::try_from(at.unix_ns()).expect("current timestamp fits reading order");
-    Acquired {
-        memory: None,
-        input: InputRef {
+    super::request::material(
+        InputRef {
             kind: "source-observation".into(),
-            locator: binding,
-            host: host.clone(),
+            locator: observation.binding.clone(),
+            host: observation.host.clone(),
         },
-        observation: ObservationFacts {
-            observed_at: Some(at),
-            changed: true,
-            ..Default::default()
-        },
-        revision: RevisionChange::Appended,
-        material: Some(NewMaterial {
-            id: MaterialId::new(),
-            bytes,
-            stored: None,
-            records: vec![(0, length)],
-            part_index: 0,
-            previous_part: None,
-            manifest: sinex_model::Manifest::from_json(json!({
-                "path":"source-observation", "host":host,
-                "read_at_ns":order, "media_type":"application/x-sinex-source-observation"
-            })),
-            reading_order: Box::new(move |_| ReadingOrder(order)),
-            cursor_at: Box::new(|_| Ok(Value::Null)),
-            aligned: false,
-            removed: vec![],
-
-            owned_files: vec![],
+        at,
+        json!({
+            "path": "source-observation",
+            "host": observation.host,
+            "read_at_ns": super::request::order(at),
+            "media_type": "application/x-sinex-source-observation",
         }),
-        cursor_without_material: Value::Null,
-    }
+        [observation],
+    )
 }
 
 input_format! { pub FORMAT = "source-observation" {

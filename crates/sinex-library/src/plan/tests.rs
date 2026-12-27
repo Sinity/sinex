@@ -125,3 +125,59 @@ fn a_declared_property_accepts_only_its_type() {
     assert!(check_property("p", Some(&choice), &json!("c")).is_err());
     assert!(check_property("p", None, &json!(true)).is_ok());
 }
+
+#[devkit::test]
+fn a_plan_loads_the_slots_its_records_will_hold() {
+    let one = |text: &str| authored::SlotValue::One(text.to_owned());
+    let rating = Draft {
+        key: Key::Text("overall".into()),
+        value: Some(json!(4)),
+        cites: Some("sidecar".into()),
+        ..Draft::authored(CurationKind::Rating)
+    };
+    // A rating without a target still holds the slot of its scale and author;
+    // its value is not part of the slot.
+    let held = slots(std::slice::from_ref(&rating), "operator");
+    assert_eq!(
+        held,
+        [authored::UniqueSlot {
+            kind: "rating".into(),
+            parts: vec![
+                ("target".into(), authored::SlotValue::Absent),
+                ("key".into(), one("overall")),
+                ("author".into(), one("operator")),
+                ("origin".into(), one("authored")),
+            ],
+        }]
+    );
+    assert_ne!(held, slots(std::slice::from_ref(&rating), "agent"));
+    // A record that names a collection the same request creates has no key to
+    // look up yet, and a kind without a uniqueness key holds nothing.
+    let named = Draft {
+        key: Key::Draft(0),
+        ..rating.clone()
+    };
+    assert_eq!(
+        slots(std::slice::from_ref(&named), "operator"),
+        slots(
+            &[Draft {
+                key: Key::None,
+                ..rating.clone()
+            }],
+            "operator"
+        )
+    );
+    assert!(slots(&[Draft::authored(CurationKind::Note)], "operator").is_empty());
+    // An imported value is another statement for each source it cites.
+    let imported = |cites: &str| {
+        slots(
+            &[Draft {
+                origin: ValueOrigin::Imported,
+                cites: Some(cites.into()),
+                ..rating.clone()
+            }],
+            "operator",
+        )
+    };
+    assert_ne!(imported("one"), imported("two"));
+}

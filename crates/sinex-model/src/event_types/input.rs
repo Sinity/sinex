@@ -7,174 +7,90 @@
 //! equal motion records within one millisecond). The parser numbers records in
 //! file order, so a re-read from the start numbers them the same way and is a
 //! repeat.
-use crate::{Class, ReplaceRule, Timestamp};
+use crate::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// A key went down, or repeated while held.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 2,
+    type = "key.pressed",
+    key = ["session", "logged_at", "kernel_at", "key", "value", "n"],
+    replace = repeat,
+    time = [kernel_at, logged_at],
+    quality = captured
+)]
 pub struct KeyPressed {
     /// The logger process that wrote the record, one per input device.
+    #[event(class = guarded)]
     pub session: String,
     /// When the logger wrote the record (milliseconds).
+    #[event(class = guarded)]
     pub logged_at: Timestamp,
     /// The kernel's time of the key event (microseconds): the keystroke's own
     /// timing. Older logs do not have it. The logger's time can trail it by
     /// seconds when the pipeline backs up.
+    #[event(class = guarded)]
     pub kernel_at: Option<Timestamp>,
     /// The key's name as the logger wrote it (`KEY_A`, or `KEY_106` when it
     /// had no name for the code).
+    #[event(class = guarded)]
     pub key: String,
     /// The kernel's key code; absent in older logs.
+    #[event(class = guarded)]
     pub code: Option<u16>,
     /// The kernel's value: 1 pressed, 2 repeated while held; absent in older
     /// logs, which logged presses only.
+    #[event(class = guarded)]
     pub value: Option<i32>,
     /// Whether the key changed the logger's typed-text buffer.
+    #[event(class = guarded)]
     pub changed: Option<bool>,
     /// The clipboard text the logger read when the key was a paste.
+    #[event(class = guarded)]
     pub clipboard: Option<String>,
     /// The focused window, as older logs recorded it.
+    #[event(class = guarded)]
     pub window: Option<String>,
+    #[event(class = guarded)]
     pub n: u32,
     /// Fields this parser does not know yet, kept by name.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
+    #[event(class = guarded)]
     pub extra: Map<String, Value>,
 }
 
 /// A key went up.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 2,
+    type = "key.released",
+    key = ["session", "logged_at", "kernel_at", "key", "value", "n"],
+    replace = repeat,
+    time = [kernel_at, logged_at],
+    quality = captured
+)]
 pub struct KeyReleased {
+    #[event(class = guarded)]
     pub session: String,
+    #[event(class = guarded)]
     pub logged_at: Timestamp,
     /// The kernel's time of the key event; see [`KeyPressed::kernel_at`].
+    #[event(class = guarded)]
     pub kernel_at: Option<Timestamp>,
+    #[event(class = guarded)]
     pub key: String,
+    #[event(class = guarded)]
     pub code: Option<u16>,
+    #[event(class = guarded)]
     pub value: Option<i32>,
+    #[event(class = guarded)]
     pub changed: Option<bool>,
+    #[event(class = guarded)]
     pub n: u32,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
+    #[event(class = guarded)]
     pub extra: Map<String, Value>,
-}
-
-/// Both key kinds identify a record by its session, times, key, value and
-/// discriminator.
-fn key_fields() -> crate::kinds::KeyRule {
-    crate::kinds::KeyRule::Fields {
-        fields: ["session", "logged_at", "kernel_at", "key", "value", "n"]
-            .map(String::from)
-            .to_vec(),
-    }
-}
-
-impl crate::EventPayload for KeyPressed {
-    const VERSION: u64 = 2;
-    const EVENT_TYPE: &'static str = "key.pressed";
-    const REPLACE: ReplaceRule = ReplaceRule::SuppressRepeat;
-    const FIELD_HINTS: &'static [(&'static str, Class)] = &[
-        ("/session", Class::Guarded),
-        ("/logged_at", Class::Guarded),
-        ("/kernel_at", Class::Guarded),
-        ("/key", Class::Guarded),
-        ("/code", Class::Guarded),
-        ("/value", Class::Guarded),
-        ("/changed", Class::Guarded),
-        ("/clipboard", Class::Guarded),
-        ("/window", Class::Guarded),
-        ("/n", Class::Guarded),
-        ("/extra", Class::Guarded),
-    ];
-
-    fn declaration() -> &'static crate::KindDeclaration {
-        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
-            std::sync::OnceLock::new();
-        DECLARATION.get_or_init(|| crate::KindDeclaration {
-            recall_class: None,
-            kind: crate::KindRef {
-                name: Self::EVENT_TYPE.into(),
-                version: Self::VERSION,
-            },
-            declaring_producer: "sinex".into(),
-            payload_schema: Some(Self::payload_schema()),
-            normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(key_fields()),
-            replace_rule: Some(Self::REPLACE),
-            time_rule: Some(crate::kinds::TimeRule::FirstPresent {
-                fields: vec!["kernel_at".into(), "logged_at".into()],
-                quality: crate::TimeQuality::Captured,
-            }),
-            field_hints: Self::FIELD_HINTS
-                .iter()
-                .map(|(field, class)| crate::kinds::FieldHint {
-                    field: (*field).into(),
-                    class: *class,
-                })
-                .collect(),
-            removed_rule: Some(crate::kinds::RemovedRule::Never),
-            keep_known: vec![],
-            owned_blobs: vec![],
-            search: Self::SEARCH,
-        })
-    }
-
-    fn payload_schema() -> Value {
-        serde_json::to_value(schemars::schema_for!(Self)).expect("schemas serialize")
-    }
-}
-
-impl crate::EventPayload for KeyReleased {
-    const VERSION: u64 = 2;
-    const EVENT_TYPE: &'static str = "key.released";
-    const REPLACE: ReplaceRule = ReplaceRule::SuppressRepeat;
-    const FIELD_HINTS: &'static [(&'static str, Class)] = &[
-        ("/session", Class::Guarded),
-        ("/logged_at", Class::Guarded),
-        ("/kernel_at", Class::Guarded),
-        ("/key", Class::Guarded),
-        ("/code", Class::Guarded),
-        ("/value", Class::Guarded),
-        ("/changed", Class::Guarded),
-        ("/n", Class::Guarded),
-        ("/extra", Class::Guarded),
-    ];
-
-    fn declaration() -> &'static crate::KindDeclaration {
-        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
-            std::sync::OnceLock::new();
-        DECLARATION.get_or_init(|| crate::KindDeclaration {
-            recall_class: None,
-            kind: crate::KindRef {
-                name: Self::EVENT_TYPE.into(),
-                version: Self::VERSION,
-            },
-            declaring_producer: "sinex".into(),
-            payload_schema: Some(Self::payload_schema()),
-            normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(key_fields()),
-            replace_rule: Some(Self::REPLACE),
-            time_rule: Some(crate::kinds::TimeRule::FirstPresent {
-                fields: vec!["kernel_at".into(), "logged_at".into()],
-                quality: crate::TimeQuality::Captured,
-            }),
-            field_hints: Self::FIELD_HINTS
-                .iter()
-                .map(|(field, class)| crate::kinds::FieldHint {
-                    field: (*field).into(),
-                    class: *class,
-                })
-                .collect(),
-            removed_rule: Some(crate::kinds::RemovedRule::Never),
-            keep_known: vec![],
-            owned_blobs: vec![],
-            search: Self::SEARCH,
-        })
-    }
-
-    fn payload_schema() -> Value {
-        serde_json::to_value(schemars::schema_for!(Self)).expect("schemas serialize")
-    }
 }
 
 /// A pointer button went down or up. The logger records no kernel time for

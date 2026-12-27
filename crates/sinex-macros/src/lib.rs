@@ -12,7 +12,8 @@
 //!                                  // optional: these fields identify a record whose field holds
 //!                                  // non-blank text; `key` identifies the others
 //!     replace = newer,             // or `replace = repeat`
-//!     time = started_at,           // a `Timestamp` or `Option<Timestamp>` field; omit for unknown
+//!     time = started_at,           // a `Timestamp` or `Option<Timestamp>` field; omit for unknown.
+//!                                  // `time = [kernel_at, logged_at]` takes the first one present
 //!     quality = intrinsic,         // TimeQuality variant, snake_case
 //!     removed_when = deleted_at,   // optional `Option<_>` field: Some means removed at source
 //!     removed_if = trashed,        // or a `bool` field: true means removed at source, when the
@@ -31,6 +32,7 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
 use syn::ext::IdentExt;
+use syn::parse::Parse;
 use syn::{Data, DeriveInput, Fields, Ident, LitStr, Type, parse_macro_input};
 
 #[proc_macro_derive(EventPayload, attributes(event))]
@@ -210,7 +212,7 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
     let mut key: Option<Key> = None;
     let mut key_when_nonempty: Option<(Ident, Vec<LitStr>)> = None;
     let mut replace: Option<Ident> = None;
-    let mut time: Option<Ident> = None;
+    let mut time: Vec<Ident> = Vec::new();
     let mut quality: Option<Ident> = None;
     let mut removed_when: Option<Ident> = None;
     let mut removed_if: Option<Ident> = None;
@@ -258,7 +260,20 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             } else if meta.path.is_ident("replace") {
                 replace = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("time") {
-                time = Some(meta.value()?.parse()?);
+                let value = meta.value()?;
+                time = if value.peek(syn::token::Bracket) {
+                    let content;
+                    syn::bracketed!(content in value);
+                    content
+                        .parse_terminated(Ident::parse, syn::Token![,])?
+                        .into_iter()
+                        .collect()
+                } else {
+                    vec![value.parse()?]
+                };
+                if time.is_empty() {
+                    return Err(meta.error("`time` names at least one field"));
+                }
             } else if meta.path.is_ident("quality") {
                 quality = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("removed_when") {
@@ -390,22 +405,24 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             ));
         }
     };
-    if let Some(field) = &time {
+    if let Some(first) = time.first() {
         let quality = quality
             .as_ref()
-            .ok_or_else(|| syn::Error::new_spanned(field, "`time` needs `quality`"))?;
+            .ok_or_else(|| syn::Error::new_spanned(first, "`time` needs `quality`"))?;
         if quality == "unknown" {
             return Err(syn::Error::new_spanned(
                 quality,
                 "`time` cannot have quality `unknown`",
             ));
         }
-        let ty = serialized_field(field, "time")?;
-        if !is_timestamp(ty) && !is_option_of(ty, is_timestamp) {
-            return Err(syn::Error::new_spanned(
-                field,
-                "`time` is a Timestamp or Option<Timestamp> field",
-            ));
+        for field in &time {
+            let ty = serialized_field(field, "time")?;
+            if !is_timestamp(ty) && !is_option_of(ty, is_timestamp) {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "`time` is a Timestamp or Option<Timestamp> field",
+                ));
+            }
         }
     } else if let Some(quality) = &quality {
         return Err(syn::Error::new_spanned(quality, "`quality` needs `time`"));
@@ -502,14 +519,13 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             })
         }
     };
-    let time_rule = match &time {
+    let time_rule = match &quality {
         None => quote!(::sinex_model::kinds::TimeRule::Unknown),
-        Some(field) => {
-            let field = field.to_string();
-            let quality = quality.as_ref().expect("time quality checked");
+        Some(quality) => {
+            let fields = time.iter().map(Ident::to_string);
             let variant = Ident::new(&camel(&quality.to_string()), quality.span());
             quote!(::sinex_model::kinds::TimeRule::FirstPresent {
-                fields: ::std::vec![#field.to_string()], quality: ::sinex_model::TimeQuality::#variant,
+                fields: ::std::vec![#(#fields.to_string()),*], quality: ::sinex_model::TimeQuality::#variant,
             })
         }
     };

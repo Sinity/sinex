@@ -167,6 +167,8 @@ pub mod reddit;
 /// Commits in local repositories (`code.git`).
 #[cfg(feature = "full")]
 pub mod repository;
+/// The material of a request Sinex writes itself.
+mod request;
 #[cfg(feature = "full")]
 pub mod samsung_cloud;
 #[cfg(feature = "full")]

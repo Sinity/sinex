@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sinex_model::{
-    Class, InputRef, MaterialId, ObservationFacts, ReadingOrder, RevisionChange, Timestamp,
+    Class, InputRef, Timestamp,
     event_types::forecast::{ForecastRecord, Issued, Resolved},
     json::JsonExt,
 };
@@ -11,7 +11,7 @@ use sinex_source_core::{
     SourceSpec, Stateless, StatelessParser,
     discovery::DiscoverySpec,
     drivers::{
-        Acquired, NewMaterial,
+        Acquired,
         export_archive::{Framing, frame_lines},
     },
 };
@@ -104,43 +104,25 @@ pub fn request_material(
         ForecastRecord::Issued(x) => Line::Issued(x),
         ForecastRecord::Resolved(x) => Line::Resolved(x),
     };
-    let mut bytes = serde_json::to_vec(&line).expect("forecast record serializes");
-    bytes.push(b'\n');
-    let length = bytes.len();
-    let order = i64::try_from(at.unix_ns()).expect("current timestamp fits reading order");
-    Acquired {
-        memory: None,
-        input: InputRef {
+    super::request::material(
+        InputRef {
             kind: "forecast".into(),
             locator: "requests".into(),
             host: host.into(),
         },
-        observation: ObservationFacts {
-            observed_at: Some(at),
-            changed: true,
-            ..Default::default()
-        },
-        revision: RevisionChange::Appended,
-        material: Some(NewMaterial {
-            id: MaterialId::new(),
-            bytes,
-            stored: None,
-            records: vec![(0, length)],
-            part_index: 0,
-            previous_part: None,
-            manifest: sinex_model::Manifest::from_json(
-                json!({"path":"forecast", "host":host, "actor":actor, "written_at_ns":at.unix_ns().to_string(), "read_at_ns":order, "media_type":"application/x-sinex-forecast-request"}),
-            ),
-            reading_order: Box::new(move |_| ReadingOrder(order)),
-            cursor_at: Box::new(|_| Ok(Value::Null)),
-            aligned: false,
-            removed: vec![],
-
-            owned_files: Vec::new(),
+        at,
+        json!({
+            "path": "forecast",
+            "host": host,
+            "actor": actor,
+            "written_at_ns": at.unix_ns().to_string(),
+            "read_at_ns": super::request::order(at),
+            "media_type": "application/x-sinex-forecast-request",
         }),
-        cursor_without_material: Value::Null,
-    }
+        [line],
+    )
 }
+
 input_format! { pub FORMAT = "forecast" {
     specs: [REQUEST], parser: |_b| Stateless(RequestParser),
     discovery: DiscoverySpec::DEFAULT,

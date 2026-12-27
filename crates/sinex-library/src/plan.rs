@@ -96,6 +96,36 @@ impl Draft {
             ..Self::authored(CurationKind::Withdrawal)
         }
     }
+
+    /// What the record of this draft will say, with `key` as its resolved
+    /// key and written by `author`.
+    fn statement<'a>(&'a self, key: Option<&'a str>, author: &'a str) -> Statement<'a> {
+        Statement {
+            kind: self.kind,
+            target: self.target.as_ref(),
+            key,
+            value: self.value.as_ref(),
+            author,
+            origin: self.origin,
+            cites: self.cites.as_deref(),
+        }
+    }
+}
+
+/// The uniqueness slots `drafts` would hold, to load what holds them now. A
+/// key naming another draft's root is not known yet and counts as absent: a
+/// record the request creates holds no slot before it.
+fn slots(drafts: &[Draft], author: &str) -> Vec<authored::UniqueSlot> {
+    drafts
+        .iter()
+        .flat_map(|draft| {
+            let key = match &draft.key {
+                Key::Text(text) => Some(text.as_str()),
+                Key::None | Key::Draft(_) => None,
+            };
+            draft.statement(key, author).slots()
+        })
+        .collect()
 }
 
 /// A placed request, ready to store and admit.
@@ -211,25 +241,7 @@ pub async fn plan(
         drafts,
         ..
     } = resolver;
-    let slots: Vec<authored::UniqueSlot> = drafts
-        .iter()
-        .flat_map(|draft| {
-            let key = match &draft.key {
-                Key::Text(text) => Some(text.as_str()),
-                _ => None,
-            };
-            Statement {
-                kind: draft.kind,
-                target: draft.target.as_ref(),
-                key,
-                value: draft.value.as_ref(),
-                author: &caller.author,
-                origin: draft.origin,
-                cites: draft.cites.as_deref(),
-            }
-            .slots()
-        })
-        .collect();
+    let slots = slots(&drafts, &caller.author);
     snapshot.load_slots(conn, &slots).await?;
     let arrival = Arrival {
         author: caller.author.clone(),
@@ -257,25 +269,7 @@ pub async fn plan_import(
 ) -> Result<Planned, PlanError> {
     let id = new_request();
     let mut snapshot = Snapshot::new();
-    let slots: Vec<_> = drafts
-        .iter()
-        .flat_map(|draft| {
-            let key = match &draft.key {
-                Key::Text(text) => Some(text.as_str()),
-                _ => None,
-            };
-            Statement {
-                kind: draft.kind,
-                target: draft.target.as_ref(),
-                key,
-                value: draft.value.as_ref(),
-                author: &caller.author,
-                origin: draft.origin,
-                cites: draft.cites.as_deref(),
-            }
-            .slots()
-        })
-        .collect();
+    let slots = slots(&drafts, &caller.author);
     snapshot.load_slots(conn, &slots).await?;
     let digest = digest_hex(
         &drafts
@@ -340,16 +334,7 @@ fn already_stated(
     if !draft.revises.is_empty() || !draft.withdraws.is_empty() {
         return Ok(None);
     }
-    let slots = Statement {
-        kind: draft.kind,
-        target: draft.target.as_ref(),
-        key: Some(key),
-        value: draft.value.as_ref(),
-        author: &caller.author,
-        origin: draft.origin,
-        cites: draft.cites.as_deref(),
-    }
-    .slots();
+    let slots = draft.statement(Some(key), &caller.author).slots();
     if slots.is_empty()
         || slots
             .iter()
@@ -398,21 +383,12 @@ fn place(
         Plan::new(request, count, arrival, &mut snapshot.history);
     let mut roots: Vec<String> = Vec::with_capacity(count);
     for draft in drafts {
-        let key = match draft.key {
+        let key = match &draft.key {
             Key::None => None,
-            Key::Text(text) => Some(text),
-            Key::Draft(index) => Some(roots[index].clone()),
+            Key::Text(text) => Some(text.clone()),
+            Key::Draft(index) => Some(roots[*index].clone()),
         };
-        let unique = Statement {
-            kind: draft.kind,
-            target: draft.target.as_ref(),
-            key: key.as_deref(),
-            value: draft.value.as_ref(),
-            author: &author,
-            origin: draft.origin,
-            cites: draft.cites.as_deref(),
-        }
-        .unique();
+        let unique = draft.statement(key.as_deref(), &author).unique();
         let placed = plan
             .add(Write {
                 kind: draft.kind.as_str().to_owned(),

@@ -2,16 +2,13 @@
 //! JSON-line request materials. The server supplies the author, channel and
 //! time from the request's manifest; a line cannot claim another author.
 use serde_json::{Map, Value, json};
-use sinex_model::{
-    Class, InputRef, MaterialId, ObservationFacts, ReadingOrder, RevisionChange, Timestamp,
-    event_types::duplicate::Duplicate, json::JsonExt,
-};
+use sinex_model::{Class, InputRef, Timestamp, event_types::duplicate::Duplicate, json::JsonExt};
 use sinex_source_core::{
     DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     SourceSpec, Stateless, StatelessParser,
     discovery::DiscoverySpec,
     drivers::{
-        Acquired, NewMaterial,
+        Acquired,
         export_archive::{Framing, frame_lines},
     },
 };
@@ -98,42 +95,24 @@ pub fn request_material(
         object.remove("via");
         object.remove("at");
     }
-    let mut bytes = serde_json::to_vec(&line).expect("decisions serialize");
-    bytes.push(b'\n');
-    let length = bytes.len();
-    let order = i64::try_from(at.unix_ns()).expect("current timestamp fits reading order");
-    Acquired {
-        memory: None,
-        input: InputRef {
+    super::request::material(
+        InputRef {
             kind: "duplicate".into(),
             locator: "decisions".into(),
             host: host.into(),
         },
-        observation: ObservationFacts {
-            observed_at: Some(at),
-            changed: true,
-            ..Default::default()
-        },
-        revision: RevisionChange::Appended,
-        material: Some(NewMaterial {
-            id: MaterialId::new(),
-            bytes,
-            stored: None,
-            records: vec![(0, length)],
-            part_index: 0,
-            previous_part: None,
-            manifest: sinex_model::Manifest::from_json(
-                json!({"path":"duplicate", "host":host, "actor":actor, "via":via, "written_at_ns":at.unix_ns().to_string(), "read_at_ns":order, "media_type":"application/x-sinex-duplicate-request"}),
-            ),
-            reading_order: Box::new(move |_| ReadingOrder(order)),
-            cursor_at: Box::new(|_| Ok(Value::Null)),
-            aligned: false,
-            removed: vec![],
-
-            owned_files: Vec::new(),
+        at,
+        json!({
+            "path": "duplicate",
+            "host": host,
+            "actor": actor,
+            "via": via,
+            "written_at_ns": at.unix_ns().to_string(),
+            "read_at_ns": super::request::order(at),
+            "media_type": "application/x-sinex-duplicate-request",
         }),
-        cursor_without_material: Value::Null,
-    }
+        [line],
+    )
 }
 
 input_format! { pub FORMAT = "duplicate" {

@@ -141,6 +141,13 @@ impl ReadMark {
         })
     }
 
+    /// Whether nothing was archived or tombstoned between this mark and
+    /// `now`, so that every reading selected under it is known to be live
+    /// without looking. A `false` says only that somebody has to look.
+    fn covers(self, now: Self) -> bool {
+        now.changes <= self.changes && now.tombstoned <= self.tombstoned
+    }
+
     /// Whether every reading selected under this mark is still live.
     pub async fn holds(&self, conn: &mut PgConnection, readings: &[Uuid]) -> Result<bool> {
         Ok(not_live(conn, readings).await?.is_empty())
@@ -637,8 +644,7 @@ pub(super) async fn without_superseded_inputs(
         | DerivedScope::Refused { .. } => return Ok(None),
     };
     // Nothing archived or tombstoned since the inputs were read: all still live.
-    let now = ReadMark::now(conn).await?;
-    if now.changes <= read.changes && now.tombstoned <= read.tombstoned {
+    if read.covers(ReadMark::now(conn).await?) {
         return Ok(None);
     }
     let mut parents: Vec<Uuid> = batch

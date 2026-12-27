@@ -1,9 +1,8 @@
 //! Authored watch rules, the host deliverer's outcomes and the evaluator
 //! reports other products forward.
 use serde_json::{Map, Value, json};
-use sinex_model::Class;
 use sinex_model::{
-    InputRef, MaterialId, ObservationFacts, ReadingOrder, RevisionChange, Timestamp,
+    Class, InputRef, Timestamp,
     event_types::signal::{ReportReceived, SignalRecord},
     json::JsonExt,
 };
@@ -11,7 +10,7 @@ use sinex_source_core::{
     DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     SourceSpec, Stateless, StatelessParser,
     discovery::DiscoverySpec,
-    drivers::{Acquired, NewMaterial, export_archive::Framing},
+    drivers::{Acquired, export_archive::Framing},
 };
 
 pub const SPEC: SourceSpec = SourceSpec {
@@ -227,47 +226,22 @@ pub fn material(
     host: &str,
     at: Timestamp,
 ) -> Acquired {
-    let mut bytes = Vec::new();
-    let mut framed = Vec::new();
-    for record in records {
-        let start = bytes.len();
-        serde_json::to_writer(&mut bytes, record).expect("typed watch record serializes");
-        bytes.push(b'\n');
-        framed.push((start, bytes.len()));
-    }
-    let order = i64::try_from(at.unix_ns()).expect("current arrival time fits reading order");
-    Acquired {
-        memory: None,
-        input: InputRef {
+    super::request::material(
+        InputRef {
             kind: "signal".into(),
             locator: "host".into(),
             host: host.into(),
         },
-        observation: ObservationFacts {
-            observed_at: Some(at),
-            changed: true,
-            ..Default::default()
-        },
-        revision: RevisionChange::Appended,
-        material: Some(NewMaterial {
-            id: MaterialId::new(),
-            bytes,
-            stored: None,
-            records: framed,
-            part_index: 0,
-            previous_part: None,
-            manifest: sinex_model::Manifest::from_json(
-                json!({"path":"signals","host":host,"actor":actor,"via":via,"media_type":"application/x-sinex-signals"}),
-            ),
-            reading_order: Box::new(move |_| ReadingOrder(order)),
-            cursor_at: Box::new(|_| Ok(Value::Null)),
-            aligned: false,
-            removed: vec![],
-
-            owned_files: vec![],
+        at,
+        json!({
+            "path": "signals",
+            "host": host,
+            "actor": actor,
+            "via": via,
+            "media_type": "application/x-sinex-signals",
         }),
-        cursor_without_material: Value::Null,
-    }
+        records,
+    )
 }
 
 input_format! { pub FORMAT = "signals" {

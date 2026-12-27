@@ -939,3 +939,67 @@ fn recall_classes_cover_bundled_kinds_and_match_activity_roles() {
         }
     }
 }
+
+#[devkit::test]
+fn both_key_kinds_identify_a_record_and_take_the_kernel_time_first() {
+    use crate::kinds::TimeRule;
+    use crate::{Class, EventPayload};
+
+    fn check<P: EventPayload>(name: &str, fields: &[&str]) {
+        let declaration = P::declaration();
+        assert_eq!(declaration.kind.name, name);
+        assert_eq!(declaration.kind.version, 2);
+        assert_eq!(
+            declaration.key_rule,
+            Some(KeyRule::Fields {
+                fields: ["session", "logged_at", "kernel_at", "key", "value", "n"]
+                    .map(String::from)
+                    .to_vec(),
+            })
+        );
+        assert_eq!(declaration.replace_rule, Some(ReplaceRule::SuppressRepeat));
+        assert_eq!(
+            declaration.time_rule,
+            Some(TimeRule::FirstPresent {
+                fields: ["kernel_at", "logged_at"].map(String::from).to_vec(),
+                quality: TimeQuality::Captured,
+            })
+        );
+        let hints: Vec<(&str, Class)> = P::FIELD_HINTS.to_vec();
+        let guarded: Vec<(&str, Class)> = fields
+            .iter()
+            .map(|field| (*field, Class::Guarded))
+            .collect();
+        assert_eq!(hints, guarded, "{name}");
+    }
+    check::<input::KeyPressed>(
+        "key.pressed",
+        &[
+            "/session",
+            "/logged_at",
+            "/kernel_at",
+            "/key",
+            "/code",
+            "/value",
+            "/changed",
+            "/clipboard",
+            "/window",
+            "/n",
+            "/extra",
+        ],
+    );
+    check::<input::KeyReleased>(
+        "key.released",
+        &[
+            "/session",
+            "/logged_at",
+            "/kernel_at",
+            "/key",
+            "/code",
+            "/value",
+            "/changed",
+            "/n",
+            "/extra",
+        ],
+    );
+}

@@ -104,6 +104,27 @@ fn declaration_rules_read_serialized_fields_of_their_types() {
         }),
         "`time` is a Timestamp or Option<Timestamp> field"
     );
+    let several: syn::DeriveInput = syn::parse_quote! {
+        #[event(type = "synthetic.file", key = location, replace = newer,
+            time = [measured_at, logged_at], quality = captured)]
+        struct File { measured_at: Option<Timestamp>, logged_at: Timestamp }
+    };
+    assert!(expand_event_payload(&several).is_ok());
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer,
+                time = [measured_at, logged_at], quality = captured)]
+            struct File { measured_at: Option<Timestamp>, logged_at: String }
+        }),
+        "`time` is a Timestamp or Option<Timestamp> field"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer, time = [], quality = captured)]
+            struct File { at: Timestamp }
+        }),
+        "`time` names at least one field"
+    );
     assert_eq!(
         error(syn::parse_quote! {
             #[event(type = "synthetic.file", key = location, replace = newer, time = at, quality = intrinsic)]

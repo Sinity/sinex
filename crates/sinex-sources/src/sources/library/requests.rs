@@ -4,11 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sinex_model::event_types::library::{Curation, LibraryRecord, Rendition, View};
 use sinex_model::json::JsonExt;
-use sinex_model::{
-    Class, InputRef, MaterialId, ObservationFacts, ReadingOrder, RevisionChange, Timestamp,
-};
+use sinex_model::{Class, InputRef, ReadingOrder, Timestamp};
 use sinex_source_core::drain::RecordContext;
-use sinex_source_core::drivers::{Acquired, NewMaterial};
+use sinex_source_core::drivers::Acquired;
 use sinex_source_core::registry::DeclaredSource;
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
 
@@ -23,43 +21,14 @@ enum Line {
     View(View),
 }
 
-/// The bytes of a request: one JSON line per record, in order. Admission
-/// stores them as the request's material.
-fn request_bytes(records: &[LibraryRecord]) -> (Vec<u8>, Vec<(usize, usize)>) {
-    let mut bytes = Vec::new();
-    let mut spans = Vec::new();
-    for r in records {
-        let line = match r.clone() {
+impl From<LibraryRecord> for Line {
+    fn from(record: LibraryRecord) -> Self {
+        match record {
             LibraryRecord::Rendition(x) => Line::Rendition(x),
             LibraryRecord::Curation(x) => Line::Curation(x),
             LibraryRecord::View(x) => Line::View(x),
-        };
-        let start = bytes.len();
-        serde_json::to_writer(&mut bytes, &line).expect("library records serialize");
-        bytes.push(b'\n');
-        spans.push((start, bytes.len()));
+        }
     }
-    (bytes, spans)
-}
-
-/// The manifest of a request material: who wrote it, through which
-/// channel, and when.
-fn request_manifest(
-    writer: &RequestWriter<'_>,
-    host: &str,
-    at: Timestamp,
-    action: &str,
-) -> sinex_model::Manifest {
-    sinex_model::Manifest::from_json(json!({
-        "path": "library",
-        "host": host,
-        "media_type": "application/x-sinex-library-request",
-        "actor": writer.author,
-        "via": writer.via,
-        "action": action,
-        "written_at_ns": at.unix_ns().to_string(),
-        "read_at_ns": i64::try_from(at.unix_ns()).unwrap_or(i64::MAX),
-    }))
 }
 
 /// Payload bytes stay the registered library shape. A request's copy
@@ -199,40 +168,23 @@ pub fn request_material(
     action: &str,
     at: Timestamp,
 ) -> Acquired {
-    let (bytes, spans) = request_bytes(records);
-    let manifest = request_manifest(&writer, host, at, action);
-    let order = i64::try_from(at.unix_ns()).unwrap_or(i64::MAX);
-    Acquired {
-        memory: None,
-        input: InputRef {
+    super::super::request::material(
+        InputRef {
             kind: "operator".into(),
             locator: "library".into(),
             host: host.to_owned(),
         },
-        observation: ObservationFacts {
-            observed_at: Some(at),
-            changed: true,
-            ..Default::default()
-        },
-        revision: RevisionChange::Appended,
-        material: Some(NewMaterial {
-            id: MaterialId::new(),
-            bytes,
-            stored: None,
-            records: spans,
-            part_index: 0,
-            previous_part: None,
-            manifest,
-            reading_order: Box::new(move |_| ReadingOrder(order)),
-            cursor_at: Box::new({
-                let cursor = |_| Value::Null;
-                move |end| Ok(cursor(end))
-            }),
-            aligned: false,
-            removed: Vec::new(),
-
-            owned_files: Vec::new(),
+        at,
+        json!({
+            "path": "library",
+            "host": host,
+            "media_type": "application/x-sinex-library-request",
+            "actor": writer.author,
+            "via": writer.via,
+            "action": action,
+            "written_at_ns": at.unix_ns().to_string(),
+            "read_at_ns": super::super::request::order(at),
         }),
-        cursor_without_material: Value::Null,
-    }
+        records.iter().cloned().map(Line::from),
+    )
 }

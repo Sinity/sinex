@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 pub(crate) mod events;
 mod lifecycle;
+mod plan;
 mod reads;
 mod replay;
 mod wait;
@@ -219,48 +220,23 @@ impl Operation for RowsOperation {
 impl Api {
     async fn rows(
         &self,
-        mut request: sinex_protocol::rows::Rows,
+        request: sinex_protocol::rows::Rows,
         caller: &Caller,
         metadata: &RequestContext,
     ) -> Result<SurfaceAnswer<sinex_protocol::rows::RowsReply>> {
         use sinex_protocol::rows::{
             ReadView, Rows, RowsReply, Step, StepOutcome, StepReply, StepReport,
         };
-        request.validate()?;
-        let selected_reference = match request
-            .selection
-            .as_deref()
-            .filter(|_| !matches!(request.steps.as_slice(), [Step::Recall(_)]))
-        {
-            Some(text) if text.starts_with("sinex:") || uuid::Uuid::try_parse(text).is_ok() => {
-                Some(query::parse_reference(text).map_err(|error| error.failure(text))?)
-            }
-            _ => None,
-        };
-        let time = matches!(selected_reference, Some(query::Reference::Window { .. }))
-            || request
-                .selection
-                .as_deref()
-                .is_some_and(sinex_model::query_definition::time_selection);
-        if time && request.steps.is_empty() {
-            request.steps.push(Step::Read(sinex_protocol::rows::Read {
-                view: ReadView::Timeline,
-                ..Default::default()
-            }));
-        }
-        let time_query = time.then(|| {
-            format!(
-                "recall {} | sort by when | fields id,source,event_type,when",
-                request.selection.as_deref().expect("time selection")
-            )
-        });
-        let writes = request.steps.iter().any(|step| match step {
-            Step::Read(_) | Step::Recall(_) => false,
-            Step::Archive(options) | Step::Restore(options) | Step::Undo(options) => {
-                !options.dry_run
-            }
-            Step::Save(_) | Step::Note(_) => true,
-        });
+        let plan::Plan {
+            request,
+            reference: selected_reference,
+            time_query,
+            writes,
+            lifecycle,
+            authors,
+            reads,
+            fixed_question,
+        } = plan::Plan::of(request)?;
         // Stay ahead of request acceptance, population selection and recall rendering.
         if request.explain {
             if metadata.cursor().is_some() {
@@ -322,21 +298,7 @@ impl Api {
         }
         let mut context = self.context();
         let mut conn = self.acquire(caller).await?;
-        let lifecycle = request
-            .steps
-            .iter()
-            .any(|step| matches!(step, Step::Archive(_) | Step::Restore(_) | Step::Undo(_)));
-        let reads = request.steps.is_empty()
-            || request
-                .steps
-                .iter()
-                .any(|step| matches!(step, Step::Read(_)));
-        if request
-            .steps
-            .iter()
-            .any(|step| matches!(step, Step::Save(_) | Step::Note(_)))
-            && !caller.grants.split(',').any(|grant| grant == "guarded")
-        {
+        if authors && !caller.grants.split(',').any(|grant| grant == "guarded") {
             return Err(Error::refused("query authoring requires the guarded grant"));
         }
         let writer = if writes {
@@ -378,13 +340,7 @@ impl Api {
                 ));
             }
             Some(question)
-        } else if (lifecycle || (reads && accepted.is_some()))
-            && selected_reference.is_none()
-            && let Some(text) = request
-                .selection
-                .as_deref()
-                .filter(|text| !text.starts_with("op:"))
-        {
+        } else if let Some(text) = fixed_question.as_deref() {
             let question = if let Some(question) = accepted
                 .as_ref()
                 .and_then(|accepted| accepted.question.as_ref())
@@ -659,7 +615,9 @@ impl Api {
                         })?
                         .unwrap_or(position);
                     match read.view {
-                        ReadView::Timeline if time && at == position && question.is_none() => {
+                        ReadView::Timeline
+                            if time_query.is_some() && at == position && question.is_none() =>
+                        {
                             timeline(
                                 &population
                                     .as_ref()

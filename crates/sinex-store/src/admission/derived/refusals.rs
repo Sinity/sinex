@@ -9,8 +9,7 @@ pub(super) async fn record(
     run: sinex_model::RunId,
     read: ReadMark,
 ) -> Result<()> {
-    let now = ReadMark::now(conn).await?;
-    let unchanged = now.changes <= read.changes && now.tombstoned <= read.tombstoned;
+    let unchanged = read.covers(ReadMark::now(conn).await?);
     let inputs: Vec<Value> = refused
         .iter()
         .map(|r| serde_json::to_value(&r.input).expect("work identities serialize"))

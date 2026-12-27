@@ -1,6 +1,6 @@
 use super::*;
-use sinex_model::RecordOutcome;
 use sinex_model::event_types::duplicate::Decision;
+use sinex_model::{MaterialId, RecordOutcome};
 use sinex_source_core::{DrainInput, Limits, drain};
 
 fn read(acquired: Acquired) -> (MaterialId, RecordOutcome) {
