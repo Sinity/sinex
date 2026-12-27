@@ -139,7 +139,7 @@ impl Operation for StatusOperation {
 
     fn execute(
         &self,
-        _: Status,
+        request: Status,
         context: RequestContext,
     ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
         Box::pin(async move {
@@ -165,7 +165,7 @@ impl Operation for StatusOperation {
                 progress.progress(stage, parts, None).ok();
             };
             let status = crate::request_deadline::run("status", remaining, async move {
-                api.status(&caller, &report).await
+                api.status(&caller, request.brief, &report).await
             })
             .await;
             match status {

@@ -158,6 +158,13 @@ fn status_command() -> Command {
         .display_order(0)
         .about(spec.summary.clone())
         .after_help("Examples:\n  sinexctl status\n  sinexctl status --offline --database postgresql:///sinex")
+        .arg(
+            Arg::new("brief")
+                .long("brief")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("offline")
+                .help("only the verdict, its reasons and each source's state and last event"),
+        )
         .arg(Arg::new("capture-state").long("capture-state").value_parser(clap::value_parser!(PathBuf)).help(
             "local capture state directory (default: $SINEX_CAPTURE_STATE or $XDG_STATE_HOME/sinex-session)",
         ))
@@ -424,7 +431,10 @@ async fn status(matches: &ArgMatches, sub: &ArgMatches) -> ExitCode {
         }
     } else {
         match client(matches) {
-            Ok(client) => typed_status(&client).await,
+            Ok(client) => {
+                let brief = sub.try_get_one::<bool>("brief").ok().flatten();
+                typed_status(&client, brief.copied().unwrap_or(false)).await
+            }
             Err(failure) => Err(failure),
         }
     };
@@ -438,10 +448,10 @@ async fn status(matches: &ArgMatches, sub: &ArgMatches) -> ExitCode {
     }
 }
 
-async fn typed_status(client: &Client) -> Result<Value, Failure> {
+async fn typed_status(client: &Client, brief: bool) -> Result<Value, Failure> {
     let mut request = command_surface::RunnableRequest::new(
         "status",
-        json!({}),
+        json!(sinex_commands::Status { brief }),
         sinex_model::OperationId::new().to_string(),
     );
     request.deadline = client.deadline;

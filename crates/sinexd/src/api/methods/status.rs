@@ -491,30 +491,36 @@ const STALE_SAMPLES: Duration = Duration::from_secs(3 * crate::telemetry::EVERY.
 
 impl Api {
     /// Every part reads on its own pooled connection at once, so status
-    /// costs its slowest part rather than the sum of all of them.
+    /// costs its slowest part rather than the sum of all of them. A `brief`
+    /// report leaves out the parts that neither the verdict nor its reasons
+    /// use, and equals the same fields of the full one.
     pub(super) async fn status(
         &self,
         caller: &Caller,
+        brief: bool,
         report: &(dyn Fn(String, u64) + Sync),
     ) -> Result<Value> {
         let context = self.context();
         let sampler = self.sampler.get();
-        let parts = Parts::new(
-            &[
-                "positions",
-                "telemetry",
-                "problems",
-                "producer versions",
-                "fusion",
-                "sources",
-                "live reading",
-            ],
-            report,
-        );
+        let mut names = vec![
+            "positions",
+            "telemetry",
+            "problems",
+            "sources",
+            "live reading",
+        ];
+        if !brief {
+            names.extend(["producer versions", "fusion"]);
+        }
+        let parts = Parts::new(&names, report);
         let positions = async {
             let mut conn = self.acquire(caller).await?;
             let row = sinex_store::diagnostics::positions(&mut conn).await?;
             let holds = sinex_store::backup::open_summary(&mut conn).await?;
+            if brief {
+                parts.done("positions");
+                return Ok::<_, Error>((row, holds, Vec::new(), Vec::new()));
+            }
             // A switch holds every key of its derivation until it ends;
             // `sinexd admin abandon-switch` closes one that cannot.
             let switches: Vec<Value> =
@@ -556,12 +562,18 @@ impl Api {
             Ok::<_, Error>((refusals, producer_errors, derivation_refusals))
         };
         let producer_versions = async {
+            if brief {
+                return Ok(Vec::new());
+            }
             let mut conn = self.acquire(caller).await?;
             let versions = self.producer_versions(&mut conn).await?;
             parts.done("producer versions");
             Ok::<_, Error>(versions)
         };
         let fusion = async {
+            if brief {
+                return Ok(Vec::new());
+            }
             let mut conn = self.acquire(caller).await?;
             // Ambiguity per fusion family: pairs awaiting a decision, decided
             // pairs, and fused records chosen among several candidates.
@@ -576,7 +588,11 @@ impl Api {
         let sources = async {
             let mut conn = self.acquire(caller).await?;
             let sources = sinex_store::query::source_rows(&mut conn, &context).await?;
-            let waiting = waiting_histories(&mut conn).await?;
+            let waiting = if brief {
+                Vec::new()
+            } else {
+                waiting_histories(&mut conn).await?
+            };
             parts.done("sources");
             Ok::<_, Error>((sources, waiting))
         };
@@ -735,6 +751,19 @@ impl Api {
 
         let mut result =
             status_fields(&telemetry, &sources, &context, &self.turned_off(), problems)?;
+        if brief {
+            let sources: Vec<_> = sources
+                .iter()
+                .map(|source| {
+                    json!({"binding": source["binding"], "state": source["state"],
+                        "last_event": source["last_event"]})
+                })
+                .collect();
+            return Ok(
+                json!({"verdict": result["verdict"], "reasons": result["reasons"],
+                "source_states": result["source_states"], "sources": sources}),
+            );
+        }
         let watches = json!({"configured":self.source_config.signals.is_some(),"rules":rule_rows.into_iter().map(|(id,payload)|json!({"citation":format!("sinex:ev/{id}"),"rule":payload})).collect::<Vec<_>>()});
         let details = json!({
            "storage": {"filesystems":storage,"reason":storage.is_empty().then_some("no filesystem observation")},

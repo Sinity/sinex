@@ -315,6 +315,11 @@ the shared figure state; Sinex's own values (last run, gap, input state,
 [coverage](sources.md#completeness)) map to it. A run that found only repeats is
 healthy, a staged export is never stale and a missing cell carries its reason.
 
+`status --brief` answers with the verdict, its reasons, the count of sources in each
+state, and each source's binding, state and last event. These equal the same fields of
+the full report. It does not read or send the rest, such as the waiting histories, which
+make up most of a full report's bytes.
+
 Status reads self-observation, so nothing is recounted on the request path. There are
 no scheduled verify or scrub runs: `store verify` runs on demand and repairs nothing.
 `status --offline` reads positions, the last commit and the writer lock's holder

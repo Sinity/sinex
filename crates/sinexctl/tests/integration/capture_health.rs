@@ -190,6 +190,15 @@ fn missing_non_utf8_state_path_is_unavailable() {
 
 #[devkit::test]
 fn status_attaches_the_capture_report_to_the_typed_status() {
+    status_request_and_report(&[], json!({}));
+}
+
+#[devkit::test]
+fn a_brief_status_is_asked_for_and_carries_the_capture_report() {
+    status_request_and_report(&["--brief"], json!({"brief": true}));
+}
+
+fn status_request_and_report(flags: &[&str], arguments: Value) {
     use std::io::Write;
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("state");
@@ -215,6 +224,7 @@ fn status_attaches_the_capture_report_to_the_typed_status() {
         .args(["--endpoint", &endpoint, "--token-file", "/dev/null"])
         .arg("--json")
         .arg("status")
+        .args(flags)
         .arg("--capture-state")
         .arg(&state)
         .output()
@@ -223,7 +233,7 @@ fn status_attaches_the_capture_report_to_the_typed_status() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(path, "/v1/status");
     assert_eq!(request["operation"], "status");
-    assert_eq!(request["arguments"], json!({}));
+    assert_eq!(request["arguments"], arguments);
     let status: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         status,

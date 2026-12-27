@@ -84,7 +84,13 @@ pub fn query_help(program: &str) -> String {
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Status {}
+pub struct Status {
+    /// Only the verdict with its reasons, the count of sources in each state,
+    /// and each source's binding, state and last event
+    // Left out unless asked for: a daemon without this field refuses it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub brief: bool,
+}
 
 pub fn declarations() -> &'static Arc<OperationDeclarations> {
     &operations().table

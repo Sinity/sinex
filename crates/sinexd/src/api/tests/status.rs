@@ -39,6 +39,46 @@ async fn status(w: &World) -> Value {
     body["value"].clone()
 }
 
+/// A brief report must say what the full one says, including why Sinex is
+/// not healthy and what each source last recorded.
+#[devkit::test]
+async fn a_brief_status_is_part_of_the_full_one(db: devkit::pg::TestDatabase) {
+    let world = world(db).await;
+    let source = sinex_store::registry::Source {
+        name: "synthetic.export".into(),
+        shapes: vec!["snapshot".into()],
+        version: 1,
+        event_types: vec!["command.executed".into()],
+        purpose: "Synthetic import".into(),
+        expect: sinex_model::Expectation::Export,
+        expires_after: None,
+    };
+    sinex_store::registry::write_sources(&mut world.reads.acquire().await.unwrap(), &[source])
+        .await
+        .unwrap();
+    let full = status(&world).await;
+    let (code, body) = surface::status_call(&world, Some(READ), json!({"brief": true})).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let brief = &body["value"];
+
+    let mut fields: Vec<_> = brief.as_object().unwrap().keys().collect();
+    fields.sort();
+    assert_eq!(fields, ["reasons", "source_states", "sources", "verdict"]);
+    for field in ["reasons", "source_states", "verdict"] {
+        assert_eq!(brief[field], full[field], "{field}");
+    }
+    let sources = brief["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), full["sources"].as_array().unwrap().len());
+    assert_eq!(sources[0]["binding"], "synthetic.export");
+    assert_eq!(sources[0]["state"], "unavailable");
+    for (source, whole) in sources.iter().zip(full["sources"].as_array().unwrap()) {
+        assert_eq!(source.as_object().unwrap().len(), 3);
+        for (field, value) in source.as_object().unwrap() {
+            assert_eq!(value, &whole[field], "{field}");
+        }
+    }
+}
+
 fn search(status: &Value) -> &Value {
     status["consumers"]
         .as_array()
