@@ -1162,3 +1162,82 @@ async fn a_found_history_without_a_boundary_reads_nothing_and_a_later_file_is_ne
     );
     context.close().await.unwrap();
 }
+
+#[devkit::test]
+async fn accepting_one_whole_history_reads_existing_and_later_visits_once(
+    db: devkit::pg::TestDatabase,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().canonicalize().unwrap().join("Default");
+    std::fs::create_dir(&profile).unwrap();
+    let history = profile.join("History");
+    let browser = rusqlite::Connection::open(&history).unwrap();
+    browser
+        .execute_batch(
+            "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=PERSIST;
+             CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT);
+             CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER,
+                 from_visit INTEGER, transition INTEGER, visit_duration INTEGER);
+             INSERT INTO urls VALUES (1,'https://example.org','Page');
+             INSERT INTO visits VALUES (1,1,13370000000000000,0,1,0);",
+        )
+        .unwrap();
+    let configuration = config(json!({"discovery":{"inputs":{"chromium":[history]}}}));
+    let url = db.url(None);
+    let store = root.path().join("store");
+    let mut context = open_context(&url, &store).await;
+    let mut bindings = Bindings::default();
+    plan_pass(&mut context, &url, &mut bindings, &configuration).await;
+    assert!(bindings.readers.is_empty());
+    let waiting = sinex_store::waiting_histories::all(&mut context.read_conn)
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 2);
+    let visits = waiting
+        .iter()
+        .find(|w| w.source == "browser.chromium-visits")
+        .unwrap();
+    let accept = || {
+        crate::admin::run(
+            crate::admin::Admin::AcceptWholeHistory {
+                database: url.clone(),
+                binding: visits.binding.clone(),
+            },
+            None,
+            root.path().join("library"),
+            false,
+        )
+    };
+    assert!(accept().await.is_err());
+    context.close().await.unwrap();
+    accept().await.unwrap();
+    assert!(accept().await.is_err());
+    for expected in [1_i64, 2, 2] {
+        let mut context = open_context(&url, &store).await;
+        let mut bindings = Bindings::default();
+        plan_pass(&mut context, &url, &mut bindings, &configuration).await;
+        assert_eq!(bindings.readers.len(), 1);
+        assert_eq!(bindings.readers[0].binding.name, visits.binding);
+        binding_reader::once(
+            &mut context.read_conn,
+            &context.blobs,
+            &context.writer,
+            bindings.readers,
+        )
+        .await
+        .unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM core.events WHERE event_type = 'browser.visit'",
+        )
+        .fetch_one(&mut context.read_conn)
+        .await
+        .unwrap();
+        assert_eq!(count, expected);
+        context.close().await.unwrap();
+        if expected == 1 {
+            browser
+                .execute_batch("INSERT INTO visits VALUES (2,1,13370000001000000,1,1,0)")
+                .unwrap();
+        }
+    }
+}

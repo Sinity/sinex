@@ -284,22 +284,20 @@ fn an_exclusively_locked_database_is_unavailable_until_the_lock_is_released() {
 #[devkit::test]
 fn confined_profiles_keep_logical_names_and_refuse_linked_history() {
     let root = tempfile::tempdir().unwrap();
-    let profile = root.path().join("Default");
+    // The test runner can supply TMPDIR through a /proc fd link.
+    let directory = root.path().canonicalize().unwrap();
+    let profile = directory.join("Default");
     std::fs::create_dir(&profile).unwrap();
     let path = profile.join("History");
     std::fs::write(&path, b"").unwrap();
-    std::os::unix::fs::symlink("socket", root.path().join("SingletonSocket")).unwrap();
+    std::os::unix::fs::symlink("socket", directory.join("SingletonSocket")).unwrap();
     let mut settings = sinex_source_core::Settings::new("fixture-host");
-    settings.inputs = InputAccess::within(vec![root.path().to_owned()]);
+    settings.inputs = InputAccess::within(vec![directory.clone()]);
     let plan = FORMAT.plan.unwrap();
-    let bindings = plan(root.path(), &settings).unwrap();
+    let bindings = plan(&directory, &settings).unwrap();
     assert_eq!(bindings.len(), 2);
     assert!(bindings.iter().all(|binding| binding.input == path));
     std::fs::rename(&path, profile.join("other")).unwrap();
     std::os::unix::fs::symlink("other", &path).unwrap();
-    assert!(
-        plan(root.path(), &settings)
-            .unwrap_err()
-            .contains("History")
-    );
+    assert!(plan(&directory, &settings).unwrap_err().contains("History"));
 }

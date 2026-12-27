@@ -307,11 +307,20 @@ input_format! {
     },
     reader: |b| {
         let (input, host) = (b.input.clone(), b.settings.host.clone());
-        Ok(binding::rows(if b.source == VISITS.name {
+        // Chrome can keep an exclusive lock between transactions. Use the
+        // confined snapshot reader, keeping any existing stage restrictions.
+        let access = match &b.settings.inputs {
+            InputAccess::Local => InputAccess::within(vec![
+                input.parent().ok_or("History needs a profile directory")?.to_owned(),
+            ]),
+            access => access.clone(),
+        };
+        let driver = if b.source == VISITS.name {
             visits_driver(input, host)
         } else {
             urls_driver(input, host)
-        }))
+        };
+        Ok(binding::rows_with_access(driver, access))
     },
 } }
 

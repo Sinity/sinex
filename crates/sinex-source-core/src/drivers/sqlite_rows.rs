@@ -189,6 +189,9 @@ pub struct RowState {
     /// poll after a start is a full pass even when the hashes were rebuilt,
     /// so an update made while Sinex was down is seen.
     polled: bool,
+    /// Only a completed poll with no new material can skip another private
+    /// copy at this cursor. Restart and full comparisons always read again.
+    unchanged: Option<(Value, Vec<Option<FileState>>)>,
     /// The newest material and what it changes once admitted.
     held: Option<Held>,
 }
@@ -592,14 +595,6 @@ impl SqliteRows {
             .expect("a continued cursor has a generation");
         let now = Timestamp::now();
         let now_ns = i64::try_from(now.unix_ns()).unwrap_or(i64::MAX);
-        let input_database = match DatabaseInput::open(&self.path, &state.access) {
-            Ok(input) => input,
-            Err(error) => return Ok(unavailable(format!("{}: {error}", self.path.display()))),
-        };
-        let (connection, private_index) = match open_for_read(&input_database.path) {
-            Ok(opened) => opened,
-            Err(e) => return Ok(unavailable(e)),
-        };
         let (mutable, full) = match self.changes {
             Changes::InPlace {
                 mutable,
@@ -617,6 +612,36 @@ impl SqliteRows {
             Changes::Appended => (None, false),
         };
 
+        let cached = state.unchanged.take();
+        let same_cursor = cached
+            .as_ref()
+            .filter(|(saved, _)| !full && saved == cursor);
+        let input_database = match DatabaseInput::open_changed(
+            &self.path,
+            &state.access,
+            same_cursor.map(|(_, files)| files.as_slice()),
+        ) {
+            Ok(Some(input)) => input,
+            Ok(None) => {
+                state.unchanged = cached;
+                return Ok(Acquired {
+                    memory: None,
+                    input: self.input(),
+                    observation: ObservationFacts {
+                        changed: false,
+                        ..facts
+                    },
+                    revision: RevisionChange::Same,
+                    material: None,
+                    cursor_without_material: cursor.clone(),
+                });
+            }
+            Err(error) => return Ok(unavailable(format!("{}: {error}", self.path.display()))),
+        };
+        let (connection, private_index) = match open_for_read(&input_database.path) {
+            Ok(opened) => opened,
+            Err(e) => return Ok(unavailable(e)),
+        };
         let columns: Vec<String> = {
             let mut stmt = connection.prepare(&format!(
                 "SELECT name FROM pragma_table_info('{}')",
@@ -814,6 +839,8 @@ impl SqliteRows {
                 open,
                 ..previous
             };
+            let cursor = serde_json::to_value(unchanged).expect("cursor serializes");
+            state.unchanged = input_database.files.map(|files| (cursor.clone(), files));
             return Ok(Acquired {
                 memory: None,
                 input: self.input(),
@@ -823,8 +850,7 @@ impl SqliteRows {
                 },
                 revision: RevisionChange::Same,
                 material: None,
-                cursor_without_material: serde_json::to_value(unchanged)
-                    .expect("cursor serializes"),
+                cursor_without_material: cursor,
             });
         }
         let id = MaterialId::new();
@@ -1068,6 +1094,7 @@ impl FileState {
 pub struct DatabaseInput {
     pub path: PathBuf,
     _private: Option<tempfile::TempDir>,
+    files: Option<Vec<Option<FileState>>>,
 }
 
 impl DatabaseInput {
@@ -1075,15 +1102,22 @@ impl DatabaseInput {
         path: &std::path::Path,
         access: &crate::input::InputAccess,
     ) -> std::io::Result<Self> {
+        Ok(Self::open_changed(path, access, None)?.expect("no previous copy"))
+    }
+
+    fn open_changed(
+        path: &std::path::Path,
+        access: &crate::input::InputAccess,
+        previous: Option<&[Option<FileState>]>,
+    ) -> std::io::Result<Option<Self>> {
         use std::io::{self, Read};
         if matches!(access, crate::input::InputAccess::Local) {
-            return Ok(Self {
+            return Ok(Some(Self {
                 path: path.into(),
                 _private: None,
-            });
+                files: None,
+            }));
         }
-        let private = tempfile::tempdir()?;
-        let target = private.path().join("input");
         let sidecar = |suffix: &str| LogFacts::sibling(path, suffix);
         let names = [path.to_owned(), sidecar("-wal"), sidecar("-journal")];
         let facts = || {
@@ -1104,14 +1138,25 @@ impl DatabaseInput {
         }
         // An active rollback journal requires the provider's transaction
         // locks. Never expose dirty database pages as a committed snapshot.
-        if before[2].is_some() {
-            let mut first = [0u8; 1];
-            if access.open(&names[2])?.read(&mut first)? != 0 && first[0] != 0 {
+        // PERSIST leaves the journal allocated with the magic invalidated.
+        // Require the whole magic field cleared, not a possibly torn prefix.
+        if before[2]
+            .as_ref()
+            .is_some_and(|journal| journal.length != 0)
+        {
+            let mut magic = [0u8; 8];
+            access.open(&names[2])?.read_exact(&mut magic)?;
+            if magic != [0; 8] {
                 return Err(io::Error::other(
                     "database has an active rollback journal; retry after recovery",
                 ));
             }
         }
+        if previous == Some(before.as_slice()) {
+            return Ok(None);
+        }
+        let private = tempfile::tempdir()?;
+        let target = private.path().join("input");
         for (index, destination) in [target.clone(), LogFacts::sibling(&target, "-wal")]
             .into_iter()
             .enumerate()
@@ -1134,10 +1179,11 @@ impl DatabaseInput {
         if facts()? != before {
             return Err(changed());
         }
-        Ok(Self {
+        Ok(Some(Self {
             path: target,
             _private: Some(private),
-        })
+            files: Some(before),
+        }))
     }
 }
 

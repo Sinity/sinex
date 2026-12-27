@@ -1030,3 +1030,60 @@ fn confined_database_never_follows_a_link_to_a_log() {
     assert!(DatabaseInput::open(&path, &access).is_err());
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[devkit::test]
+fn confined_exclusive_reader_skips_unchanged_files_and_refuses_spills() {
+    let path = db().canonicalize().unwrap();
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=PERSIST;
+         PRAGMA cache_size=5; PRAGMA cache_spill=ON;
+         WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<200)
+         INSERT INTO t SELECT 'committed', x, zeroblob(4000) FROM n;",
+        )
+        .unwrap();
+    let d = driver(path.clone());
+    let mut state = RowState {
+        access: crate::input::InputAccess::within(vec![path.parent().unwrap().to_owned()]),
+        ..Default::default()
+    };
+    let cursor = admitted(&d.poll(&Value::Null, &mut state).unwrap());
+    let unchanged = d.poll(&cursor, &mut state).unwrap();
+    assert!(unchanged.material.is_none());
+    let cursor = unchanged.cursor_without_material;
+    let (_, files) = state.unchanged.as_ref().unwrap();
+    assert!(
+        DatabaseInput::open_changed(&path, &state.access, Some(files))
+            .unwrap()
+            .is_none()
+    );
+    writer
+        .execute_batch("BEGIN EXCLUSIVE; UPDATE t SET id='pending';")
+        .unwrap();
+    let blocked = d.poll(&cursor, &mut state).unwrap();
+    assert!(
+        blocked
+            .observation
+            .unavailable
+            .unwrap()
+            .contains("active rollback journal")
+    );
+    assert!(blocked.material.is_none());
+    assert_eq!(blocked.cursor_without_material, cursor);
+    writer
+        .execute_batch("ROLLBACK; INSERT INTO t VALUES ('later',3,NULL)")
+        .unwrap();
+    let later = d.poll(&cursor, &mut state).unwrap();
+    assert_eq!(lines(&later).len(), 1);
+    assert_eq!(lines(&later)[0]["id"], "later");
+    assert_eq!(
+        admitted(&later)["database_generation"],
+        cursor["database_generation"]
+    );
+    drop(writer);
+    let journal = LogFacts::sibling(&path, "-journal");
+    std::fs::write(&journal, [0, 1, 2, 3, 4, 5, 6, 7]).unwrap();
+    assert!(DatabaseInput::open(&path, &state.access).is_err());
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
