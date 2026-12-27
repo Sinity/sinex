@@ -13,6 +13,7 @@
 use super::*;
 pub use query_language::cursor::OrderPosition as Position;
 pub use query_language::cursor::{Direction, compare_positions};
+use query_language::depth::{NormalForm, json::Deep};
 use query_language::{
     cursor::{Continuation, CursorContext, CursorSeal, OrderPosition, SealedCursor},
     identity::QueryId,
@@ -33,25 +34,25 @@ pub async fn seal_key(conn: &mut PgConnection) -> Result<CursorSeal> {
     )?))
 }
 pub fn identity(surface: &str, question: &Json, grants: &str) -> Result<QueryId> {
-    let bytes = serde_json::to_vec(&(surface, question, grants))
+    let bytes = serde_json::to_vec(&(surface, Deep(question), grants))
         .map_err(|e| Error::Invalid(e.to_string()))?;
     Ok(QueryId(*blake3::hash(&bytes).as_bytes()))
 }
 pub(super) fn query_input(
     text: &str,
     ctx: &Context,
-) -> Result<(sinex_model::query_definition::Template, Json)> {
+) -> Result<(sinex_model::query_definition::Template, NormalForm)> {
     use sinex_model::query_definition::Template;
     if sinex_query::template::is_command(text) {
         let operation = sinex_query::template::parse(text, ctx)?;
         let identity = sinex_query::template::identity(&operation)?;
-        return Ok((operation, identity));
+        return Ok((operation, NormalForm(identity)));
     }
     let catalog = sinex_query::syntax::catalog(ctx);
     let parsed = sinex_query::syntax::parse_in(text, catalog)?;
     let identity = query_language::identity::normal_form(&parsed, catalog)
         .map_err(|e| Error::Invalid(e.to_string()))?;
-    Ok((Template::query(parsed), identity))
+    Ok((Template::query(parsed), NormalForm(identity)))
 }
 pub fn open(
     seal: &CursorSeal,

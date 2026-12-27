@@ -1,7 +1,7 @@
 WITH selected AS (SELECT DISTINCT unnest($1::uuid[]) AS id)
 SELECT jsonb_build_object(
   'id', e.id, 'event_type', e.event_type, 'kind_version', e.kind_version, 'validation', e.validation, 'source', e.source,
-  'when', e.ts_orig, 'time_quality', e.ts_quality, 'seen', e.ts_coided,
+  'when', e.ts_orig, 'time_quality', e.ts_quality, 'time_precision', e.ts_precision, 'time_until', e.ts_until, 'seen', e.ts_coided,
   'written', e.ts_persisted, 'commit_seq', e.commit_seq,
   'state', CASE WHEN a.event_id IS NULL THEN 'live' ELSE 'archived' END,
   'archived', a.archived_at, 'archive_reason', a.reason,

@@ -170,7 +170,7 @@ pub(crate) fn time_evidence(event: &Event, boundary: IntervalTimeBoundary) -> In
     IntervalTimeEvidence {
         parent: event.id,
         boundary,
-        quality: event.ts_orig.quality,
+        quality: event.ts_orig.accuracy.quality,
     }
 }
 

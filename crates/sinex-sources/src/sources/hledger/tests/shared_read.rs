@@ -116,7 +116,7 @@ fn values(events: &[Event]) -> Vec<Value> {
                 e.payload,
                 e.equivalence_key,
                 e.ts_orig.at,
-                e.ts_orig.quality
+                e.ts_orig.accuracy.quality
             ])
         })
         .collect()

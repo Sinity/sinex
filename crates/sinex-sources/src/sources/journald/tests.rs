@@ -66,6 +66,7 @@ fn a_missing_or_malformed_time_stays_unknown() {
         sinex_model::EventPayload::evaluate(entry(&out), sinex_model::Class::Open)
             .unwrap()
             .ts_orig
+            .accuracy
             .quality,
         sinex_model::TimeQuality::Unknown
     );
@@ -310,6 +311,7 @@ fn startup_finished_dates_the_boot_from_its_phases() {
         sinex_model::EventPayload::evaluate(boot, sinex_model::Class::Open)
             .unwrap()
             .ts_orig
+            .accuracy
             .quality,
         sinex_model::TimeQuality::Unknown
     );

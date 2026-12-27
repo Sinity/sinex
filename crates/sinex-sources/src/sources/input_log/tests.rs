@@ -55,6 +55,7 @@ fn key_records_keep_the_kernel_time_of_the_keystroke() {
             .evaluate(sinex_model::Class::Open)
             .unwrap()
             .ts_orig
+            .accuracy
             .quality,
         TimeQuality::Captured
     );

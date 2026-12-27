@@ -57,7 +57,12 @@ fn registered_fallback_keeps_identity_time_and_rows_without_the_marker() {
         record.at
     );
     assert_eq!(
-        record.evaluate(crate::Class::Open).unwrap().ts_orig.quality,
+        record
+            .evaluate(crate::Class::Open)
+            .unwrap()
+            .ts_orig
+            .accuracy
+            .quality,
         TimeQuality::Intrinsic
     );
     let kind = crate::event_types::find("account.row").unwrap();

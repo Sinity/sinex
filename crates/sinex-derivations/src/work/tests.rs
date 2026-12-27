@@ -985,7 +985,10 @@ fn time_quality_sparse_sources_and_removal_stay_explicit() {
         .filter(|event| event.event_type == "work.act")
         .collect();
     assert_eq!(acts.len(), 1);
-    assert_eq!(acts[0].ts_orig.quality, sinex_model::TimeQuality::Captured);
+    assert_eq!(
+        acts[0].ts_orig.accuracy.quality,
+        sinex_model::TimeQuality::Captured
+    );
     let coverage = computed
         .outputs
         .iter()

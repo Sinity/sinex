@@ -352,32 +352,29 @@ struct Preparation<'a> {
 impl Preparation<'_> {
     fn row(&self, date: Date, func: TimeFn) -> Result<Boundary> {
         let bounds = self.day.day(date).map_err(|e| invalid(e.to_string()))?;
-        let monday = date
-            .checked_sub(jiff::Span::new().days(i64::from(date.weekday().to_monday_zero_offset())))
-            .ok();
-        if func == TimeFn::Week && monday.is_none() {
-            return Err(invalid("week is outside the supported calendar"));
-        }
-        let month = Date::new(date.year(), date.month(), 1).map_err(|e| invalid(e.to_string()))?;
-        let bucket_start = |date: Option<Date>, required: bool| -> Result<Option<String>> {
-            match date.map(|date| self.day.day(date)).transpose() {
-                Ok(bounds) => Ok(bounds.map(|bounds| bounds.start.as_nanosecond().to_string())),
-                Err(error) if required => Err(invalid(error.to_string())),
-                Err(_) => Ok(None),
-            }
-        };
+        let bucket_start =
+            |range: std::result::Result<query_language::time::TimeRange, query_language::Error>,
+             required: bool|
+             -> Result<Option<String>> {
+                match range {
+                    Ok(bounds) => Ok(Some(bounds.start.as_nanosecond().to_string())),
+                    Err(error) if required => Err(invalid(error.to_string())),
+                    Err(_) => Ok(None),
+                }
+            };
+        let week_from_ns = bucket_start(self.day.week(date), func == TimeFn::Week)?;
         let ordinal = query_language::time::days_between(jiff::civil::date(1970, 1, 1), date)
             .map_err(|e| invalid(e.to_string()))?;
         use query_language::time::label;
         Ok(Boundary {
             ordinal,
             day: label::day(date),
-            week: monday.map(|_| label::week(date)),
+            week: week_from_ns.as_ref().map(|_| label::week(date)),
             weekday: label::weekday(date),
             month: label::month(date),
             year: date.year(),
-            week_from_ns: bucket_start(monday, func == TimeFn::Week)?,
-            month_from_ns: bucket_start(Some(month), func == TimeFn::Month)?,
+            week_from_ns,
+            month_from_ns: bucket_start(self.day.month(date), func == TimeFn::Month)?,
             month_day: label::month_day(date),
             from_ns: bounds.start.as_nanosecond().to_string(),
             until_ns: bounds.end.as_nanosecond().to_string(),

@@ -51,7 +51,11 @@ fn derive_declares_identity_and_time() {
     assert_eq!(CommandImported::REPLACE, ReplaceRule::SuppressRepeat);
     let a = atuin(false);
     assert_eq!(
-        a.evaluate(crate::Class::Open).unwrap().ts_orig.quality,
+        a.evaluate(crate::Class::Open)
+            .unwrap()
+            .ts_orig
+            .accuracy
+            .quality,
         TimeQuality::Intrinsic
     );
     assert_eq!(
@@ -544,7 +548,7 @@ fn facts(event: &crate::Event) -> String {
     });
     let mut line = format!(
         "{time} {} {}",
-        event.ts_orig.quality.as_db(),
+        event.ts_orig.accuracy.quality.as_db(),
         event.record_state.as_db()
     );
     for blob in &event.owned_blobs {

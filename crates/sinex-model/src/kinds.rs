@@ -325,32 +325,26 @@ impl KindDeclaration {
                 field,
                 evidence_field,
             } => {
-                let time_quality = payload.get(evidence_field);
-                let quality = time_quality
-                    .and_then(|value| value.get("quality"))
-                    .cloned()
-                    .and_then(|value| serde_json::from_value::<TimeQuality>(value).ok())
-                    .unwrap_or(TimeQuality::Unknown);
-                if quality == TimeQuality::Unknown
-                    || time_quality
-                        .and_then(|value| value.get("precision"))
-                        .and_then(Value::as_str)
-                        != Some("instant")
-                    || time_quality
-                        .and_then(|value| value.get("until"))
-                        .is_some_and(|value| !value.is_null())
-                {
+                let evidence = payload
+                    .get(evidence_field)
+                    .and_then(|value| {
+                        serde_json::from_value::<crate::event_types::work::WorkTimeQuality>(
+                            value.clone(),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default();
+                if !evidence.is_instant() {
                     TsOrig::unknown()
                 } else {
-                    TsOrig::maybe(
-                        present(field)
-                            .map(|value| serde_json::from_value::<Timestamp>(value.clone()))
-                            .transpose()
-                            .map_err(|e| {
-                                format!("invalid date-time at /{field} ({:?})", e.classify())
-                            })?,
-                        quality,
-                    )
+                    let at = present(field)
+                        .map(|value| serde_json::from_value::<Timestamp>(value.clone()))
+                        .transpose()
+                        .map_err(|e| {
+                            format!("invalid date-time at /{field} ({:?})", e.classify())
+                        })?;
+                    TsOrig::maybe(at, evidence.quality)
+                        .with_precision(query_language::time::Precision::Instant)
                 }
             }
             TimeRule::Inherited {
@@ -390,7 +384,14 @@ impl KindDeclaration {
                         if *quality == TimeQuality::Unknown {
                             return Err("known time needs a quality".into());
                         }
-                        TsOrig::known(at, *quality)
+                        let time = TsOrig::known(at, *quality);
+                        // The Goodreads export records a civil date, even though its
+                        // registered payload carries that day's local lower bound.
+                        if self.kind.name == "book.status" {
+                            time.with_precision(query_language::time::Precision::Day)
+                        } else {
+                            time
+                        }
                     }
                 }
             }

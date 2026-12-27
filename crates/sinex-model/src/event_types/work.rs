@@ -64,7 +64,8 @@ pub struct WorkCoverage {
 #[schemars(rename = "WorkTimeEvidence")]
 pub struct WorkTimeQuality {
     pub quality: crate::TimeQuality,
-    pub precision: Option<String>,
+    #[schemars(with = "Option<String>")]
+    pub precision: Option<query_language::time::Precision>,
     pub until: Option<Timestamp>,
 }
 impl Default for WorkTimeQuality {
@@ -77,12 +78,13 @@ impl Default for WorkTimeQuality {
     }
 }
 impl WorkTimeQuality {
+    pub(crate) fn is_instant(&self) -> bool {
+        self.quality != crate::TimeQuality::Unknown
+            && self.precision == Some(query_language::time::Precision::Instant)
+            && self.until.is_none()
+    }
     pub fn instant(&self, at: Option<Timestamp>) -> Option<Timestamp> {
-        (self.quality != crate::TimeQuality::Unknown
-            && self.precision.as_deref() == Some("instant")
-            && self.until.is_none())
-        .then_some(at)
-        .flatten()
+        self.is_instant().then_some(at).flatten()
     }
 }
 

@@ -716,3 +716,34 @@ fn deep_boolean_and_numeric_expressions_lower_on_a_small_stack() {
         .join()
         .unwrap();
 }
+
+#[devkit::test]
+fn deep_normal_form_on_small_stack() {
+    let context = ctx();
+    sinex_query::QueryCatalog::bundled();
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let text = format!("events where {}source = synthetic", "NOT ".repeat(1000));
+            let (_, form) = continuation::query_input(&text, &context).unwrap();
+            let copy = form.clone();
+            assert_eq!(copy, form);
+            let wire = serde_json::to_vec(&copy).unwrap();
+            let restored =
+                query_language::depth::NormalForm(query_language::depth::decode(&wire).unwrap());
+            assert_eq!(
+                continuation::identity("query", &form, "").unwrap(),
+                continuation::identity("query", &restored, "").unwrap()
+            );
+            let scope = ("reader".into(), String::new());
+            assert_eq!(
+                crate::query::cursor::question_identity(form, None, None, &context, &scope)
+                    .unwrap(),
+                crate::query::cursor::question_identity(restored, None, None, &context, &scope)
+                    .unwrap()
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

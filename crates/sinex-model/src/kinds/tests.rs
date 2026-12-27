@@ -309,3 +309,38 @@ fn a_payload_cannot_pose_as_a_withheld_reading() {
         "only the top-level field marks a withheld reading"
     );
 }
+
+#[test]
+fn instant_evidence_rule_reads_typed_evidence() {
+    let mut d = KindDeclaration::schemaless(
+        KindRef {
+            name: "test.clock".into(),
+            version: 1,
+        },
+        "test".into(),
+        Some(crate::event_types::RecallClass::Act),
+    );
+    d.time_rule = Some(TimeRule::InstantEvidence {
+        field: "at".into(),
+        evidence_field: "clock".into(),
+    });
+    let at = "2026-03-01T04:00:00Z";
+    for (precision, until, known) in [
+        ("instant", None, true),
+        ("day", None, false),
+        ("instant", Some(at), false),
+    ] {
+        let value =
+            json!({"at":at,"clock":{"quality":"captured","precision":precision,"until":until}});
+        let expected = if known {
+            TsOrig::known(
+                serde_json::from_value(json!(at)).unwrap(),
+                TimeQuality::Captured,
+            )
+            .with_precision(query_language::time::Precision::Instant)
+        } else {
+            TsOrig::unknown()
+        };
+        assert_eq!(d.evaluate(&value, Class::Open).unwrap().ts_orig, expected);
+    }
+}

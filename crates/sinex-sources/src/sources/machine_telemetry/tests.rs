@@ -33,7 +33,7 @@ fn a_sample_row_is_one_event_with_its_columns() {
         (Some("box"), Some("b-1"))
     );
     let ts = p.evaluate(sinex_model::Class::Open).unwrap().ts_orig;
-    assert_eq!(ts.quality, TimeQuality::Intrinsic);
+    assert_eq!(ts.accuracy.quality, TimeQuality::Intrinsic);
     assert_eq!(
         ts.at.unwrap(),
         crate::sources::fields::rfc3339("2026-03-01T10:00:00Z").unwrap()

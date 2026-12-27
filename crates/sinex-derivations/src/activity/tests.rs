@@ -334,7 +334,7 @@ fn lock_suspend_and_sleep_close_sessions_even_when_the_break_is_short() {
                 started_at_evidence: Some(sinex_model::event_types::IntervalTimeEvidence {
                     parent: parent.id,
                     boundary: sinex_model::event_types::IntervalTimeBoundary::Transition,
-                    quality: parent.ts_orig.quality,
+                    quality: parent.ts_orig.accuracy.quality,
                 }),
                 ended_at_evidence: None,
                 ended_at: Some(at(200)),

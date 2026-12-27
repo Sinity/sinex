@@ -15,7 +15,11 @@ fn removed_document_and_unknown_mtime_remain_distinct() {
         located: false,
     };
     assert_eq!(
-        p.evaluate(crate::Class::Open).unwrap().ts_orig.quality,
+        p.evaluate(crate::Class::Open)
+            .unwrap()
+            .ts_orig
+            .accuracy
+            .quality,
         TimeQuality::Unknown
     );
     assert_eq!(

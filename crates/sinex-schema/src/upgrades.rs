@@ -253,6 +253,21 @@ pub(crate) const STEPS: &[Step] = &[
         name: "request_kinds_with_deadlines",
         statements: Vec::new,
     },
+    Step::Sql {
+        name: "source_time_precision",
+        statements: || {
+            vec![
+            "ALTER TABLE core.events ADD COLUMN ts_precision text, ADD COLUMN ts_until timestamptz".into(),
+            "ALTER TABLE core.admission_stage ADD COLUMN ts_precision text, ADD COLUMN ts_until timestamptz".into(),
+            "ALTER TABLE core.event_tombstones ADD COLUMN ts_precision text, ADD COLUMN ts_until timestamptz".into(),
+            // The schema transaction holds the exclusive DDL lock throughout.
+            // Populate only the new field, from the kind's declared date grain.
+            "ALTER TABLE core.events DISABLE TRIGGER event_guard".into(),
+            "UPDATE core.events SET ts_precision='day' WHERE event_type='book.status' AND ts_orig IS NOT NULL".into(),
+            "ALTER TABLE core.events ENABLE TRIGGER event_guard".into(),
+        ]
+        },
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and

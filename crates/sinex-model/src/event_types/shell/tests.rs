@@ -37,7 +37,7 @@ fn timed_imports_keep_the_original_wire_key() {
             &old
         )
     );
-    assert_eq!(event.ts_orig.quality, TimeQuality::Intrinsic);
+    assert_eq!(event.ts_orig.accuracy.quality, TimeQuality::Intrinsic);
 }
 
 #[devkit::test]
@@ -61,7 +61,7 @@ fn untimed_ingress_uses_locations_and_unknown_time() {
     assert_eq!(b.equivalence_key, None);
     assert_ne!(a.location(), b.location());
     assert_eq!(a.ts_orig.at, None);
-    assert_eq!(a.ts_orig.quality, TimeQuality::Unknown);
+    assert_eq!(a.ts_orig.accuracy.quality, TimeQuality::Unknown);
     let required = CommandImported::payload_schema()["required"]
         .as_array()
         .unwrap()

@@ -101,10 +101,10 @@ pub(super) async fn insert_admitted(
              SELECT s.*, $1::bigint + row_number() OVER (ORDER BY s.ord) - 1 AS seq
              FROM admission_stage s)
            INSERT INTO core.events (id, event_type, source, run_id, material_id, record_offset, output_index,
-             ts_orig, ts_quality, commit_seq, payload, equivalence_key, reading_order,
+             ts_orig, ts_quality, ts_precision, ts_until, commit_seq, payload, equivalence_key, reading_order,
              record_hash, record_state, class, kind_version, validation, producer_family, producer_identity, producer_host, producer_frame, source_version, source_fingerprint)
            SELECT id, event_type, source, $2, material_id, record_offset, output_index, ts_orig,
-             ts_quality, seq, payload, equivalence_key, reading_order, record_hash, record_state,
+             ts_quality, ts_precision, ts_until, seq, payload, equivalence_key, reading_order, record_hash, record_state,
              class, kind_version, validation, $3, $4, $5, $6, $7, $8
            FROM a"#,
         first,

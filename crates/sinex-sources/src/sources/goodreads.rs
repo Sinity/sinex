@@ -64,11 +64,11 @@ impl Parser for GoodreadsParser {
             .map(|d| fields::day(&d, &self.zone))
             .transpose()?
             .flatten();
-        let event = |action: &str, at| BookStatus {
+        let event = |action: &str, time: Option<sinex_model::TsOrig>| BookStatus {
             service: "goodreads".into(),
             book_id: book_id.clone(),
             action: action.into(),
-            at,
+            at: time.and_then(|v| v.at),
             title: title.clone(),
             author: get("Author"),
             additional_authors: get("Additional Authors"),

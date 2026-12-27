@@ -67,7 +67,7 @@ fn known_rows_keep_the_existing_wire_identity_and_exact_values() {
             EquivalenceKey::of("steering.row", &["table", "record_id"], &wire)
         );
         assert_eq!(
-            event.ts_orig.quality,
+            event.ts_orig.accuracy.quality,
             if table == "activities" {
                 TimeQuality::Unknown
             } else {

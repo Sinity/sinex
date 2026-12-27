@@ -173,9 +173,7 @@ impl FieldReader {
 /// rounded to the nanosecond. A JSON number Sinex parsed as a float is read
 /// from its shortest spelling, which keeps the digits the source wrote.
 pub(crate) fn unix_seconds(text: &str, name: &str) -> Result<Timestamp, RecordError> {
-    let nanos = query_language::number::Decimal::parse(text)
-        .record_with(|| format!("{name} is not a time: {text:?}"))?
-        .scaled_i128(9)
+    let nanos = query_language::time::decimal_seconds(text)
         .record_with(|| format!("{name} {text} is out of range"))?;
     Timestamp::from_unix_ns(nanos).record_with(|| format!("{name} {text} is out of range"))
 }

@@ -28,7 +28,7 @@ fn render(outcome: &RecordOutcome) -> Value {
             "events": events.iter().map(|e| json!({
                 "type": e.event_type,
                 "ts": e.ts_orig.at,
-                "time": format!("{:?}", e.ts_orig.quality),
+                "time": format!("{:?}", e.ts_orig.accuracy.quality),
                 "key": e.equivalence_key.as_ref().map(|k| k.0.clone()),
                 "state": format!("{:?}", e.record_state),
                 "payload": e.payload,

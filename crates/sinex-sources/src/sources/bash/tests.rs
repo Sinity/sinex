@@ -47,7 +47,7 @@ fn observations(
                     out.push(serde_json::json!([
                         base + location.unwrap().record_offset as usize,
                         event.payload,
-                        event.ts_orig.quality,
+                        event.ts_orig.accuracy.quality,
                         event.equivalence_key,
                     ]));
                 }

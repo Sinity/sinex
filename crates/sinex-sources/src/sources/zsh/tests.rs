@@ -235,7 +235,7 @@ fn observations(
                             base + record_offset,
                             event.payload,
                             event.ts_orig.at,
-                            event.ts_orig.quality,
+                            event.ts_orig.accuracy.quality,
                             event.equivalence_key,
                             event.reading_order.0
                         ]));

@@ -219,6 +219,7 @@ fn drift_checks_have_no_time() {
             .evaluate(sinex_model::Class::Open)
             .unwrap()
             .ts_orig
+            .accuracy
             .quality,
         TimeQuality::Unknown
     );

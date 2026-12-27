@@ -251,7 +251,12 @@ fn registration_keeps_identity_time_and_validates_known_payloads() {
         record.start
     );
     assert_eq!(
-        record.evaluate(crate::Class::Open).unwrap().ts_orig.quality,
+        record
+            .evaluate(crate::Class::Open)
+            .unwrap()
+            .ts_orig
+            .accuracy
+            .quality,
         TimeQuality::Intrinsic
     );
     let kind = crate::event_types::find("health.record").unwrap();

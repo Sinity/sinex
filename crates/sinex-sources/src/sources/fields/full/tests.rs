@@ -9,7 +9,7 @@ fn read(value: Value) -> Result<Option<Timestamp>, RecordError> {
 }
 
 #[devkit::test]
-fn unix_time_keeps_nanoseconds_from_text() {
+fn unix_time_decimal_seconds_exact() {
     let at = read(json!("1731000000.123456789")).unwrap().unwrap();
     assert_eq!(at.unix_ns(), 1_731_000_000_123_456_789);
     let at = read(json!(" 1731000000 ")).unwrap().unwrap();
@@ -34,18 +34,22 @@ fn a_day_or_month_beyond_a_byte_is_refused() {
         day("2024/01/05", &jiff::tz::TimeZone::UTC)
             .unwrap()
             .unwrap()
+            .at
+            .unwrap()
             .unix_ns(),
         1_704_412_800_000_000_000
     );
 }
 
 #[devkit::test]
-fn a_civil_day_starts_at_local_midnight_and_a_repeated_time_stays_unknown() {
+fn sinex_day_field_keeps_day_precision() {
     let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
+    let civil_day = day("2030/03/10", &zone).unwrap().unwrap();
     assert_eq!(
-        day("2030/03/10", &zone).unwrap(),
-        rfc3339("2030-03-10T05:00:00Z").ok()
+        civil_day.accuracy.precision,
+        Some(query_language::time::Precision::Day)
     );
+    assert_eq!(civil_day.at, rfc3339("2030-03-10T05:00:00Z").ok());
     assert_eq!(day(" ", &zone).unwrap(), None);
     assert!(day("2030-02-30", &zone).is_err());
     // 01:30 happened twice on 2030-11-03 in New York.

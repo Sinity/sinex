@@ -21,7 +21,7 @@ pub(crate) fn hyprland(class: &str, title: &str, from: f64, to: Option<f64>) -> 
         started_at_evidence: Some(sinex_model::event_types::IntervalTimeEvidence {
             parent: parent.id,
             boundary: sinex_model::event_types::IntervalTimeBoundary::Transition,
-            quality: parent.ts_orig.quality,
+            quality: parent.ts_orig.accuracy.quality,
         }),
         ended_at_evidence: None,
         ended_at: to.map(at),

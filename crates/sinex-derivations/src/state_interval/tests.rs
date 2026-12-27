@@ -419,7 +419,7 @@ fn suspend_closes_open_focus_interval() {
         Some(IntervalTimeEvidence {
             parent: suspend.id,
             boundary: IntervalTimeBoundary::Transition,
-            quality: suspend.ts_orig.quality,
+            quality: suspend.ts_orig.accuracy.quality,
         })
     );
     assert_eq!(interval.end_event_type.as_deref(), Some("sleep.started"));
@@ -550,7 +550,7 @@ fn open_afk_span_clamped_at_creation() {
         Some(IntervalTimeEvidence {
             parent: inputs[0].id,
             boundary: IntervalTimeBoundary::ObservedEnd,
-            quality: inputs[0].ts_orig.quality
+            quality: inputs[0].ts_orig.accuracy.quality
         })
     );
 

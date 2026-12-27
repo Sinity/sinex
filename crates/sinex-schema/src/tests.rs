@@ -62,8 +62,8 @@ fn changed_declarations_come_with_a_schema_version() {
     assert_eq!(
         (VERSION, declaration_identity()),
         (
-            85,
-            "5a84cab9e667678d7019e26a835ea64c239b76dff1da6a99b77c1c7734d2bf0d"
+            86,
+            "10eab6dec1ef791c33bb5518c5c93640c912f37fe3ae66155f44c22d179c9120"
         ),
         "the declarations changed: add an upgrade step, then record its version and identity here"
     );
@@ -72,16 +72,22 @@ fn changed_declarations_come_with_a_schema_version() {
 /// An installed kind keeps its definition, and the upgrade adds the versions
 /// this build raised.
 #[devkit::test]
-async fn an_upgrade_without_statements_registers_the_raised_kinds(db: devkit::pg::TestDatabase) {
+async fn precision_upgrade_preserves_registrations_and_known_days(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let kinds = "SELECT name, version FROM registry.event_types
         WHERE name IN ('query.saved', 'analysis.request') ORDER BY name, version";
     let raised: Vec<(String, i64)> = sqlx::query_as(kinds).fetch_all(&mut conn).await.unwrap();
     assert_eq!(raised.len(), 2);
     conn.execute(
-        "ALTER TABLE registry.event_types DISABLE TRIGGER USER;
+        "ALTER TABLE core.events DROP COLUMN ts_precision CASCADE, DROP COLUMN ts_until CASCADE;
+         ALTER TABLE core.admission_stage DROP COLUMN ts_precision, DROP COLUMN ts_until;
+         ALTER TABLE core.event_tombstones DROP COLUMN ts_precision, DROP COLUMN ts_until;
+         ALTER TABLE registry.event_types DISABLE TRIGGER USER;
          DELETE FROM registry.event_types WHERE name IN ('query.saved', 'analysis.request');
          ALTER TABLE registry.event_types ENABLE TRIGGER USER;
+         INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,ts_orig,ts_quality,commit_seq,payload,reading_order,record_hash)
+         SELECT uuidv7(),kind,'synthetic.time',uuidv7(),uuidv7(),0,'2026-03-01 00:00:00Z','intrinsic',n,'{}',1,decode(repeat('01',32),'hex')
+         FROM (VALUES ('book.status',1),('test.instant',2)) AS records(kind,n);
          UPDATE sinex_schema.applied SET version = version - 1, declaration_hash = 'before'",
     )
     .await
@@ -100,6 +106,19 @@ async fn an_upgrade_without_statements_registers_the_raised_kinds(db: devkit::pg
     require_current(&mut conn).await.unwrap();
     let after: Vec<(String, i64)> = sqlx::query_as(kinds).fetch_all(&mut conn).await.unwrap();
     assert_eq!(after, raised);
+    let refused = conn
+        .execute("UPDATE core.events SET ts_precision='instant' WHERE source='synthetic.time'")
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("immutable"), "{refused}");
+    let precision:Vec<(String,Option<String>)>=sqlx::query_as("SELECT event_type, ts_precision FROM core.visible_events WHERE source='synthetic.time' ORDER BY event_type").fetch_all(&mut conn).await.unwrap();
+    assert_eq!(
+        precision,
+        vec![
+            ("book.status".into(), Some("day".into())),
+            ("test.instant".into(), None)
+        ]
+    );
 }
 
 async fn applied_version(conn: &mut PgConnection) -> Option<i32> {

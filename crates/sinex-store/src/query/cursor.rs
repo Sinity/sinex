@@ -254,23 +254,28 @@ impl Cursor {
     }
 }
 pub(super) fn question_identity(
-    identity: Json,
+    identity: query_language::depth::NormalForm,
     programmatic: Option<String>,
     definitions: Option<&Json>,
     ctx: &Context,
     scope: &(String, String),
 ) -> Result<String> {
-    digest(&serde_json::json!([
-        // A prior compiler could count different rows under a folded prefix.
-        "sinex.query.v3",
-        identity,
-        programmatic,
-        definitions,
-        ctx.now.to_string(),
-        ctx.zone_name(),
-        ctx.day_start.to_string(),
-        scope
-    ]))
+    canonical_json::canonical_hash(
+        "sinex-query-digest",
+        &(
+            // A prior compiler could count different rows under a folded prefix.
+            "sinex.query.v3",
+            identity,
+            programmatic,
+            definitions.map(query_language::depth::json::Deep),
+            ctx.now.to_string(),
+            ctx.zone_name(),
+            ctx.day_start.to_string(),
+            scope,
+        ),
+    )
+    .map(|hash| hash.to_hex().to_string())
+    .map_err(|error| Error::Invalid(format!("cannot hash query: {error}")))
 }
 pub(super) fn digest(value: &Json) -> Result<String> {
     Ok(canonical_json::canonical_hash("sinex-query-digest", value)

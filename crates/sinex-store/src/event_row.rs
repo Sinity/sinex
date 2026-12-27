@@ -23,6 +23,8 @@ pub struct EventRow {
     pub parents: Option<Vec<Uuid>>,
     pub ts_orig: Option<OffsetDateTime>,
     pub ts_quality: String,
+    pub ts_precision: Option<String>,
+    pub ts_until: Option<OffsetDateTime>,
     pub ts_coided: Option<OffsetDateTime>,
     pub ts_persisted: OffsetDateTime,
     pub payload: Value,
@@ -50,6 +52,8 @@ impl TryFrom<EventRow> for Event {
             parents,
             ts_orig,
             ts_quality,
+            ts_precision,
+            ts_until,
             payload,
             equivalence_key,
             reading_order,
@@ -84,7 +88,23 @@ impl TryFrom<EventRow> for Event {
             validation: stored(&validation, "validation")?,
             source,
             origin,
-            ts_orig: TsOrig::maybe(ts_orig.map(Timestamp), quality),
+            ts_orig: TsOrig {
+                at: ts_orig.map(Timestamp),
+                accuracy: query_language::time::TimeAccuracy {
+                    quality,
+                    precision: ts_precision
+                        .map(|name| {
+                            query_language::time::Precision::ALL
+                                .into_iter()
+                                .find(|p| p.as_str() == name)
+                                .ok_or_else(|| {
+                                    crate::Error::Invalid(format!("invalid time precision {name}"))
+                                })
+                        })
+                        .transpose()?,
+                    until: ts_until.map(Timestamp),
+                },
+            },
             payload,
             equivalence_key: equivalence_key.map(EquivalenceKey),
             replace: replace_rule

@@ -260,7 +260,7 @@ fn visible_events() -> String {
        ELSE jsonb_build_object('withheld', e.class) END AS payload,
   CASE WHEN core.class_visible(e.class) THEN e.equivalence_key END AS equivalence_key,
   e.reading_order, e.record_hash, e.record_state, e.class, e.kind_version, e.validation,
-  e.producer_family, e.producer_identity, e.source_version, e.source_fingerprint
+  e.producer_family, e.producer_identity, e.source_version, e.source_fingerprint, e.ts_precision, e.ts_until
 FROM core.events e",
         parent_blocks::ids("e.id")
     )

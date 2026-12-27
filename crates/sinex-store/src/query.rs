@@ -610,12 +610,16 @@ async fn run_in_snapshot(
     }
     ctx.catalog = Some(snapshot);
     let grants = current_grants(tx).await?;
+    use query_language::depth::NormalForm;
     let (input, question_form, text) = match read_input {
         ReadInput::Windows(text, windows) => {
-            let (input, identity) = continuation::query_input(text, &ctx)?;
+            let (input, mut identity) = continuation::query_input(text, &ctx)?;
             (
                 Some(input),
-                serde_json::json!([identity, windows]),
+                NormalForm(Json::Array(vec![
+                    identity.0.take(),
+                    serde_json::json!(windows),
+                ])),
                 std::borrow::Cow::Borrowed(text),
             )
         }
@@ -640,7 +644,7 @@ async fn run_in_snapshot(
             } else {
                 serde_json::json!([identity, options])
             };
-            (None, identity, std::borrow::Cow::Owned(text))
+            (None, NormalForm(identity), std::borrow::Cow::Owned(text))
         }
     };
     let text = text.as_ref();
@@ -657,13 +661,17 @@ async fn run_in_snapshot(
     .await?;
     let mut programmatic = None;
     if let (Some(operation), Some(input)) = (operation, input.as_ref()) {
-        let explicit = sinex_query::template::identity(operation)?;
+        let explicit = NormalForm(sinex_query::template::identity(operation)?);
         if let Some((id, _)) = population {
             // Different accepted requests can retain different ordered identities
             // at the same event cut, even when their authored text is identical.
-            programmatic = Some(serde_json::json!([id, explicit]).to_string());
-        } else if explicit != sinex_query::template::identity(input)? {
-            programmatic = Some(explicit.to_string());
+            programmatic = Some(
+                serde_json::to_string(&(id, &explicit))
+                    .map_err(|e| Error::Invalid(e.to_string()))?,
+            );
+        } else if explicit != NormalForm(sinex_query::template::identity(input)?) {
+            programmatic =
+                Some(serde_json::to_string(&explicit).map_err(|e| Error::Invalid(e.to_string()))?);
         }
     }
     if let Some(range) = follow {

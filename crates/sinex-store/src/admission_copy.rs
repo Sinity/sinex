@@ -15,7 +15,7 @@ use crate::{Error, Result, copy_text::CopyText};
 use sinex_model::{DbCheck, Event, Origin};
 use sqlx::PgConnection;
 
-pub(crate) const COLUMNS: &str = "ord, id, event_type, source, material_id, record_offset, output_index, parents, ts_orig, ts_quality, payload, equivalence_key, replace_rule, reading_order, record_hash, record_state, class, kind_version, validation";
+pub(crate) const COLUMNS: &str = "ord, id, event_type, source, material_id, record_offset, output_index, parents, ts_orig, ts_quality, ts_precision, ts_until, payload, equivalence_key, replace_rule, reading_order, record_hash, record_state, class, kind_version, validation";
 
 impl CopyText<'_> {
     async fn row(&mut self, ord: i64, e: &Event) -> Result<()> {
@@ -67,7 +67,18 @@ impl CopyText<'_> {
             Field::Small(output.to_string()),
             parents,
             timestamp,
-            Field::Text(e.ts_orig.quality.as_db()),
+            Field::Text(e.ts_orig.accuracy.quality.as_db()),
+            e.ts_orig
+                .accuracy
+                .precision
+                .map_or(Field::Null, |p| Field::Text(p.as_str())),
+            match e.ts_orig.accuracy.until {
+                Some(t) => Field::Small(
+                    t.0.format(&time::format_description::well_known::Rfc3339)
+                        .map_err(|error| Error::Invalid(error.to_string()))?,
+                ),
+                None => Field::Null,
+            },
             Field::Json(&e.payload),
             e.equivalence_key
                 .as_ref()

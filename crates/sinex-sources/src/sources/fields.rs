@@ -19,8 +19,8 @@ pub(crate) fn extra(row: &Map<String, Value>, known: &[&str]) -> Map<String, Val
 }
 
 pub(crate) fn rfc3339(raw: &str) -> Result<Timestamp, RecordError> {
-    time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
-        .map(Timestamp)
+    query_language::time::rfc3339(&Value::String(raw.into()))
+        .and_then(|v| Timestamp::from_unix_ns(v.at.as_nanosecond()).ok())
         .record_with(|| format!("invalid time {raw:?}"))
 }
 
@@ -48,7 +48,10 @@ pub(crate) fn local_instant(
 /// The first instant of a civil day in `zone` (`YYYY/MM/DD` or
 /// `YYYY-MM-DD`), or `None` if the cell is empty. A day names a local
 /// period, not midnight UTC.
-pub(crate) fn day(raw: &str, zone: &jiff::tz::TimeZone) -> Result<Option<Timestamp>, RecordError> {
+pub(crate) fn day(
+    raw: &str,
+    zone: &jiff::tz::TimeZone,
+) -> Result<Option<sinex_model::TsOrig>, RecordError> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Ok(None);
@@ -70,7 +73,12 @@ pub(crate) fn day(raw: &str, zone: &jiff::tz::TimeZone) -> Result<Option<Timesta
         .and_then(|z| z.start_of_day())
         .record_with(|| format!("date {raw:?} in {zone:?}"))?;
     Timestamp::from_unix_ns(start.timestamp().as_nanosecond())
-        .map(Some)
+        .map(|at| {
+            Some(
+                sinex_model::TsOrig::known(at, sinex_model::TimeQuality::Intrinsic)
+                    .with_precision(query_language::time::Precision::Day),
+            )
+        })
         .record_with(|| format!("date {raw:?} is out of range"))
 }
 

@@ -348,7 +348,7 @@ async fn a_day_of_focus_records_without_a_scope_stops_waiting(db: devkit::pg::Te
                     started_at_evidence: Some(sinex_model::event_types::IntervalTimeEvidence {
                         parent: record.id,
                         boundary: sinex_model::event_types::IntervalTimeBoundary::Transition,
-                        quality: record.ts_orig.quality,
+                        quality: record.ts_orig.accuracy.quality,
                     }),
                     ended_at_evidence: None,
                     fenced_at: None,

@@ -75,7 +75,7 @@ fn readings(packets: &[(u64, Message)]) -> Vec<Value> {
                 Ok(events) => json!({"events":events.into_iter().map(|event| {
                     assert!(event.equivalence_key.is_some());
                     assert_eq!(event.payload["bus_message"], format!("fixture:{}", index + 1));
-                    json!({"type":event.event_type,"ts":event.ts_orig.at,"time":format!("{:?}",event.ts_orig.quality),"state":format!("{:?}",event.record_state),"payload":event.payload})
+                    json!({"type":event.event_type,"ts":event.ts_orig.at,"time":format!("{:?}",event.ts_orig.accuracy.quality),"state":format!("{:?}",event.record_state),"payload":event.payload})
                 }).collect::<Vec<_>>() }),
                 Err(error) => json!({"failure":error.to_string()}),
             });

@@ -289,53 +289,58 @@ impl schemars::JsonSchema for Timestamp {
     }
 }
 
-/// How `ts_orig` was obtained.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema,
-    crate::DbCheck,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum TimeQuality {
-    /// The source recorded the time of the thing itself.
-    Intrinsic,
-    /// Sinex saw it happen live and took the time at capture.
-    Captured,
-    /// Only the file's modification time is known.
-    FileMtime,
-    /// The operator stated it.
-    Operator,
-    /// Nothing says when it happened.
-    Unknown,
+pub use query_language::time::TimeQuality;
+
+impl crate::DbCheck for TimeQuality {
+    const VALUES: &'static [&'static str] = &{
+        let mut names = [""; TimeQuality::ALL.len()];
+        let mut i = 0;
+        while i < names.len() {
+            names[i] = TimeQuality::ALL[i].as_str();
+            i += 1;
+        }
+        names
+    };
+    fn as_db(&self) -> &'static str {
+        self.as_str()
+    }
+    fn from_db(text: &str) -> Option<Self> {
+        text.parse().ok()
+    }
 }
 
 /// When the thing happened. An unknown time has no instant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TsOrig {
     pub at: Option<Timestamp>,
-    pub quality: TimeQuality,
+    #[serde(flatten)]
+    pub accuracy: query_language::time::TimeAccuracy<Timestamp>,
 }
 
 impl TsOrig {
+    pub fn with_precision(mut self, precision: query_language::time::Precision) -> Self {
+        if self.at.is_some() {
+            self.accuracy.precision = Some(precision);
+        }
+        self
+    }
+
     pub fn known(at: Timestamp, quality: TimeQuality) -> Self {
         debug_assert!(quality != TimeQuality::Unknown);
         Self {
             at: Some(at),
-            quality,
+            accuracy: query_language::time::TimeAccuracy {
+                quality,
+                precision: None,
+                until: None,
+            },
         }
     }
 
     pub fn unknown() -> Self {
         Self {
             at: None,
-            quality: TimeQuality::Unknown,
+            accuracy: query_language::time::TimeAccuracy::UNKNOWN,
         }
     }
 

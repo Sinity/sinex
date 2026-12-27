@@ -26,7 +26,7 @@ fn transaction_key_keeps_duplicate_and_host_and_time_unknown() {
         .unwrap()
     };
     let a = build(&payload);
-    assert_eq!(a.ts_orig.quality, TimeQuality::Unknown);
+    assert_eq!(a.ts_orig.accuracy.quality, TimeQuality::Unknown);
     assert_eq!(a.ts_orig.at, None);
     assert_eq!(a.equivalence_key, build(&payload).equivalence_key);
     let mut changed = payload.clone();
