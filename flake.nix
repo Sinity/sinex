@@ -55,6 +55,7 @@
           pkgs.nats-server
           pkgs.python3
           pkgs.poppler-utils
+          pkgs.cargo-hakari
         ];
         environment.SINEX_BUILD = "0000000000000000000000000000000000000000;dirty=true";
       };

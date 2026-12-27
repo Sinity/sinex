@@ -19,6 +19,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+sinex-features.workspace = true
 devkit.workspace = true
 
 [lints]

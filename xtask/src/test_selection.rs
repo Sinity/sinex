@@ -156,21 +156,31 @@ struct TestGraph {
 /// packages' feature resolution. This includes build and development edges.
 fn test_graph(root: &Path, scope: &[String]) -> Result<TestGraph> {
     let root = root.canonicalize().map_err(|error| error.to_string())?;
-    let output = devkit::cargo_command()
-        .args([
-            "tree",
-            "--locked",
-            "--prefix",
-            "none",
-            "--format",
-            "{p}|{f}",
-            "-e",
-            "normal,build,dev",
-        ])
-        .args(scope)
-        .current_dir(&root)
-        .output()
-        .map_err(|error| error.to_string())?;
+    let tree = |prune: &[&str]| {
+        devkit::cargo_command()
+            .args([
+                "tree",
+                "--locked",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}|{f}",
+                "-e",
+                "normal,build,dev",
+            ])
+            .args(prune)
+            .args(scope)
+            .current_dir(&root)
+            .output()
+            .map_err(|error| error.to_string())
+    };
+    // The feature plan names packages, SQLx among them, that a test build
+    // does not use because of it. Cargo refuses to prune a package that the
+    // selection does not contain.
+    let mut output = tree(&["--prune", crate::boundaries::FEATURE_PLAN])?;
+    if !output.status.success() {
+        output = tree(&[])?;
+    }
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into());
     }

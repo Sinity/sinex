@@ -43,7 +43,8 @@ Unrelated target capabilities are not release prerequisites.
   `sinex-analysis` pure statistics over derived events; `sinex-macros`
   payload and enum derives; `sinexd` runtime;
   `sinexctl` clients; `sinex-process` child lifetimes; `sinex-session/capture`
-  external producers. `nix/` owns service modules and generated catalog.
+  external producers; `sinex-features` the generated third-party features test
+  builds share. `nix/` owns service modules and generated catalog.
   The boundary check enforces crate dependencies.
 
 ## Engineering

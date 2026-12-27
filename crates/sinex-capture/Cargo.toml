@@ -19,6 +19,7 @@ clap.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+sinex-features.workspace = true
 tempfile = "3"
 
 [lints]

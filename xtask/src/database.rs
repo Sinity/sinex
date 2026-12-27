@@ -40,17 +40,22 @@ fn schema_hash(root: &Path, tool: &Path) -> Result<String> {
     devkit::pg::schema_hash(&[], &[version.trim(), declarations.trim()])
 }
 
-/// Build the query-free schema tool with the workspace's feature resolution.
-/// The test build can reuse its dependency units, including sinex-model.
+/// Build the query-free schema tool with the dependency features the tests
+/// use, so the test build that follows reuses its units. Cargo applies
+/// development dependencies, and with them `sinex-features`, to a build that
+/// names an example.
 fn build_schema_tool(root: &Path) -> Result<PathBuf> {
     let build = devkit::cargo_command()
         .args([
             "build",
             "--locked",
             "--quiet",
-            "--workspace",
+            "-p",
+            "sinex-schema",
             "--bin",
             "sinex-schema",
+            "--example",
+            "shared_features",
         ])
         .current_dir(root)
         .output()

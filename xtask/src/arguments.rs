@@ -294,6 +294,13 @@ pub(crate) enum Cli {
     /// command with it set.
     #[command(subcommand)]
     Db(devkit::cli::db::Db),
+    /// Write the third-party features that test builds share, after a
+    /// dependency change.
+    Features {
+        /// Fail when they are out of date instead.
+        #[arg(long)]
+        check: bool,
+    },
     /// Check the workspace dependency graph.
     Boundaries { dir: Option<std::path::PathBuf> },
     /// Measure an installed-to-candidate upgrade on an isolated lab snapshot.

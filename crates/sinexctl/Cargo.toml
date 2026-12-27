@@ -31,6 +31,7 @@ rustix = { version = "1", features = ["fs"] }
 tempfile = "3"
 
 [dev-dependencies]
+sinex-features.workspace = true
 devkit.workspace = true
 
 [lints]

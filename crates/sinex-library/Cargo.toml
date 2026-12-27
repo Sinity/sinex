@@ -19,6 +19,7 @@ ranking.workspace = true
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+sinex-features.workspace = true
 devkit.workspace = true
 
 [lints]

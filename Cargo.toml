@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/sinex-features",
     "crates/sinex-macros",
     "crates/sinex-process",
     "crates/sinex-model",
@@ -95,6 +96,7 @@ async-nats = { version = "0.47", default-features = false, features = ["jetstrea
 bcrypt = "0.17"
 jsonschema = { version = "0.42", default-features = false }
 futures = "0.3"
+sinex-features = { path = "crates/sinex-features" }
 sinex-macros = { path = "crates/sinex-macros" }
 sinex-process = { path = "crates/sinex-process" }
 sinex-model = { path = "crates/sinex-model" }

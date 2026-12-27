@@ -24,6 +24,7 @@ path = "src/main.rs"
 test = false
 
 [dev-dependencies]
+sinex-features.workspace = true
 devkit.workspace = true
 proptest.workspace = true
 

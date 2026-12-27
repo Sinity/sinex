@@ -143,6 +143,38 @@ fn only_store_schema_and_daemon_use_sqlx() {
 }
 
 #[devkit::test]
+fn the_feature_plan_is_only_a_development_dependency() {
+    let plan = || (FEATURE_PLAN, vec![dep("sqlx-core", None)], vec!["sqlx"]);
+    let user = |kind| {
+        metadata(&[
+            plan(),
+            (
+                "sinexctl",
+                vec![dep(FEATURE_PLAN, kind)],
+                vec![FEATURE_PLAN],
+            ),
+        ])
+    };
+    assert!(validate(user(Some("dev"))).is_ok());
+    for kind in [None, Some("build")] {
+        assert_eq!(
+            validate(user(kind)).unwrap_err(),
+            format!(
+                "forbidden dependency: sinexctl -> sinex-features (kind={}, target=all)",
+                kind.unwrap_or("normal")
+            )
+        );
+    }
+    // Its own SQLx features do not make a client's tests need a database.
+    assert!(selection_database_free(
+        &user(Some("dev")),
+        &["sinexctl"],
+        false,
+        true
+    ));
+}
+
+#[devkit::test]
 fn unknown_workspace_member_is_refused() {
     assert_eq!(
         validate(metadata(&[("sinex-surprise", vec![], vec![])])).unwrap_err(),

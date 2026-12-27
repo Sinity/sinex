@@ -120,6 +120,12 @@ fn main() -> ExitCode {
             };
             devkit::cli::db::execute(command, &database::cluster_options(), &schema)
         }
+        Cli::Features { check } => recorded("features", &invocation(), |run| {
+            run.step("shared features", |run| {
+                Ok(generate::features(&run.root, check)?)
+            })?;
+            Ok(())
+        }),
         Cli::Boundaries { dir } => {
             match boundaries::check(dir.as_deref().unwrap_or(Path::new("."))) {
                 Ok(()) => {
@@ -170,6 +176,9 @@ fn format_and_boundaries(run: &mut Run) -> Result {
         "fmt",
         devkit::cargo_command().args(["fmt", "--all", "--", "--check"]),
     )?;
+    run.step("shared features", |run| {
+        Ok(generate::features(&run.root, true)?)
+    })?;
     boundaries(run)
 }
 

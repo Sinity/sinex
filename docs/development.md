@@ -128,8 +128,20 @@ Database setup builds the schema tool once. It uses that executable to
 identify the declarations and to initialize the database when the version
 is absent.
 
+Cargo resolves third-party features for the selected packages alone, so two
+selections could each build their own Tokio, Serde and everything above them.
+`crates/sinex-features` lists one set of features, and the crates with a
+large test build depend on it for development. Their selections and the schema
+tool then share one build of those packages. Shipped binaries do not see it.
+The pure crates (`sinex-model`, `sinex-query`, `sinex-protocol`,
+`sinex-commands`, `sinex-derivations`, `sinex-analysis`) leave it out to keep
+their small test builds. After changing a dependency or its features, run
+`cargo xtask features`. `cargo xtask lint` and the scheduled full check report
+a list that is out of date; the merge check does not, because it costs build
+time and nothing else.
+
 Cargo's selected packages, default features and explicit feature flags own
-feature resolution. `sinex-sources` defaults to its full source set, and
+feature resolution for everything else. `sinex-sources` defaults to its full source set, and
 `sinexd` explicitly enables that set, archive/SQLite readers and CLI
 protocol support. Selecting different packages can produce a different
 feature build. The scheduled full check covers the whole workspace.

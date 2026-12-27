@@ -52,9 +52,13 @@ struct Kind {
     kind: Option<String>,
 }
 
+/// The generated package that gives test builds one set of third-party
+/// features. Nothing uses its dependencies through it.
+pub(crate) const FEATURE_PLAN: &str = "sinex-features";
+
 fn allowed(name: &str) -> Result<&'static [&'static str], String> {
     match name {
-        "sinex-macros" | "xtask" => Ok(&[]),
+        "sinex-macros" | "xtask" | FEATURE_PLAN => Ok(&[]),
         "sinex-model" => Ok(&["sinex-macros"]),
         "sinex-query" => Ok(&["sinex-model"]),
         "sinex-protocol" | "sinex-schema" | "sinex-derivations" => Ok(&["sinex-model"]),
@@ -203,12 +207,18 @@ fn validate(metadata: Metadata) -> Result<(), String> {
     let names: HashSet<_> = members.iter().map(|p| p.name.as_str()).collect();
     for package in &members {
         let permitted = allowed(&package.name)?;
+        if package.name == FEATURE_PLAN {
+            continue;
+        }
         // Declarations include optional, target-specific, build and development
         // dependencies, even when the host build does not activate them.
         // Renames keep the package name.
         for dep in &package.dependencies {
-            let forbidden_internal =
-                names.contains(dep.name.as_str()) && !permitted.contains(&dep.name.as_str());
+            // Shipped binaries choose their own features.
+            let plan = dep.name == FEATURE_PLAN && dep.kind.as_deref() == Some("dev");
+            let forbidden_internal = names.contains(dep.name.as_str())
+                && !permitted.contains(&dep.name.as_str())
+                && !plan;
             let forbidden_pure = pure(&package.name) && impure(&dep.name);
             // Statements live in the store; the schema crate applies the
             // declarations, the daemon only opens connections and the fuzz
@@ -406,7 +416,7 @@ fn selection_database_free(
             return false;
         };
         // Schema bootstrap uses SQLx dynamically and must compile before a database exists.
-        if package.name == "sinex-schema" {
+        if matches!(package.name.as_str(), "sinex-schema" | FEATURE_PLAN) {
             continue;
         }
         if database_dependency(&package.name) {

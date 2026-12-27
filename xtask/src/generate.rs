@@ -50,6 +50,31 @@ fn deployed_registry() -> Result<String> {
     String::from_utf8(live).map_err(|e| e.to_string())
 }
 
+/// The features `sinex-features` gives every test build, from the lock file.
+/// Out of date they cost repeated compilation, never a wrong result.
+pub fn features(root: &Path, check: bool) -> Result {
+    let mut command = devkit::cargo_command();
+    command.args(["hakari", "generate"]).current_dir(root);
+    if check {
+        command.args(["--diff", "--quiet"]);
+    }
+    let result = command
+        .output()
+        .map_err(|error| format!("cargo hakari: {error}"))?;
+    match result.status.code() {
+        Some(0) => Ok(()),
+        Some(1) if check => Err(
+            "the shared test features are out of date; run `cargo xtask features` and commit it"
+                .into(),
+        ),
+        _ => Err(format!(
+            "cargo hakari: {}\n{}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        )),
+    }
+}
+
 const HISTORY: &str = "crates/sinexd/src/catalog/registered.txt";
 
 // The daemon's catalog test compares the rendered bytes in the test build.

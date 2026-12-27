@@ -1,0 +1,10 @@
+# The packages whose features `cargo xtask features` unifies in test builds.
+hakari-package = "sinex-features"
+dep-format-version = "4"
+resolver = "2"
+platforms = ["x86_64-unknown-linux-gnu"]
+
+# xtask builds on its own, before any test selection. Its command line and
+# run history would otherwise enter every test build.
+[traversal-excludes]
+workspace-members = ["xtask"]
