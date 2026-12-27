@@ -237,7 +237,7 @@ fn visibility() -> Vec<String> {
       OR class = ANY (string_to_array(coalesce(current_setting('sinex.grants', true), ''), ','))
 $$"
         .to_string(),
-        visible_events(),
+        visible_events("e.ts_precision, e.ts_until"),
         VISIBLE_SEARCH_TEXT.into(),
         VISIBLE_EMBEDDING_VECTORS.into(),
         lifecycle::ARCHIVED.into(),
@@ -250,7 +250,7 @@ $$"
     ]
 }
 
-fn visible_events() -> String {
+fn visible_events(precision: &str) -> String {
     format!(
         "CREATE VIEW core.visible_events AS SELECT
   e.id, e.event_type, e.source, e.run_id, e.material_id, e.record_offset, e.output_index,
@@ -260,7 +260,7 @@ fn visible_events() -> String {
        ELSE jsonb_build_object('withheld', e.class) END AS payload,
   CASE WHEN core.class_visible(e.class) THEN e.equivalence_key END AS equivalence_key,
   e.reading_order, e.record_hash, e.record_state, e.class, e.kind_version, e.validation,
-  e.producer_family, e.producer_identity, e.source_version, e.source_fingerprint, e.ts_precision, e.ts_until
+  e.producer_family, e.producer_identity, e.source_version, e.source_fingerprint, {precision}
 FROM core.events e",
         parent_blocks::ids("e.id")
     )

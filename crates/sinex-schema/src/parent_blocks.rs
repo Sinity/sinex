@@ -211,7 +211,9 @@ pub(crate) fn upgrade() -> Vec<String> {
     let mut statements = declarations();
     statements.extend([
         MIGRATE.into(),
-        crate::visible_events().replacen("CREATE VIEW", "CREATE OR REPLACE VIEW", 1),
+        // This step predates the precision columns. Keep the view shape
+        // until apply_views binds it to the final table in this transaction.
+        crate::visible_events("NULL::text AS ts_precision, NULL::timestamptz AS ts_until").replacen("CREATE VIEW", "CREATE OR REPLACE VIEW", 1),
         format!("ALTER TABLE core.events DROP CONSTRAINT one_origin, DROP COLUMN parents, ADD {MATERIAL_LOCATION}"),
         format!("ALTER TABLE core.admission_stage ADD {STAGED_ORIGIN}"),
         "DROP TABLE core.event_children".into(),

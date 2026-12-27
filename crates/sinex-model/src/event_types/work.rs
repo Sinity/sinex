@@ -63,6 +63,7 @@ pub struct WorkCoverage {
 // Registered kind versions store this schema definition name.
 #[schemars(rename = "WorkTimeEvidence")]
 pub struct WorkTimeQuality {
+    #[schemars(with = "crate::clock::RegisteredQuality")]
     pub quality: crate::TimeQuality,
     #[schemars(with = "Option<String>")]
     pub precision: Option<query_language::time::Precision>,

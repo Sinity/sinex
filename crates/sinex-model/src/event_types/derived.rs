@@ -17,6 +17,7 @@ pub enum IntervalTimeBoundary {
 pub struct IntervalTimeEvidence {
     pub parent: EventId,
     pub boundary: IntervalTimeBoundary,
+    #[schemars(with = "crate::clock::RegisteredQuality")]
     pub quality: TimeQuality,
 }
 

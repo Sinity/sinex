@@ -291,6 +291,28 @@ impl schemars::JsonSchema for Timestamp {
 
 pub use query_language::time::TimeQuality;
 
+// These descriptions are part of the immutable state.interval and work.act
+// registrations. Their names and values still come from the shared enum.
+pub(crate) struct RegisteredQuality;
+impl schemars::JsonSchema for RegisteredQuality {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TimeQuality".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let variants = TimeQuality::ALL.map(|quality| {
+            let description = match quality {
+                TimeQuality::Intrinsic => "The source recorded the time of the thing itself.",
+                TimeQuality::Captured => "Sinex saw it happen live and took the time at capture.",
+                TimeQuality::FileMtime => "Only the file's modification time is known.",
+                TimeQuality::Operator => "The operator stated it.",
+                TimeQuality::Unknown => "Nothing says when it happened.",
+            };
+            serde_json::json!({"type":"string","const":quality,"description":description})
+        });
+        schemars::json_schema!({"description":"How `ts_orig` was obtained.","oneOf":variants})
+    }
+}
+
 impl crate::DbCheck for TimeQuality {
     const VALUES: &'static [&'static str] = &{
         let mut names = [""; TimeQuality::ALL.len()];

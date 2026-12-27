@@ -63,7 +63,7 @@ fn changed_declarations_come_with_a_schema_version() {
         (VERSION, declaration_identity()),
         (
             86,
-            "10eab6dec1ef791c33bb5518c5c93640c912f37fe3ae66155f44c22d179c9120"
+            "655abfc15d97207e4a5c89258f8d66648689420484e0d5cb313573cc60900381"
         ),
         "the declarations changed: add an upgrade step, then record its version and identity here"
     );
