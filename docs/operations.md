@@ -226,7 +226,7 @@ A backup records the dump's commit position and schema version, and the committe
 - `keys/data-keys.dump`, a zstd-compressed custom archive containing wrapped-key table data from that same snapshot;
 - the same versioned `manifest.json` in both parts, with the hold, database identity, source revision, file lengths and byte digests.
 
-Live extent descriptors are checked against the copied encoded bytes, including sealed encodings, before a root `manifest.json` is published and synced. The main dump still contains private database state, so both parts need protected staging and encrypted archives. No plaintext material keys are exported.
+Live extent descriptors are checked against the copied encoded bytes, including sealed encodings, before a root `manifest.json` is published and synced. The extents are checked in the order they lie in the segment, so the check reads it forward. The main dump still contains private database state, so both parts need protected staging and encrypted archives. No plaintext material keys are exported.
 
 A reported preparation or copy failure attempts to release its hold and
 reports the result. A killed client, lost connection or failed release can

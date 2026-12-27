@@ -206,3 +206,66 @@ async fn release_is_an_attributed_committed_operation_and_an_identical_retry(
             .unwrap();
     assert_eq!(count, 1);
 }
+
+#[devkit::test]
+async fn a_copy_is_refused_for_damage_in_any_live_extent(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(dir.path()).unwrap();
+    blobs.load(&mut conn).await.unwrap();
+    let mut names = Vec::new();
+    for n in 0..7 {
+        names.push(
+            stored(
+                &mut conn,
+                &blobs,
+                format!("synthetic extent {n}").as_bytes(),
+            )
+            .await,
+        );
+    }
+    let id = OperationId::new();
+    hold(&mut conn, id, "test").await.unwrap();
+    let path = dir.path().join("segments/current.hb");
+    let intact = std::fs::read(&path).unwrap();
+    // One batch, several with a partial last one, and an exact multiple.
+    for batch in [1, 3, 7, 100] {
+        validate_batches(&mut conn, id, dir.path(), batch)
+            .await
+            .unwrap();
+    }
+    for name in &names {
+        let descriptor: Vec<u8> =
+            sqlx::query_scalar("SELECT descriptor FROM core.blob_extents WHERE hash=$1")
+                .bind(name)
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        let extent = hashed_blobs::Extent::decode(&descriptor).unwrap();
+        let mut damaged = intact.clone();
+        damaged[usize::try_from(extent.offset).unwrap() + 5] ^= 1;
+        std::fs::write(&path, &damaged).unwrap();
+        for batch in [3, 100] {
+            assert!(
+                validate_batches(&mut conn, id, dir.path(), batch)
+                    .await
+                    .is_err(),
+                "{name} in batches of {batch}"
+            );
+        }
+        // Bytes being deleted may already be gone, so they are not checked.
+        sqlx::query("UPDATE core.blob_extents SET deleting=true WHERE hash=$1")
+            .bind(name)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        validate_batches(&mut conn, id, dir.path(), 3)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE core.blob_extents SET deleting=false WHERE hash=$1")
+            .bind(name)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+}

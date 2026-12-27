@@ -1,5 +1,6 @@
 //! Backup holds and their immutable operation boundary. Call mutations through the writer.
 use crate::{Error, Result};
+use futures::TryStreamExt;
 use sinex_model::backup::{Hold, Segment};
 use sinex_model::{OperationId, Timestamp};
 use sqlx::{Connection, PgConnection};
@@ -400,69 +401,89 @@ impl Snapshot {
     }
 }
 
-/// Validate copied live descriptors in bounded pages against their encoded bytes.
+/// Extents checked together. The descriptors of one batch take a few MiB.
+const EXTENT_BATCH: usize = 8192;
+
+/// Validate copied live descriptors in bounded batches against their encoded bytes.
 /// Descriptors being deleted are not readable and may already be punched after a crash.
 async fn validate_copy(
     conn: &mut PgConnection,
     id: OperationId,
     root: &std::path::Path,
 ) -> Result<()> {
+    validate_batches(conn, id, root, EXTENT_BATCH).await
+}
+
+/// Rows come in the table's own order, which is close to the order the extents
+/// were appended, and each batch is checked by position. The segments are then
+/// read forward. In hash order every extent is a read at a random place, and
+/// readahead fetches much of the segment more than once.
+async fn validate_batches(
+    conn: &mut PgConnection,
+    id: OperationId,
+    root: &std::path::Path,
+    batch: usize,
+) -> Result<()> {
     let prefixes: std::collections::BTreeMap<_, _> = segments(conn, id)
         .await?
         .into_iter()
         .map(|s| (s.name, s.committed_end))
         .collect();
-    let mut after = String::new();
-    loop {
-        let rows = sqlx::query!("SELECT hash,descriptor FROM core.blob_extents WHERE NOT deleting AND hash>$1 ORDER BY hash LIMIT 128",after)
-            .fetch_all(&mut *conn).await?;
-        if rows.is_empty() {
-            return Ok(());
+    let mut rows = sqlx::query!("SELECT hash,descriptor FROM core.blob_extents WHERE NOT deleting")
+        .fetch(conn);
+    let mut extents = Vec::with_capacity(batch);
+    while let Some(row) = rows.try_next().await? {
+        let extent = hashed_blobs::Extent::decode(&row.descriptor)?;
+        if !std::path::Path::new(&extent.segment)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(Error::Invalid(
+                "backup descriptor has a non-relative segment path".into(),
+            ));
         }
-        let mut extents = Vec::with_capacity(rows.len());
-        for row in rows {
-            let extent = hashed_blobs::Extent::decode(&row.descriptor)?;
-            if !std::path::Path::new(&extent.segment)
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_)))
-            {
-                return Err(Error::Invalid(
-                    "backup descriptor has a non-relative segment path".into(),
-                ));
-            }
-            if prefixes
-                .get(&extent.segment)
-                .is_none_or(|end| extent.end() > *end)
-            {
-                return Err(Error::Invalid(
-                    "backup extent exceeds its protected committed prefix".into(),
-                ));
-            }
-            if extent.hash != crate::blobs::parse(&row.hash)? {
+        if prefixes
+            .get(&extent.segment)
+            .is_none_or(|end| extent.end() > *end)
+        {
+            return Err(Error::Invalid(
+                "backup extent exceeds its protected committed prefix".into(),
+            ));
+        }
+        if extent.hash != crate::blobs::parse(&row.hash)? {
+            return Err(Error::Invalid(format!(
+                "backup descriptor differs from {}",
+                row.hash
+            )));
+        }
+        extents.push(extent);
+        if extents.len() == batch {
+            check_extents(root, std::mem::take(&mut extents)).await?;
+        }
+    }
+    check_extents(root, extents).await
+}
+
+async fn check_extents(
+    root: &std::path::Path,
+    mut extents: Vec<hashed_blobs::Extent>,
+) -> Result<()> {
+    let root = root.to_owned();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        extents.sort_unstable_by(|a, b| (&a.segment, a.offset).cmp(&(&b.segment, b.offset)));
+        let reader = hashed_blobs::Reader::new(&root);
+        for extent in extents {
+            if let Some(mismatch) = reader.scan(&[extent]).first() {
                 return Err(Error::Invalid(format!(
-                    "backup descriptor differs from {}",
-                    row.hash
+                    "backup extent cannot be read: {}",
+                    mismatch.error
                 )));
             }
-            after = row.hash;
-            extents.push(extent);
         }
-        let root = root.to_owned();
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let reader = hashed_blobs::Reader::new(&root);
-            for extent in extents {
-                if let Some(mismatch) = reader.scan(&[extent]).first() {
-                    return Err(Error::Invalid(format!(
-                        "backup extent cannot be read: {}",
-                        mismatch.error
-                    )));
-                }
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|error| Error::Invalid(error.to_string()))??;
-    }
+        Ok(())
+    })
+    .await
+    .map_err(|error| Error::Invalid(error.to_string()))?
 }
 
 pub mod policy;
