@@ -1,4 +1,5 @@
 //! The accepted request's read budget, ending when a mutation takes over.
+pub(crate) mod measure;
 use crate::{Error, Result};
 use command_surface::{Failure, FailureKind};
 use sqlx::{Connection, PgConnection, PgPool};
@@ -7,7 +8,7 @@ use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -37,6 +38,8 @@ async fn drain_cleanup(cleanup: &Cleanup) {
 }
 
 struct Budget {
+    pool_us: AtomicU64,
+    acquisitions: AtomicU64,
     start: Instant,
     duration: Option<Duration>,
     admitted: AtomicBool,
@@ -157,17 +160,25 @@ where
 }
 
 pub(crate) async fn run<T: Send + 'static>(
+    name: &'static str,
     duration: Option<Duration>,
     operation: impl Future<Output = Result<T>> + Send + 'static,
 ) -> Result<T> {
     let response_cleanup = RESPONSE_CLEANUP.try_with(Arc::clone).ok();
     let budget = Arc::new(Budget {
+        pool_us: Default::default(),
+        acquisitions: Default::default(),
         start: Instant::now(),
         duration,
         admitted: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
         cleanup: response_cleanup.clone().unwrap_or_default(),
     });
+    let mut record = measure::Request {
+        name,
+        budget: &budget,
+        outcome: "dropped",
+    };
     let mut request = InFlight {
         future: Some(Box::pin(CURRENT.scope(budget.clone(), operation))),
         budget: budget.clone(),
@@ -193,6 +204,7 @@ pub(crate) async fn run<T: Send + 'static>(
     if response_cleanup.is_none() {
         drain_cleanup(&budget.cleanup).await;
     }
+    record.ended(&result);
     result
 }
 
@@ -319,8 +331,11 @@ pub(crate) async fn acquire(pool: &PgPool) -> Result<ReadConnection> {
     if let Some(budget) = &budget {
         budget.check()?;
     }
+    let wait = budget.as_deref().map(|b| measure::Wait(b, Instant::now()));
+    let acquired = pool.acquire().await?;
+    drop(wait);
     let mut conn = ReadConnection {
-        inner: Some(ConnectionKind::Pooled(pool.acquire().await?)),
+        inner: Some(ConnectionKind::Pooled(acquired)),
         pool: pool.clone(),
         pid: None,
         budget,

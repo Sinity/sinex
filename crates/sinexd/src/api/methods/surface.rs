@@ -97,7 +97,7 @@ impl Operation for SqlOperation {
             let remaining = context
                 .read_deadline()
                 .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
-            let result = crate::request_deadline::run(remaining, async move {
+            let result = crate::request_deadline::run("sql", remaining, async move {
                 api.sql(&caller, request.sql, request.page_size, cursor)
                     .await
             })
@@ -163,7 +163,7 @@ impl Operation for StatusOperation {
                 // refreshes the diagnostic that the deadline will return.
                 progress.progress(stage, parts, None).ok();
             };
-            let status = crate::request_deadline::run(remaining, async move {
+            let status = crate::request_deadline::run("status", remaining, async move {
                 api.status(&caller, &report).await
             })
             .await;
@@ -204,7 +204,7 @@ impl Operation for RowsOperation {
             let remaining = context
                 .read_deadline()
                 .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
-            match crate::request_deadline::run(remaining, async move {
+            match crate::request_deadline::run("rows", remaining, async move {
                 api.rows(request, &caller, &metadata).await
             })
             .await

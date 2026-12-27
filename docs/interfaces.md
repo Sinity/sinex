@@ -278,6 +278,18 @@ whose progress was not measured makes it `unknown`; unmeasured progress is never
 healthy. The parts are read concurrently, and a missed deadline names the parts still
 being read.
 
+`request_budgets` groups finished read budgets by declared operation or
+follow phase and outcome. `returned` means the operation produced a reply,
+which can itself report an error. `error` and `timeout` are failures of the
+budgeted work. `dropped` means the caller stopped waiting. Already admitted
+writes can still finish. `admitted` counts those that reached the writer.
+The 32 `wall_us` buckets count elapsed times by floor log2 of microseconds,
+with sub-microsecond work in bucket zero and overflow in the last bucket.
+`acquisitions` counts PostgreSQL pool attempts through the request reader,
+including interrupted waits. `pool_wait_us` sums those waits, which can
+overlap. The counters reset at daemon start and contain no query text or
+caller identifiers. A status request sees only earlier completed budgets.
+
 `consumers` lists the publisher, search index and derivations with position, backlog
 (or a lower bound), net catch-up rate, cursor rate, estimate and last advance, from
 about twenty minutes of self-observation plus one live reading. Their states are

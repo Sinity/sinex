@@ -23,14 +23,21 @@ impl Operation for ReplayScope {
     ) -> OperationFuture<'_, SurfaceAnswer<ReplayScopePage>> {
         Box::pin(async move {
             let metadata = context.clone();
-            reads::answered(&context, &context.request().arguments, async move {
-                let producer = producer(&metadata)?;
-                let write = write_access::write(&producer.requests.read_grants, &producer.name)?;
-                let mut conn = producer.requests.reads.acquire().await?;
-                let page =
-                    replay::select_page(&mut conn, &producer.name, &write.family, &request).await?;
-                Ok((page, None))
-            })
+            reads::answered(
+                "replay_scope",
+                &context,
+                &context.request().arguments,
+                async move {
+                    let producer = producer(&metadata)?;
+                    let write =
+                        write_access::write(&producer.requests.read_grants, &producer.name)?;
+                    let mut conn = producer.requests.reads.acquire().await?;
+                    let page =
+                        replay::select_page(&mut conn, &producer.name, &write.family, &request)
+                            .await?;
+                    Ok((page, None))
+                },
+            )
             .await
         })
     }
@@ -48,14 +55,19 @@ impl Operation for Snapshot {
     ) -> OperationFuture<'_, SurfaceAnswer<SnapshotReply>> {
         Box::pin(async move {
             let metadata = context.clone();
-            reads::answered(&context, &context.request().arguments, async move {
-                let producer = producer(&metadata)?;
-                let page = producer
-                    .requests
-                    .snapshot(&producer.name, request.cursor)
-                    .await;
-                Ok((page, None))
-            })
+            reads::answered(
+                "snapshot",
+                &context,
+                &context.request().arguments,
+                async move {
+                    let producer = producer(&metadata)?;
+                    let page = producer
+                        .requests
+                        .snapshot(&producer.name, request.cursor)
+                        .await;
+                    Ok((page, None))
+                },
+            )
             .await
         })
     }

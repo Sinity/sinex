@@ -736,6 +736,7 @@ impl Api {
            // Inputs that cannot be read admit no records, so no record failure
            // counts them; each binding failing now is listed here instead.
            "read_failures": read_failures,
+           "request_budgets":crate::request_deadline::measure::snapshot(),
            "ingress_refusals_24h": refusals,
            "producer_errors": producer_errors,
            "derivation_refusals": derivation_refusals,
