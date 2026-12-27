@@ -1,11 +1,25 @@
 use super::*;
 
+const HOUR: i64 = 3600;
+const GIB: u64 = 1 << 30;
+
+fn at(seconds: i64) -> Timestamp {
+    Timestamp::from_unix_secs(seconds).unwrap()
+}
+
+fn disk(history: &mut History, seconds: i64, free: u64) -> Volume {
+    history
+        .observe(at(seconds), [("store".into(), Ok((7, free)))])
+        .remove(0)
+}
+
 #[test]
 fn a_shared_filesystem_counts_available_bytes_and_combined_consumption_once() {
     let mut history = History::default();
-    let mut observe = |minute: i64, free| {
+    let mut observe = |hour: i64| {
+        let free = 10_000 - 100 * hour as u64;
         history.observe(
-            Timestamp::from_unix_secs(minute * 60).unwrap(),
+            at(hour * HOUR),
             [
                 ("store".into(), Ok((7, free))),
                 ("broker".into(), Ok((7, free))),
@@ -14,48 +28,100 @@ fn a_shared_filesystem_counts_available_bytes_and_combined_consumption_once() {
             ],
         )
     };
-    let first = observe(0, 5000);
-    assert_eq!(first.len(), 3);
-    assert!(first.iter().all(|v| v.seconds_left.is_none()));
-    observe(1, 4900);
-    let last = observe(2, 4700);
+    // Five hours do not show a day's trend.
+    for hour in 0..=5 {
+        let early = observe(hour);
+        assert_eq!(early.len(), 3);
+        assert!(early.iter().all(|v| v.seconds_left.is_none()));
+        assert!(early.iter().all(|v| v.consumed_bytes.is_none()));
+    }
+    observe(6);
+    observe(7);
+    let last = observe(8);
     let shared = last.iter().find(|v| v.filesystem == Some(7)).unwrap();
-    assert_eq!(shared.components.len(), 2);
-    assert_eq!(shared.available_bytes, Some(4700));
-    assert_eq!(shared.consumed_bytes, Some(300));
-    assert_eq!(shared.seconds_left, Some(1880));
-    assert_eq!(
-        last.iter()
-            .find(|v| v.filesystem == Some(8))
-            .unwrap()
-            .consumed_bytes,
-        Some(0)
-    );
+    assert_eq!(shared.components, ["store", "broker"]);
+    assert_eq!(shared.available_bytes, Some(9200));
+    assert_eq!(shared.consumed_bytes, Some(800));
+    assert!(shared.seconds_left.unwrap().abs_diff(92 * 3600) <= 1);
+    let flat = last.iter().find(|v| v.filesystem == Some(8)).unwrap();
+    assert_eq!((flat.consumed_bytes, flat.seconds_left), (Some(0), None));
+    assert_eq!(flat.reason.as_deref(), Some("no observed growth"));
     assert!(
         last.iter()
             .any(|v| v.reason.as_deref() == Some("permission denied"))
     );
-    let after_gap = observe(12, 50);
-    assert!(after_gap.iter().all(|v| v.seconds_left.is_none()));
 }
 
 #[test]
-fn strict_thresholds_use_unrounded_time_to_exhaustion() {
-    for (days, expected) in [
-        (14, None),
-        (13, Some("passive")),
-        (3, Some("passive")),
-        (2, Some("interrupt")),
+fn thresholds_lie_between_a_minute_more_and_a_minute_less() {
+    for (days, seconds, expected) in [
+        (14, 60, None),
+        (14, -60, Some("passive")),
+        (3, 60, Some("passive")),
+        (3, -60, Some("interrupt")),
     ] {
         let mut history = History::default();
-        let mut last = Vec::new();
-        for second in [0, 60, 120] {
-            let available = days * 86400 + 120 - second;
-            last = history.observe(
-                Timestamp::from_unix_secs(second as i64).unwrap(),
-                [("store".into(), Ok((7, available)))],
-            );
+        let end = days * 86400 + seconds;
+        let mut last = None;
+        // One byte a second, down to `end` bytes.
+        for hour in 0..=8 {
+            let free = end + (8 - hour) * HOUR;
+            last = Some(disk(&mut history, hour * HOUR, free as u64));
         }
-        assert_eq!(last[0].warning(), expected);
+        assert_eq!(last.unwrap().warning(), expected, "{days} days {seconds} s");
     }
+}
+
+#[test]
+fn space_taken_and_given_back_is_not_growth_but_a_steady_fill_is() {
+    // A sample every ten minutes. After a quiet day, builds twice a day take
+    // a fifth of the free space for an hour.
+    let mut history = History::default();
+    let quiet: i64 = 54 * 6;
+    for sample in 0..quiet {
+        let hour = sample / 6;
+        let free = if [26, 38, 50].contains(&hour) {
+            80
+        } else {
+            100
+        } * GIB;
+        let volume = disk(&mut history, sample * 600, free);
+        assert_eq!(volume.warning(), None, "hour {hour}: {volume:?}");
+    }
+    // The same disk filling at 10 GiB an hour warns while there is room.
+    let mut warned = Vec::new();
+    for sample in 0..60 {
+        let free = 100 * GIB - sample * 10 * GIB / 6;
+        let volume = disk(&mut history, (quiet + sample as i64) * 600, free);
+        if volume.warning() == Some("interrupt") {
+            warned.push(free / GIB);
+        }
+    }
+    assert!(
+        warned[0] >= 25,
+        "first interrupted with {} GiB left",
+        warned[0]
+    );
+}
+
+#[test]
+fn a_restart_continues_from_the_stored_samples() {
+    let mut running = History::default();
+    let samples: Vec<(u64, Timestamp, u64)> = (0..12)
+        .map(|hour| (7, at(hour * HOUR), 5000 - 100 * hour as u64))
+        .collect();
+    for (_, time, free) in &samples {
+        running.observe(*time, [("store".into(), Ok((7, *free)))]);
+    }
+    let mut restarted = History::default();
+    restarted.resume(samples);
+    let (kept, resumed) = (
+        disk(&mut running, 14 * HOUR, 3600),
+        disk(&mut restarted, 14 * HOUR, 3600),
+    );
+    assert!(resumed.seconds_left.is_some());
+    assert_eq!(kept.seconds_left, resumed.seconds_left);
+    // Samples of a clock that was ahead are dropped, not counted.
+    let earlier = disk(&mut restarted, HOUR, 4900);
+    assert_eq!(earlier.reason.as_deref(), Some("insufficient history"));
 }

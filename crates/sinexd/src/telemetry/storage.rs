@@ -3,6 +3,7 @@
 use sinex_model::Timestamp;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+use std::time::Duration;
 
 pub(crate) const WARNINGS: [(u64, bool); 2] = [(3 * 86400, true), (14 * 86400, false)];
 
@@ -26,7 +27,8 @@ impl Volume {
             .find(|(threshold, _)| seconds < *threshold)
             .map(|(_, interrupt)| if *interrupt { "interrupt" } else { "passive" })
     }
-    pub(crate) fn report(&self, now: i128) -> serde_json::Value {
+    /// What this observation still says at `now`: a stale one says only that.
+    pub(crate) fn current(&self, now: i128) -> Self {
         let mut current = self.clone();
         if let Some(last) = current.last_sample {
             let age = now - last.unix_ns();
@@ -36,9 +38,22 @@ impl Volume {
                 current.available_bytes = None;
             }
         }
-        let mut value = serde_json::json!(current);
-        value["warning"] = serde_json::json!(current.warning());
+        current
+    }
+    pub(crate) fn report(&self) -> serde_json::Value {
+        let mut value = serde_json::json!(self);
+        value["warning"] = serde_json::json!(self.warning());
         value
+    }
+    /// The runway as a sentence, days rounded down to a tenth.
+    pub(crate) fn runway(&self) -> String {
+        let tenths = self.seconds_left.unwrap_or(0) / 8640;
+        format!(
+            "disk: {}.{} days until the filesystem of {} is full",
+            tenths / 10,
+            tenths % 10,
+            self.components.join(", ")
+        )
     }
     pub(super) fn reading(&self) -> Option<sinex_store::telemetry::Reading> {
         let mut measures =
@@ -69,10 +84,77 @@ pub(super) fn capacity(path: &Path) -> Result<(u64, u64), String> {
     Ok((fs.f_fsid, available))
 }
 
+/// The samples an estimate reads. A day holds the build trees and exports that
+/// take space and give it back.
+pub(crate) const WINDOW: Duration = Duration::from_secs(86400);
+
+fn nanos(duration: Duration) -> i128 {
+    i128::try_from(duration.as_nanos()).unwrap_or(i128::MAX)
+}
+
+/// How fast free space shrank between the earlier and the later half of a
+/// window. The halves are compared by their means, so space held for a short
+/// while weighs only as long as it was held, wherever in the window that was.
+struct Trend {
+    first: Timestamp,
+    bytes_per_second: f64,
+}
+
+impl Trend {
+    fn seconds_left(&self, free: u64) -> f64 {
+        if self.bytes_per_second > 0. {
+            free as f64 / self.bytes_per_second
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    /// What the window took at this rate; zero when space was given back.
+    fn consumed(&self, at: Timestamp) -> u64 {
+        let seconds = (at.unix_ns() - self.first.unix_ns()) as f64 / 1e9;
+        (self.bytes_per_second * seconds).round().max(0.) as u64
+    }
+}
+
+/// The trend of `samples`, once they cover a quarter of the window.
+fn trend(samples: &VecDeque<(Timestamp, u64)>, at: Timestamp) -> Option<Trend> {
+    let age = |t: Timestamp| at.unix_ns() - t.unix_ns();
+    let first = samples.front()?.0;
+    let covered = age(first);
+    if covered < nanos(WINDOW) / 4 {
+        return None;
+    }
+    let middle = samples.partition_point(|(t, _)| age(*t) > covered / 2);
+    // Mean age in seconds and mean free bytes of a half.
+    let mean = |half: std::ops::Range<usize>| {
+        let n = half.len() as f64;
+        let (ages, free) = samples
+            .range(half)
+            .fold((0., 0.), |(ages, bytes), (t, free)| {
+                (ages + age(*t) as f64 / 1e9, bytes + *free as f64)
+            });
+        (ages / n, free / n)
+    };
+    let (earlier, later) = (mean(0..middle), mean(middle..samples.len()));
+    Some(Trend {
+        first,
+        bytes_per_second: (earlier.1 - later.1) / (earlier.0 - later.0),
+    })
+}
+
+/// Free space by filesystem, oldest first.
 #[derive(Default, Debug, Clone)]
 pub(super) struct History(BTreeMap<u64, VecDeque<(Timestamp, u64)>>);
 
 impl History {
+    /// Continue from the samples stored before this process started, so a
+    /// restart does not forget the trend. They are in time order.
+    pub(super) fn resume(&mut self, stored: impl IntoIterator<Item = (u64, Timestamp, u64)>) {
+        for (filesystem, at, free) in stored {
+            self.0.entry(filesystem).or_default().push_back((at, free));
+        }
+    }
+
     pub(super) fn observe(
         &mut self,
         at: Timestamp,
@@ -97,44 +179,27 @@ impl History {
         }
         self.0.retain(|id, _| volumes.contains_key(id));
         for (id, mut volume) in volumes {
-            let samples = self.0.entry(id).or_default();
-            let elapsed = |t: Timestamp| at.unix_ns() - t.unix_ns();
-            if samples.back().is_some_and(|(t, _)| {
-                elapsed(*t) <= 0 || elapsed(*t) > 3 * super::EVERY.as_nanos() as i128
-            }) {
-                samples.clear();
-            }
-            while samples
-                .front()
-                .is_some_and(|(t, _)| elapsed(*t) > crate::api::HISTORY_WINDOW.as_nanos() as i128)
-            {
-                samples.pop_front();
-            }
             let free = volume.available_bytes.expect("successful observation");
+            let samples = self.0.entry(id).or_default();
+            // A clock set back leaves samples that are not before this one.
+            samples.retain(|(t, _)| *t < at && at.unix_ns() - t.unix_ns() <= nanos(WINDOW));
             samples.push_back((at, free));
-            let first = samples[0].0;
-            volume.first_sample = Some(first);
+            volume.first_sample = samples.front().map(|(t, _)| *t);
             volume.last_sample = Some(at);
-            if samples.len() < 3 {
-                volume.reason = Some("insufficient history".into());
-            } else {
-                let used = samples
-                    .iter()
-                    .zip(samples.iter().skip(1))
-                    .map(|(a, b)| u128::from(a.1.saturating_sub(b.1)))
-                    .sum::<u128>();
-                volume.consumed_bytes = u64::try_from(used).ok();
-                if free == 0 {
-                    volume.seconds_left = Some(0);
-                } else if let Some(nanos) =
-                    (u128::from(free) * elapsed(first) as u128).checked_div(used)
-                {
-                    volume.seconds_left = u64::try_from(nanos / 1_000_000_000).ok();
-                    if volume.seconds_left.is_none() {
+            match trend(samples, at) {
+                _ if free == 0 => volume.seconds_left = Some(0),
+                None => volume.reason = Some("insufficient history".into()),
+                Some(trend) => {
+                    volume.first_sample = Some(trend.first);
+                    volume.consumed_bytes = Some(trend.consumed(at));
+                    let seconds = trend.seconds_left(free);
+                    if trend.consumed(at) == 0 {
+                        volume.reason = Some("no observed growth".into());
+                    } else if seconds < u64::MAX as f64 {
+                        volume.seconds_left = Some(seconds as u64);
+                    } else {
                         volume.reason = Some("estimate exceeds time range".into());
                     }
-                } else {
-                    volume.reason = Some("no observed growth".into());
                 }
             }
             result.push(volume);

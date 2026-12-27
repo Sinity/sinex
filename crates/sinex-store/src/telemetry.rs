@@ -2,6 +2,7 @@
 //! commit log is behind, each derivation's waiting work, and each source's
 //! counts. One read-only transaction per sample.
 use crate::Result;
+use sinex_model::Timestamp;
 pub use sinex_model::event_types::telemetry::SinexTelemetry as Sample;
 use sqlx::{Connection, PgConnection};
 use std::collections::BTreeMap;
@@ -209,6 +210,32 @@ pub async fn filesystems(
     .into_iter()
     .map(|r| (sinex_model::EventId(r.id), r.sample.0))
     .collect())
+}
+
+/// This host's stored free-space samples of the last `window`, oldest first:
+/// filesystem, time, available bytes.
+pub async fn free_space(
+    conn: &mut PgConnection,
+    host: &str,
+    window: Duration,
+) -> Result<Vec<(u64, Timestamp, u64)>> {
+    use sinex_model::EventPayload;
+    let rows = sqlx::query_file!(
+        "src/telemetry/free_space.sql",
+        Sample::EVENT_TYPE,
+        host,
+        window.as_secs_f64(),
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let sample = row.sample.0;
+            let free = *sample.measures.get("available_bytes")?;
+            Some((sample.name.parse().ok()?, sample.sampled_at, free as u64))
+        })
+        .collect())
 }
 
 #[cfg(test)]

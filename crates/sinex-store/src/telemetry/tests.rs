@@ -411,3 +411,75 @@ async fn recent_samples_lookup_only_their_own_archive_membership(db: devkit::pg:
         "old query must expose the unrelated-history scan: {visits:?}"
     );
 }
+
+#[devkit::test]
+async fn stored_free_space_is_one_hosts_filesystems_in_time_order(db: devkit::pg::TestDatabase) {
+    use sinex_model::{
+        Batch, BatchKind, Class, Event, MaterialId, Origin, ReadingOrder, RecordLocation,
+        RecordOutcome, RunId,
+    };
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let now = Timestamp::now();
+    let ago = |minutes| Timestamp(now.0 - time::Duration::minutes(minutes));
+    // Two days ago is outside the window; the other host has its own disks.
+    for (host, component, name, minutes, free) in [
+        ("here", "filesystem", "7", 5, 30.0),
+        ("here", "filesystem", "7", 90, 50.0),
+        ("here", "filesystem", "8", 60, 40.0),
+        ("here", "filesystem", "7", 2 * 24 * 60, 90.0),
+        ("here", "search index", "7", 10, 1.0),
+        ("elsewhere", "filesystem", "7", 20, 2.0),
+    ] {
+        let run = RunId::new();
+        sqlx::query("INSERT INTO core.runs (id, name, host) VALUES ($1, 'test', $2)")
+            .bind(run.0)
+            .bind(host)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let event = Event::build(
+            &Sample {
+                component: component.into(),
+                name: name.into(),
+                sampled_at: ago(minutes),
+                measures: [("available_bytes".into(), free)].into(),
+            },
+            "sinex.telemetry",
+            Origin::Record {
+                location: RecordLocation {
+                    material: MaterialId::new(),
+                    record_offset: 0,
+                },
+                output_index: 0,
+            },
+            ReadingOrder(0),
+            [0; 32],
+            Class::Open,
+        )
+        .unwrap();
+        let batch = Batch {
+            run,
+            kind: BatchKind::Api {
+                actor: "test".into(),
+            },
+            records: vec![RecordOutcome::Events {
+                location: None,
+                events: vec![event],
+            }],
+            archive: vec![],
+        };
+        let mut tx = conn.begin().await.unwrap();
+        tx.admit_fixture(&batch, &crate::NoDerivations)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    assert_eq!(
+        free_space(&mut conn, "here", Duration::from_secs(86400))
+            .await
+            .unwrap(),
+        [(7, ago(90), 50), (8, ago(60), 40), (7, ago(5), 30)]
+    );
+}

@@ -939,7 +939,7 @@ async fn storage_status_reports_the_last_measurement_without_committed_samples(
         |api| {
             api.sampler.update(|state| {
                 let now = Timestamp::now().unix_ns();
-                for seconds in [120, 60, 0] {
+                for seconds in [6 * 3600, 3 * 3600, 0] {
                     let at =
                         Timestamp::from_unix_ns(now - i128::from(seconds) * 1_000_000_000).unwrap();
                     let free = 86400 + seconds as u64;
@@ -963,6 +963,14 @@ async fn storage_status_reports_the_last_measurement_without_committed_samples(
     assert_eq!(shared["available_bytes"], 86400);
     assert_eq!(shared["seconds_left"], 86400);
     assert_eq!(shared["warning"], "interrupt");
+    assert_eq!(result["verdict"]["state"], "degraded");
+    let reasons = result["reasons"].as_array().unwrap();
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r == "disk: 1.0 days until the filesystem of database, broker is full"),
+        "{reasons:?}"
+    );
     assert!(
         disks
             .iter()

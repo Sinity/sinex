@@ -218,7 +218,7 @@ A registered command or a live process does not establish capture; only admitted
 - **One run per source while it is read.** The daemon holds one source run per source, parser version and host for as long as it reads that source, and one run for the coverage readings of the local inputs and one for those of the remote inputs; a read round starts no other runs.
 - **Expectations as data.** Every source's declaration (shapes, purpose, kinds, expectation, `silent_after`, `every`, `expires_after`, exclusion) is readable through the `sources` query unit, so a quiet source and a dead one are told apart from rows, not from code.
 - **Runaways.** A day's volume above `runaway_bytes_per_day` is reported as a runaway, so noise is found and fixed at its source.
-- **Disk runway.** Status always shows free space and the days remaining at the measured write rate, with a warning below 14 days. Nothing is refused for space; capture pauses only on a truly full filesystem.
+- **Disk runway.** Status always shows free space and the days remaining at the last day's trend, with a warning below 14 days. The trend compares mean free space in the two halves of the day, so space that is taken and given back is not growth. It needs six hours of samples and continues across a restart. Nothing is refused for space; capture pauses only on a truly full filesystem.
 
 ### Input states
 

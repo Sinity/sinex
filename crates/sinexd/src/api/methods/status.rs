@@ -719,14 +719,23 @@ impl Api {
             });
         }
 
-        let mut result =
-            status_fields(&telemetry, &sources, &context, &self.turned_off(), problems)?;
-        let watches = json!({"configured":self.source_config.signals.is_some(),"rules":rule_rows.into_iter().map(|(id,payload)|json!({"citation":format!("sinex:ev/{id}"),"rule":payload})).collect::<Vec<_>>()});
         let storage: Vec<_> = sampler
             .storage
             .iter()
-            .map(|volume| volume.report(context.now.as_nanosecond()))
+            .map(|volume| volume.current(context.now.as_nanosecond()))
             .collect();
+        for volume in &storage {
+            match volume.warning() {
+                Some("interrupt") => problems.push(Problem::degraded(volume.runway())),
+                Some(_) => problems.push(Problem::noted(volume.runway())),
+                None => {}
+            }
+        }
+        let storage: Vec<_> = storage.iter().map(|volume| volume.report()).collect();
+
+        let mut result =
+            status_fields(&telemetry, &sources, &context, &self.turned_off(), problems)?;
+        let watches = json!({"configured":self.source_config.signals.is_some(),"rules":rule_rows.into_iter().map(|(id,payload)|json!({"citation":format!("sinex:ev/{id}"),"rule":payload})).collect::<Vec<_>>()});
         let details = json!({
            "storage": {"filesystems":storage,"reason":storage.is_empty().then_some("no filesystem observation")},
            "commit_seq": row.commit_seq,

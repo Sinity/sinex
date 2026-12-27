@@ -58,6 +58,13 @@ pub(crate) struct SamplerState {
 }
 
 impl SamplerState {
+    pub(crate) fn resume_storage(
+        &mut self,
+        stored: impl IntoIterator<Item = (u64, Timestamp, u64)>,
+    ) {
+        self.history.resume(stored);
+    }
+
     pub(crate) fn observe_storage(
         &mut self,
         at: Timestamp,
@@ -222,6 +229,7 @@ async fn sample_reconnecting(
 )]
 pub(crate) async fn run(
     connection: (PgConnection, String),
+    host: String,
     spool: PathBuf,
     js: jetstream::Context,
     confirmed: String,
@@ -235,6 +243,11 @@ pub(crate) async fn run(
         state.running = true;
         state.started_at = Some(Timestamp::now());
     });
+    match sinex_store::telemetry::free_space(&mut conn, &host, storage::WINDOW).await {
+        Ok(stored) => status.update(|state| state.resume_storage(stored)),
+        // Without them the estimate waits for enough new samples.
+        Err(error) => eprintln!("sinexd: stored free-space samples: {error}"),
+    }
     let mut writer = SpoolWriter::open(&spool, Rotation::default())
         .map_err(|e| crate::Error::file(&spool, e))?;
     loop {

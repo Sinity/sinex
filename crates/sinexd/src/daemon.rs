@@ -545,6 +545,7 @@ async fn serve(
             "telemetry",
             telemetry::run(
                 (conn, o.database.clone()),
+                o.host.clone(),
                 o.telemetry_spool,
                 telemetry_js,
                 confirmed,

@@ -309,8 +309,8 @@ are unavailable.
 The report also carries every source row with counts per [input state](sources.md#input-states),
 [waiting histories](sources.md#capture-by-default), derivation versions, exclusions
 with their reasons, work in progress, refusal figures, failures, archive growth, disk
-runway (a warning below 14 days), the last week's agent writes and outside consumers'
-lag ([outside handlers](producers.md#outside-consumers-and-handlers)). Each figure uses
+runway (a listed reason below 14 days, a degraded verdict below three), the last
+week's agent writes and outside consumers' lag ([outside handlers](producers.md#outside-consumers-and-handlers)). Each figure uses
 the shared figure state; Sinex's own values (last run, gap, input state,
 [coverage](sources.md#completeness)) map to it. A run that found only repeats is
 healthy, a staged export is never stale and a missing cell carries its reason.
