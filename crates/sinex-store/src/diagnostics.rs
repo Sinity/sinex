@@ -82,10 +82,11 @@ pub async fn positions(conn: &mut PgConnection) -> Result<Positions> {
     .await?)
 }
 
-/// The names of every blob the database says is stored.
+/// The names of every blob the database says is stored, in table order. That
+/// is close to append order, so a check of them all reads the segment forward.
 pub async fn blob_names(conn: &mut PgConnection) -> Result<Vec<String>> {
     Ok(
-        sqlx::query_scalar!("SELECT hash FROM core.blobs WHERE status = 'present' ORDER BY hash")
+        sqlx::query_scalar!("SELECT hash FROM core.blobs WHERE status = 'present'")
             .fetch_all(&mut *conn)
             .await?,
     )
