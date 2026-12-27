@@ -188,6 +188,7 @@ async fn checked_plain_copy_stops_after_its_consumer_cancels(db: devkit::pg::Tes
 
 mod chunks;
 mod group_readback;
+mod kept_segment;
 
 #[devkit::test]
 async fn scoped_plain_seek_owns_verified_bytes_and_rechecks_cancellation_on_cached_reads(
