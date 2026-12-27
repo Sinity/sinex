@@ -50,8 +50,11 @@ fn deployed_registry() -> Result<String> {
     String::from_utf8(live).map_err(|e| e.to_string())
 }
 
-pub fn generate(check: bool) -> Result {
-    let path = Path::new("crates/sinexd/src/catalog/registered.txt");
+const HISTORY: &str = "crates/sinexd/src/catalog/registered.txt";
+
+// The daemon's catalog test compares the rendered bytes in the test build.
+pub fn inputs(check: bool) -> Result {
+    let path = Path::new(HISTORY);
     let prior = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let rows = if check {
         registrations("", &prior)?
@@ -59,6 +62,11 @@ pub fn generate(check: bool) -> Result {
         registrations(&prior, &deployed_registry()?)?
     };
     devkit::cli::tools::operations("sinex-commands")?;
+    generated(path, rows.as_bytes(), check)
+}
+
+pub fn generate(check: bool) -> Result {
+    inputs(check)?;
     let (server, db) = database::prepare(Path::new("."))?;
     let catalog = output(
         devkit::cargo_command()
@@ -67,6 +75,5 @@ pub fn generate(check: bool) -> Result {
             ])
             .envs(database::env(&server, &db)),
     )?;
-    generated(path, rows.as_bytes(), check)?;
     generated(Path::new("nix/catalog.json"), &catalog, check)
 }

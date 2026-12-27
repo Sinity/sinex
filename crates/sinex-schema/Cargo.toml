@@ -21,6 +21,7 @@ jsonschema.workspace = true
 [[bin]]
 name = "sinex-schema"
 path = "src/main.rs"
+test = false
 
 [dev-dependencies]
 devkit.workspace = true

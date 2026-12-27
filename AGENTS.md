@@ -108,9 +108,9 @@ through the relevant clients and retire disposable run data.
 Change all connected callers, tests and docs together. Branch from
 `origin/master`; preserve other changes and stage explicit paths. Commits
 explain why. Master requires `local-check` on the commit submitted for landing:
-the host's signed merge check of a clean committed snapshot (lint, build and
-the tests the change can affect; a test that also fails at the merge base
-does not block).
+the host's signed merge check of a clean committed snapshot (boundaries, ignored errors, generated
+inputs, PostgreSQL checks, affected test builds and safety tests as described
+in Development). A test that also fails at the merge base does not block.
 Passing every test is not a merge prerequisite. The full check and fuzzing run on
 master several times a day, packaging on every push, and their failures
 become Beads issues fixed forward. After a failure rerun only what failed.

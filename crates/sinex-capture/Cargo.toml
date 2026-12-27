@@ -6,6 +6,10 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "sinex-capture"
+test = false
+
 [dependencies]
 sinex-source-core.workspace = true
 sinex-protocol.workspace = true

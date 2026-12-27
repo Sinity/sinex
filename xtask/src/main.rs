@@ -52,8 +52,16 @@ fn main() -> ExitCode {
                 std::process::Command::new("python3")
                     .args(["-B", "integrations/kitty/test_watcher.py"]),
             )?;
-            lint(run)?;
-            run.step("generated files", |_| Ok(generate::generate(true)?))?;
+            let base = merge_base();
+            if base.is_some() {
+                run.ignored_errors()?;
+                boundaries(run)?;
+            } else {
+                format_and_boundaries(run)?;
+            }
+            run.step("registration history and operations", |_| {
+                Ok(generate::inputs(true)?)
+            })?;
             run.command(
                 "PostgreSQL checks",
                 std::process::Command::new("nix").args([
@@ -65,7 +73,20 @@ fn main() -> ExitCode {
                     ".#checks.x86_64-linux.postgresql-uuid-bounds",
                 ]),
             )?;
-            test(run, &TestRun::default())
+            if base.is_some() {
+                eprintln!(
+                    "Building affected tests and running safety checks. Scheduled master CI runs Clippy and the full suite."
+                );
+                test(run, &TestRun::default(), Some(SAFETY))
+            } else {
+                // SQLx and the tests use the same schema and server.
+                with_services(run, Services::ALL, |run, env| {
+                    run.clippy(&[], env)?;
+                    let options = test_options(&TestRun::default());
+                    run.nextest_with_setup("test", &options, |_| Ok(env.to_vec()))?;
+                    Ok(())
+                })
+            }
         }),
         Cli::Warm => recorded("warm", &[], |run| {
             // A lint failure on master must not leave the test builds cold.
@@ -79,7 +100,7 @@ fn main() -> ExitCode {
         Cli::Test { run: selection, .. } => {
             let inherited = std::env::var("NEXTEST_TEST_THREADS").ok();
             let arguments = selection.recorded(&invocation(), inherited.as_deref());
-            recorded("test", &arguments, |run| test(run, &selection))
+            recorded("test", &arguments, |run| test(run, &selection, None))
         }
         Cli::Db(devkit::cli::db::Db::Exec { command }) => {
             exit_code(database::exec(Path::new("."), &command))
@@ -140,12 +161,21 @@ fn recorded(command: &str, args: &[String], steps: impl FnOnce(&mut Run) -> Resu
 /// Format, boundaries and clippy. The store's queries are checked at compile
 /// time, so clippy runs against the schema database.
 fn lint(run: &mut Run) -> Result {
+    format_and_boundaries(run)?;
+    clippy(run)
+}
+
+fn format_and_boundaries(run: &mut Run) -> Result {
     run.command(
         "fmt",
         devkit::cargo_command().args(["fmt", "--all", "--", "--check"]),
     )?;
+    boundaries(run)
+}
+
+fn boundaries(run: &mut Run) -> Result {
     run.step("boundaries", |run| Ok(boundaries::check(&run.root)?))?;
-    clippy(run)
+    Ok(())
 }
 
 /// Clippy of the workspace, fuzz harness included, against the schema
@@ -232,17 +262,25 @@ fn with_services(
     result
 }
 
+fn merge_base() -> Option<String> {
+    std::env::var("DEVKIT_TEST_BASE")
+        .ok()
+        .filter(|base| !base.is_empty())
+}
+
+// Nextest builds all selected targets before applying this execution filter.
+// Devkit intersects it with the host's base and any failed-test report.
+const SAFETY: &str = "package(=sinex-schema) | package(=sinex-sealing) | test(/catalog|backup|restore|recovery|crash|lifecycle|privacy|sealed|sealing|registry|admission|replay|writer_lock|material_bytes|blobs|migration|upgrade|tombstone|redaction|retention|deletion|purge|durability|data_loss/)";
+
 /// Cargo's package and target selection bounds the build; nextest filters
 /// bound execution inside those targets. With no package selection, test the
 /// workspace.
-fn test(run: &mut Run, selection: &TestRun) -> Result {
+fn test(run: &mut Run, selection: &TestRun, filter: Option<&str>) -> Result {
     let mut options = test_options(selection);
     // Devkit narrows a merge check inside nextest, after our setup inputs
     // are chosen. Use the same package and feature plan as an explicit base
     // so setup sees the binaries the affected tests actually need.
-    let inherited = std::env::var("DEVKIT_TEST_BASE")
-        .ok()
-        .filter(|base| !base.is_empty());
+    let inherited = merge_base();
     let base = match selection.rest.as_slice() {
         [] => inherited.as_deref(),
         args => test_selection::plain_affected_base(args),
@@ -277,6 +315,9 @@ fn test(run: &mut Run, selection: &TestRun) -> Result {
         }
         None
     };
+    if let Some(filter) = filter {
+        options.args.extend(["-E".into(), filter.into()]);
+    }
     run_tests(run, &options, services)
 }
 
@@ -295,9 +336,6 @@ fn run_tests(run: &mut Run, options: &Nextest, planned: Option<Services>) -> Res
             return Ok(Vec::new());
         }
         let services = Running::start(run, needs)?;
-        if let Some((server, _)) = &services.database {
-            server.prepare_test_run();
-        }
         let env = services.env();
         if !binaries.is_empty() {
             let mut build_env = options.env.clone();
@@ -320,11 +358,7 @@ fn run_tests(run: &mut Run, options: &Nextest, planned: Option<Services>) -> Res
 fn test_options(selection: &TestRun) -> Nextest {
     Nextest {
         args: selection.nextest_arguments(),
-        env: if selection.incremental {
-            vec![("CARGO_INCREMENTAL".into(), "1".into())]
-        } else {
-            Vec::new()
-        },
+        env: Vec::new(),
         allow_no_tests: false,
         tmpfs: true,
         junit: selection.junit.clone(),

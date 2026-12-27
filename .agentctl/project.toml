@@ -28,10 +28,10 @@ cache = "none"
 
 [operations.focused]
 source = "snapshot"
-description = "Selected nextest runs. Optional --incremental before -p PACKAGE and filters. Query/API: -p sinex-schema -p sinex-store -p sinexd --lib --bin sinexd -E 'test(query::tests::) or test(api::tests::queries::)'. --lib alone excludes daemon tests; full suites use bulk test"
+description = "Selected nextest runs. Incremental builds by default. Query/API: -p sinex-schema -p sinex-store -p sinexd --lib --bin sinexd -E 'test(query::tests::) or test(api::tests::queries::)'. --lib alone excludes daemon tests; full suites use bulk test"
 exec = ["cargo", "xtask", "test"]
 arguments = "required"
-environment = { DEVKIT_RUN_RESULT = "json" }
+environment = { DEVKIT_RUN_RESULT = "json", CARGO_INCREMENTAL = "1" }
 result = "json"
 
 [operations.package]
@@ -69,6 +69,7 @@ result = "exit"
 cache = "none"
 
 [operations.compile]
+environment = { CARGO_INCREMENTAL = "1" }
 source = "snapshot"
 description = "Selected package or target compilation against the schema database"
 exec = ["cargo", "xtask", "compile"]

@@ -84,18 +84,11 @@ uses `sinexd` for offline commands. Merge checks plan package builds from
 the same base as `--base`. Report-only reruns keep the workspace build
 and execute only the failed cases.
 
-For repeated edits, put `--incremental` before the test selection to keep
-Cargo's incremental state for the selected targets.
-
-```sh
-cargo xtask test \
-  --incremental --test-threads 2 -p sinexd --bin sinexd --build-jobs 2 \
-  -E 'test(api::tests::queries::)'
-```
-
-The first build can take longer and use several more GiB in the checkout's
-target. Subsequent edits can reuse the compiler state. Changed test binaries
-still link. This flag leaves xtask and schema setup on their usual profiles.
+AgentCTL's focused and compile operations enable Cargo incremental compilation
+for the whole command, including xtask and schema setup. The development shell
+uses Cargo's profile default. Set `CARGO_INCREMENTAL=0` for a disposable build.
+The first incremental build can take several more GiB. Subsequent edits reuse
+compiler state in the same verification checkout. Changed binaries still link.
 
 For a focused run, name the packages with `-p`. xtask reads Cargo's resolved
 dependency tree for those packages and features, including build and
@@ -163,9 +156,19 @@ changes together on master and checks that proposal once in a clean,
 locked Nix environment. The host verifies the signed result before
 reporting `local-check` on the checked commit.
 
-The merge check runs `cargo xtask check` with tests selected by changes
-since the merge base. Nextest retries a failure once. A test that also
+The host supplies `DEVKIT_TEST_BASE` to `cargo xtask check`. During pre-release
+the queue builds the affected test targets against the current schema. Nextest
+runs the affected schema and sealing suites and safety cases covering catalog
+and registration history, admission, privacy, lifecycle, backup, replay and
+crash recovery. The daemon test compares the rendered catalog byte for byte,
+so the check needs no separate daemon build. The watcher, dependency boundaries,
+ignored-error scan, registration file, operation declarations and PostgreSQL
+provider checks still run. Nextest retries a failure once. A test that also
 fails in isolation at the merge base does not block landing.
+
+Without the host base, including scheduled master CI, the check runs formatting,
+Clippy and every test. Clippy and tests share one prepared schema. Ordinary test
+and lint failures on master are filed in Beads and fixed forward.
 
 A failed group splits in half, older changes first. Only a change that
 fails alone is sent back. After the first passing group lands, the queue

@@ -198,7 +198,6 @@ fn fixture_requirements_follow_the_cargo_graph_including_indirect_users() {
     assert_eq!(needs(&["-p", "sinex-query", "--lib"]), Services::default());
     assert_eq!(
         needs(&[
-            "--incremental",
             "-p",
             "sinex-derivations",
             "--lib",
@@ -403,4 +402,50 @@ fn integration_binaries_follow_package_and_target_selection() {
     ] {
         assert!(missing(args).is_empty(), "{args:?}");
     }
+}
+
+#[devkit::test]
+fn landing_builds_ordinary_tests_but_executes_only_safety_cases() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers=['schema','sealing','daemon']\nresolver='3'\n",
+    )
+    .unwrap();
+    for (directory, name) in [("schema", "sinex-schema"), ("sealing", "sinex-sealing")] {
+        package(
+            root,
+            directory,
+            name,
+            "",
+            "#[test] fn invariant() {}",
+            false,
+        );
+    }
+    package(
+        root,
+        "daemon",
+        "sinexd",
+        "",
+        r#"
+        #[test] fn ordinary() { panic!() }
+        mod catalog { #[test] fn committed_catalog_is_current() {} }
+        #[test] fn crash_preserves_data() {}
+    "#,
+        false,
+    );
+    let (mut run, selected) = fixture_run(root, &["--workspace", "-E", SAFETY]);
+    run.nextest("test", &selected).unwrap();
+    let passed = run
+        .tests
+        .iter()
+        .filter(|case| case.status == devkit::TestStatus::Passed)
+        .count();
+    assert_eq!(passed, 4);
+    assert!(
+        run.tests
+            .iter()
+            .any(|case| case.name == "ordinary" && case.status == devkit::TestStatus::Filtered)
+    );
 }
