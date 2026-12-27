@@ -6,9 +6,8 @@
 /.foundation/
 __pycache__/
 
-# `cargo xtask link-common`: the patch and saved original workspace locks.
+# `cargo xtask link-common`: the patch.
 /.cargo/local.toml
-/.cargo/common-link.lock
 
 # The Beads task store is external; a checkout keeps only a local redirect.
 /.beads/

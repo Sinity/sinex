@@ -44,8 +44,9 @@ when entering the environment. Keep writable targets separate across
 checkouts, including for experiments.
 
 For local shared-crate development, run `cargo xtask link-common PATH`
-explicitly. Run `cargo xtask unlink-common` before committing either
-workspace lock. Lock updates arrive as pull requests on the
+explicitly. The link resolves into a lock of its own, so `Cargo.lock` keeps
+the pinned commit and can be committed while linked. `cargo xtask
+unlink-common` returns to the pin. Lock updates arrive as pull requests on the
 `update-polylogue-sinex-common` branch, opened by common's `Update product
 locks` workflow. The shared
 [dependency guide](https://github.com/Sinity/polylogue-sinex-common#depending-on-this-repository)
