@@ -27,7 +27,7 @@ pub(super) struct Request<'a> {
 }
 
 impl Request<'_> {
-    pub fn ended<T>(&mut self, result: &crate::Result<T>) {
+    pub(super) fn ended<T>(&mut self, result: &crate::Result<T>) {
         self.outcome = match result {
             Ok(_) => "returned",
             Err(Error::Failure(f)) if f.kind == command_surface::FailureKind::Timeout => "timeout",
