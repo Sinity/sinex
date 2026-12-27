@@ -293,6 +293,10 @@ fn reachable_only_from(
 }
 
 impl Api for Repository {
+    fn remote(&self) -> bool {
+        false
+    }
+
     fn input(&self) -> InputRef {
         InputRef {
             kind: "git".into(),

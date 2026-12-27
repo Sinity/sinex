@@ -36,6 +36,9 @@ pub trait Api {
     fn input(&self) -> InputRef;
     /// Everything new since `cursor` (`Null` the first time).
     fn fetch(&self, cursor: &Value) -> Result<Page, DriverError>;
+    /// Whether `fetch` waits for a service on the network ([`Reader::remote`]).
+    /// Many of these read a local file or repository, so each says.
+    fn remote(&self) -> bool;
     /// Whether the last `fetch` held off and asked nothing.
     fn held(&self) -> bool {
         false
@@ -66,6 +69,10 @@ impl<A: Api + Send> Reader for ApiCursor<A> {
 
     fn looked(&self) -> bool {
         !self.api.held()
+    }
+
+    fn remote(&self) -> bool {
+        self.api.remote()
     }
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {

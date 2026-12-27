@@ -898,6 +898,10 @@ fn record(kind: &str, repository: &str, fields: Value) -> Map<String, Value> {
 }
 
 impl Api for Github {
+    fn remote(&self) -> bool {
+        true
+    }
+
     fn input(&self) -> InputRef {
         InputRef {
             kind: "github".into(),

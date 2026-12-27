@@ -2,12 +2,15 @@
 //! continuously through the writer. An unavailable input is retried independently;
 //! each input is read independently.
 //!
+//! Inputs whose reads wait for a service on the network are read in rounds of
+//! their own ([`remote`]), so local capture never waits for a provider.
+//!
 //! A read round completes one driver poll per polled binding, every
 //! admission reply and the driver acknowledgment included, before the next
 //! binding. Live-stream inputs submit on the live lane, other polls and all
 //! staging and replay on the bulk lane. Startup copies configured exclusions
 //! to `registry.sources.exclusion` and clears those no longer excluded.
-use crate::binding_reader::{self, BindingReader};
+use crate::binding_reader::{self, BindingReader, Rounds};
 use crate::material_access::Sink;
 use crate::writer::WriterHandle;
 use crate::{Error, Result};
@@ -377,9 +380,31 @@ fn input_key(input: &DiscoveredInput) -> String {
 /// reported once, not every round.
 #[derive(Default)]
 struct Bindings {
+    /// The readers no remote round holds.
     readers: Vec<BindingReader>,
-    said: BTreeMap<String, String>,
+    /// The bindings a remote round is reading. It owns their readers, so a
+    /// plan leaves them alone until they are back.
+    away: Vec<Binding>,
+    said: Said,
     status: SourceStatus,
+}
+
+/// What was last said about each path and binding.
+#[derive(Clone, Default)]
+struct Said(Arc<Mutex<BTreeMap<String, String>>>);
+
+impl Said {
+    fn say(&self, key: &str, message: String) {
+        let mut said = self.0.lock().unwrap();
+        if said.get(key) != Some(&message) {
+            eprintln!("{message}");
+            said.insert(key.to_owned(), message);
+        }
+    }
+
+    fn forget(&self, key: &str) {
+        self.0.lock().unwrap().remove(key);
+    }
 }
 
 impl Bindings {
@@ -465,7 +490,7 @@ impl Bindings {
                     ),
                 );
             } else {
-                self.said.remove(&key);
+                self.said.forget(&key);
             }
             let format = sources::format(&input.format).expect("discovered format");
             if !input.capture {
@@ -490,11 +515,18 @@ impl Bindings {
             .collect();
         let sources: BTreeSet<&str> = inputs.iter().map(|input| input.source.as_str()).collect();
         coverage.retire_unplanned(host, &sources, &named);
-        self.readers
-            .retain(|reader| named.contains(reader.binding.name.as_str()));
+        // A binding whose parser changed gets a new reader below; keeping the
+        // old one as well would read the input twice.
+        self.readers.retain(|reader| {
+            planned.bindings.iter().any(|(_, binding)| {
+                binding.name == reader.binding.name && binding.parser == reader.binding.parser
+            })
+        });
+        let away: BTreeSet<&str> = self.away.iter().map(|b| b.name.as_str()).collect();
         for (binding, error) in planned.unavailable {
-            self.readers
-                .retain(|reader| reader.binding.name != binding.name);
+            if away.contains(binding.name.as_str()) {
+                continue;
+            }
             note(&self.status, &binding.name, Some(&error.to_string()));
             self.say(
                 &format!("binding {}", binding.name),
@@ -502,6 +534,9 @@ impl Bindings {
             );
         }
         for (format, binding) in planned.bindings {
+            if away.contains(binding.name.as_str()) {
+                continue;
+            }
             if let Some(old) = self.readers.iter_mut().find(|reader| {
                 reader.binding.name == binding.name && reader.binding.parser == binding.parser
             }) {
@@ -539,11 +574,11 @@ impl Bindings {
     }
 
     /// A reader for `binding`, or the reason it has none, noted and said.
-    fn reader(&mut self, format: &InputFormat, binding: Binding) -> Option<BindingReader> {
+    fn reader(&self, format: &InputFormat, binding: Binding) -> Option<BindingReader> {
         let name = binding.name.clone();
         match BindingReader::new(format, binding) {
             Ok(reader) => {
-                self.said.remove(&format!("binding {name}"));
+                self.said.forget(&format!("binding {name}"));
                 note(&self.status, &name, None);
                 Some(reader)
             }
@@ -663,11 +698,8 @@ impl Bindings {
         }
     }
 
-    fn say(&mut self, key: &str, message: String) {
-        if self.said.get(key) != Some(&message) {
-            eprintln!("{message}");
-            self.said.insert(key.to_owned(), message);
-        }
+    fn say(&self, key: &str, message: String) {
+        self.said.say(key, message);
     }
 }
 
@@ -707,6 +739,62 @@ fn existing(input: &std::path::Path) -> (u64, Option<sinex_model::Timestamp>) {
 /// How often the sources are planned again for new files.
 const PLAN_EVERY: Duration = Duration::from_secs(60);
 
+/// What every read of the runner needs, local or remote.
+#[derive(Clone)]
+struct Reads {
+    blobs: Blobs,
+    writer: WriterHandle,
+    said: Said,
+    status: SourceStatus,
+    stop: watch::Receiver<bool>,
+}
+
+impl Reads {
+    /// One round over `readers`, noting each binding's outcome as it is known.
+    async fn round(
+        &self,
+        conn: &mut PgConnection,
+        rounds: &mut Rounds,
+        readers: &mut [BindingReader],
+    ) {
+        binding_reader::read(
+            conn,
+            &self.blobs,
+            &self.writer,
+            &Sink(self.blobs.clone()),
+            readers,
+            rounds,
+            self.stop.clone(),
+            crate::material_access::Access {
+                recipient: self.writer.class_recipient.as_deref(),
+                unlock: None,
+            },
+            crate::stage::ReadMode::normal(),
+            &mut |binding, result| {
+                if binding_reader::established(result) {
+                    self.outcome(binding, result.as_ref().err());
+                }
+            },
+        )
+        .await;
+    }
+
+    fn outcome(&self, binding: &str, error: Option<&Error>) {
+        let key = format!("binding {binding}");
+        note(
+            &self.status,
+            binding,
+            error.map(ToString::to_string).as_deref(),
+        );
+        match error {
+            Some(error) => self
+                .said
+                .say(&key, format!("sinexd: binding {binding}: {error}")),
+            None => self.said.forget(&key),
+        }
+    }
+}
+
 /// Read the bindings `config` enables, in rounds every `interval`, until
 /// `stop`, sharing the most recent plan and read outcomes in `status`.
 #[allow(clippy::too_many_arguments)]
@@ -722,14 +810,29 @@ pub(crate) async fn run(
 ) -> Result<()> {
     let (mut read_conn, database) = connection;
     discovery::validate(&config.context("")).map_err(Error::bad_value)?;
-    let sink = Sink(blobs.clone());
-    let mut rounds = binding_reader::Rounds::resume(&mut read_conn, &host).await?;
+    let mut rounds = Rounds::resume(&mut read_conn, &host).await?;
     let mut bindings = Bindings {
         status: status.clone(),
         ..Bindings::default()
     };
+    let reads = Reads {
+        blobs,
+        writer,
+        said: bindings.said.clone(),
+        status,
+        stop: stop.clone(),
+    };
+    let mut remote = RemoteReads::new(database.clone());
     let mut planned_at: Option<std::time::Instant> = None;
+    // The bindings a remote round held during a plan are planned when back.
+    let mut missed_plan = false;
     loop {
+        let back = remote
+            .take_back(&mut read_conn, &host, &mut bindings, &mut rounds.coverage)
+            .await;
+        if back && std::mem::take(&mut missed_plan) {
+            planned_at = None;
+        }
         if planned_at.is_none_or(|at| at.elapsed() >= PLAN_EVERY) {
             let before = bindings.readers.len();
             let known = match saved(&mut read_conn, &database, &host).await {
@@ -741,7 +844,7 @@ pub(crate) async fn run(
             };
             match known {
                 Ok((saved, first)) => {
-                    bindings.said.remove("saved");
+                    bindings.said.forget("saved");
                     let unseen =
                         bindings.extend(&config, &host, &saved, &first, &mut rounds.coverage);
                     bindings.first_seen(&mut read_conn, &first, unseen).await;
@@ -752,53 +855,31 @@ pub(crate) async fn run(
                 ),
             }
             if bindings.readers.len() != before {
-                eprintln!("sinexd: reading {} bindings", bindings.readers.len());
+                eprintln!(
+                    "sinexd: reading {} bindings",
+                    bindings.readers.len() + bindings.away.len()
+                );
             }
             planned_at = Some(std::time::Instant::now());
+            missed_plan = !bindings.away.is_empty();
         }
-        let said = &mut bindings.said;
-        binding_reader::read(
-            &mut read_conn,
-            &blobs,
-            &writer,
-            &sink,
-            &mut bindings.readers,
-            &mut rounds,
-            stop.clone(),
-            crate::material_access::Access {
-                recipient: writer.class_recipient.as_deref(),
-                unlock: None,
-            },
-            crate::stage::ReadMode::normal(),
-            &mut |binding, result| {
-                let key = format!("binding {binding}");
-                note(
-                    &status,
-                    binding,
-                    result.as_ref().err().map(ToString::to_string).as_deref(),
-                );
-                match result {
-                    Err(error) => {
-                        let message = format!("sinexd: binding {binding}: {error}");
-                        if said.get(&key) != Some(&message) {
-                            eprintln!("{message}");
-                            said.insert(key, message);
-                        }
-                    }
-                    Ok(_) => {
-                        said.remove(&key);
-                    }
-                }
-            },
-        )
-        .await;
+        let local = remote.start(&reads, &mut bindings, &mut rounds.coverage);
+        reads
+            .round(&mut read_conn, &mut rounds, &mut bindings.readers[..local])
+            .await;
         tokio::select! {
             _ = tokio::time::sleep(interval) => {}
             _ = stop.wait_for(|s| *s) => break,
         }
     }
-    rounds.end(&mut read_conn).await
+    // A remote round can still be waiting for its provider: the local runs
+    // end first.
+    let local = rounds.end(&mut read_conn).await;
+    remote.end().await.and(local)
 }
+
+mod remote;
+use remote::RemoteReads;
 
 #[cfg(test)]
 mod tests;

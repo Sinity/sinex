@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 
 pub(crate) struct PolledReader {
     reader: Arc<Mutex<Box<dyn Reader>>>,
+    /// The reader's [`Reader::remote`], known without waiting for a poll.
+    pub(crate) remote: bool,
     /// Where a binding with no committed position starts: after the history
     /// its input held when first seen, which waits for acceptance.
     pub(crate) start: Option<Value>,
@@ -14,6 +16,7 @@ pub(crate) struct PolledReader {
 impl PolledReader {
     pub(super) fn new(reader: Box<dyn Reader>) -> Self {
         Self {
+            remote: reader.remote(),
             reader: Arc::new(Mutex::new(reader)),
             start: None,
         }

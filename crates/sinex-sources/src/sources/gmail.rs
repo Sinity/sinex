@@ -268,6 +268,10 @@ impl<T: api::Transport> GmailReader<T> {
 }
 
 impl<T: api::Transport + 'static> Reader for GmailReader<T> {
+    fn remote(&self) -> bool {
+        self.driver.remote()
+    }
+
     fn committed(&mut self, cursor: &Value) -> Result<usize, DriverError> {
         if self.held.as_ref().is_some_and(|held| held.admitted(cursor)) {
             self.held = None;

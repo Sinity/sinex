@@ -1006,6 +1006,10 @@ impl ImapReader {
 }
 
 impl sinex_source_core::binding::Reader for ImapReader {
+    fn remote(&self) -> bool {
+        true
+    }
+
     fn history_from(&self, cursor: &Value) -> Option<MaterialId> {
         serde_json::from_value::<Cursor>(cursor.clone())
             .ok()

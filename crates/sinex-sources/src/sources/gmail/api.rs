@@ -157,6 +157,10 @@ fn page(records: Vec<Map<String, Value>>, state: State) -> Result<Page, DriverEr
 }
 
 impl<T: Transport> Api for Gmail<T> {
+    fn remote(&self) -> bool {
+        true
+    }
+
     fn input(&self) -> InputRef {
         InputRef {
             kind: "gmail".into(),

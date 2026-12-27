@@ -138,6 +138,16 @@ impl Error {
         Self::Failure(failure)
     }
 
+    /// Whether the work was stopped on request, which says nothing about what
+    /// it was working on.
+    pub(crate) fn cancelled(&self) -> bool {
+        match self {
+            Self::Failure(failure) => failure.kind == FailureKind::Cancelled,
+            Self::Source(error) => matches!(error, sinex_source_core::DriverError::Cancelled),
+            _ => false,
+        }
+    }
+
     /// The shared failure this error is reported as.
     pub(crate) fn failure(self) -> Failure {
         self.into()

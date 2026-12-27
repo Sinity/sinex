@@ -975,7 +975,20 @@ pub(crate) async fn drive(
             .await?
             .unwrap_or((serde_json::Value::Null, serde_json::Value::Null));
         let poll_started = Instant::now();
-        let (mut acquired, more, looked) = reader.acquire(cursor.clone(), priority).await?;
+        let polled = reader.acquire(cursor.clone(), priority);
+        let (mut acquired, more, looked) = if reader.remote {
+            // A provider can keep a poll waiting for minutes. Nothing of it is
+            // stored yet, so a stop leaves the answer unread.
+            tokio::select! {
+                polled = polled => polled?,
+                () = stopped(stop.clone()) => return Err(Error::new(
+                    command_surface::FailureKind::Cancelled,
+                    "capture cancelled",
+                )),
+            }
+        } else {
+            polled.await?
+        };
         totals.poll_time += poll_started.elapsed();
         if !looked {
             // The reader held off and asked nothing: nothing was observed,
@@ -1024,6 +1037,13 @@ pub(crate) async fn drive(
     };
     totals.wall = started.elapsed();
     Ok((totals, exhausted))
+}
+
+/// Returns once `stop` is requested, and never when nobody can request it.
+async fn stopped(mut stop: tokio::sync::watch::Receiver<bool>) {
+    if stop.wait_for(|stop| *stop).await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 impl Totals {

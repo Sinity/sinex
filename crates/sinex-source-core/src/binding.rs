@@ -314,6 +314,12 @@ pub trait Reader: Send {
         true
     }
 
+    /// Whether a poll waits for a service on the network. The daemon reads
+    /// such inputs beside the local ones, which never wait for them.
+    fn remote(&self) -> bool {
+        false
+    }
+
     /// The last poll observed more already-captured input after its acquisition.
     /// A normal turn may continue within its work budget; an active input waits.
     fn has_more(&self) -> bool {

@@ -98,6 +98,11 @@ impl BindingReader {
         matches!(&self.reading, Reading::Polled(reader) if reader.spool().is_some())
     }
 
+    /// Whether reading this binding waits for a service on the network.
+    pub(crate) fn remote(&self) -> bool {
+        matches!(&self.reading, Reading::Polled(reader) if reader.remote)
+    }
+
     /// Where this binding starts while it has no committed position.
     pub(crate) fn start(&self) -> Option<&Value> {
         match &self.reading {
@@ -185,6 +190,16 @@ impl Rounds {
     }
 }
 
+/// Whether a read says anything about its input. One that held off or was
+/// stopped for a shutdown does not: the outcome on record, a failure
+/// included, is still the latest one.
+pub(crate) fn established(result: &Result<Totals>) -> bool {
+    match result {
+        Ok(totals) => !totals.held,
+        Err(error) => !error.cancelled(),
+    }
+}
+
 /// Each binding's outcome as it is read: its source and result, kept for the
 /// caller, and handed at once to `report` with the binding's name.
 struct Results<'a> {
@@ -198,9 +213,7 @@ impl Results<'_> {
     fn add(&mut self, reader: &BindingReader, run: Option<RunId>, result: Result<Totals>) {
         let binding = &reader.binding;
         (self.report)(&binding.name, &result);
-        // A read that held off looked at nothing: the outcome on record,
-        // a failure included, is still the latest one.
-        if !result.as_ref().is_ok_and(|totals| totals.held) {
+        if established(&result) {
             let mut observation = coverage::outcome(binding, self.started_at, &result);
             observation.observed_run = run;
             self.coverage

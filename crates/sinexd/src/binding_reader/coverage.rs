@@ -21,7 +21,7 @@ use std::time::Duration;
 /// and none stays in one state.
 const READ_SUCCEEDED: &str = "input read successfully; temporal coverage is not declared";
 
-pub(super) fn outcome(
+pub(crate) fn outcome(
     binding: &Binding,
     started_at: Timestamp,
     result: &Result<Totals>,
@@ -140,6 +140,22 @@ impl Coverage {
         }) {
             self.pending.push(observation);
         }
+    }
+
+    /// Take over from `other` what it holds for the bindings `taken` accepts.
+    /// Two sets of rounds read different bindings at once, and each keeps the
+    /// coverage of its own.
+    pub(crate) fn take(&mut self, other: &mut Self, taken: impl Fn(&str) -> bool) {
+        let (moved, kept) = std::mem::take(&mut other.current)
+            .into_iter()
+            .partition(|((binding, _), _)| taken(binding));
+        other.current = kept;
+        self.current.extend::<BTreeMap<_, _>>(moved);
+        self.pending.extend(
+            other
+                .pending
+                .extract_if(.., |waiting| taken(&waiting.binding)),
+        );
     }
 
     /// Whether `binding` on `host` has a current reading.

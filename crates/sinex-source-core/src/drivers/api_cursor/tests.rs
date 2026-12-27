@@ -5,6 +5,10 @@ use std::cell::RefCell;
 struct List(RefCell<Vec<&'static str>>);
 
 impl Api for List {
+    fn remote(&self) -> bool {
+        false
+    }
+
     fn input(&self) -> InputRef {
         InputRef {
             kind: "api".into(),

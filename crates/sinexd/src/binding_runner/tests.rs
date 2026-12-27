@@ -2,6 +2,8 @@ use super::*;
 use serde_json::{Value, json};
 use std::io::Write as _;
 
+mod remote;
+
 fn config(json: Value) -> Config {
     serde_json::from_value(json).unwrap()
 }
@@ -416,6 +418,9 @@ fn replanning_adds_late_files_once_and_keeps_other_inputs_running() {
     assert!(
         bindings
             .said
+            .0
+            .lock()
+            .unwrap()
             .values()
             .any(|message| message.contains("missing-sinex-fixture"))
     );
@@ -612,6 +617,9 @@ fn conflicting_saved_aliases_leave_other_inputs_reading_and_retry_when_resolved(
     assert!(
         bindings
             .said
+            .0
+            .lock()
+            .unwrap()
             .values()
             .any(|message| message.contains("unavailable: discovery conflict"))
     );
