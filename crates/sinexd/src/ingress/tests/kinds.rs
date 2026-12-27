@@ -1407,7 +1407,7 @@ async fn readings_outside_the_selected_kind_do_not_invalidate_replay(db: devkit:
 }
 
 #[devkit::test]
-async fn explicit_and_writer_assigned_orders_share_a_counter_across_retries(
+async fn explicit_and_writer_assigned_orders_share_one_sequence_across_retries(
     db: devkit::pg::TestDatabase,
 ) {
     let mut d = declaration("example.assigned");
@@ -1467,11 +1467,88 @@ async fn explicit_and_writer_assigned_orders_share_a_counter_across_retries(
     assert_eq!(orders, vec![0, 1, 2, 40, 41]);
     let live=sqlx::query_scalar!("SELECT payload->>'text' FROM core.events e WHERE event_type='example.assigned' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)").fetch_one(&mut conn).await.unwrap();
     assert_eq!(live.as_deref(), Some("C"));
-    let counter = sqlx::query_scalar!(
-        "SELECT reading_order FROM core.producer_orders WHERE event_type='example.assigned'"
+}
+
+#[devkit::test]
+async fn an_assigned_order_passes_live_confirmed_suppressed_and_archived_orders(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut newer = declaration("example.newer");
+    newer.replace_rule = Some(sinex_model::ReplaceRule::ReplaceWhenNewer);
+    let mut kept = declaration("example.kept");
+    kept.replace_rule = Some(sinex_model::ReplaceRule::SuppressRepeat);
+    let kinds = vec![newer.clone(), kept.clone()];
+    let h = Harness::start_with_source(db, "example", kinds.clone()).await;
+    let registered = h
+        .send(
+            "example",
+            &Ingress::RegisterKinds {
+                frame: "kinds".into(),
+                declarations: kinds,
+            },
+        )
+        .await;
+    assert_eq!(registered.refusal(), None);
+    let (material, frame) = h.material_for("example", "orders", b"synthetic source\n");
+    assert_eq!(h.send("example", &frame).await.refusal(), None);
+    let offer = async |kind: &KindDeclaration, name: &str, text: &str, order: Option<i64>| {
+        let mut offered = event(kind, material, text, 0);
+        offered.reading_order = order;
+        let frame = Ingress::Events {
+            source: Some(test_source("example")),
+            frame: name.into(),
+            events: vec![offered],
+            failures: vec![],
+        };
+        let ack = h.send("example", &frame).await;
+        assert_eq!(ack.refusal(), None, "{name}: {ack:?}");
+        assert_eq!(h.send("example", &frame).await.admitted(), ack.admitted());
+        ack.admitted().len()
+    };
+    let counters = "SELECT count(*) FROM core.producer_orders";
+    let last = "SELECT reading_order FROM core.events ORDER BY commit_seq DESC LIMIT 1";
+    // The live row holds each of these orders, so none needs a counter.
+    assert_eq!(offer(&newer, "live", "A", Some(10)).await, 1);
+    assert_eq!(offer(&newer, "confirmed", "A", Some(30)).await, 0);
+    assert_eq!(offer(&newer, "older", "B", Some(20)).await, 0);
+    assert_eq!(offer(&newer, "assigned", "B", None).await, 1);
+    assert_eq!(h.count(last).await, 31);
+    assert_eq!(offer(&kept, "first", "A", Some(5)).await, 1);
+    assert_eq!(h.count(counters).await, 0);
+    // This kind keeps its first reading, whose row does not take the order.
+    assert_eq!(offer(&kept, "suppressed", "B", Some(50)).await, 0);
+    assert_eq!(h.count(counters).await, 1);
+
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    // The readings alone: an archived material would refuse the later offers.
+    let live: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT e.id FROM core.events e
+         WHERE NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)",
     )
-    .fetch_one(&mut conn)
+    .fetch_all(&mut conn)
     .await
     .unwrap();
-    assert_eq!(counter, 41);
+    assert_eq!(live.len(), 2);
+    let live = live.into_iter().map(sinex_model::EventId).collect();
+    let archived = crate::lifecycle::run(
+        &mut conn,
+        &h.writer,
+        sinex_model::lifecycle::Act::Archive,
+        "operator",
+        sinex_model::lifecycle::Scope::Events {
+            events: live,
+            query: None,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(archived, crate::lifecycle::Answer::Done(_)),
+        "{archived:?}"
+    );
+    assert_eq!(offer(&newer, "newer-again", "C", None).await, 1);
+    assert_eq!(h.count(last).await, 32);
+    assert_eq!(offer(&kept, "kept-again", "C", None).await, 1);
+    assert_eq!(h.count(last).await, 51);
 }

@@ -385,6 +385,7 @@ pub(crate) async fn admit(
         }
         let started = std::time::Instant::now();
         write::advance_heads(conn, &classified).await?;
+        orders::retain_suppressed(conn, batch, &events, &classified.ahead).await?;
         outcome.timings.insert("advance_heads", started.elapsed());
         let started = std::time::Instant::now();
         sqlx::query!(

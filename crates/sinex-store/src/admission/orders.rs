@@ -2,16 +2,41 @@
 //! the counter retained across archives. Only assignments need to read it.
 //!
 //! The counter is keyed by source, kind and a digest of the declared key or
-//! physical output. Offers are processed in frame order, suppressed ones
-//! included, and each distinct subject's counter is raised once per
-//! transaction. Leaving the live set moves the head's order, confirmations
-//! included, into the counter before the live row goes; restore compares from
-//! the restored event's order and leaves the counter alone.
+//! physical output. The live row already holds the order of every offer that
+//! became, replaced or confirmed the live reading, so the counter is written
+//! in two cases only: a suppressed offer ordered past the live reading, and a
+//! reading leaving the live set, whose order (confirmations included) moves
+//! into the counter before its row goes. Restore compares from the restored
+//! event's order and leaves the counter alone.
 use super::*;
 use sinex_schema::producer_order_hash;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 type Key = (String, String, Vec<u8>);
+
+/// The declared key, or the material, offset and output of a keyless record.
+type Subject<'a> = (Option<&'a str>, Option<(Uuid, i64, i64)>);
+
+fn subject(event: &Event) -> Result<Subject<'_>> {
+    if let Some(key) = &event.equivalence_key {
+        return Ok((Some(key.0.as_str()), None));
+    }
+    let (record, output) = event.location().ok_or_else(|| {
+        crate::Error::Invalid("producer reading order needs a stable record key".into())
+    })?;
+    let offset = i64::try_from(record.record_offset).map_err(|error| {
+        crate::Error::Invalid(format!("record offset exceeds stored range: {error}"))
+    })?;
+    let output = i64::try_from(output).map_err(|error| {
+        crate::Error::Invalid(format!("record output exceeds stored range: {error}"))
+    })?;
+    Ok((None, Some((record.material.0, offset, output))))
+}
+
+fn key(event: &Event, (declared, location): Subject<'_>) -> Key {
+    let hash = producer_order_hash(declared, location).expect("a subject has a key or a location");
+    (event.source.clone(), event.event_type.clone(), hash)
+}
 
 pub(super) async fn assign(
     conn: &mut PgConnection,
@@ -24,27 +49,17 @@ pub(super) async fn assign(
         _ => return Ok(()),
     };
     let assigned: HashSet<_> = orders.iter().copied().collect();
+    if assigned.is_empty() {
+        // Nothing to compare, but a producer reading still needs a subject.
+        return events.iter().try_for_each(|event| subject(event).map(drop));
+    }
     let mut requests = BTreeSet::new();
     let mut offered = Vec::with_capacity(events.len());
     for event in events.iter() {
-        let equivalence = event.equivalence_key.as_ref().map(|key| key.0.as_str());
-        let location = match event.location() {
-            Some((record, output)) if equivalence.is_none() => Some((
-                record.material.0,
-                i64::try_from(record.record_offset).map_err(|error| {
-                    crate::Error::Invalid(format!("record offset exceeds stored range: {error}"))
-                })?,
-                i64::try_from(output).map_err(|error| {
-                    crate::Error::Invalid(format!("record output exceeds stored range: {error}"))
-                })?,
-            )),
-            _ => None,
-        };
-        let hash = producer_order_hash(equivalence, location).ok_or_else(|| {
-            crate::Error::Invalid("producer reading order needs a stable record key".into())
-        })?;
-        let key = (event.source.clone(), event.event_type.clone(), hash);
+        let subject = subject(event)?;
+        let key = key(event, subject);
         if assigned.contains(&event.id) {
+            let (equivalence, location) = subject;
             requests.insert((
                 key.0.clone(),
                 key.1.clone(),
@@ -101,6 +116,31 @@ pub(super) async fn assign(
         let order = event.reading_order.0;
         high.entry(key)
             .and_modify(|h| *h = (*h).max(order))
+            .or_insert(order);
+    }
+    Ok(())
+}
+
+/// Keep the orders of suppressed offers that passed the live reading: no live
+/// row holds them, and a later assignment must still start above them.
+pub(super) async fn retain_suppressed(
+    conn: &mut PgConnection,
+    batch: &Batch,
+    events: &[Event],
+    ahead: &[i64],
+) -> Result<()> {
+    if !matches!(
+        batch.kind,
+        BatchKind::Ingress(_) | BatchKind::ProducerReplay(_)
+    ) {
+        return Ok(());
+    }
+    let mut high = BTreeMap::new();
+    for ord in ahead {
+        let event = &events[usize::try_from(*ord).expect("ord is an index")];
+        let order = event.reading_order.0;
+        high.entry(key(event, subject(event)?))
+            .and_modify(|h| *h = order.max(*h))
             .or_insert(order);
     }
     retain(conn, high).await

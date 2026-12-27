@@ -35,6 +35,7 @@ SELECT s.ord AS "ord!",
            ELSE 'older'
        END AS "state!",
        live.event_id AS live_id,
+       coalesce(s.reading_order > live.reading_order, false) AS "ahead!",
        CASE WHEN s.rank > 1 AND s.first_hash = s.record_hash THEN s.first_ord END AS same_reading_as
 FROM s
 LEFT JOIN LATERAL (

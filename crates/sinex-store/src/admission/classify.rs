@@ -22,6 +22,8 @@ pub(super) struct Classified {
     pub replaced: Vec<(i64, Uuid)>,
     /// Later observations retaining the original reading and its provenance.
     pub confirmed: Vec<(i64, Uuid)>,
+    /// Suppressed repeats ordered past the live reading, which keeps its order.
+    pub ahead: Vec<i64>,
     /// The live reading each event ends as.
     pub resolved: Vec<Option<Uuid>>,
 }
@@ -74,6 +76,7 @@ pub(super) async fn stage_and_classify(
     let mut admit_ords: Vec<i64> = Vec::new();
     let mut replaced: Vec<(i64, Uuid)> = Vec::new();
     let mut confirmed = Vec::new();
+    let mut ahead = Vec::new();
     let mut same_readings = Vec::new();
     let mut located = Vec::new();
     for row in rows {
@@ -100,6 +103,8 @@ pub(super) async fn stage_and_classify(
                         row.ord,
                         row.live_id.expect("confirmation has a live reading"),
                     ));
+                } else if row.ahead {
+                    ahead.push(row.ord);
                 }
             }
             "older" => {
@@ -147,6 +152,7 @@ pub(super) async fn stage_and_classify(
         admit: admit_ords,
         replaced,
         confirmed,
+        ahead,
         resolved,
     })
 }

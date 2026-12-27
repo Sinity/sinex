@@ -220,6 +220,14 @@ async fn mixed_frame_probes_only_assigned_subjects_and_retains_departing_heads(
                   ('core.live_equivalence'::regclass,'core.live_locations'::regclass)";
     let before: (i64, i64) = sqlx::query_as(probes).fetch_one(&mut *tx).await.unwrap();
     assert_eq!(before, (0, 0));
+    let counters: i64 = sqlx::query_scalar(
+        "SELECT seq_scan + idx_scan + n_tup_ins + n_tup_upd FROM pg_stat_xact_user_tables
+         WHERE relid='core.producer_orders'::regclass",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(counters, 0, "explicit orders touched the counters");
     let mixed = [
         (0, false, None),
         (1, true, Some(3)),
@@ -283,12 +291,8 @@ async fn mixed_frame_probes_only_assigned_subjects_and_retains_departing_heads(
             .unwrap(),
         [41, 61]
     );
-    assert_eq!(
-        frame(&mut tx, &[(4, false, Some(i64::MAX))]).await.unwrap(),
-        [i64::MAX]
-    );
     assert!(matches!(
-        frame(&mut tx, &[(4, false, None)]).await,
+        frame(&mut tx, &[(4, false, Some(i64::MAX)), (4, false, None)]).await,
         Err(crate::Error::Invalid(_))
     ));
     tx.rollback().await.unwrap();
