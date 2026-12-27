@@ -55,6 +55,13 @@ pub(crate) enum Admin {
         #[arg(long)]
         from: PathBuf,
     },
+    /// With sinexd stopped, accept all existing records and future activity
+    /// for one exact binding listed as following=false by status.
+    AcceptWholeHistory {
+        #[arg(long)]
+        database: String,
+        binding: String,
+    },
     /// With sinexd stopped, close the unfinished version switch of
     /// `derivation` as stopped early, releasing the hold on its keys. For a
     /// switch that cannot finish archiving its previous outputs: those not
@@ -143,6 +150,16 @@ pub(crate) async fn run(
             database,
             kind_prefixes,
         } => schema(&database, kind_prefixes, true).await,
+        Admin::AcceptWholeHistory { database, binding } => {
+            use sqlx::Connection;
+            let mut writer =
+                crate::writer::claim(sqlx::PgConnection::connect(&database).await?).await?;
+            let mut tx = writer.begin().await?;
+            sinex_store::waiting_histories::accept_whole(tx.connection(), &binding).await?;
+            tx.commit().await?;
+            emit(&format!("{}\n", serde_json::json!({"accepted": binding})));
+            Ok(())
+        }
         Admin::AbandonSwitch {
             database,
             derivation,

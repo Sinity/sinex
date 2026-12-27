@@ -58,6 +58,24 @@ pub async fn hold(
     Ok(())
 }
 
+/// Accept exactly one input that has never been followed. Its saved binding
+/// remains, so the next plan starts its normal reader at the beginning.
+/// A following reader needs a separate prefix import, never a cursor reset.
+pub async fn accept_whole(conn: &mut PgConnection, binding: &str) -> Result<()> {
+    let removed = sqlx::query!(
+        "DELETE FROM raw.waiting_histories WHERE binding = $1 AND follow_from IS NULL",
+        binding
+    )
+    .execute(conn)
+    .await?;
+    if removed.rows_affected() != 1 {
+        return Err(Error::Invalid(
+            "no whole history waiting for this exact binding".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Every waiting history, largest first.
 pub async fn all(conn: &mut PgConnection) -> Result<Vec<Waiting>> {
     sqlx::query!(

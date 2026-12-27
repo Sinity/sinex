@@ -614,10 +614,14 @@ pub struct Rows {
 
 #[cfg(feature = "sqlite")]
 pub fn rows(driver: SqliteRows) -> Reading {
-    Reading::Polled(Box::new(Rows {
-        driver,
-        state: RowState::default(),
-    }))
+    rows_with_access(driver, crate::input::InputAccess::Local)
+}
+
+#[cfg(feature = "sqlite")]
+pub fn rows_with_access(driver: SqliteRows, access: crate::input::InputAccess) -> Reading {
+    let mut state = RowState::default();
+    state.access = access;
+    Reading::Polled(Box::new(Rows { driver, state }))
 }
 
 #[cfg(feature = "sqlite")]
