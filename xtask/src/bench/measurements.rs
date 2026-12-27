@@ -1,5 +1,6 @@
 use super::*;
 use devkit::daemon::Daemon;
+use devkit::user_manager::systemctl;
 use std::collections::BTreeMap;
 use std::io::{BufWriter, Read, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -366,14 +367,12 @@ pub(super) fn complete_population(counts: &Value, events: u64) -> Result<bool, S
 struct Scope(Daemon, String);
 impl Scope {
     fn signal(&mut self, signal: &str) -> Result<(), String> {
-        let status = Command::new("systemctl")
-            .args(["--user", "kill", &format!("--signal={signal}"), &self.1])
-            .status()
-            .map_err(|e| e.to_string())?;
-        if status.success() || self.0.try_wait().map_err(|e| e.to_string())?.is_some() {
-            Ok(())
-        } else {
-            Err(format!("benchmark scope did not receive {signal}"))
+        let sent = systemctl(&["kill", &format!("--signal={signal}"), &self.1]);
+        match sent {
+            Err(error) if self.0.try_wait().map_err(|e| e.to_string())?.is_none() => {
+                Err(format!("benchmark scope did not receive {signal}: {error}"))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -419,21 +418,8 @@ fn handles_termination(status: &str) -> bool {
 }
 
 fn daemon_state(unit: &str, binary: &Path) -> Option<DaemonState> {
-    let output = Command::new("systemctl")
-        .args([
-            "--user",
-            "show",
-            &format!("{unit}.scope"),
-            "--property=ControlGroup",
-            "--value",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let group = String::from_utf8(output.stdout).ok()?;
-    let group = group.trim();
+    let unit = format!("{unit}.scope");
+    let group = systemctl(&["show", &unit, "--property=ControlGroup", "--value"]).ok()?;
     if group.is_empty() {
         return None;
     }
