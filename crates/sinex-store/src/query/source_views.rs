@@ -69,8 +69,11 @@ const CURRENT_SQL: &str = r#"(
       CASE
         WHEN s.exclusion IS NOT NULL THEN s.exclusion
         WHEN c.missing THEN c.last_error
-        WHEN f.silent THEN 'no reading within ' || s.silent_after::text
-        WHEN f.overdue THEN 'no coverage read within ' || s.every::text
+        WHEN f.silent OR f.overdue THEN
+          CASE WHEN f.silent THEN 'no reading within ' || s.silent_after::text
+               ELSE 'no coverage read within ' || s.every::text END
+          || CASE WHEN w.held THEN '. At least one input cannot follow new records until its history is accepted'
+                  ELSE '' END
         WHEN f.absent AND w.waiting THEN 'existing history waits for acceptance'
         WHEN f.absent THEN 'not_present'
       END AS reason,
@@ -120,7 +123,8 @@ const CURRENT_SQL: &str = r#"(
       WHERE core.class_visible(allowed.class)
     ) c ON true
     CROSS JOIN LATERAL (
-      SELECT count(*) > 0 AS waiting, sum(wh.existing_bytes)::bigint AS waiting_bytes
+      SELECT count(*) > 0 AS waiting, sum(wh.existing_bytes)::bigint AS waiting_bytes,
+        bool_or(wh.follow_from IS NULL) AS held
       FROM raw.waiting_histories wh JOIN raw.bindings wb ON wb.binding = wh.binding
       WHERE wb.source = s.name
     ) w

@@ -256,6 +256,35 @@ async fn sources_report_three_states(db: devkit::pg::TestDatabase) {
             json!({"source":"test.quiet","state":"quiet","reason":null,"last_error":null,"exclusion":null}),
         ]
     );
+    // A previous import does not mean discovery can follow today's inputs.
+    // Append-only inputs can follow while their earlier bytes wait.
+    sqlx::raw_sql(
+        "INSERT INTO raw.bindings(binding,source,input,settings) VALUES
+           ('a','test.continuous','a','{}'), ('b','test.continuous','b','{}');
+         INSERT INTO raw.waiting_histories(binding,existing_bytes,follow_from)
+           VALUES ('a',40,'{}');",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let query = "sources where source = test.continuous | fields state,reason,waiting_bytes";
+    assert_eq!(
+        ask(&mut conn, query).await.rows,
+        [json!({"state":"stalled","reason":"no reading within 00:05:00","waiting_bytes":40})]
+    );
+    sqlx::query(
+        "INSERT INTO raw.waiting_histories(binding,existing_bytes,reason)
+           VALUES ('b',60,'no boundary')",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        ask(&mut conn, query).await.rows,
+        [
+            json!({"state":"stalled","reason":"no reading within 00:05:00. At least one input cannot follow new records until its history is accepted","waiting_bytes":100})
+        ]
+    );
     write_exclusions(&mut conn, &Default::default())
         .await
         .unwrap();
