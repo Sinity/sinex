@@ -319,10 +319,6 @@ fn fixture_requirements_follow_features_in_focused_and_affected_builds() {
         .unwrap();
     assert_eq!(affected.services, Services::ALL);
     assert_eq!(
-        affected.filter.as_deref(),
-        Some("(package(=app) & binary(=sample))")
-    );
-    assert_eq!(
         affected.args,
         ["--locked", "-p", "app", "--features", "app/jetstream",]
     );

@@ -27,7 +27,6 @@ impl Services {
 /// A focused test command and its already resolved fixture requirements.
 pub(crate) struct Affected {
     pub args: Vec<String>,
-    pub filter: Option<String>,
     pub services: Services,
 }
 
@@ -110,11 +109,7 @@ pub(crate) fn affected_arguments(root: &Path, base: &str) -> Result<Option<Affec
         // packages whose feature resolution we just rejected.
         args.push("--workspace".into());
     }
-    Ok(Some(Affected {
-        args,
-        services,
-        filter: selection.filterset(),
-    }))
+    Ok(Some(Affected { args, services }))
 }
 
 /// Retain the full test run's local features. Cargo can reject a qualified

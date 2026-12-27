@@ -5,6 +5,7 @@ use sinex_protocol::reads::{Complete, Coverage, CoverageReply, Discover, Kinds, 
 /// Run `read` under the request's accepted read deadline and attach the
 /// data notice; a returned cursor becomes the ready request for the next page.
 pub(super) async fn answered<T: Send + 'static, F>(
+    name: &'static str,
     context: &RequestContext,
     arguments: &Value,
     read: F,
@@ -15,7 +16,7 @@ where
     let remaining = context
         .read_deadline()
         .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
-    match crate::request_deadline::run(remaining, read).await {
+    match crate::request_deadline::run(name, remaining, read).await {
         Ok((value, cursor)) => {
             let mut answer = SurfaceAnswer::ok(value);
             answer
@@ -69,7 +70,7 @@ impl Operation for KindsOperation {
             let cursor = context.request().cursor.clone();
             let api = self.api.clone();
             let fields = self.fields;
-            answered(&context, &arguments, async move {
+            answered(name, &context, &arguments, async move {
                 let mut page = api
                     .kind_fields_page(&caller, request.kind, request.page_size, cursor, fields)
                     .await?;
@@ -100,7 +101,7 @@ impl Operation for SavedOperation {
                 Err(error) => return SurfaceAnswer::error(error.failure()),
             };
             let api = self.0.clone();
-            answered(&context, &Value::Null, async move {
+            answered("saved", &context, &Value::Null, async move {
                 let mut conn = api.acquire(&caller).await?;
                 let queries = sinex_store::query::saved_records(&mut conn).await?;
                 Ok((json!({ "queries": queries }), None))
@@ -138,7 +139,7 @@ impl Operation for DiscoverOperation {
     ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
         Box::pin(async move {
             let api = self.0.clone();
-            answered(&context, &Value::Null, async move {
+            answered("discover", &context, &Value::Null, async move {
                 Ok((api.sources_discover(request.last_plan).await?, None))
             })
             .await
@@ -162,7 +163,7 @@ impl Operation for CoverageOperation {
                 Err(error) => return SurfaceAnswer::error(error.failure()),
             };
             let api = self.0.clone();
-            answered(&context, &Value::Null, async move {
+            answered("coverage", &context, &Value::Null, async move {
                 let day = |s: &str| {
                     s.parse::<jiff::civil::Date>().map_err(|error| {
                         Error::bad_value(format!(
@@ -220,7 +221,7 @@ impl Operation for MaterialBytes {
             request.byte_budget = request
                 .byte_budget
                 .min(sinex_protocol::FetchMaterial::new(request.material).byte_budget);
-            answered(&context, &arguments, async move {
+            answered("material_bytes", &context, &arguments, async move {
                 use sinex_protocol::FetchRefusalKind as Kind;
                 let mut conn = crate::request_deadline::acquire(&api.reads).await?;
                 sinex_store::query::set_grants(&mut conn, &scope.classes()).await?;
@@ -278,17 +279,22 @@ impl Operation for PublicContext {
             } else if let Err(error) = caller(&context, "public_context") {
                 return SurfaceAnswer::error(error.failure());
             }
-            answered(&context, &context.request().arguments, async move {
-                let provider = api.public_context()?;
-                let mut conn = api.reads.acquire().await?;
-                let mut tx = conn.begin().await?;
-                sinex_store::query::read_one_snapshot(&mut tx).await?;
-                let policy = provider
-                    .snapshot(&mut tx, sinex_model::Timestamp::now())
-                    .await?;
-                tx.commit().await?;
-                Ok((policy, None))
-            })
+            answered(
+                "public_context",
+                &context,
+                &context.request().arguments,
+                async move {
+                    let provider = api.public_context()?;
+                    let mut conn = api.reads.acquire().await?;
+                    let mut tx = conn.begin().await?;
+                    sinex_store::query::read_one_snapshot(&mut tx).await?;
+                    let policy = provider
+                        .snapshot(&mut tx, sinex_model::Timestamp::now())
+                        .await?;
+                    tx.commit().await?;
+                    Ok((policy, None))
+                },
+            )
             .await
         })
     }

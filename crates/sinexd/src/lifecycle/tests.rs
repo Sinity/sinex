@@ -151,15 +151,19 @@ async fn a_search_page_does_not_hold_the_writer_behind_a_tombstone(db: devkit::p
     let worker = writer.clone();
     let request = operation.clone();
     let next = roots(ids[1]);
-    let mut client = Box::pin(crate::request_deadline::run(None, async move {
-        let mut conn = PgConnection::connect(&url).await?;
-        let attempt = worker.lifecycle_step(&request, next).await?;
-        assert!(matches!(attempt.step, Step::ReadModelsBusy));
-        entered.send(()).unwrap();
-        let answer = retry(&mut conn, &worker, &request, "").await?;
-        finished.send(answer).unwrap();
-        Ok(())
-    }));
+    let mut client = Box::pin(crate::request_deadline::run(
+        "lifecycle",
+        None,
+        async move {
+            let mut conn = PgConnection::connect(&url).await?;
+            let attempt = worker.lifecycle_step(&request, next).await?;
+            assert!(matches!(attempt.step, Step::ReadModelsBusy));
+            entered.send(()).unwrap();
+            let answer = retry(&mut conn, &worker, &request, "").await?;
+            finished.send(answer).unwrap();
+            Ok(())
+        },
+    ));
     tokio::select! {
         ready = deferred => ready.unwrap(),
         result = &mut client => panic!("the contended request ended: {result:?}"),

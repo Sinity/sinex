@@ -37,6 +37,11 @@ async fn status_lists_exclusions_and_reasons_without_source_runs(db: devkit::pg:
     );
     assert!(result["sources"].is_array());
     assert!(result["read_failures"].is_array());
+    let (_, next) = surface::status_call(&world, Some(READ), json!({})).await;
+    let counts = next["value"]["request_budgets"]["status"]["returned"]["wall_us"]
+        .as_array()
+        .unwrap();
+    assert!(counts.iter().any(|count| count.as_u64().unwrap() > 0));
     assert!(result.get("discovery").is_none());
 
     let (status, body) = operation(&world, READ, "discover", json!({"last_plan":true}), None).await;

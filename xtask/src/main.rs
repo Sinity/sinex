@@ -298,11 +298,10 @@ fn test(run: &mut Run, selection: &TestRun, filter: Option<&str>) -> Result {
                 .args
                 .extend(["--test-threads".into(), threads.clone()]);
         }
-        // Devkit already applies the inherited filter during nextest setup.
-        if !selection.rest.is_empty()
-            && let Some(filter) = affected.filter
-        {
-            options.args.extend(["-E".into(), filter]);
+        // Devkit applies the inherited base itself; name an explicit one so
+        // it selects, and records why, in the same way.
+        if !selection.rest.is_empty() {
+            options.args.extend(["--base".into(), base.into()]);
         }
         Some(affected.services)
     } else {

@@ -514,7 +514,7 @@ impl Subscription {
         commits.borrow_and_update();
         read_models.borrow_and_update();
         let reads = self.api.reads.clone();
-        let start = crate::request_deadline::run(self.duration, async move {
+        let start = crate::request_deadline::run("follow.start", self.duration, async move {
             let mut conn = crate::request_deadline::acquire(&reads).await?;
             Ok(sinex_store::query::current_seq(&mut conn).await?)
         })
@@ -562,7 +562,7 @@ impl Subscription {
             commits.borrow_and_update();
             read_models.borrow_and_update();
             let (reads, dependencies) = (self.api.reads.clone(), needed.clone());
-            let now = crate::request_deadline::run(self.duration, async move {
+            let now = crate::request_deadline::run("follow.position", self.duration, async move {
                 let mut conn = crate::request_deadline::acquire(&reads).await?;
                 Ok(sinex_store::query::follow_position(&mut conn, &dependencies).await?)
             })
@@ -571,11 +571,12 @@ impl Subscription {
             while last < now {
                 let reader = self.api.clone();
                 let identity = self.caller.clone();
-                let boundary = crate::request_deadline::run(self.duration, async move {
-                    let mut conn = reader.acquire(&identity).await?;
-                    Ok(sinex_store::query::follow_boundary(&mut conn, last, now).await?)
-                })
-                .await?;
+                let boundary =
+                    crate::request_deadline::run("follow.boundary", self.duration, async move {
+                        let mut conn = reader.acquire(&identity).await?;
+                        Ok(sinex_store::query::follow_boundary(&mut conn, last, now).await?)
+                    })
+                    .await?;
                 let through = boundary.unwrap_or(now);
                 let events = sinex_store::query::FollowRange::events(last, through);
                 if !self.deliver(events, None).await? {
@@ -622,7 +623,7 @@ impl Subscription {
                 self.ctx.clone(),
                 page.clone(),
             );
-            let answer = crate::request_deadline::run(self.duration, async move {
+            let answer = crate::request_deadline::run("follow.page", self.duration, async move {
                 let mut conn = reader.acquire(&caller).await?;
                 Ok(
                     sinex_store::query::read_follow(&mut conn, &text, &ctx, &selected, range)

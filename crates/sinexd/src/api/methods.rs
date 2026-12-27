@@ -219,12 +219,11 @@ impl Api {
         access: Access,
     ) -> Reply {
         let call = call.into();
-        let default = sinex_protocol::command(call.request.method())
-            .expect("declared command")
-            .default_deadline();
+        let command = sinex_protocol::command(call.request.method()).expect("declared command");
+        let default = command.default_deadline();
         let duration = call.deadline.duration(Some(default));
         let api = self.clone();
-        match crate::request_deadline::run(duration, async move {
+        match crate::request_deadline::run(command.name, duration, async move {
             let caller = api.caller(access).await;
             api.answer(call.request, &caller).await
         })

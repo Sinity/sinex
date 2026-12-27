@@ -55,7 +55,7 @@ result = "exit"
 cache = "none"
 
 [operations.measure_run]
-description = "Run a measurement that compiles nothing (a database restore, a benchmark of prebuilt binaries) in the measure queue"
+description = "Measure a restore or prebuilt benchmark without compiling. Use --controlled for an isolated comparison"
 exec = ["env"]
 arguments = "required"
 result = "exit"

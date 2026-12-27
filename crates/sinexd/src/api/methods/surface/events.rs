@@ -82,10 +82,15 @@ impl Operation for EventPage {
         Box::pin(async move {
             let api = self.0.clone();
             let scope = Scope::authenticated(&context);
-            reads::answered(&context, &context.request().arguments, async move {
-                let events = api.events_for(&scope?, &request.events).await?;
-                Ok((events, None))
-            })
+            reads::answered(
+                "event_page",
+                &context,
+                &context.request().arguments,
+                async move {
+                    let events = api.events_for(&scope?, &request.events).await?;
+                    Ok((events, None))
+                },
+            )
             .await
         })
     }
@@ -103,10 +108,15 @@ impl Operation for Execution {
         Box::pin(async move {
             let api = self.0.clone();
             let scope = Scope::authenticated(&context);
-            reads::answered(&context, &context.request().arguments, async move {
-                let result = api.fetch_execution(&scope?, request).await?;
-                Ok((result, None))
-            })
+            reads::answered(
+                "execution",
+                &context,
+                &context.request().arguments,
+                async move {
+                    let result = api.fetch_execution(&scope?, request).await?;
+                    Ok((result, None))
+                },
+            )
             .await
         })
     }

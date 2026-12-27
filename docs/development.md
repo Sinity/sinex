@@ -21,10 +21,12 @@ The [shared command guide](https://github.com/Sinity/polylogue-sinex-common/blob
 | `cargo xtask run --watch --output DIR` | an isolated development stack and watched rebuilds |
 | `cargo xtask vm --output DIR` | the module check and three exported NixOS VM scenarios |
 | `cargo xtask coverage --output DIR --format html -- -p <crate>` | LLVM coverage of selected tests |
-| `cargo xtask changed` | the nextest filter for packages changed since the merge base, and their dependents |
+| `cargo xtask changed`, `changed --explain` | the nextest filter for packages changed since the merge base, and their dependents; why each file selects what it does, and what that took before |
 | `cargo xtask db ensure` | build the database for the current schema and print its `DATABASE_URL`; `db exec` runs a command with it set |
 | `cargo xtask bench ...` | backfill and derivation on a fixed sample of real inputs |
+| `cargo xtask why [RUN]` | what decided a run and the exact command to run next |
 | `cargo xtask status`, `cargo xtask history ...` | what failed in this checkout's last run, and the recorded run history |
+| `cargo xtask doctor` | the tools, disk space and links a run needs, with a remedy for each problem |
 | `nix build .#checks.x86_64-linux.vm-stack` | one NixOS VM test (`vm-stack`, `vm-topology`, `vm-restore`) |
 | `nix flake check` | the locked package plus Nix checks, including the VM tests |
 | `nix build` | the packages |
@@ -186,8 +188,8 @@ The scheduled workflows on master (the full `check` four times a day,
 failing one becomes a Beads issue (external reference
 `ci:Sinity/sinex/<workflow file>`), noted again on each later failure and
 closed when it passes; fix it forward. After a failure rerun only what
-failed: `cargo xtask history failures` names the failed tests of the
-checkout's last run.
+failed: `cargo xtask why` names the cause and prints that command, for tests
+`cargo xtask test --failed RUN`.
 
 Use `cargo xtask land --verify NUMBER` to check a draft without merging.
 To repeat a failed check, use `cargo xtask reproduce TASK_NUMBER/JOB_ID`
