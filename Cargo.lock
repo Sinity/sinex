@@ -1059,6 +1059,7 @@ dependencies = [
  "clap",
  "devkit-macros",
  "libc",
+ "notify",
  "proc-macro2",
  "quick-xml",
  "rusqlite",

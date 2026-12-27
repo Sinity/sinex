@@ -156,3 +156,25 @@ fn development_sources_use_catalog_derivation_defaults_and_keep_overrides() {
         catalog["derivations"].as_array().unwrap().len()
     );
 }
+
+#[test]
+fn an_output_directory_is_new_or_holds_an_earlier_stack() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("stack");
+    let opened = open_output(&output).unwrap();
+    let mode = fs::metadata(&opened).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let tokens = opened.join("tokens");
+    ensure_tokens(&tokens).unwrap();
+    // Tokens without a database belong to data that is gone.
+    assert!(open_output(&output).unwrap_err().contains("new directory"));
+    fs::create_dir(output.join("postgres")).unwrap();
+    assert_eq!(open_output(&output).unwrap(), opened);
+
+    let operator = fs::read(tokens.join("operator.token")).unwrap();
+    fs::remove_file(tokens.join("read.token")).unwrap();
+    ensure_tokens(&tokens).unwrap();
+    assert_eq!(fs::read(tokens.join("operator.token")).unwrap(), operator);
+    assert_eq!(fs::read(tokens.join("read.token")).unwrap().len(), 64);
+    assert_ne!(fs::read(tokens.join("read.token")).unwrap(), operator);
+}

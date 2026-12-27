@@ -18,7 +18,7 @@ The [shared command guide](https://github.com/Sinity/polylogue-sinex-common/blob
 | `cargo xtask test` | every Rust test and bounded fuzz-corpus replay |
 | `cargo xtask test --no-run` | build every test binary without running tests |
 | `cargo xtask warm` | build every test binary and run the workspace and fuzz Clippy without running tests |
-| `cargo xtask run --watch --output DIR` | an isolated development stack and watched rebuilds |
+| `cargo xtask run --watch --output DIR` | an isolated development stack, watched rebuilds, data kept in DIR |
 | `cargo xtask vm --output DIR` | the module check and three exported NixOS VM scenarios |
 | `cargo xtask coverage --output DIR --format html -- -p <crate>` | LLVM coverage of selected tests |
 | `cargo xtask changed`, `changed --explain` | the nextest filter for packages changed since the merge base, and their dependents; why each file selects what it does, and what that took before |

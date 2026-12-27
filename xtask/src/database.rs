@@ -101,13 +101,18 @@ pub fn schema(root: &Path) -> Result<(String, impl Fn(&Server, &str) -> devkit::
 pub fn prepare(root: &Path) -> Result<(Server, SchemaDatabases)> {
     let server = Server::service_or_start(&cluster_options())?;
     server.ensure_roles(ROLES)?;
+    let databases = ensure(&server, root)?;
+    Ok((server, databases))
+}
+
+/// The databases of the schema that `root` declares now.
+pub fn ensure(server: &Server, root: &Path) -> Result<SchemaDatabases> {
     let (hash, apply) = schema(root)?;
-    let databases = server.ensure_schema(&Schema {
+    server.ensure_schema(&Schema {
         project: "sinex",
         hash,
         bootstrap: &apply,
-    })?;
-    Ok((server, databases))
+    })
 }
 
 /// Checked staging queries resolve the declared template at compile time;

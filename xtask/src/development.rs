@@ -2,26 +2,44 @@
 use crate::{Result, database, target_dir};
 use devkit::{
     Run,
-    pg::{Schema, Server},
-    process::{Process, development_lock, source_hash_excluding},
+    pg::{SchemaDatabases, Server},
+    process::{Process, development_lock},
+    serve::{Replaced, SourceWatch, Stack},
 };
 use std::{
     collections::BTreeSet,
     fs,
     io::{Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixStream},
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt},
+        net::UnixStream,
+    },
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
 
+/// What the daemon and the session producer are built from.
+const INPUTS: &[&str] = &[
+    ".cargo",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "crates",
+    "nix/catalog.json",
+];
+/// The daemon's database in the output directory's cluster.
+const DATABASE: &str = "development";
 const SESSION_PRODUCER: &str = "development-session";
 
 #[derive(Debug, clap::Args)]
 pub struct Development {
+    /// Rebuild and restart after source edits. A build that fails, or does not
+    /// start, leaves the previous one serving.
     #[arg(long)]
     pub watch: bool,
-    /// Private directory for content, tokens, and development output.
+    /// Private directory for the stack's data and tokens. A later run with the
+    /// same directory continues with them.
     #[arg(long)]
     pub output: PathBuf,
     /// Explicit daemon source bindings; no bindings when omitted.
@@ -53,40 +71,35 @@ pub(crate) fn ready(socket: &std::path::Path) -> bool {
     stream.read_to_string(&mut response).is_ok() && response.starts_with("HTTP/1.1 200")
 }
 
-pub fn execute(run: &mut Run, options: &Development) -> Result {
-    if options.seconds == Some(0) {
-        return Err("seconds must be positive".into());
+/// Creates the output directory, or accepts one an earlier run left. The
+/// database decides: without it the other files belong to data that is gone.
+fn open_output(path: &Path) -> Result<PathBuf> {
+    let error = |error: std::io::Error| format!("{}: {error}", path.display());
+    match fs::create_dir(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(error(e)),
+        _ => {}
     }
-    let _development_lock = development_lock(&run.root)?;
-    fs::create_dir(&options.output).map_err(|e| format!("development output must be new: {e}"))?;
-    fs::set_permissions(&options.output, fs::Permissions::from_mode(0o700))
-        .map_err(|e| e.to_string())?;
-    let output = fs::canonicalize(&options.output).map_err(|e| e.to_string())?;
-    let daemon_sources = output.join("daemon-sources.json");
-    let session_sources = output.join("session-sources.json");
-    let producer_grants = output.join("producer-grants.json");
-    let mut prepared = None;
-    run.step("services", |run| {
-        // Always start an owned cluster. A configured host service is never selected.
-        let server = Server::start(&database::cluster_options())?;
-        server.ensure_roles(database::ROLES)?;
-        let (hash, apply) = database::schema(&run.root)?;
-        let databases = server.ensure_schema(&Schema {
-            project: "sinex",
-            hash,
-            bootstrap: &apply,
-        })?;
-        server.clone_database(&databases.template, "development")?;
-        let nats = devkit::nats::Server::start()?;
-        prepared = Some((server, databases, nats));
-        Ok(())
-    })?;
-    let (server, databases, nats) = prepared.ok_or("services not started")?;
-    let env = database::env(&server, &databases);
-    let tokens = output.join("tokens");
-    fs::create_dir(&tokens).map_err(|e| e.to_string())?;
+    let holds = |name: &str| path.join(name).exists();
+    let empty = fs::read_dir(path).map_err(error)?.next().is_none();
+    if !empty && !holds("postgres") && !holds("postgres.partial") {
+        return Err(format!(
+            "{} holds no development stack; name a new directory",
+            path.display()
+        ));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(error)?;
+    fs::canonicalize(path).map_err(error)
+}
+
+/// One token file per access class, kept between runs so clients stay valid.
+fn ensure_tokens(tokens: &Path) -> Result {
+    fs::create_dir_all(tokens).map_err(|e| e.to_string())?;
     let mut random_source = fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
     for name in ["read", "agent", "operator"] {
+        let path = tokens.join(format!("{name}.token"));
+        if path.exists() {
+            continue;
+        }
         let mut random = [0u8; 32];
         random_source
             .read_exact(&mut random)
@@ -95,102 +108,293 @@ pub fn execute(run: &mut Run, options: &Development) -> Result {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        let path = tokens.join(format!("{name}.token"));
-        fs::write(&path, token).map_err(|e| e.to_string())?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+        let partial = tokens.join(format!("{name}.partial"));
+        fs::write(&partial, token).map_err(|e| e.to_string())?;
+        fs::set_permissions(&partial, fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+        fs::rename(&partial, &path).map_err(|e| e.to_string())?;
     }
-    // The owned cluster's short socket directory avoids Unix path length limits.
-    let socket = server.socket().join("sinexd.sock");
-    let store = output.join("store");
-    let build = |run: &mut Run| -> Result {
-        let mut args = vec!["build", "--locked", "-p", "sinexd"];
-        if !options.session_source.is_empty() {
-            args.extend(["-p", "sinex-session"]);
+    Ok(())
+}
+
+/// The daemon's own services. The host's are never selected.
+struct Services {
+    postgres: Server,
+    nats: devkit::nats::Server,
+}
+
+impl Services {
+    fn start(output: &Path) -> Result<Self> {
+        let options = database::cluster_options();
+        // PostgreSQL does not run as root, and the account it would run as
+        // cannot reach this private directory.
+        let root = fs::metadata(output).map_err(|e| e.to_string())?.uid() == 0;
+        let (postgres, nats) = if root {
+            eprintln!("running as root: this stack's data ends with the run");
+            (Server::start(&options)?, devkit::nats::Server::start()?)
+        } else {
+            (
+                Server::open(&options, &output.join("postgres"))?,
+                devkit::nats::Server::open(&output.join("nats"))?,
+            )
+        };
+        postgres.ensure_roles(database::ROLES)?;
+        let found = postgres.sql(
+            "postgres",
+            &format!("SELECT 1 FROM pg_database WHERE datname = '{DATABASE}'"),
+        )?;
+        if found.trim().is_empty() {
+            postgres.sql("postgres", &format!("CREATE DATABASE {DATABASE}"))?;
         }
-        run.cargo_with("build", &args, &env)?;
-        Ok(())
-    };
-    let configure = |run: &Run| -> Result {
-        let catalog = read_json(&run.root.join("nix/catalog.json"))?;
-        let mut configuration = match &options.sources {
+        Ok(Self { postgres, nats })
+    }
+}
+
+/// A run's directories and the commands that make up its stack.
+struct Layout<'a> {
+    options: &'a Development,
+    root: PathBuf,
+    output: PathBuf,
+    services: Services,
+}
+
+impl Layout<'_> {
+    fn daemon_sources(&self) -> PathBuf {
+        self.output.join("daemon-sources.json")
+    }
+
+    fn session_sources(&self) -> PathBuf {
+        self.output.join("session-sources.json")
+    }
+
+    fn producer_grants(&self) -> PathBuf {
+        self.output.join("producer-grants.json")
+    }
+
+    /// The cluster's short socket directory avoids Unix path length limits.
+    fn socket(&self) -> PathBuf {
+        self.services.postgres.socket().join("sinexd.sock")
+    }
+
+    fn session_socket(&self) -> PathBuf {
+        self.services.postgres.socket().join("session.sock")
+    }
+
+    fn capturing(&self) -> bool {
+        !self.options.session_source.is_empty()
+    }
+
+    fn configure(&self) -> Result {
+        let catalog = read_json(&self.root.join("nix/catalog.json"))?;
+        let mut configuration = match &self.options.sources {
             Some(path) => read_json(path)?,
             None => serde_json::json!({}),
         };
-        if options.sources.is_some() {
+        if self.options.sources.is_some() {
             fill_derivation_defaults(&mut configuration, &catalog)?;
-            write_json(&daemon_sources, &configuration)?;
+            write_json(&self.daemon_sources(), &configuration)?;
         }
-        let grants = session_configuration(&mut configuration, &catalog, &options.session_source)?;
-        write_json(&session_sources, &configuration)?;
-        write_json(&producer_grants, &grants)
-    };
-    let start = |run: &mut Run| -> Result<Vec<Process>> {
-        let mut command = Command::new(target_dir().join("debug/sinexd"));
-        daemon_arguments(
-            &mut command,
-            &server.url("development", Some("sinex_writer")),
-            &store,
-            nats.url(),
-            &tokens,
-            &socket,
-            options.sources.as_ref().map(|_| daemon_sources.as_path()),
-        );
-        command.arg("--producer-grants").arg(&producer_grants);
-        let mut children = vec![Process::start(&mut command)?];
-        run.step("readiness", |_| {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            loop {
-                if let Some(status) = children[0].poll()? {
-                    return Err(format!("daemon exited before readiness: {status}").into());
-                }
-                if ready(&socket) {
-                    println!("development API ready: {}", socket.display());
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    return Err("daemon API readiness timed out".into());
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Ok(())
-        })?;
-        if !options.session_source.is_empty() {
-            let mut command = Command::new(target_dir().join("debug/sinex-session"));
-            session_arguments(
-                &mut command,
-                nats.url(),
-                &store,
-                &output.join("session"),
-                &session_sources,
-            );
-            command.env("SINEX_SESSION_SOCKET", server.socket().join("session.sock"));
-            children.push(Process::start(&mut command)?);
+        let grants =
+            session_configuration(&mut configuration, &catalog, &self.options.session_source)?;
+        write_json(&self.session_sources(), &configuration)?;
+        write_json(&self.producer_grants(), &grants)
+    }
+
+    fn build(&self, run: &mut Run, env: &[(String, String)]) -> Result {
+        let mut args = vec!["build", "--locked", "-p", "sinexd"];
+        if self.capturing() {
+            args.extend(["-p", "sinex-session"]);
         }
-        fs::write(output.join("runtime.json"),serde_json::to_vec_pretty(&serde_json::json!({"socket":socket,"postgres_socket":server.socket(),"session_socket":server.socket().join("session.sock"),"nats":nats.url(),"processes":children.iter().map(Process::id).collect::<Vec<_>>()})).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-        Ok(children)
-    };
-    let root = run.root.clone();
-    let changes = || -> Result<blake3::Hash> {
+        run.cargo_with("build", &args, env)?;
+        Ok(())
+    }
+
+    fn programs(&self) -> Vec<PathBuf> {
+        let built = self.root.join(target_dir()).join("debug");
+        let mut programs = vec![built.join("sinexd")];
+        if self.capturing() {
+            programs.push(built.join("sinex-session"));
+        }
+        programs
+    }
+
+    /// Everything a running stack was started from. Cargo leaves a program it
+    /// did not relink as it was.
+    fn identity(&self) -> Result<blake3::Hash> {
         let mut hash = blake3::Hasher::new();
-        hash.update(source_hash_excluding(&root, std::slice::from_ref(&output))?.as_bytes());
-        if let Some(sources) = &options.sources {
-            hash.update(
-                &fs::read(sources)
-                    .map_err(|e| format!("source bindings {}: {e}", sources.display()))?,
-            );
+        for program in self.programs() {
+            let found =
+                fs::metadata(&program).map_err(|e| format!("{}: {e}", program.display()))?;
+            for value in [
+                found.ino(),
+                found.len(),
+                found.mtime().cast_unsigned(),
+                found.mtime_nsec().cast_unsigned(),
+            ] {
+                hash.update(&value.to_le_bytes());
+            }
+        }
+        let mut configuration = vec![self.session_sources(), self.producer_grants()];
+        if self.options.sources.is_some() {
+            configuration.push(self.daemon_sources());
+        }
+        for path in configuration {
+            let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(&bytes);
         }
         Ok(hash.finalize())
+    }
+
+    /// Starts the kept programs in `programs`. The daemon first brings the
+    /// database to its own schema version.
+    fn start(&self, programs: &Path) -> Result<Vec<Process>> {
+        let postgres = &self.services.postgres;
+        let nats = self.services.nats.url();
+        let store = self.output.join("store");
+        let daemon = programs.join("sinexd");
+        let schema = Command::new(&daemon)
+            .args(["admin", "upgrade", "--database"])
+            .arg(postgres.url(DATABASE, None))
+            .output()
+            .map_err(|e| format!("{}: {e}", daemon.display()))?;
+        if !schema.status.success() {
+            return Err(format!(
+                "the build does not accept this stack's database; edit back, add a numbered upgrade or name a new directory: {}",
+                String::from_utf8_lossy(&schema.stderr).trim()
+            ));
+        }
+        let socket = self.socket();
+        let sources = self.options.sources.as_ref().map(|_| self.daemon_sources());
+        let mut command = Command::new(&daemon);
+        daemon_arguments(
+            &mut command,
+            &postgres.url(DATABASE, Some("sinex_writer")),
+            &store,
+            nats,
+            &self.output.join("tokens"),
+            &socket,
+            sources.as_deref(),
+        );
+        command.arg("--producer-grants").arg(self.producer_grants());
+        let mut children = vec![Process::start(&mut command)?];
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !ready(&socket) {
+            if let Some(status) = children[0].poll()? {
+                return Err(format!("daemon exited before readiness: {status}"));
+            }
+            if Instant::now() >= deadline {
+                return Err("daemon API readiness timed out".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if self.capturing() {
+            let mut command = Command::new(programs.join("sinex-session"));
+            session_arguments(
+                &mut command,
+                nats,
+                &store,
+                &self.output.join("session"),
+                &self.session_sources(),
+            );
+            command.env("SINEX_SESSION_SOCKET", self.session_socket());
+            children.push(Process::start(&mut command)?);
+        }
+        Ok(children)
+    }
+
+    /// Says what serves now. `stale` is why that is not the current source.
+    fn report(&self, children: Option<&mut Vec<Process>>, stale: Option<&str>) -> Result {
+        let processes: Vec<_> = children
+            .map(|children| children.iter().map(Process::id).collect())
+            .unwrap_or_default();
+        let partial = self.output.join("runtime.partial");
+        write_json(
+            &partial,
+            &serde_json::json!({
+                "socket": self.socket(),
+                "postgres_socket": self.services.postgres.socket(),
+                "session_socket": self.session_socket(),
+                "nats": self.services.nats.url(),
+                "processes": processes,
+                "stale": stale,
+            }),
+        )?;
+        fs::rename(&partial, self.output.join("runtime.json")).map_err(|e| e.to_string())
+    }
+}
+
+/// The server and databases the build's checked queries compile against, the
+/// ones tests use. The daemon's data is elsewhere.
+type Checks = (Server, SchemaDatabases);
+
+fn build(run: &mut Run, layout: &Layout, checks: &mut Checks) -> Result {
+    layout.configure()?;
+    run.step("database", |run| {
+        checks.1 = database::ensure(&checks.0, &run.root)?;
+        Ok(())
+    })?;
+    layout.build(run, &database::env(&checks.0, &checks.1))
+}
+
+pub fn execute(run: &mut Run, options: &Development) -> Result {
+    if options.seconds == Some(0) {
+        return Err("seconds must be positive".into());
+    }
+    let _development_lock = development_lock(&run.root)?;
+    let output = open_output(&options.output)?;
+    let mut prepared = None;
+    run.step("services", |run| {
+        let checks = database::prepare(&run.root)?;
+        prepared = Some((checks, Services::start(&output)?));
+        Ok(())
+    })?;
+    let (mut checks, services) = prepared.ok_or("services not started")?;
+    ensure_tokens(&output.join("tokens"))?;
+    let layout = Layout {
+        options,
+        root: run.root.clone(),
+        output,
+        services,
     };
-    let mut observed = changes()?;
-    configure(run)?;
-    build(run)?;
-    let mut children = start(run)?;
+    let mut watch = None;
+    if options.watch {
+        let mut inputs: Vec<PathBuf> = INPUTS.iter().map(PathBuf::from).collect();
+        if let Some(sources) = &options.sources {
+            inputs.push(std::path::absolute(sources).map_err(|e| e.to_string())?);
+        }
+        let mut sources = SourceWatch::new(&layout.root, &inputs, &layout.output)?;
+        let observed = sources.fingerprint()?;
+        watch = Some((sources, observed));
+    }
+    build(run, &layout, &mut checks)?;
+    let mut served = layout.identity()?;
+    let mut stack = None;
+    run.step("readiness", |_| {
+        stack = Some(Stack::start(
+            &layout.root,
+            &layout.programs(),
+            |programs| layout.start(programs),
+        )?);
+        Ok(())
+    })?;
+    let mut stack = stack.ok_or("stack not started")?;
+    layout.report(stack.running(), None)?;
+    println!("development API ready: {}", layout.socket().display());
     let started = Instant::now();
     loop {
-        for child in &mut children {
-            if let Some(status) = child.poll()? {
-                return Err(format!("development child exited: {status}"));
+        let mut exited = None;
+        for child in stack.running().into_iter().flatten() {
+            exited = exited.or(child.poll()?);
+        }
+        if let Some(status) = exited {
+            let reason = format!("development child exited: {status}");
+            if watch.is_none() {
+                return Err(reason);
             }
+            eprintln!("{reason}; waiting for an edit");
+            stack.stop();
+            layout.report(None, Some(&reason))?;
         }
         if options
             .seconds
@@ -198,31 +402,60 @@ pub fn execute(run: &mut Run, options: &Development) -> Result {
         {
             return Ok(());
         }
-        if options.watch {
-            let changed = changes()?;
-            if changed != observed {
-                let edited = Instant::now();
-                std::thread::sleep(Duration::from_millis(200));
-                observed = changes()?;
-                match configure(run).and_then(|()| build(run)) {
-                    Ok(()) => {
-                        for child in &mut children {
-                            child.stop()?;
-                        }
-                        children.clear();
-                        children = start(run)?;
-                        println!(
-                            "change detected to ready: {:.3}s",
-                            edited.elapsed().as_secs_f64()
-                        );
-                    }
-                    Err(error) => {
-                        eprintln!("rebuild failed; running process has previous build: {error}");
-                    }
-                }
-            }
+        let Some((sources, observed)) = &mut watch else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        if !sources.changed(Duration::from_millis(100))? {
+            continue;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        let edited = Instant::now();
+        // One save can be several notices.
+        std::thread::sleep(Duration::from_millis(200));
+        sources.take_pending();
+        let current = sources.fingerprint()?;
+        if current == *observed {
+            continue;
+        }
+        *observed = current;
+        if let Err(error) = build(run, &layout, &mut checks) {
+            eprintln!("rebuild failed; the previous build stays: {error}");
+            layout.report(stack.running(), Some(&error))?;
+            continue;
+        }
+        let built = layout.identity()?;
+        if built == served && stack.running().is_some() {
+            println!("nothing the stack runs changed");
+            layout.report(stack.running(), None)?;
+            continue;
+        }
+        let mut replaced = Replaced::New;
+        run.step("restart", |_| {
+            replaced = stack.replace(&layout.programs(), |programs| layout.start(programs))?;
+            Ok(())
+        })?;
+        let stale = match replaced {
+            Replaced::New => {
+                served = built;
+                println!(
+                    "change detected to ready: {:.3}s",
+                    edited.elapsed().as_secs_f64()
+                );
+                None
+            }
+            Replaced::Previous(reason) => {
+                eprintln!("the new build did not start; the previous one serves: {reason}");
+                Some(reason)
+            }
+            Replaced::Neither { new, previous } => {
+                let reason = format!(
+                    "nothing serves: the new build did not start ({new}), nor did the previous one ({previous})"
+                );
+                eprintln!("{reason}");
+                Some(reason)
+            }
+        };
+        layout.report(stack.running(), stale.as_deref())?;
     }
 }
 
