@@ -1,8 +1,9 @@
 //! `xtask bench`: staging and derivation measured on a fixed sample of the
 //! operator's real inputs instead of all of them.
 //!
-//! The inputs are listed, one per line, in `sources.tsv` under the project
-//! home's `analysis/bench/` (operator data never enters Git):
+//! The inputs are listed, one per line, in `sources.tsv` under the benchmark
+//! root (`--root`, `SINEX_BENCH_HOME`, or `sinex/bench` in the XDG data
+//! directory; operator data never enters Git):
 //!
 //! ```text
 //! format <TAB> path <TAB> files|whole
@@ -15,7 +16,7 @@
 //! stratum.
 //!
 //! `bench sample` writes the manifest. `bench run` copies the sample once,
-//! starts its own PostgreSQL with TimescaleDB (under the bench home for `disk`, on
+//! starts its own PostgreSQL with TimescaleDB (under the root for `disk`, on
 //! /dev/shm for `memory`), stages each input separately with a memory cap
 //! (one process per input, so each has its own peak memory), runs every
 //! derivation once, and records periodic host-load observations. Each stage
@@ -25,17 +26,18 @@
 //! but only complete runs enter benchmark history, under `completed-stage`.
 //! Disposable copies of inputs, binaries, and stores live inside the run
 //! directory until the processes using them stop. Logs and measurements stay.
-//! Every command it runs runs inside its AgentCTL job and holds the real-data
-//! lock.
+//! Every process that reads the sample holds the root's lock.
 //!
 //! `bench synthetic` measures admission alone: it stages a generated shell
 //! history of small events into its own PostgreSQL and records the rate under
 //! `synthetic-admission`.
 mod cases;
 pub(crate) mod measurements;
+mod root;
 
 use devkit::bench::{self, Candidate, Limit, LoadMonitor, Manifest, Process};
 use devkit::history::Store;
+use root::{Root, RootArg};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -43,33 +45,6 @@ use std::{
     process::{Command, ExitCode},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
-
-fn project_home() -> Result<PathBuf, String> {
-    env::var_os("SINEX_ROOT")
-        .map(PathBuf::from)
-        .and_then(|repo| repo.parent().map(Path::to_owned))
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| "SINEX_ROOT must name the absolute path of the Sinex repository".into())
-}
-
-fn bench_home() -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os("SINEX_BENCH_HOME") {
-        return Ok(PathBuf::from(path));
-    }
-    Ok(project_home()?.join("bench"))
-}
-
-fn analysis() -> Result<PathBuf, String> {
-    Ok(project_home()?.join("analysis/bench"))
-}
-
-fn real_data_lock() -> Result<PathBuf, String> {
-    env::var_os("SINNIX_TEMPORARY_ROOT")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .map(|root| root.join("realdata.lock"))
-        .ok_or_else(|| "SINNIX_TEMPORARY_ROOT must name the shared host scratch directory".into())
-}
 
 #[derive(Debug, clap::Subcommand)]
 pub enum Bench {
@@ -80,10 +55,12 @@ pub enum Bench {
         mb: u64,
         #[arg(long, default_value_t = 1)]
         seed: u64,
+        #[command(flatten)]
+        root: RootArg,
     },
     /// Stage and derive over the sample, and record it.
     Run {
-        /// `disk` puts PostgreSQL and the content store under the bench home;
+        /// `disk` puts PostgreSQL and the content store under the root;
         /// `memory` puts them in /dev/shm.
         #[arg(long, default_value = "disk", value_parser = ["disk", "memory"])]
         storage: String,
@@ -91,6 +68,8 @@ pub enum Bench {
         /// exceeds it is killed and reported, not the desktop.
         #[arg(long, default_value = "6G")]
         memory_max: String,
+        #[command(flatten)]
+        root: RootArg,
     },
     /// Backfill a synthetic zsh history of `events` commands and record
     /// admission's rate: a fixed stream of small events, so runs compare
@@ -107,9 +86,11 @@ pub enum Bench {
         /// repeatable. Recorded with the run.
         #[arg(long = "postgres")]
         settings: Vec<String>,
-        /// Parent directory for kept run artifacts.
+        /// Parent directory for kept run artifacts, instead of the root's.
         #[arg(long)]
         output: Option<PathBuf>,
+        #[command(flatten)]
+        root: RootArg,
         /// Check that an older sinexd refuses the resulting schema.
         #[arg(long)]
         older_binary: Option<PathBuf>,
@@ -127,8 +108,11 @@ pub enum Bench {
     Cases {
         #[arg(long, default_value_t = 10_000)]
         events: u64,
+        /// Parent directory for kept run artifacts, instead of the root's.
         #[arg(long)]
-        output: PathBuf,
+        output: Option<PathBuf>,
+        #[command(flatten)]
+        root: RootArg,
     },
     #[command(flatten)]
     Shared(devkit::cli::Bench),
@@ -136,17 +120,23 @@ pub enum Bench {
 
 pub fn execute(command: Bench) -> ExitCode {
     let result = match command {
-        Bench::Sample { mb, seed } => sample(mb * 1_000_000, seed),
+        Bench::Sample { mb, seed, root } => root
+            .resolve()
+            .and_then(|root| sample(&root, mb * 1_000_000, seed)),
         Bench::Run {
             storage,
             memory_max,
-        } => run(&storage, &memory_max),
+            root,
+        } => root
+            .resolve()
+            .and_then(|root| run(&root, &storage, &memory_max)),
         Bench::Synthetic {
             events,
             storage,
             memory_max,
             settings,
             output,
+            root,
             older_binary,
             prefill_keys,
             consumers,
@@ -157,12 +147,21 @@ pub fn execute(command: Bench) -> ExitCode {
             memory_max,
             settings,
             output,
+            root,
             older_binary,
             prefill_keys,
             consumers,
             mixed,
         }),
-        Bench::Cases { events, output } => cases::run(events, &output),
+        Bench::Cases {
+            events,
+            output,
+            root,
+        } => match output {
+            Some(parent) => Ok(parent),
+            None => root.resolve().map(|root| root.results()),
+        }
+        .and_then(|parent| cases::run(events, &parent)),
         Bench::Shared(b) => return devkit::cli::bench("sinex", b),
     };
     match result {
@@ -183,8 +182,8 @@ struct Input {
     label: String,
 }
 
-fn inputs() -> Result<Vec<Input>, String> {
-    let path = analysis()?.join("sources.tsv");
+fn inputs(root: &Root) -> Result<Vec<Input>, String> {
+    let path = root.sources();
     let text = fs::read_to_string(&path).map_err(|e| {
         format!(
             "{}: {e} (one `format<TAB>path<TAB>files|whole` per line)",
@@ -273,10 +272,10 @@ fn source_path(home: &Path, input: &Input) -> PathBuf {
     }
 }
 
-fn sample(per_input: u64, seed: u64) -> Result<(), String> {
+fn sample(root: &Root, per_input: u64, seed: u64) -> Result<(), String> {
     let mut all = Vec::new();
     let mut chosen = Vec::new();
-    for input in inputs()? {
+    for input in inputs(root)? {
         let files = files_of(&input);
         if input.whole {
             chosen.extend(files.iter().cloned());
@@ -287,7 +286,7 @@ fn sample(per_input: u64, seed: u64) -> Result<(), String> {
     }
     let manifest = Manifest::build("sinex", &all, &chosen, per_input, seed)
         .map_err(|e| format!("hash the sample: {e}"))?;
-    let path = analysis()?.join("sinex-sample.json");
+    let path = root.manifest();
     manifest
         .write(&path)
         .map_err(|e| format!("write {}: {e}", path.display()))?;
@@ -548,28 +547,35 @@ impl Drop for Cluster {
     }
 }
 
-/// Runs `sinexd <args>` under a memory cap and the real-data lock inside the
-/// admitted AgentCTL job, and returns the JSON it prints.
-fn sinexd(binary: &Path, memory_max: &str, args: &[&std::ffi::OsStr]) -> Result<Value, String> {
-    sinexd_recorded(binary, memory_max, args, None)
+/// Runs `sinexd <args>` on the sample, holding the root's lock, under a memory
+/// cap, and returns the JSON it prints.
+fn sinexd(
+    root: &Root,
+    binary: &Path,
+    memory_max: &str,
+    args: &[&std::ffi::OsStr],
+) -> Result<Value, String> {
+    let process = Process::new("flock").arg("-o").arg(root.lock()).arg(binary);
+    sinexd_measured(process, memory_max, args, None)
 }
 
+/// Runs `sinexd <args>` on generated input and keeps what it prints in `out`.
 fn sinexd_recorded(
     binary: &Path,
     memory_max: &str,
     args: &[&std::ffi::OsStr],
+    out: &Path,
+) -> Result<Value, String> {
+    sinexd_measured(Process::new(binary), memory_max, args, Some(out))
+}
+
+fn sinexd_measured(
+    process: Process,
+    memory_max: &str,
+    args: &[&std::ffi::OsStr],
     out: Option<&Path>,
 ) -> Result<Value, String> {
-    let process = if out.is_none() {
-        Process::new("flock")
-            .arg("-o")
-            .arg(real_data_lock()?)
-            .arg(binary)
-    } else {
-        Process::new(binary)
-    }
-    .arg("--report-timings")
-    .args(args);
+    let process = process.arg("--report-timings").args(args);
     let measured = bench::measure(&process, &Limit::memory(memory_max))?;
     if let Some(out) = out {
         fs::write(out.join("stage.stdout"), &measured.stdout).map_err(|e| e.to_string())?;
@@ -617,11 +623,11 @@ fn dir_mb(path: &Path) -> f64 {
         / 1e6
 }
 
-/// An empty output directory for one run: in the bench home for `disk`, in /dev/shm
+/// An empty output directory for one run: under the root for `disk`, in /dev/shm
 /// for `memory` when it has room for about four times `input_bytes`.
-fn output_dir(storage: &str, input_bytes: u64) -> Result<PathBuf, String> {
+fn output_dir(root: &Root, storage: &str, input_bytes: u64) -> Result<PathBuf, String> {
     let out = match storage {
-        "disk" => bench_home()?.join("out"),
+        "disk" => root.results(),
         "memory" => PathBuf::from("/dev/shm/sinex-bench"),
         other => return Err(format!("storage is disk or memory, not {other}")),
     };
@@ -659,6 +665,7 @@ struct SyntheticOptions {
     memory_max: String,
     settings: Vec<String>,
     output: Option<PathBuf>,
+    root: RootArg,
     older_binary: Option<PathBuf>,
     prefill_keys: u64,
     consumers: bool,
@@ -672,6 +679,7 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
         memory_max,
         settings,
         output,
+        root,
         older_binary,
         prefill_keys,
         consumers,
@@ -680,6 +688,7 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
     let out = match output {
         Some(parent) => measurements::run_directory(&parent)?,
         None => output_dir(
+            &root.resolve()?,
             &storage,
             events.saturating_mul(if mixed { 1024 } else { 48 }),
         )?,
@@ -806,7 +815,7 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
             args.extend(["--parser".into(), input.format.into()]);
         }
         let args: Vec<_> = args.iter().map(|s| s.as_os_str()).collect();
-        sinexd_recorded(&binary, &memory_max, &args, Some(&out))
+        sinexd_recorded(&binary, &memory_max, &args, &out)
     };
     let execution_s = started.elapsed().as_secs_f64();
     let load = load.finish()?;
@@ -936,12 +945,12 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
     }
 }
 
-fn run(storage: &str, memory_max: &str) -> Result<(), String> {
-    let path = analysis()?.join("sinex-sample.json");
+fn run(root: &Root, storage: &str, memory_max: &str) -> Result<(), String> {
+    let path = root.manifest();
     let manifest = Manifest::read(&path)
         .map_err(|e| format!("{}: {e} (run `xtask bench sample` first)", path.display()))?;
-    let inputs = inputs()?;
-    let home = bench_home()?.join("sample");
+    let inputs = inputs(root)?;
+    let home = root.sample();
     let fresh = manifest
         .materialize(&home)
         .map_err(|e| format!("materialize the sample: {e}"))?;
@@ -952,7 +961,7 @@ fn run(storage: &str, memory_max: &str) -> Result<(), String> {
         manifest.bytes() as f64 / 1e6,
         if fresh { ", copied" } else { "" }
     );
-    let out = output_dir(storage, manifest.bytes())?;
+    let out = output_dir(root, storage, manifest.bytes())?;
     let work = tempfile::tempdir_in(&out).map_err(|error| error.to_string())?;
     let binary = sinexd_binary(&out)?;
     let load = LoadMonitor::start()?;
@@ -989,7 +998,7 @@ fn run(storage: &str, memory_max: &str) -> Result<(), String> {
             "bench".as_ref(),
         ]
         .to_vec();
-        let result = match sinexd(&binary, memory_max, &args) {
+        let result = match sinexd(root, &binary, memory_max, &args) {
             Ok(v) => {
                 json!({"ok": true, "scale": scale_of(&input.label),
                        "wall_s": source_wall_seconds(&v), "result": v})
@@ -1000,6 +1009,7 @@ fn run(storage: &str, memory_max: &str) -> Result<(), String> {
         inputs_out.insert(input.label.clone(), result);
     }
     let derive = sinexd(
+        root,
         &binary,
         memory_max,
         &[

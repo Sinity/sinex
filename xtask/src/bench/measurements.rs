@@ -1,6 +1,6 @@
 use super::*;
 use devkit::daemon::Daemon;
-use devkit::user_manager::systemctl;
+use devkit::user_manager::{self, systemctl};
 use std::collections::BTreeMap;
 use std::io::{BufWriter, Read, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -362,29 +362,40 @@ pub(super) fn complete_population(counts: &Value, events: u64) -> Result<bool, S
         && counts["failures"].as_u64() == Some(0))
 }
 
-/// The scope owns descendants even if the launcher dies. Signal it before
-/// the shared guard reaps the launcher.
-struct Scope(Daemon, String);
+/// The measured daemon: in a scope with the memory cap where a user manager
+/// answers, a plain child otherwise. The scope owns descendants even if the
+/// launcher dies. Signal it before the shared guard reaps the launcher.
+struct Scope {
+    daemon: Daemon,
+    unit: Option<String>,
+}
+
 impl Scope {
-    fn signal(&mut self, signal: &str) -> Result<(), String> {
-        let sent = systemctl(&["kill", &format!("--signal={signal}"), &self.1]);
+    fn signal(&mut self, name: &str, number: i32) -> Result<(), String> {
+        let sent = match &self.unit {
+            Some(unit) => systemctl(&["kill", &format!("--signal={name}"), unit]).map(drop),
+            None => self.daemon.signal(number).map_err(|e| e.to_string()),
+        };
         match sent {
-            Err(error) if self.0.try_wait().map_err(|e| e.to_string())?.is_none() => {
-                Err(format!("benchmark scope did not receive {signal}: {error}"))
+            Err(error) if self.daemon.try_wait().map_err(|e| e.to_string())?.is_none() => {
+                Err(format!("benchmark daemon did not receive {name}: {error}"))
             }
             _ => Ok(()),
         }
     }
 
     fn stop(&mut self) -> Result<std::process::ExitStatus, String> {
-        if let Some(status) = self.0.try_wait().map_err(|e| e.to_string())? {
+        if let Some(status) = self.daemon.try_wait().map_err(|e| e.to_string())? {
             return Ok(status);
         }
-        self.signal("TERM")?;
-        match self.0.wait_until(Instant::now() + Duration::from_secs(30)) {
+        self.signal("TERM", 15)?;
+        match self
+            .daemon
+            .wait_until(Instant::now() + Duration::from_secs(30))
+        {
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                self.signal("KILL")?;
-                self.0.wait().map_err(|e| e.to_string())
+                self.signal("KILL", 9)?;
+                self.daemon.wait().map_err(|e| e.to_string())
             }
             result => result.map_err(|e| e.to_string()),
         }
@@ -395,8 +406,8 @@ impl Drop for Scope {
     fn drop(&mut self) {
         if let Err(error) = self.stop() {
             eprintln!("{error}");
-            if let Err(e) = self.signal("KILL") {
-                eprintln!("killing benchmark scope: {e}");
+            if let Err(e) = self.signal("KILL", 9) {
+                eprintln!("killing the benchmark daemon: {e}");
             }
         }
     }
@@ -404,7 +415,8 @@ impl Drop for Scope {
 
 struct DaemonState {
     peak_rss_mb: f64,
-    memory_peak_bytes: u64,
+    /// The scope's peak, page cache included; unknown without a scope.
+    memory_peak_bytes: Option<u64>,
     handles_termination: bool,
 }
 
@@ -417,9 +429,11 @@ fn handles_termination(status: &str) -> bool {
         .is_some_and(|mask| mask & (1 << 14) != 0)
 }
 
-fn daemon_state(unit: &str, binary: &Path) -> Option<DaemonState> {
-    let unit = format!("{unit}.scope");
-    let group = systemctl(&["show", &unit, "--property=ControlGroup", "--value"]).ok()?;
+fn daemon_state(scope: &Scope, binary: &Path) -> Option<DaemonState> {
+    let Some(unit) = &scope.unit else {
+        return process_state(&scope.daemon.id().to_string(), binary, None);
+    };
+    let group = systemctl(&["show", unit, "--property=ControlGroup", "--value"]).ok()?;
     if group.is_empty() {
         return None;
     }
@@ -429,30 +443,32 @@ fn daemon_state(unit: &str, binary: &Path) -> Option<DaemonState> {
         .trim()
         .parse()
         .ok()?;
-    for pid in fs::read_to_string(directory.join("cgroup.procs"))
+    fs::read_to_string(directory.join("cgroup.procs"))
         .ok()?
         .lines()
-    {
-        let process = Path::new("/proc").join(pid);
-        if fs::read_link(process.join("exe")).ok().as_deref() != Some(binary) {
-            continue;
-        }
-        let status = fs::read_to_string(process.join("status")).ok()?;
-        let rss = status
-            .lines()
-            .find_map(|line| line.strip_prefix("VmHWM:"))?
-            .split_whitespace()
-            .next()?
-            .parse::<f64>()
-            .ok()?
-            / 1024.0;
-        return Some(DaemonState {
-            peak_rss_mb: rss,
-            memory_peak_bytes: memory,
-            handles_termination: handles_termination(&status),
-        });
+        .find_map(|pid| process_state(pid, binary, Some(memory)))
+}
+
+/// The state of process `pid` once it runs `binary`.
+fn process_state(pid: &str, binary: &Path, memory: Option<u64>) -> Option<DaemonState> {
+    let process = Path::new("/proc").join(pid);
+    if fs::read_link(process.join("exe")).ok().as_deref() != Some(binary) {
+        return None;
     }
-    None
+    let status = fs::read_to_string(process.join("status")).ok()?;
+    let rss = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))?
+        .split_whitespace()
+        .next()?
+        .parse::<f64>()
+        .ok()?
+        / 1024.0;
+    Some(DaemonState {
+        peak_rss_mb: rss,
+        memory_peak_bytes: memory,
+        handles_termination: handles_termination(&status),
+    })
 }
 
 fn free_port() -> Result<u16, String> {
@@ -630,32 +646,45 @@ pub(super) fn with_consumers(
         .tempdir_in(out)
         .map_err(|error| error.to_string())?;
     let daemon_log = fs::File::create(out.join("daemon.log")).map_err(|e| e.to_string())?;
-    let unit = format!(
-        "sinex-bench-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos()
-    );
+    let not_capped = user_manager::available().err();
+    let unit = not_capped
+        .is_none()
+        .then(|| -> Result<String, String> {
+            Ok(format!(
+                "sinex-bench-{}-{}.scope",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_nanos()
+            ))
+        })
+        .transpose()?;
+    let mut command = match &unit {
+        Some(unit) => {
+            let mut scope = Command::new("systemd-run");
+            scope.args([
+                "--user",
+                "--scope",
+                "--quiet",
+                "--unit",
+                unit,
+                "-p",
+                &format!("MemoryMax={memory_max}"),
+                "-p",
+                "MemorySwapMax=0",
+                "--",
+            ]);
+            scope.arg(binary);
+            scope
+        }
+        None => Command::new(binary),
+    };
     let setup_s = setup_started.elapsed().as_secs_f64();
     let started = Instant::now();
-    let mut daemon = Scope(
-        Daemon::spawn(
-            Command::new("systemd-run")
-                .args([
-                    "--user",
-                    "--scope",
-                    "--quiet",
-                    "--unit",
-                    &unit,
-                    "-p",
-                    &format!("MemoryMax={memory_max}"),
-                    "-p",
-                    "MemorySwapMax=0",
-                    "--",
-                ])
-                .arg(binary)
+    let mut daemon = Scope {
+        daemon: Daemon::spawn(
+            command
                 .args([
                     "--report-timings",
                     "run",
@@ -682,8 +711,8 @@ pub(super) fn with_consumers(
                 .stderr(daemon_log),
         )
         .map_err(|e| e.to_string())?,
-        format!("{unit}.scope"),
-    );
+        unit,
+    };
     let measured = (|| {
         if !histories.is_empty() {
             while query(
@@ -693,7 +722,7 @@ pub(super) fn with_consumers(
             .as_u64()
                 != Some(histories.len() as u64)
             {
-                if let Some(status) = daemon.0.try_wait().map_err(|e| e.to_string())? {
+                if let Some(status) = daemon.daemon.try_wait().map_err(|e| e.to_string())? {
                     return Err(format!(
                         "benchmark daemon exited before binding history: {status}"
                     ));
@@ -721,16 +750,15 @@ pub(super) fn with_consumers(
         let mut last_count = 0;
         let mut last_progress = Instant::now();
         loop {
-            if let Some(status) = daemon.0.try_wait().map_err(|e| e.to_string())? {
+            if let Some(status) = daemon.daemon.try_wait().map_err(|e| e.to_string())? {
                 return Err(format!("benchmark daemon exited: {status}"));
             }
             let positions = consumer_positions(cluster)?;
             let elapsed = started.elapsed().as_secs_f64();
-            let state = daemon_state(&unit, binary);
+            let state = daemon_state(&daemon, binary);
             if let Some(state) = &state {
                 peak_rss_mb = Some(peak_rss_mb.unwrap_or(0.0).max(state.peak_rss_mb));
-                memory_peak_bytes =
-                    Some(memory_peak_bytes.unwrap_or(0).max(state.memory_peak_bytes));
+                memory_peak_bytes = memory_peak_bytes.max(state.memory_peak_bytes);
             }
             let count = positions["admitted"].as_u64().unwrap_or(0)
                 + positions["search"].as_u64().unwrap_or(0)
@@ -793,7 +821,7 @@ pub(super) fn with_consumers(
                     return Err("stored and searched event counts do not match the workload".into());
                 }
                 return Ok(
-                    json!({"peak_rss_mb": peak_rss_mb, "scope_memory_peak_bytes": memory_peak_bytes,
+                    json!({"peak_rss_mb": peak_rss_mb, "scope_memory_peak_bytes": memory_peak_bytes, "memory_cap_not_applied": not_capped,
                         "consumers": {"setup_s": setup_s, "complete_wall_s": elapsed, "admission_s": admission_s, "search_s": search_s, "publisher_s": publication_s,
                     "search_catch_up_s": search_s.zip(admission_s).map(|(s,a)| s-a),
                     "publisher_catch_up_s": publication_s.zip(admission_s).map(|(p,a)| p-a),

@@ -359,11 +359,12 @@ performance is measured, never asserted: no test checks elapsed time.
   derivations over it, reporting input bytes, stored bytes per source,
   database and blob store size, timings, and sampled memory and load.
   Estimates for full inputs assume time grows linearly with input bytes.
-- The workstation sets `SINEX_ROOT` to the canonical checkout. Its project
-  home owns the benchmark sample manifest under `analysis/bench` and the
-  shared sample and disk outputs under `bench`. `SINEX_BENCH_HOME` can
-  select a different sample and output directory. Real-input runs share
-  the lease in `SINNIX_TEMPORARY_ROOT`.
+- One root holds the list of real inputs (`sources.tsv`), the sample's
+  manifest and copy, the lock its readers take, and the results (`out`):
+  `--root`, else `SINEX_BENCH_HOME`, else `sinex/bench` in the XDG data
+  directory. `--storage memory` puts a run's results in `/dev/shm`.
+- Without a systemd user manager a run continues without its memory cap and
+  reports the peak memory it could not measure as unknown.
 - Benchmark PostgreSQL directories are released after shutdown. Temporary
   stores, synthetic inputs, copied binaries and runtime state leave with
   the processes that use them. Manifests, measurements and logs stay.

@@ -248,3 +248,59 @@ fn coverage_consumes_a_commit_but_cannot_replace_an_input() {
         );
     }
 }
+
+/// A variable lookup over `set`.
+fn variables<'a>(
+    set: &'a [(&'a str, &'a str)],
+) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+    |name| {
+        set.iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.into())
+    }
+}
+
+#[devkit::test]
+fn the_root_is_the_option_then_the_variable_then_the_data_directory() {
+    let all = [
+        ("SINEX_BENCH_HOME", "/variable"),
+        ("XDG_DATA_HOME", "/data"),
+        ("HOME", "/home/fixture"),
+    ];
+    let sources = |option: Option<&str>, set: &[(&str, &str)]| {
+        Root::choose(option.map(PathBuf::from), variables(set)).map(|root| root.sources())
+    };
+    for (option, set, expected) in [
+        (Some("/option"), &all[..], "/option/sources.tsv"),
+        (None, &all[..], "/variable/sources.tsv"),
+        (None, &all[1..], "/data/sinex/bench/sources.tsv"),
+        (
+            None,
+            &all[2..],
+            "/home/fixture/.local/share/sinex/bench/sources.tsv",
+        ),
+    ] {
+        assert_eq!(sources(option, set).unwrap(), Path::new(expected));
+    }
+    let empty = [("SINEX_BENCH_HOME", ""), ("XDG_DATA_HOME", "/data")];
+    assert_eq!(
+        sources(None, &empty).unwrap(),
+        Path::new("/data/sinex/bench/sources.tsv")
+    );
+    assert!(sources(None, &[("SINEX_BENCH_HOME", "relative")]).is_err());
+    assert!(sources(None, &[]).is_err());
+}
+
+#[devkit::test]
+fn every_path_of_a_benchmark_lies_under_its_root() {
+    let root = Root::choose(Some("/chosen".into()), variables(&[])).unwrap();
+    for (path, expected) in [
+        (root.sources(), "/chosen/sources.tsv"),
+        (root.manifest(), "/chosen/sinex-sample.json"),
+        (root.sample(), "/chosen/sample"),
+        (root.results(), "/chosen/out"),
+        (root.lock(), "/chosen/sample.lock"),
+    ] {
+        assert_eq!(path, Path::new(expected));
+    }
+}

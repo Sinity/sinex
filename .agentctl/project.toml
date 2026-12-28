@@ -7,7 +7,7 @@ root_markers = ["Cargo.toml", "flake.nix", "xtask"]
 kind = "nix-develop"
 command = ["nix", "develop", "--command"]
 cache_inputs = ["flake.nix", "flake.lock", "rust-toolchain.toml", "nix"]
-inherit = ["SCCACHE_CLIENT", "SCCACHE_SERVER_UDS", "SCCACHE_DIR", "HOME", "USER", "LANG", "PATH", "TMPDIR", "XDG_RUNTIME_DIR", "CARGO_TARGET_DIR", "SINEX_ROOT", "SINEX_BENCH_HOME", "SINEX_TEST_HISTORY_DIR", "SINNIX_TEMPORARY_ROOT"]
+inherit = ["SCCACHE_CLIENT", "SCCACHE_SERVER_UDS", "SCCACHE_DIR", "HOME", "USER", "LANG", "PATH", "TMPDIR", "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "CARGO_TARGET_DIR", "SINEX_ROOT", "SINEX_BENCH_HOME", "SINEX_TEST_HISTORY_DIR", "SINNIX_TEMPORARY_ROOT"]
 unset = ["DATABASE_URL", "PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "SQLX_OFFLINE"]
 [environment.values]
 # One-off checks leave incremental storage to repeated edit/test runs.

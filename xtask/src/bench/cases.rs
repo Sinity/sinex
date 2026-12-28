@@ -80,7 +80,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
                 "--host".as_ref(),
                 "bench".as_ref(),
             ],
-            Some(&phase),
+            &phase,
         )?;
         let accounting = &result["sources"]["google.youtube-history"]["accounting"];
         // The archived reading's record has no live reading, so reading it
@@ -148,7 +148,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
             "--host".as_ref(),
             "bench".as_ref(),
         ],
-        Some(&phase),
+        &phase,
     )?;
     fs::rename(phase.join("stage.stdout"), phase.join("source.stdout"))
         .map_err(|e| e.to_string())?;
@@ -167,7 +167,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
             "--host".as_ref(),
             "bench".as_ref(),
         ],
-        Some(&phase),
+        &phase,
     )?;
     let derived = query(
         &cluster,
