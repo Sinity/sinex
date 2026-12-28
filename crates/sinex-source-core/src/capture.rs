@@ -21,6 +21,7 @@ struct CaptureStatus {
 #[derive(Default)]
 struct Inner {
     stopped: bool,
+    stopped_at: Option<sinex_model::Timestamp>,
     children: Vec<Weak<Control>>,
     /// Sockets of running capture attempts, by registration number.
     readers: Vec<(u64, std::os::unix::net::UnixStream)>,
@@ -72,6 +73,15 @@ impl CaptureStop {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .stopped
+    }
+
+    /// When the stop was asked for: captures may miss what came after.
+    pub fn stopped_at(&self) -> Option<sinex_model::Timestamp> {
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stopped_at
     }
 
     /// Returns true when stopped, false when the interval elapses.
@@ -182,6 +192,7 @@ impl CaptureStatus {
                 return;
             }
             inner.stopped = true;
+            inner.stopped_at = Some(sinex_model::Timestamp::now());
             self.changed.notify_all();
             (
                 inner

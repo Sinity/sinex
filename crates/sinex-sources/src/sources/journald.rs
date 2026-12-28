@@ -678,6 +678,7 @@ super::input_format! {
     capture: |b, _context, stop| {
         capture(&b.input, CaptureSettings::of(&b.settings)?, stop).map_err(|e| e.to_string())
     },
+    catches_up: true,
 } }
 
 #[cfg(test)]

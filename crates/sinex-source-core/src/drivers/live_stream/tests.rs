@@ -335,3 +335,101 @@ fn an_unreadable_mark_is_absent_and_clearing_removes_it_from_disk() {
     );
     assert!(!other.join(UNABLE_FILE).exists());
 }
+
+/// Every gap the spool holds, as start, end and reason, in order.
+fn spooled_gaps(spool: &Path) -> Vec<(Timestamp, Timestamp, String)> {
+    let mut gaps = Vec::new();
+    for index in segments(spool).unwrap() {
+        let bytes = std::fs::read(segment_path(spool, index)).unwrap();
+        for line in bytes.split(|b| *b == b'\n') {
+            if let Some(gap) = spooled_gap(line, "example.stream") {
+                let gap = gap.unwrap();
+                gaps.push((gap.start.unwrap(), gap.end.unwrap(), gap.reason));
+            }
+        }
+    }
+    gaps
+}
+
+/// A process that ends takes its memory of marks with it.
+fn new_process(spool: &Path) {
+    unable_streams().lock().unwrap().remove(spool);
+}
+
+#[devkit::test]
+fn a_stop_is_a_gap_as_soon_as_capture_watches_again() {
+    let spool = dir();
+    let mut writer = SpoolWriter::open_unwatched(&spool, Rotation::default()).unwrap();
+    writer.watching().unwrap();
+    assert_eq!(
+        spooled_gaps(&spool),
+        [],
+        "nothing is known before a first start"
+    );
+    let stopped = Timestamp::now();
+    drop(writer);
+    mark_stopped(&spool, stopped).unwrap();
+    new_process(&spool);
+
+    let mut writer = SpoolWriter::open_unwatched(&spool, Rotation::default()).unwrap();
+    writer.append(Timestamp::now(), b"not proof").unwrap();
+    assert_eq!(spooled_gaps(&spool), [], "a line alone does not prove it");
+    let before = Timestamp::now();
+    writer.watching().unwrap();
+    let after = Timestamp::now();
+    let gaps = spooled_gaps(&spool);
+    assert_eq!(gaps.len(), 1);
+    let (start, end, reason) = &gaps[0];
+    assert_eq!((*start, reason.as_str()), (stopped, "not_running"));
+    assert!(before <= *end && *end <= after);
+    writer.watching().unwrap();
+    assert_eq!(spooled_gaps(&spool).len(), 1, "closed once");
+}
+
+/// A killed process leaves the mark as its capture last renewed it.
+#[devkit::test]
+fn a_kill_is_a_gap_from_the_last_time_the_mark_was_renewed() {
+    let spool = dir();
+    let mut writer = SpoolWriter::open_unwatched(&spool, Rotation::default()).unwrap();
+    writer.watching().unwrap();
+    let running = std::fs::read(spool.join(UNABLE_FILE)).unwrap();
+    drop(writer);
+    std::fs::write(spool.join(UNABLE_FILE), running).unwrap();
+    let renewed = Timestamp::from_unix_secs(4_000_000_000).unwrap();
+    File::options()
+        .write(true)
+        .open(spool.join(UNABLE_FILE))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(4_000_000_000))
+        .unwrap();
+    // A stop before the new capture watched says nothing about the kill.
+    mark_stopped(&spool, Timestamp::now()).unwrap();
+    new_process(&spool);
+    // Neither does a failed start in between, which rewrites the mark.
+    mark_unable(&spool, Timestamp::now(), Outage::CaptureFailed, "refused").unwrap();
+    new_process(&spool);
+    let mut writer = SpoolWriter::open_unwatched(&spool, Rotation::default()).unwrap();
+    writer.watching().unwrap();
+    let gaps = spooled_gaps(&spool);
+    assert_eq!(gaps.len(), 1);
+    assert_eq!((gaps[0].0, gaps[0].2.as_str()), (renewed, "interrupted"));
+}
+
+/// The end of a capture is known first and its cause just after.
+#[devkit::test]
+fn a_known_cause_replaces_the_bare_end_of_capture() {
+    let spool = dir();
+    let mut writer = SpoolWriter::open_unwatched(&spool, Rotation::default()).unwrap();
+    writer.watching().unwrap();
+    let before = Timestamp::now();
+    drop(writer);
+    let ended = Timestamp::now();
+    mark_unable(&spool, Timestamp::now(), Outage::Disconnected, "closed").unwrap();
+    mark_stopped(&spool, Timestamp::now()).unwrap();
+    let mut writer = SpoolWriter::open_unwatched(&spool, Rotation::default()).unwrap();
+    writer.watching().unwrap();
+    let gaps = spooled_gaps(&spool);
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].2, "disconnected");
+    assert!(before <= gaps[0].0 && gaps[0].0 <= ended);
+}

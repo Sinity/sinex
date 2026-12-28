@@ -208,6 +208,20 @@ impl Reader for Media {
     }
 }
 
+/// Capture into `dir` watches from now until the result is dropped. The time
+/// since it last did, if any, goes to `publish_gap` first, as start, end and
+/// reason.
+pub fn watching(
+    dir: &Path,
+    publish_gap: impl FnOnce(Timestamp, Timestamp, &str) -> std::io::Result<()>,
+) -> std::io::Result<super::live_stream::Watch> {
+    let now = Timestamp::now();
+    if let Some(unable) = super::live_stream::stored_unable(dir)? {
+        publish_gap(unable.since, now.max(unable.since), unable.outage.as_str())?;
+    }
+    super::live_stream::Watch::begin(dir, now)
+}
+
 /// Write a finished segment: the sidecar first, the data renamed into place
 /// last. `data` is a file capture already wrote in `dir` (with `.partial`).
 /// Each file is synced before it gets its final name, so after a host crash a
@@ -228,8 +242,6 @@ pub fn publish_segment(
     let mut health = counter.as_ref().map(|counter| counter.lock().unwrap());
     let length = std::fs::metadata(partial)?.len() + std::fs::metadata(&side)?.len();
     sinex_transport::durable::place(partial, &data)?;
-    // A stream that publishes a segment runs, whatever was thought before.
-    super::live_stream::clear_unable(dir)?;
     if let Some(health) = &mut health {
         health.captured_media(stem.to_owned(), length);
     }

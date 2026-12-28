@@ -1585,6 +1585,7 @@ fn consecutive_finite_captures_do_not_report_an_outage() {
     for _ in 0..2 {
         let count = capture_once(
             CaptureMode::Standalone,
+            true,
             |input, _, _| {
                 let mut writer = SpoolWriter::open(&input.input, Rotation::default())
                     .map_err(|e| e.to_string())?;
@@ -1610,4 +1611,93 @@ fn consecutive_finite_captures_do_not_report_an_outage() {
         let record: serde_json::Value = serde_json::from_str(&content).unwrap();
         assert_eq!(record["line"], "finite");
     }
+}
+
+/// The gaps in `spool`, as start, end and reason.
+fn spooled_gaps(
+    spool: &std::path::Path,
+) -> Vec<(sinex_model::Timestamp, sinex_model::Timestamp, String)> {
+    use sinex_source_core::drivers::live_stream::{segments, spooled_gap};
+    segments(spool)
+        .unwrap()
+        .into_iter()
+        .flat_map(|index| {
+            let text = std::fs::read(spool.join(format!("{index:012}.ndjson"))).unwrap();
+            text.split(|b| *b == b'\n')
+                .filter_map(|line| spooled_gap(line, "example.stream"))
+                .map(|gap| {
+                    let gap = gap.unwrap();
+                    (gap.start.unwrap(), gap.end.unwrap(), gap.reason)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// File watch between a clean stop and the moment it watches again: a file
+/// written then is in no record, and the gap covers it although nothing
+/// happens afterwards.
+#[devkit::test]
+fn a_file_change_while_file_watch_was_stopped_lies_in_its_gap() {
+    use sinex_model::Timestamp;
+    let dir = tempfile::tempdir().unwrap();
+    let (watched, spool) = (dir.path().join("watched"), dir.path().join("spool"));
+    std::fs::create_dir_all(&watched).unwrap();
+    std::fs::create_dir_all(&spool).unwrap();
+    let (format, binding) = binding(
+        "file-watch",
+        &spool,
+        "host",
+        serde_json::json!({"roots": [watched]}),
+    )
+    .unwrap();
+    assert!(!format.catches_up);
+    let watch_once = |during: &dyn Fn()| {
+        let stop = Arc::new(CaptureStop::new(None));
+        let (task_stop, task_binding) = (stop.clone(), binding.clone());
+        let capture = std::thread::spawn(move || {
+            capture_once(
+                CaptureMode::Supervised,
+                format.catches_up,
+                format.capture.unwrap(),
+                &task_binding,
+                &DiscoveryContext::default(),
+                &task_stop,
+            )
+        });
+        let mark = spool.join("unable.json");
+        let limit = Instant::now() + Duration::from_secs(20);
+        while !std::fs::read_to_string(&mark).is_ok_and(|text| text.contains("interrupted")) {
+            assert!(Instant::now() < limit, "file watch did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        during();
+        let before = Timestamp::now();
+        stop.stop();
+        let after = Timestamp::now();
+        capture.join().unwrap().unwrap();
+        (before, after)
+    };
+    let (before_stop, after_stop) = watch_once(&|| ());
+    assert_eq!(spooled_gaps(&spool), []);
+    std::fs::write(watched.join("missed"), b"x").unwrap();
+    let missed = Timestamp::now();
+    watch_once(&|| ());
+    let gaps = spooled_gaps(&spool);
+    assert_eq!(gaps.len(), 1);
+    let (start, end, reason) = &gaps[0];
+    assert!(before_stop <= *start && *start <= after_stop);
+    assert!(missed <= *end);
+    assert_eq!(reason, "not_running");
+}
+
+/// Only a capture that reads on from where it stopped may leave no gap.
+#[devkit::test]
+fn the_journal_alone_catches_up_after_a_stop() {
+    let catching_up: Vec<_> = sources::formats()
+        .iter()
+        .filter(|format| format.capture.is_some() && format.catches_up)
+        .map(|format| format.name)
+        .collect();
+    assert_eq!(catching_up, ["journald"]);
 }

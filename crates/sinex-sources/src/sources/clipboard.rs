@@ -20,7 +20,7 @@ use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolW
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::ffi::OsString;
-use std::io::{BufReader, Read};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -109,7 +109,7 @@ pub fn capture(
     spool: &Path,
     stop: &sinex_source_core::capture::CaptureStop,
 ) -> std::io::Result<u64> {
-    let mut writer = SpoolWriter::open(spool, Rotation::default())?;
+    let mut writer = SpoolWriter::open_unwatched(spool, Rotation::default())?;
     let mut command = Command::new("wl-paste");
     if selection == "primary" {
         command.arg("--primary");
@@ -123,9 +123,12 @@ pub fn capture(
     let Some(mut child) = stop.spawn(&mut command)? else {
         return Ok(0);
     };
-    let stdout = child.stdout().expect("piped stdout");
-    let n =
-        live_stream::capture_lines(BufReader::new(stdout), &mut writer, Duration::from_secs(1))?;
+    let mut stdout = BufReader::new(child.stdout().expect("piped stdout"));
+    // `wl-paste` prints the current selection once it watches.
+    if !stdout.fill_buf()?.is_empty() {
+        writer.watching()?;
+    }
+    let n = live_stream::capture_lines(stdout, &mut writer, Duration::from_secs(1))?;
     child.wait()?;
     Ok(n)
 }

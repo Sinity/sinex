@@ -384,6 +384,9 @@ pub struct InputFormat {
     pub source: SourceFor,
     pub reader: Option<ReaderFor>,
     pub capture: Option<Capture>,
+    /// Whether a capture that starts again reads what happened while it did
+    /// not run (the journal). Any other capture records that time as a gap.
+    pub catches_up: bool,
 }
 
 impl InputFormat {

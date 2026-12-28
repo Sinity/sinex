@@ -94,7 +94,7 @@ impl StatelessParser for MediaParser {
                     ),
                     start: Some(started_at),
                     end: Some(ended_at),
-                    reason: "capture_failed".into(),
+                    reason: s("reason").unwrap_or_else(|| "capture_failed".into()),
                     sequence: None,
                 },
             )]);
@@ -136,6 +136,35 @@ fn publish_gap(
         eprintln!("{report}; recording a gap for each interval it misses");
         *reported = Some(report);
     }
+    write_gap(
+        spool,
+        missing,
+        target,
+        (start, end),
+        "capture_failed",
+        failure,
+    )
+}
+
+/// The time before this capture in which none ran, then watching from now.
+fn watching(
+    spool: &Path,
+    missing: &str,
+    target: &str,
+) -> std::io::Result<sinex_source_core::drivers::live_stream::Watch> {
+    media::watching(spool, |start, end, reason| {
+        write_gap(spool, missing, target, (start, end), reason, &json!({}))
+    })
+}
+
+fn write_gap(
+    spool: &Path,
+    missing: &str,
+    target: &str,
+    (start, end): (Timestamp, Timestamp),
+    reason: &str,
+    failure: &Value,
+) -> std::io::Result<()> {
     let stem = stem(start, end, &format!("{missing}-{target}-gap"));
     let partial = spool.join(format!("{stem}.gap.partial"));
     std::fs::write(
@@ -148,7 +177,7 @@ fn publish_gap(
         &stem,
         "gap",
         &json!({
-            "kind": GAP, "missing": missing, "target": target,
+            "kind": GAP, "missing": missing, "target": target, "reason": reason,
             "started_ns": start.unix_ns().to_string(), "ended_ns": end.unix_ns().to_string(),
             "media_type": "application/json",
         }),
@@ -243,6 +272,7 @@ pub(crate) fn capture_screen(
     programs: &ScreenPrograms<'_>,
 ) -> std::io::Result<u64> {
     std::fs::create_dir_all(spool)?;
+    let _watch = watching(spool, "screen", "all")?;
     let mut n = 0;
     let mut reported = None;
     while !stop.stopped() {
@@ -330,6 +360,7 @@ fn capture_audio(
                 .stderr(Stdio::null()),
         )
         .is_ok_and(|status| status.is_some_and(|s| s.success()));
+    let _watch = watching(spool, "audio", "default")?;
     let mut n = 0;
     let mut reported = None;
     while !stop.stopped() {

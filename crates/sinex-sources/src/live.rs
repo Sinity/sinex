@@ -176,9 +176,11 @@ pub enum CaptureMode {
 }
 
 /// Both standalone capture and supervised producers must leave an interruption
-/// in the spool. The first successful write after restart closes its gap.
+/// in the spool. The next capture closes its gap. A stop is an interruption
+/// too, unless the format `catches_up` on it.
 pub fn capture_once(
     mode: CaptureMode,
+    catches_up: bool,
     capture: sinex_source_core::discovery::Capture,
     binding: &Binding,
     context: &DiscoveryContext,
@@ -186,7 +188,11 @@ pub fn capture_once(
 ) -> Result<u64, String> {
     use sinex_source_core::drivers::live_stream;
     let result = capture(binding, context, stop);
-    if stop.stopped() {
+    if let Some(at) = stop.stopped_at() {
+        if !catches_up {
+            live_stream::mark_stopped(&binding.input, at)
+                .map_err(|error| format!("{}: cannot record its stop: {error}", binding.name))?;
+        }
         return result;
     }
     let (outage, reason) = match &result {
@@ -250,12 +256,18 @@ fn start(
                 let started = Instant::now();
                 let error = match capture_once(
                     CaptureMode::Supervised,
+                    k.catches_up,
                     capture,
                     &b,
                     &context,
                     &thread_stop,
                 ) {
-                    _ if thread_stop.stopped() => return,
+                    result if thread_stop.stopped() => {
+                        if let Err(error) = result {
+                            eprintln!("{} capture while stopping: {error}", b.name);
+                        }
+                        return;
+                    }
                     Ok(_) => "source ended".to_owned(),
                     Err(error) => error,
                 };

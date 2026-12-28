@@ -1,3 +1,4 @@
+mod gaps;
 #[path = "../../../sinex-source-core/tests/support/hello.rs"]
 mod hello;
 use devkit::daemon::Daemon;

@@ -173,7 +173,7 @@ pub fn capture(
     spool: &Path,
     stop: &sinex_source_core::capture::CaptureStop,
 ) -> std::io::Result<u64> {
-    let mut writer = SpoolWriter::open(spool, Rotation::default())?;
+    let mut writer = SpoolWriter::open_unwatched(spool, Rotation::default())?;
     // The monitor starts first, so a change while the database is exported
     // is spooled after it rather than lost.
     let mut monitor = Command::new("udevadm");
@@ -189,8 +189,12 @@ pub fn capture(
     if let Some(present) = stop.output(Command::new("udevadm").args(["info", "--export-db"]))? {
         count += spool_blocks(&present[..], &mut writer, Duration::from_secs(1))?;
     }
-    let stdout = child.stdout().expect("piped stdout");
-    count += spool_blocks(BufReader::new(stdout), &mut writer, Duration::from_secs(1))?;
+    let mut stdout = BufReader::new(child.stdout().expect("piped stdout"));
+    // The monitor prints its heading once it receives events.
+    if !stdout.fill_buf()?.is_empty() {
+        writer.watching()?;
+    }
+    count += spool_blocks(stdout, &mut writer, Duration::from_secs(1))?;
     let status = child.wait()?;
     if !status.success() && !stop.stopped() {
         return Err(std::io::Error::other(format!(

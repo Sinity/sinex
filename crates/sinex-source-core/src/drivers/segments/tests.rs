@@ -160,7 +160,12 @@ fn recovery_clears_the_outage_only_after_its_statistics_record() {
             "stream",
         )
         .unwrap();
-    assert!(live_stream::stored_unable(root).unwrap().is_none());
+    // The stream runs again. What stays in the spool is the running capture's
+    // own mark, which would date a kill from here.
+    assert!(live_stream::unable().iter().all(|(spool, _)| spool != root));
+    let running = live_stream::stored_unable(root).unwrap().unwrap();
+    assert_eq!(running.outage, live_stream::Outage::Interrupted);
+    assert_eq!(running.since, at);
     let material = reader(root).poll(&Value::Null).unwrap().material.unwrap();
     let (start, end) = *material.records.last().unwrap();
     assert!(matches!(
@@ -168,6 +173,8 @@ fn recovery_clears_the_outage_only_after_its_statistics_record() {
         Some((pcapng::Block::Statistics { .. }, _))
     ));
     writer.close().unwrap();
+    let ended = live_stream::stored_unable(root).unwrap().unwrap();
+    assert_eq!(ended.outage, live_stream::Outage::NotRunning);
 }
 
 #[devkit::test]

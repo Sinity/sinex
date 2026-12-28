@@ -99,6 +99,60 @@ pub struct Cursor {
     /// its start so the next read sees it whole again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_record: Option<OpenRecord>,
+    /// Another file took the path, and none of its records was complete yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Left>,
+}
+
+/// The file that was followed before another one took its path. What was
+/// written to it after the last look is not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Left {
+    /// How far it was read.
+    pub offset: u64,
+    /// When the last look at it and the first look at the new file began, in
+    /// nanoseconds since the epoch.
+    pub looked_ns: i128,
+    pub found_ns: i128,
+}
+
+/// The manifest detail holding a [`LeftFile`].
+const LEFT: &str = "left";
+
+/// A followed file whose end may not have been read, as the material of the
+/// file after it records it.
+#[derive(Serialize, Deserialize)]
+struct LeftFile {
+    file: Left,
+    /// Where this material's first fresh record starts, 0 without one: the
+    /// gap is cited there, once.
+    record: usize,
+}
+
+/// The time in which records may have been written to a followed file that
+/// is no longer at its path, as a gap of `stream` cited at a record offset.
+pub(crate) fn left_gap(
+    manifest: &sinex_model::Manifest,
+    stream: &str,
+) -> Option<Result<(usize, sinex_model::event_types::capture::Gap), String>> {
+    let left = manifest.details.get(LEFT)?;
+    Some(
+        LeftFile::deserialize(left)
+            .map_err(|e| e.to_string())
+            .and_then(|LeftFile { file: left, record }| {
+                let at = |ns| sinex_model::Timestamp::from_unix_ns(ns).map_err(|e| e.to_string());
+                let start = at(left.looked_ns)?;
+                let gap = sinex_model::event_types::capture::Gap {
+                    stream: stream.to_owned(),
+                    start: Some(start),
+                    end: Some(at(left.found_ns)?.max(start)),
+                    reason: "replaced".into(),
+                    sequence: None,
+                };
+                Ok((record, gap))
+            })
+            .map_err(|e| format!("replaced file: {e}")),
+    )
 }
 
 /// A record that can still grow: where it was read and what its bytes were.
@@ -413,6 +467,7 @@ impl AppendFile {
             through: 0,
             history_waits: true,
             open_record: None,
+            left: None,
         })
         .expect("cursor serializes"))
     }
@@ -716,6 +771,15 @@ impl AppendFile {
             through: previous.through,
             history_waits: previous.history_waits,
             open_record: None,
+            left: if restarted && revision == RevisionChange::Replaced && !intact {
+                Some(previous.left.unwrap_or(Left {
+                    offset: previous.offset,
+                    looked_ns: previous.looked_ns,
+                    found_ns: looked,
+                }))
+            } else {
+                previous.left
+            },
             unrecorded_rewrite: if restarted
                 && matches!(
                     revision,
@@ -785,6 +849,16 @@ impl AppendFile {
                 )
             });
         let mut kept_runs = Vec::new();
+        // A writer that replaces its file with the history it keeps (a shell
+        // on exit) carries over the newest record read. A file without it is
+        // another one, and the end of the first may be unread.
+        let left = base.left.filter(|_| {
+            state.order.back().is_none_or(|(newest, _, _)| {
+                !records
+                    .iter()
+                    .any(|&(s, e)| blake3::hash(&data[s..e]).as_bytes() == newest)
+            })
+        });
         let (records, aligned, removed) = if restarted_records {
             let mut previous = std::mem::take(state);
             let aligning = !previous.is_empty();
@@ -872,12 +946,19 @@ impl AppendFile {
                 unrecorded_rewrite: None,
                 history_waits,
                 open_record,
+                left: None,
             })
             .expect("cursor serializes")
         };
         let mut manifest = sinex_model::Manifest::from_json(
             json!({"path": self.path.display().to_string(), "host": self.host, "file_offset": start, "media_type": "text/plain"}),
         );
+        if let Some(file) = left {
+            let record = records.first().map_or(0, |&(start, _)| start);
+            manifest
+                .details
+                .insert(LEFT.into(), json!(LeftFile { file, record }));
+        }
         if aligned {
             manifest.records = Some(records.clone());
             if !kept_runs.is_empty() {

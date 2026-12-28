@@ -2,6 +2,7 @@
 use crate::RecordResult;
 use crate::{Parser, RecordError, RecordShape};
 use serde_json::Value;
+use sinex_model::event_types::capture::Gap;
 use sinex_model::{
     Class, Manifest, MaterialId, Member, Origin, Payloads, ReadingOrder, RecordLocation,
     RecordOutcome,
@@ -399,6 +400,60 @@ impl<'a, P: Parser> Drainer<'a, P> {
         Ok(Some(self.finish_outcome(parsed, start)))
     }
 
+    /// A gap that capture recorded, cited at the record at `start`.
+    fn gap_outcome(
+        &self,
+        gap: Result<Gap, String>,
+        start: usize,
+        output_index: u64,
+        hash: blake3::Hash,
+    ) -> RecordOutcome {
+        let location = self.input.location(start);
+        let event = gap.and_then(|gap| {
+            gap.build(
+                self.input.source,
+                Origin::Record {
+                    location,
+                    output_index,
+                },
+                (self.input.reading_order)(start),
+                *hash.as_bytes(),
+                self.input.class,
+            )
+            .map_err(|e| e.to_string())
+        });
+        match event {
+            Ok(event) => RecordOutcome::Events {
+                location: Some(location),
+                events: vec![event],
+            },
+            Err(reason) => RecordOutcome::Failure { location, reason },
+        }
+    }
+
+    /// The gap of the file this one replaced. It stands beside the outcome
+    /// of the first record, whatever that is; a read that resumes after the
+    /// first record has already given it.
+    fn left_file(&self) -> Option<(usize, RecordOutcome)> {
+        if self.emitted || self.next != 0 {
+            return None;
+        }
+        let start = self.input.records.first().map_or(0, |&(start, _)| start);
+        let gap = crate::drivers::append_file::left_gap(self.input.manifest, self.input.source)?;
+        let gap = match gap {
+            Ok((record, _)) if record != start => return None,
+            gap => gap.map(|(_, gap)| gap),
+        };
+        let detail = self
+            .input
+            .manifest
+            .details
+            .get("left")
+            .map(ToString::to_string);
+        let hash = blake3::hash(detail.unwrap_or_default().as_bytes());
+        Some((start, self.gap_outcome(gap, start, BESIDE_RECORD, hash)))
+    }
+
     fn finish_outcome(
         &mut self,
         parsed: Result<Parsed<P>, RecordError>,
@@ -530,6 +585,9 @@ fn empty_chunk() -> DrainOutput {
     }
 }
 
+/// The output index of an event beside a record's own, which count from zero.
+const BESIDE_RECORD: u64 = u32::MAX as u64;
+
 fn place(chunk: &mut DrainOutput, outcome: RecordOutcome, events: usize, end: usize) {
     if matches!(outcome, RecordOutcome::Failure { .. }) {
         chunk.failures += 1;
@@ -551,6 +609,10 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
         // The carry after the chunk's last record. Serialized once per chunk,
         // not per record, so a growing carry costs nothing per record.
         let mut chunk_carry: Option<P::Carry> = None;
+        if let Some((start, outcome)) = self.left_file() {
+            place(&mut current, outcome, 1, start);
+            chunk_carry = Some(self.carry.clone());
+        }
         if let Some(p) = self.pending.take() {
             place(&mut current, p.outcome, p.events, p.end);
             bytes_in_chunk = p.size;
@@ -614,27 +676,7 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
                     && let Some(gap) =
                         crate::drivers::live_stream::spooled_gap(&raw, self.input.source)
                 {
-                    let location = self.input.location(start);
-                    let outcome = match gap.and_then(|gap| {
-                        gap.build(
-                            self.input.source,
-                            Origin::Record {
-                                location,
-                                output_index: 0,
-                            },
-                            (self.input.reading_order)(start),
-                            *blake3::hash(&raw).as_bytes(),
-                            self.input.class,
-                        )
-                        .map_err(|e| e.to_string())
-                    }) {
-                        Ok(event) => RecordOutcome::Events {
-                            location: Some(location),
-                            events: vec![event],
-                        },
-                        Err(reason) => RecordOutcome::Failure { location, reason },
-                    };
-                    (outcome, size)
+                    (self.gap_outcome(gap, start, 0, blake3::hash(&raw)), size)
                 } else {
                     let parsed = self.parse_one(start, || {
                         Ok((

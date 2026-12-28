@@ -215,3 +215,35 @@ fn a_failed_still_is_a_gap_for_its_output_and_the_next_still_is_kept() {
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
+
+/// Nothing was taken between two runs of capture: one gap names that time,
+/// and the stills of the second run do not erase it.
+#[devkit::test]
+fn the_time_between_two_captures_is_a_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path().join("spool");
+    let outputs = |_: &sinex_source_core::capture::CaptureStop| Vec::new();
+    let programs = ScreenPrograms {
+        still: "false".as_ref(),
+        outputs: &outputs,
+    };
+    let run = || {
+        let stop = sinex_source_core::capture::CaptureStop::new(None);
+        stop.stop();
+        capture_screen(&spool, Duration::from_millis(20), &stop, &programs).unwrap();
+        stop.stopped_at().unwrap()
+    };
+    let stopped = run();
+    assert_eq!(read_spool(&spool), []);
+    let restarted = Timestamp::now();
+    run();
+    let read = read_spool(&spool);
+    assert_eq!(read.len(), 1);
+    let (kind, gap, _) = &read[0];
+    assert_eq!(kind, "capture.gap");
+    assert_eq!(gap["stream"], "session.media:screen:all");
+    assert_eq!(gap["reason"], "not_running");
+    let at = |field: &str| serde_json::from_value::<Timestamp>(gap[field].clone()).unwrap();
+    assert!(stopped <= at("start") && at("start") <= restarted);
+    assert!(restarted <= at("end"));
+}

@@ -181,7 +181,9 @@ fn capture_until(
     let result = (|| {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-        let writer = Arc::new(Mutex::new(SpoolWriter::open(spool, Rotation::default())?));
+        let mut writer = SpoolWriter::open_unwatched(spool, Rotation::default())?;
+        writer.watching()?;
+        let writer = Arc::new(Mutex::new(writer));
         // Consume reports queued before the host configured persistent state.
         let previous = socket.with_extension("pending");
         let inherited = if previous != pending {

@@ -179,7 +179,7 @@ Capture survives everything downstream of it: the broker, the database, admissio
 
 ## Gaps
 
-Every interval in which a stream may have missed data is one `capture.gap` event: stream, start, end, reason, and a known or unknown missing count. A live stream that could not run is marked in its spool, surviving a restart, and the next captured line is preceded by a gap record from the first time it could not run to when the delivering capture began; the drain reads that record as the source's `capture.gap` before the parser sees any record ([streams](streams.md)). Every other source uses the same event.
+Every interval in which a stream may have missed data is one `capture.gap` event: stream, start, end, reason, and a known or unknown missing count. A live stream's spool holds one mark of the last time the stream was watched: renewed every ten seconds while capture runs, exact after a stop or a failure, and surviving a restart. When capture watches completely again (for file watch, once every directory below its roots is watched), it writes the time since that mark as a gap record at once, so a quiet period after a restart is not mistaken for watched time. The journal catches up by reading on from its last entry instead and records only a failure, before its next line. The drain reads a gap record as the source's `capture.gap` before the parser sees any record ([streams](streams.md)). Every other source uses the same event.
 
 | Reason | Meaning |
 |---|---|
@@ -190,6 +190,9 @@ Every interval in which a stream may have missed data is one `capture.gap` event
 | `capture_failed` | a capture program did not start, exited with a failure or wrote nothing for one interval (a screen still, an audio segment); the gap's stored record holds its exit status and error output |
 | `provider` | an expired sync token, a failed or partial page, a history 404 |
 | `sequence` | a gap in the source's own sequence numbers |
+| `not_running` | capture was stopped, or ended without saying why |
+| `interrupted` | capture was killed or the machine went down; it started at most ten seconds after the recorded start |
+| `replaced` | another file took a followed path and does not carry over the newest record read; what was written to the old file after the last look is not read. The interval lies between the two looks, and the material's `left` detail holds how far the old file was read |
 | `stalled` | a continuous source silent past its `silent_after` |
 
 - **Omissions stay countable.** Sequence numbers are assigned before enqueueing. `bus.connection` events hold connection start and end only.

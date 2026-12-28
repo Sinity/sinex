@@ -48,25 +48,25 @@ macro_rules! input_format {
     };
     (@reading [$($attr:meta),*] $vis:vis $name:ident = $format:literal; ($specs:expr); ($source:expr);
         $discovery:expr; [$($accept:expr),*]; [$($discover:expr)?]; $plan:expr;
-        reader: $kind:ident $(($driver:path))?, $(capture: $capture:expr,)?
+        reader: $kind:ident $(($driver:path))?, $(capture: $capture:expr,)? $(catches_up: $catches_up:expr,)?
     ) => {
         input_format!(@build [$($attr),*] $vis $name = $format; ($specs); ($source);
             $discovery; [$($accept),*]; [$($discover)?]; $plan;
-            input_format!(@reader $kind $(($driver))?); [$($capture)?]
+            input_format!(@reader $kind $(($driver))?); [$($capture)?]; [$($catches_up)?]
         );
     };
     (@reading [$($attr:meta),*] $vis:vis $name:ident = $format:literal; ($specs:expr); ($source:expr);
         $discovery:expr; [$($accept:expr),*]; [$($discover:expr)?]; $plan:expr;
-        reader: |$b:ident| $body:expr, $(capture: $capture:expr,)?
+        reader: |$b:ident| $body:expr, $(capture: $capture:expr,)? $(catches_up: $catches_up:expr,)?
     ) => {
         input_format!(@build [$($attr),*] $vis $name = $format; ($specs); ($source);
             $discovery; [$($accept),*]; [$($discover)?]; $plan;
-            Some(|$b| $body); [$($capture)?]
+            Some(|$b| $body); [$($capture)?]; [$($catches_up)?]
         );
     };
     (@build [$($attr:meta),*] $vis:vis $name:ident = $format:literal; ($specs:expr); ($source:expr);
         $discovery:expr; [$($accept:expr),*]; [$($discover:expr)?]; $plan:expr;
-        $reader:expr; [$($capture:expr)?]
+        $reader:expr; [$($capture:expr)?]; [$($catches_up:expr)?]
     ) => {
         $(#[$attr])*
         $vis const $name: ::sinex_source_core::InputFormat = ::sinex_source_core::InputFormat {
@@ -75,10 +75,13 @@ macro_rules! input_format {
             discover: input_format!(@discover $($discover)?),
             plan: $plan,
             reader: $reader, capture: input_format!(@capture $($capture)?),
+            catches_up: input_format!(@catches_up $($catches_up)?),
         };
     };
     (@discover) => { $crate::discovery::discover_format };
     (@discover $discover:expr) => { $discover };
+    (@catches_up) => { false };
+    (@catches_up $catches_up:expr) => { $catches_up };
     (@capture) => { None };
     (@capture $capture:expr) => { Some($capture) };
     (@reader none) => { None };

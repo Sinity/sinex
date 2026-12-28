@@ -129,6 +129,7 @@ pub struct SegmentWriter {
     dirty: bool,
     failed: bool,
     health: Option<spool_health::Counter>,
+    watch: Option<live_stream::Watch>,
 }
 
 impl SegmentWriter {
@@ -163,6 +164,7 @@ impl SegmentWriter {
             synced: None,
             dirty: false,
             failed: false,
+            watch: None,
         };
         writer.start()?;
         Ok(writer)
@@ -220,7 +222,8 @@ impl SegmentWriter {
         Ok(())
     }
 
-    /// Preserve the outage until the statistics block carrying it is durable.
+    /// The stream is watched from `at` on. Preserve the outage until the
+    /// statistics block carrying it is durable.
     pub fn resume_gap(
         &mut self,
         at: Timestamp,
@@ -237,9 +240,8 @@ impl SegmentWriter {
             })?;
             self.record(&block)?;
             self.sync()?;
-            live_stream::clear_unable(&self.dir)?;
-            self.directory.file.sync_all()?;
         }
+        self.watch = Some(live_stream::Watch::begin(&self.dir, at)?);
         Ok(())
     }
 

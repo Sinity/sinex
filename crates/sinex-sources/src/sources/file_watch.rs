@@ -297,7 +297,7 @@ fn capture_until(
 ) -> std::io::Result<u64> {
     roots.validate().map_err(std::io::Error::other)?;
     let mut roots = roots.clone();
-    let mut writer = SpoolWriter::open(spool, Rotation::default())?;
+    let mut writer = SpoolWriter::open_unwatched(spool, Rotation::default())?;
     // Capturing the output of capture creates an unbounded feedback loop.
     roots.excluded_roots.push(std::path::absolute(spool)?);
     roots.excluded_roots.push(std::fs::canonicalize(spool)?);
@@ -367,6 +367,9 @@ fn capture_until(
     };
     for root in &roots.roots {
         watch_tree(WatchChange::Add, root, &mut writer, &mut count)?;
+    }
+    if !stop.stopped() {
+        writer.watching()?;
     }
     writer.sync()?;
     let mut last_sync = Instant::now();

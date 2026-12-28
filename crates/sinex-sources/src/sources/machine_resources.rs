@@ -288,12 +288,13 @@ fn capture(spool: &Path, stop: &sinex_source_core::capture::CaptureStop) -> io::
         boot_id: fs::read_to_string("/proc/sys/kernel/random/boot_id")?
             .trim()
             .into(),
-        writer: SpoolWriter::open(spool, Rotation::default())?,
+        writer: SpoolWriter::open_unwatched(spool, Rotation::default())?,
         count: 0,
     };
     while !stop.stopped() {
         let start = Instant::now();
         collector.collect()?;
+        collector.writer.watching()?;
         if stop.wait(Duration::from_secs(1).saturating_sub(start.elapsed())) {
             break;
         }

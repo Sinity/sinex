@@ -1193,7 +1193,7 @@ fn a_file_cut_and_grown_back_to_its_old_length_is_read_again() {
 /// Rotation by rename and by copy and truncate. The new file repeats the old
 /// one's first line, and that line keeps its earlier reading. What the
 /// writer added to the renamed file after the last look is not in the
-/// followed path any more, and this reader does not read it.
+/// followed path any more: the time since that look is recorded as a gap.
 #[devkit::test]
 fn a_rotated_file_is_read_from_its_start_and_continues_the_chain() {
     for (by_rename, expected) in [
@@ -1236,6 +1236,21 @@ fn a_rotated_file_is_read_from_its_start_and_continues_the_chain() {
             Some(&json!([[0, 7, old.id, 0]])),
             "the repeated line points at its earlier reading"
         );
+        let gap = left_gap(&new.manifest, "example.log").map(Result::unwrap);
+        assert_eq!(gap.is_some(), by_rename);
+        if let Some((record, gap)) = gap {
+            let last_look = first.observation.observed_at.unwrap();
+            assert_eq!(record, 7, "cited at the first line that is new");
+            assert_eq!(gap.stream, "example.log");
+            assert_eq!(gap.start, Some(last_look));
+            assert_eq!(gap.end, read.observation.observed_at);
+            assert_eq!(gap.reason, "replaced");
+            assert_eq!(
+                new.manifest.details["left"]["file"]["offset"],
+                json!(19),
+                "how far the old file was read"
+            );
+        }
     }
 }
 
@@ -1263,4 +1278,51 @@ fn a_half_line_is_completed_after_a_restart() {
     let next = follow(&path).poll(&cursor, &mut state).unwrap();
     assert_eq!(next.revision, RevisionChange::Appended);
     assert_eq!(records(&next), ["two\n", "three\n"]);
+}
+
+/// The first look at the new file finds no complete line. The gap still
+/// starts at the last look at the old one.
+#[devkit::test]
+fn a_file_replaced_by_a_half_line_keeps_its_gap_until_a_record_is_read() {
+    let path = temp("log");
+    std::fs::write(&path, b"old\n").unwrap();
+    let d = follow(&path);
+    let mut state = AppendState::default();
+    let first = d.poll(&Value::Null, &mut state).unwrap();
+    std::fs::rename(&path, path.with_extension("1")).unwrap();
+    std::fs::write(&path, b"ne").unwrap();
+    let half = d.poll(&stored(&first), &mut state).unwrap();
+    assert!(half.material.is_none());
+    std::fs::write(&path, b"new\n").unwrap();
+    let read = d.poll(&half.cursor_without_material, &mut state).unwrap();
+    let (_, gap) = left_gap(&read.material.as_ref().unwrap().manifest, "example.log")
+        .unwrap()
+        .unwrap();
+    assert_eq!(gap.start, first.observation.observed_at);
+    assert_eq!(gap.end, half.observation.observed_at);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"next\n")
+        .unwrap();
+    let next = d.poll(&stored(&read), &mut state).unwrap();
+    assert!(left_gap(&next.material.unwrap().manifest, "example.log").is_none());
+}
+
+/// A shell on exit writes its whole history to a new file and renames it.
+#[devkit::test]
+fn a_replacement_that_carries_the_newest_record_over_is_no_gap() {
+    let path = temp("history");
+    std::fs::write(&path, b"one\ntwo\n").unwrap();
+    let d = follow(&path);
+    let mut state = AppendState::default();
+    let cursor = stored(&d.poll(&Value::Null, &mut state).unwrap());
+    let replacement = path.with_extension("new");
+    std::fs::write(&replacement, b"two\nthree\n").unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    let read = d.poll(&cursor, &mut state).unwrap();
+    assert_eq!(read.revision, RevisionChange::Replaced);
+    assert_eq!(records(&read), ["three\n"]);
+    assert!(left_gap(&read.material.unwrap().manifest, "example.log").is_none());
 }

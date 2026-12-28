@@ -5,6 +5,7 @@ use crate::writer::WriterHandle;
 use crate::{Error, Result};
 use serde_json::Value;
 use sinex_model::{Class, RunId};
+use sinex_source_core::registry::{Intake, Shape};
 use sinex_source_core::shared_pass::SharedReadStart;
 use sinex_source_core::{Binding, InputFormat, Reader, Source, drivers};
 use sinex_store::{Blobs, positions};
@@ -286,6 +287,10 @@ pub(crate) async fn read(
                             })
                             .flat_map(|other| other.event_types.iter().copied()),
                     );
+                    if spec.intake == Intake::Input(Shape::AppendFile) {
+                        // The reader's own, when another file takes the path.
+                        emits.push("capture.gap");
+                    }
                     emits.sort_unstable();
                     emits.dedup();
                     sinex_store::runs::start(

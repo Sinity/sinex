@@ -12,12 +12,17 @@
 //! captured bytes are not UTF-8, so the stored material keeps exactly what
 //! arrived.
 //!
+//! While a capture watches, its spool holds a mark that is renewed every few
+//! seconds ([`Watch`]), so the end of watching is known after a clean stop
+//! and bounded after a kill. A capture whose past is gone closes the time
+//! before it with a gap as soon as it watches completely
+//! ([`SpoolWriter::watching`]), whether or not anything happens afterwards.
 //! A stream that cannot run (its program or socket is missing, its source
 //! refuses the connection) is remembered per spool with the time it was
 //! first found so and the reason ([`mark_unable`]), in memory for the
 //! producer's health report and as a file in the spool directory so a
-//! restart keeps it. The next record appended to that spool is preceded by a
-//! gap record, `{"received_ns": "<ns>", "gap": {"start", "end", "reason"}}`,
+//! restart keeps it. A capture that catches up by reading closes that time
+//! with its next record instead. Either way the spool gets a gap record, `{"received_ns": "<ns>", "gap": {"start", "end", "reason"}}`,
 //! covering the interval. The drain reads a gap record as a `capture.gap` of
 //! the spool's source before its parser sees any record ([`spooled_gap`]),
 //! so every live stream records its outages the same way.
@@ -44,6 +49,11 @@ pub enum Outage {
     Disconnected,
     /// The capture program did not start or exited with a failure.
     CaptureFailed,
+    /// Capture was stopped, or ended without saying why.
+    NotRunning,
+    /// Capture ended without a stop: it was killed, or the machine went
+    /// down. The time is the last one it is known to have watched.
+    Interrupted,
 }
 
 impl Outage {
@@ -51,6 +61,8 @@ impl Outage {
         match self {
             Self::Disconnected => "disconnected",
             Self::CaptureFailed => "capture_failed",
+            Self::NotRunning => "not_running",
+            Self::Interrupted => "interrupted",
         }
     }
 }
@@ -77,6 +89,13 @@ fn store_unable(spool: &Path, unable: &Unable) -> std::io::Result<()> {
     let tmp = spool.join(format!(".{UNABLE_FILE}.tmp"));
     let mut file = File::create(&tmp)?;
     file.write_all(&serde_json::to_vec(unable).expect("JSON serializes"))?;
+    if unable.outage == Outage::Interrupted
+        && let Ok(since) = u64::try_from(unable.since.unix_ns())
+    {
+        // The file's time is the last one watched, also when only the reason
+        // changes.
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_nanos(since))?;
+    }
     file.sync_all()?;
     std::fs::rename(&tmp, spool.join(UNABLE_FILE))?;
     File::open(spool)?.sync_all()
@@ -85,16 +104,134 @@ fn store_unable(spool: &Path, unable: &Unable) -> std::io::Result<()> {
 /// The mark a previous capture process left in `spool`. A mark cut short by
 /// a crash says nothing usable and counts as none.
 pub(super) fn stored_unable(spool: &Path) -> std::io::Result<Option<Unable>> {
-    match std::fs::read(spool.join(UNABLE_FILE)) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+    use std::io::Read;
+    let mut file = match File::open(spool.join(UNABLE_FILE)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let Ok(mut unable) = serde_json::from_slice::<Unable>(&bytes) else {
+        return Ok(None);
+    };
+    if unable.outage == Outage::Interrupted {
+        // A watching capture renews only the file's time.
+        let renewed = file
+            .metadata()?
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|at| i128::try_from(at.as_nanos()).ok())
+            .and_then(|ns| Timestamp::from_unix_ns(ns).ok());
+        unable.since = renewed.map_or(unable.since, |at| at.max(unable.since));
+    }
+    Ok(Some(unable))
+}
+
+/// How often a watching capture renews its mark: the most time a gap after
+/// a kill can include that was in fact watched.
+const RENEW_EVERY: Duration = Duration::from_secs(10);
+
+/// A capture that watches now. Dropping it says that watching ended, for
+/// whatever reason; [`mark_unable`] and [`mark_stopped`] then say why.
+pub struct Watch {
+    spool: PathBuf,
+    done: Option<std::sync::mpsc::Sender<()>>,
+    renewing: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watch {
+    /// Replace whatever mark `spool` holds: its time is already a gap.
+    pub(super) fn begin(spool: &Path, at: Timestamp) -> std::io::Result<Self> {
+        let mut streams = unable_streams().lock().unwrap_or_else(|e| e.into_inner());
+        store_unable(
+            spool,
+            &Unable {
+                since: at,
+                outage: Outage::Interrupted,
+                reason: "capture ended without a stop".into(),
+            },
+        )?;
+        streams.remove(spool);
+        drop(streams);
+        let mark = OpenOptions::new()
+            .write(true)
+            .open(spool.join(UNABLE_FILE))?;
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        let shown = spool.to_owned();
+        let renewing = std::thread::Builder::new()
+            .name("watch-mark".into())
+            .spawn(move || {
+                while ended.recv_timeout(RENEW_EVERY)
+                    == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    if let Err(error) = mark.set_modified(std::time::SystemTime::now()) {
+                        eprintln!("{}: cannot renew the watch mark: {error}", shown.display());
+                    }
+                }
+            })?;
+        Ok(Self {
+            spool: spool.to_owned(),
+            done: Some(done),
+            renewing: Some(renewing),
+        })
     }
 }
 
+impl Drop for Watch {
+    fn drop(&mut self) {
+        drop(self.done.take());
+        if let Some(renewing) = self.renewing.take()
+            && renewing.join().is_err()
+        {
+            eprintln!("{}: renewing the watch mark panicked", self.spool.display());
+        }
+        let ended = Unable {
+            since: Timestamp::now(),
+            outage: Outage::NotRunning,
+            reason: "capture ended".into(),
+        };
+        // An outage marked meanwhile began earlier and says more.
+        let result = stored_unable(&self.spool).and_then(|stored| match stored {
+            Some(stored) if stored.outage == Outage::Interrupted => {
+                store_unable(&self.spool, &ended)
+            }
+            _ => Ok(()),
+        });
+        if let Err(error) = result {
+            eprintln!(
+                "{}: cannot mark the end of watching: {error}",
+                self.spool.display()
+            );
+        }
+    }
+}
+
+/// Capture into `spool` was told to stop at `at`. A time that began earlier
+/// stays: nothing watched since then either.
+pub fn mark_stopped(spool: &Path, at: Timestamp) -> std::io::Result<()> {
+    let streams = unable_streams().lock().unwrap_or_else(|e| e.into_inner());
+    let since = match stored_unable(spool)? {
+        Some(stored) if stored.outage != Outage::NotRunning => return Ok(()),
+        Some(stored) => stored.since.min(at),
+        None => at,
+    };
+    let stopped = store_unable(
+        spool,
+        &Unable {
+            since,
+            outage: Outage::NotRunning,
+            reason: "capture was stopped".into(),
+        },
+    );
+    drop(streams);
+    stopped
+}
+
 /// Remember that the stream spooled at `spool` cannot run now. The first
-/// time and its outage stay, across restarts too; the detail follows the
-/// latest attempt.
+/// time and its outage stay, across restarts too, except that a known cause
+/// replaces the bare end of capture; the detail follows the latest attempt.
 pub fn mark_unable(
     spool: &Path,
     at: Timestamp,
@@ -108,7 +245,10 @@ pub fn mark_unable(
     };
     let unable = Unable {
         since: first.as_ref().map_or(at, |first| first.since),
-        outage: first.as_ref().map_or(outage, |first| first.outage),
+        outage: match &first {
+            Some(first) if first.outage != Outage::NotRunning => first.outage,
+            _ => outage,
+        },
         reason: reason.to_owned(),
     };
     if streams.get(spool) != Some(&unable) {
@@ -182,8 +322,13 @@ pub struct SpoolWriter {
     /// A write failed part way: the segment may end in a partial frame, so
     /// the next frame starts a new segment instead of joining it.
     torn: bool,
-    /// When this capture began: where the gap of an outage before it ends.
+    /// When this capture began: where the gap of an outage before it ends,
+    /// for a capture that catches up on it by reading.
     began: Timestamp,
+    /// Whether an appended line proves that the stream runs. A capture whose
+    /// past is gone says itself when it watches.
+    lines_prove: bool,
+    watch: Option<Watch>,
 }
 
 const SEGMENT_SUFFIX: &str = ".ndjson";
@@ -320,7 +465,48 @@ impl SpoolWriter {
             syncs: 0,
             torn: false,
             began: Timestamp::now(),
+            lines_prove: true,
+            watch: None,
         })
+    }
+
+    /// Open the spool of a capture whose past is gone: only
+    /// [`Self::watching`] ends the time nothing was watched.
+    pub fn open_unwatched(dir: impl Into<PathBuf>, rotation: Rotation) -> std::io::Result<Self> {
+        Ok(Self {
+            lines_prove: false,
+            ..Self::open(dir, rotation)?
+        })
+    }
+
+    /// From now on nothing is missed. The time before, back to the last one
+    /// known to be watched, becomes a gap at once: nothing may ever follow.
+    pub fn watching(&mut self) -> std::io::Result<()> {
+        if self.watch.is_some() {
+            return Ok(());
+        }
+        let now = Timestamp::now();
+        self.close_gap(now, now)?;
+        // Replaces the closed mark in one rename, after its gap is synced.
+        self.watch = Some(Watch::begin(&self.dir, now)?);
+        Ok(())
+    }
+
+    /// Append the gap of the time marked in this spool, if any, and sync it.
+    fn close_gap(&mut self, received: Timestamp, end: Timestamp) -> std::io::Result<bool> {
+        let Some(unable) = held_unable(&self.dir) else {
+            return Ok(false);
+        };
+        self.write(&gap_frame(
+            received,
+            &SpooledGap {
+                start: Some(unable.since),
+                end: Some(end.max(unable.since)),
+                reason: unable.outage.as_str().into(),
+            },
+        ))?;
+        self.sync()?;
+        Ok(true)
     }
 
     /// Append one received line (without its terminator).
@@ -332,16 +518,7 @@ impl SpoolWriter {
         // A stream that delivers a line runs, whatever was thought before.
         // The time it could not, until this capture began, is a gap, synced
         // before the mark goes so a crash cannot lose both.
-        if let Some(unable) = held_unable(&self.dir) {
-            self.write(&gap_frame(
-                received,
-                &SpooledGap {
-                    start: Some(unable.since),
-                    end: Some(self.began.max(unable.since)),
-                    reason: unable.outage.as_str().into(),
-                },
-            ))?;
-            self.sync()?;
+        if self.lines_prove && self.close_gap(received, self.began)? {
             clear_unable(&self.dir)?;
         }
         self.write(&frame(received, line))
