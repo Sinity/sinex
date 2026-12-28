@@ -392,16 +392,11 @@ fn a_kill_is_a_gap_from_the_last_time_the_mark_was_renewed() {
     let spool = dir();
     let mut writer = SpoolWriter::open_unwatched(&spool, Rotation::default()).unwrap();
     writer.watching().unwrap();
-    let running = std::fs::read(spool.join(UNABLE_FILE)).unwrap();
+    let mut running = stored_unable(&spool).unwrap().unwrap();
     drop(writer);
-    std::fs::write(spool.join(UNABLE_FILE), running).unwrap();
     let renewed = Timestamp::from_unix_secs(4_000_000_000).unwrap();
-    File::options()
-        .write(true)
-        .open(spool.join(UNABLE_FILE))
-        .unwrap()
-        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(4_000_000_000))
-        .unwrap();
+    running.since = renewed;
+    std::fs::write(spool.join(UNABLE_FILE), mark_bytes(&running)).unwrap();
     // A stop before the new capture watched says nothing about the kill.
     mark_stopped(&spool, Timestamp::now()).unwrap();
     new_process(&spool);
@@ -413,6 +408,191 @@ fn a_kill_is_a_gap_from_the_last_time_the_mark_was_renewed() {
     let gaps = spooled_gaps(&spool);
     assert_eq!(gaps.len(), 1);
     assert_eq!((gaps[0].0, gaps[0].2.as_str()), (renewed, "interrupted"));
+}
+
+/// A backup keeps the bytes of a spool and not its files' times or inodes.
+#[devkit::test]
+fn a_restored_mark_still_says_when_capture_last_watched() {
+    let (spool, restored) = (dir(), dir());
+    std::fs::create_dir_all(&spool).unwrap();
+    std::fs::create_dir_all(&restored).unwrap();
+    let began = Timestamp::now();
+    let watch = Watch::renewed_every(Duration::from_millis(2), &spool, began).unwrap();
+    while stored_unable(&spool).unwrap().unwrap().since == began {
+        std::thread::yield_now();
+    }
+    std::fs::copy(spool.join(UNABLE_FILE), restored.join(UNABLE_FILE)).unwrap();
+    drop(watch);
+    let ended = Timestamp::now();
+    File::options()
+        .write(true)
+        .open(restored.join(UNABLE_FILE))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(4_000_000_000))
+        .unwrap();
+    let mark = stored_unable(&restored).unwrap().unwrap();
+    assert_eq!(mark.outage, Outage::Interrupted);
+    assert!(began < mark.since && mark.since <= ended);
+}
+
+/// A spool holding `lines` in its first segment.
+fn spool_of(lines: &[&str]) -> PathBuf {
+    let spool = dir();
+    std::fs::create_dir_all(&spool).unwrap();
+    add(&spool, lines);
+    spool
+}
+
+fn add(spool: &Path, lines: &[&str]) {
+    let mut segment = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(segment_path(spool, 0))
+        .unwrap();
+    for line in lines {
+        segment
+            .write_all(&frame(
+                Timestamp::from_unix_secs(1).unwrap(),
+                line.as_bytes(),
+            ))
+            .unwrap();
+    }
+}
+
+/// The gap that the material of one look records for the file before it.
+fn left(acquired: &Acquired) -> Option<Gap> {
+    let material = acquired.material.as_ref().unwrap();
+    super::super::append_file::left_gap(&material.manifest, "example.stream")
+        .map(|gap| gap.unwrap().1)
+}
+
+/// A backup restores a segment's bytes in a new file, which may have grown
+/// since the last look and may grow before the next. These lines have no key,
+/// so reading one again would store it twice.
+#[devkit::test]
+fn a_restored_spool_is_read_on_from_the_cursor_without_a_gap() {
+    for (in_backup, after_restore) in [
+        (&[][..], &[][..]),
+        (&["pending"][..], &[][..]),
+        (&[][..], &["grown"][..]),
+        (&["pending"][..], &["grown"][..]),
+    ] {
+        let spool = spool_of(&["read before"]);
+        let first = stream(&spool).poll(&Value::Null).unwrap();
+        add(&spool, in_backup);
+        let restored = dir();
+        std::fs::create_dir_all(&restored).unwrap();
+        std::fs::copy(segment_path(&spool, 0), segment_path(&restored, 0)).unwrap();
+        add(&restored, after_restore);
+
+        let mut live = stream(&restored);
+        let next = live.poll(&end_cursor(&first)).unwrap();
+        let unread = [in_backup, after_restore].concat();
+        let cursor = if unread.is_empty() {
+            assert!(next.material.is_none());
+            next.cursor_without_material.clone()
+        } else {
+            assert_eq!(lines_of(&next), unread);
+            assert_eq!(left(&next), None);
+            assert_eq!(
+                next.material.as_ref().unwrap().previous_part,
+                Some(first.material.as_ref().unwrap().id)
+            );
+            end_cursor(&next)
+        };
+        add(&restored, &["later"]);
+        let later = live.poll(&cursor).unwrap();
+        assert_eq!(lines_of(&later), ["later"]);
+        assert_eq!(left(&later), None);
+    }
+}
+
+/// Hashing a whole segment at every look would cost more the longer it grows.
+/// Changed bytes before the cursor show which look reads them.
+#[devkit::test]
+fn a_grown_segment_is_checked_from_its_start_only_by_a_new_reader() {
+    let spool = spool_of(&["first"]);
+    let mut live = stream(&spool);
+    let first = live.poll(&Value::Null).unwrap();
+    let segment = File::options()
+        .write(true)
+        .open(segment_path(&spool, 0))
+        .unwrap();
+    segment.write_all_at(b" ", 0).unwrap();
+    let mut cursor = end_cursor(&first);
+    for line in ["second", "third"] {
+        add(&spool, &[line]);
+        let next = live.poll(&cursor).unwrap();
+        assert_eq!(lines_of(&next), [line]);
+        cursor = end_cursor(&next);
+    }
+    segment.write_all_at(b"{", 0).unwrap();
+    add(&spool, &["fourth"]);
+    let next = stream(&spool).poll(&cursor).unwrap();
+    assert_eq!(lines_of(&next), ["fourth"], "the original bytes match");
+
+    segment.write_all_at(b" ", 0).unwrap();
+    let again = stream(&spool).poll(&cursor).unwrap();
+    let material = again.material.as_ref().unwrap();
+    assert_eq!(material.records.len(), 4, "other bytes are read again");
+}
+
+/// A failed admission polls again from the cursor before it.
+#[devkit::test]
+fn a_look_from_an_earlier_cursor_reads_the_same_lines_again() {
+    let spool = spool_of(&["first"]);
+    let mut live = stream(&spool);
+    let cursor = end_cursor(&live.poll(&Value::Null).unwrap());
+    add(&spool, &["second"]);
+    for _ in 0..2 {
+        let next = live.poll(&cursor).unwrap();
+        assert_eq!(lines_of(&next), ["second"]);
+        assert_eq!(left(&next), None);
+    }
+}
+
+/// A new file that does not hold the bytes read before may lack records that
+/// were never read.
+#[devkit::test]
+fn a_spool_segment_with_other_or_fewer_bytes_leaves_a_gap() {
+    for lines in [&["first", "other", "third"][..], &["first"][..]] {
+        let first = stream(&spool_of(&["first", "second"]))
+            .poll(&Value::Null)
+            .unwrap();
+        let next = stream(&spool_of(lines)).poll(&end_cursor(&first)).unwrap();
+        assert_eq!(lines_of(&next), lines);
+        let gap = left(&next).unwrap();
+        assert_eq!(gap.start, first.observation.observed_at);
+        assert_eq!(gap.end, next.observation.observed_at);
+        assert_eq!(gap.reason, "replaced");
+    }
+}
+
+/// Capture had stopped or died long before the backup was made.
+#[devkit::test]
+fn a_mark_older_than_the_backup_starts_the_gap_at_its_own_time() {
+    for outage in [Outage::NotRunning, Outage::Interrupted] {
+        let (spool, restored) = (dir(), dir());
+        let since = Timestamp::from_unix_secs(1_000_000_000).unwrap();
+        store_unable(
+            &spool,
+            &Unable {
+                since,
+                outage,
+                reason: "synthetic".into(),
+            },
+        )
+        .unwrap();
+        std::fs::create_dir_all(&restored).unwrap();
+        std::fs::copy(spool.join(UNABLE_FILE), restored.join(UNABLE_FILE)).unwrap();
+        let before = Timestamp::now();
+        let mut writer = SpoolWriter::open_unwatched(&restored, Rotation::default()).unwrap();
+        writer.watching().unwrap();
+        let gaps = spooled_gaps(&restored);
+        assert_eq!(gaps.len(), 1);
+        assert_eq!((gaps[0].0, gaps[0].2.as_str()), (since, outage.as_str()));
+        assert!(before <= gaps[0].1);
+    }
 }
 
 /// The end of a capture is known first and its cause just after.

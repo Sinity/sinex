@@ -1,7 +1,7 @@
 //! Append-only pcapng capture. Segment numbers order files, capture UUIDs
 //! delimit parser history. A successor seals an interrupted predecessor even
 //! if the writer never reached its explicit close marker.
-use super::append_file::{AppendFile, AppendState};
+use super::append_file::{AppendFile, SpoolRead};
 use super::live_stream::{self, Rotation};
 use super::{Acquired, DriverError, pcapng, spool_health};
 use crate::binding::Reader;
@@ -293,6 +293,7 @@ pub struct Segments {
     input: InputRef,
     more: bool,
     staged: Option<InputAccess>,
+    read: Option<SpoolRead>,
 }
 
 impl Segments {
@@ -302,6 +303,7 @@ impl Segments {
             input,
             more: false,
             staged: None,
+            read: None,
         }
     }
 }
@@ -379,8 +381,7 @@ impl Reader for Segments {
             } else {
                 file.framer
             };
-            let mut acquired =
-                file.acquire_with_eof(&inner, &mut AppendState::default(), access, eof)?;
+            let mut acquired = file.acquire_spooled(&inner, &mut self.read, access, eof)?;
             acquired.input = self.input.clone();
             let Some(material) = acquired.material.as_mut() else {
                 if acquired.observation.unavailable.is_none() && later {

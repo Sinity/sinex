@@ -26,7 +26,7 @@
 //! covering the interval. The drain reads a gap record as a `capture.gap` of
 //! the spool's source before its parser sees any record ([`spooled_gap`]),
 //! so every live stream records its outages the same way.
-use super::append_file::{AppendFile, AppendState, lines};
+use super::append_file::{AppendFile, SpoolRead, lines};
 use super::{Acquired, DriverError};
 use crate::binding::Reader;
 use crate::input::InputAccess;
@@ -37,7 +37,7 @@ use sinex_model::json::JsonExt;
 use sinex_model::{InputRef, MaterialId, RevisionChange, Timestamp};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::{ffi::OsStrExt, fs::FileExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -84,18 +84,19 @@ fn unable_streams() -> &'static std::sync::Mutex<std::collections::BTreeMap<Path
 
 const UNABLE_FILE: &str = "unable.json";
 
+/// The mark's bytes, filled with spaces to one length, so that a watching
+/// capture renews its mark with one write in place.
+fn mark_bytes(unable: &Unable) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec(unable).expect("JSON serializes");
+    bytes.resize(bytes.len().max(256), b' ');
+    bytes
+}
+
 fn store_unable(spool: &Path, unable: &Unable) -> std::io::Result<()> {
     std::fs::create_dir_all(spool)?;
     let tmp = spool.join(format!(".{UNABLE_FILE}.tmp"));
     let mut file = File::create(&tmp)?;
-    file.write_all(&serde_json::to_vec(unable).expect("JSON serializes"))?;
-    if unable.outage == Outage::Interrupted
-        && let Ok(since) = u64::try_from(unable.since.unix_ns())
-    {
-        // The file's time is the last one watched, also when only the reason
-        // changes.
-        file.set_modified(std::time::UNIX_EPOCH + Duration::from_nanos(since))?;
-    }
+    file.write_all(&mark_bytes(unable))?;
     file.sync_all()?;
     std::fs::rename(&tmp, spool.join(UNABLE_FILE))?;
     File::open(spool)?.sync_all()
@@ -104,29 +105,11 @@ fn store_unable(spool: &Path, unable: &Unable) -> std::io::Result<()> {
 /// The mark a previous capture process left in `spool`. A mark cut short by
 /// a crash says nothing usable and counts as none.
 pub(super) fn stored_unable(spool: &Path) -> std::io::Result<Option<Unable>> {
-    use std::io::Read;
-    let mut file = match File::open(spool.join(UNABLE_FILE)) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    let Ok(mut unable) = serde_json::from_slice::<Unable>(&bytes) else {
-        return Ok(None);
-    };
-    if unable.outage == Outage::Interrupted {
-        // A watching capture renews only the file's time.
-        let renewed = file
-            .metadata()?
-            .modified()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|at| i128::try_from(at.as_nanos()).ok())
-            .and_then(|ns| Timestamp::from_unix_ns(ns).ok());
-        unable.since = renewed.map_or(unable.since, |at| at.max(unable.since));
+    match std::fs::read(spool.join(UNABLE_FILE)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
-    Ok(Some(unable))
 }
 
 /// How often a watching capture renews its mark: the most time a gap after
@@ -144,15 +127,17 @@ pub struct Watch {
 impl Watch {
     /// Replace whatever mark `spool` holds: its time is already a gap.
     pub(super) fn begin(spool: &Path, at: Timestamp) -> std::io::Result<Self> {
+        Self::renewed_every(RENEW_EVERY, spool, at)
+    }
+
+    fn renewed_every(every: Duration, spool: &Path, at: Timestamp) -> std::io::Result<Self> {
         let mut streams = unable_streams().lock().unwrap_or_else(|e| e.into_inner());
-        store_unable(
-            spool,
-            &Unable {
-                since: at,
-                outage: Outage::Interrupted,
-                reason: "capture ended without a stop".into(),
-            },
-        )?;
+        let mut watched = Unable {
+            since: at,
+            outage: Outage::Interrupted,
+            reason: "capture ended without a stop".into(),
+        };
+        store_unable(spool, &watched)?;
         streams.remove(spool);
         drop(streams);
         let mark = OpenOptions::new()
@@ -163,10 +148,11 @@ impl Watch {
         let renewing = std::thread::Builder::new()
             .name("watch-mark".into())
             .spawn(move || {
-                while ended.recv_timeout(RENEW_EVERY)
-                    == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                {
-                    if let Err(error) = mark.set_modified(std::time::SystemTime::now()) {
+                while ended.recv_timeout(every) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    // In the content, not only in the file's time: a restored
+                    // spool has the bytes of its backup and new times.
+                    watched.since = Timestamp::now().max(watched.since);
+                    if let Err(error) = mark.write_all_at(&mark_bytes(&watched), 0) {
                         eprintln!("{}: cannot renew the watch mark: {error}", shown.display());
                     }
                 }
@@ -644,6 +630,7 @@ pub struct LiveStream {
     pub input: InputRef,
     staged: Option<InputAccess>,
     more: bool,
+    read: Option<SpoolRead>,
 }
 
 impl LiveStream {
@@ -653,6 +640,7 @@ impl LiveStream {
             input,
             staged: None,
             more: false,
+            read: None,
         }
     }
 }
@@ -724,8 +712,8 @@ impl Reader for LiveStream {
                 host: self.input.host.clone(),
                 framer: crate::Framer::incremental(lines),
             };
-            // A spool only grows, so there is no rewrite to align against.
-            let mut acquired = file.acquire(&state.inner, &mut AppendState::default(), access)?;
+            let mut acquired =
+                file.acquire_spooled(&state.inner, &mut self.read, access, file.framer)?;
             acquired.input = self.input.clone();
             if let Some(material) = &mut acquired.material {
                 let inner_part = material.part_index;
