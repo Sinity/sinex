@@ -375,7 +375,9 @@ fn sinexd_binary_measured(out: &Path) -> Result<(PathBuf, Value), String> {
 /// A throwaway PostgreSQL cluster for one bench run. Keep its log after shutdown.
 struct Cluster {
     data: PathBuf,
-    socket: PathBuf,
+    /// Apart from `data`: a run's directory can be deeper than the 107 bytes
+    /// a Unix socket path may have.
+    socket: tempfile::TempDir,
     stopped: bool,
 }
 
@@ -384,8 +386,17 @@ impl Cluster {
     /// then `settings` (`name=value`) over them.
     fn start(dir: &Path, fsync: bool, settings: &[String]) -> Result<Cluster, String> {
         let data = dir.join("data");
-        let socket = dir.to_path_buf();
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let shared_memory = Path::new("/dev/shm");
+        let base = if shared_memory.is_dir() {
+            shared_memory.to_path_buf()
+        } else {
+            env::temp_dir()
+        };
+        let socket = tempfile::Builder::new()
+            .prefix("sinex-pg-")
+            .tempdir_in(base)
+            .map_err(|e| format!("socket directory: {e}"))?;
         let ok = Command::new("initdb")
             .args([
                 "--no-sync",
@@ -404,7 +415,10 @@ impl Cluster {
             return Err("initdb failed".into());
         }
         let mut configuration = measurements::postgres_configuration(fsync, settings)?;
-        let directory = format!("\"{}\"", socket.to_string_lossy().replace('"', "\"\""));
+        let directory = format!(
+            "\"{}\"",
+            socket.path().to_string_lossy().replace('"', "\"\"")
+        );
         configuration.push_str(&format!(
             "listen_addresses = ''\nunix_socket_directories = '{}'\n",
             directory.replace('\\', "\\\\").replace('\'', "''")
@@ -434,7 +448,7 @@ impl Cluster {
         }
         let ok = Command::new("createdb")
             .arg("-h")
-            .arg(&cluster.socket)
+            .arg(cluster.socket.path())
             .args(["-U", "sinex", "sinex"])
             .status()
             .map_err(|e| e.to_string())?
@@ -487,14 +501,14 @@ impl Cluster {
     }
 
     fn url(&self) -> String {
-        measurements::socket_url(&self.socket)
+        measurements::socket_url(self.socket.path())
     }
 
     /// Run `sql` in the bench database and return its unaligned output.
     fn psql(&self, sql: &str) -> Option<String> {
         let out = Command::new("psql")
             .arg("-h")
-            .arg(&self.socket)
+            .arg(self.socket.path())
             .args(["-U", "sinex", "-v", "ON_ERROR_STOP=1", "-Atc", sql, "sinex"])
             .output()
             .ok()?;
@@ -506,7 +520,7 @@ impl Cluster {
     fn database_mb(&self) -> Option<f64> {
         let out = Command::new("psql")
             .arg("-h")
-            .arg(&self.socket)
+            .arg(self.socket.path())
             .args([
                 "-U",
                 "sinex",

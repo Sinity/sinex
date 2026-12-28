@@ -158,8 +158,10 @@ fn disposable_postgres_releases_data_and_keeps_logs() {
     let root = env::temp_dir().join(format!("bc-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let settings = ["shared_buffers=16MB".into()];
+    // Deeper than a Unix socket path may be, as a run's directory can be.
+    let deep = "measurement-".repeat(10);
     let measured = (|| -> Result<(), String> {
-        let _cluster = Cluster::start(&root.join("measurement"), true, &settings)?;
+        let _cluster = Cluster::start(&root.join(&deep), true, &settings)?;
         Err("measurement failed".into())
     })();
     assert_eq!(measured.unwrap_err(), "measurement failed");
@@ -171,7 +173,7 @@ fn disposable_postgres_releases_data_and_keeps_logs() {
     assert!(started.is_err());
     let mut completed = Cluster::start(&root.join("completed"), true, &settings).unwrap();
     completed.stop().unwrap();
-    for name in ["measurement", "startup", "completed"] {
+    for name in [deep.as_str(), "startup", "completed"] {
         let directory = root.join(name);
         assert!(!directory.join("data").exists(), "{name} kept its database");
         assert!(directory.join("log").is_file(), "{name} lost its log");

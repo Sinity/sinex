@@ -98,7 +98,7 @@ pub(super) fn postgres_configuration(disk: bool, overrides: &[String]) -> Result
 pub(super) fn query(cluster: &Cluster, sql: &str) -> Result<Value, String> {
     let output = Command::new("psql")
         .arg("-h")
-        .arg(&cluster.socket)
+        .arg(cluster.socket.path())
         .args([
             "-U",
             "sinex",
