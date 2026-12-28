@@ -4374,7 +4374,6 @@ dependencies = [
  "sinex-derivations",
  "sinex-features",
  "sinex-model",
- "sinex-protocol",
  "tokio",
 ]
 
@@ -4404,6 +4403,7 @@ dependencies = [
  "serde_json",
  "sinex-commands",
  "sinex-features",
+ "sinex-model",
  "sinex-protocol",
  "tokio",
 ]
@@ -4539,7 +4539,6 @@ name = "sinex-library"
 version = "0.1.0"
 dependencies = [
  "authored",
- "blake3",
  "devkit",
  "ranking",
  "rustix",
@@ -4559,6 +4558,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "sinex-media"
+version = "0.1.0"
+dependencies = [
+ "command-surface",
+ "devkit",
+ "sinex-client",
+ "sinex-features",
+ "sinex-model",
+ "sinex-transport",
+ "tokio",
 ]
 
 [[package]]
@@ -4837,6 +4849,7 @@ dependencies = [
  "sinex-client",
  "sinex-commands",
  "sinex-features",
+ "sinex-media",
  "sinex-model",
  "sinex-process",
  "sinex-protocol",
@@ -4886,6 +4899,7 @@ dependencies = [
  "sinex-derivations",
  "sinex-features",
  "sinex-library",
+ "sinex-media",
  "sinex-model",
  "sinex-process",
  "sinex-protocol",

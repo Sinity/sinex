@@ -12,3 +12,4 @@ pub mod backup;
 
 pub mod durable;
 pub mod sparse;
+pub mod verified_file;

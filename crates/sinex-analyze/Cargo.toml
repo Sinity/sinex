@@ -11,7 +11,6 @@ sinex-analysis.workspace = true
 sinex-client.workspace = true
 sinex-derivations.workspace = true
 sinex-model.workspace = true
-sinex-protocol.workspace = true
 command-surface.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 jiff.workspace = true

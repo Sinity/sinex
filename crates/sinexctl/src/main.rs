@@ -282,26 +282,65 @@ fn local(kind: FailureKind, message: impl Into<String>) -> Failure {
     Failure::new(kind, message)
 }
 
-/// `library-open`: ask the daemon where the item's bytes are, hand that file to
-/// the player for its type, and record the view with how long the player ran.
-async fn open_and_record(client: &Client, request: &Request, item: &str) -> ExitCode {
-    let target = match client.call(request).await {
-        Ok((_, Reply::Ok { result })) => result,
-        Ok((_, Reply::Failed { failure } | Reply::StoppedEarly { failure, .. })) => {
-            return fail(&failure, false);
+/// The file `library-open` opens and its player: a copy on this machine that
+/// still holds the item's bytes, else the bytes the daemon has stored,
+/// written out for the player. A named rendition is the daemon's to find.
+async fn file_to_open(
+    client: &Client,
+    item: &str,
+    rendition: Option<&str>,
+) -> Result<(String, &'static str), Failure> {
+    async fn ask(client: &Client, name: &str, request: Request) -> Result<Value, Failure> {
+        match client.call(&request).await {
+            Ok((_, Reply::Ok { result })) => Ok(result),
+            Ok((_, Reply::Failed { failure } | Reply::StoppedEarly { failure, .. })) => {
+                Err(failure)
+            }
+            Err(e) => Err(e.failure(name)),
         }
-        Err(e) => return fail(&e.failure("library-open"), false),
+    }
+    fn field<'a>(answer: &'a Value, operation: &str, name: &str) -> Result<&'a str, Failure> {
+        answer[name].as_str().ok_or_else(|| {
+            client::protocol_mismatch(operation, format!("the answer named no {name}"))
+        })
+    }
+    if rendition.is_none() {
+        let request = Request::LibraryItem {
+            item: item.to_owned(),
+        };
+        let view = ask(client, "library-item", request).await?;
+        let content = field(&view, "library-item", "content")?;
+        if let Some(path) = sinex_media::verified_copy(client, content).await? {
+            let media_type = field(&view, "library-item", "media_type")?;
+            return Ok((
+                path.to_string_lossy().into_owned(),
+                sinex_media::player_for(media_type),
+            ));
+        }
+    }
+    let request = Request::LibraryOpen {
+        item: item.to_owned(),
+        rendition: rendition.map(str::to_owned),
     };
-    let (Some(path), Some(player)) = (target["path"].as_str(), target["player"].as_str()) else {
-        return fail(
-            &client::protocol_mismatch("library-open", "the answer named no file or player"),
-            false,
-        );
+    let target = ask(client, "library-open", request).await?;
+    let media_type = field(&target, "library-open", "media_type")?;
+    Ok((
+        field(&target, "library-open", "path")?.to_owned(),
+        sinex_media::player_for(media_type),
+    ))
+}
+
+/// `library-open`: hand the item's file to the player for its type, and
+/// record the view with how long the player ran.
+async fn open_and_record(client: &Client, item: &str, rendition: Option<&str>) -> ExitCode {
+    let (path, player) = match file_to_open(client, item, rendition).await {
+        Ok(found) => found,
+        Err(failure) => return fail(&failure, false),
     };
     eprintln!("opening {path} with {player}");
     let started = std::time::Instant::now();
     let status = tokio::process::Command::new(player)
-        .arg(path)
+        .arg(&path)
         .stdin(std::process::Stdio::null())
         .status()
         .await;
@@ -655,10 +694,10 @@ async fn main() -> ExitCode {
         Ok(r) => r,
         Err(failure) => return fail(&failure, json),
     };
-    if let Request::LibraryOpen { item, .. } = &request
+    if let Request::LibraryOpen { item, rendition } = &request
         && !json
     {
-        return open_and_record(&client, &request, item).await;
+        return open_and_record(&client, item, rendition.as_deref()).await;
     }
     let all = matches.get_flag("all");
     let mut request = request;

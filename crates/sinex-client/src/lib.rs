@@ -2,6 +2,10 @@
 //! the one client the CLI, the MCP server and applications outside the daemon
 //! share. The caller names the endpoint and the token; nothing here reads the
 //! environment.
+mod events;
+
+pub use events::{Events, any_of, quoted};
+
 use command_surface::{Failure, FailureKind};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -344,7 +348,7 @@ impl Client {
         if !status.is_success() {
             return Err(refusal(status, body).await);
         }
-        let mut events = Events::default();
+        let mut events = EventStream::default();
         while let Some((event, data)) = events.next(&mut body).await? {
             match event.as_str() {
                 "notice" => eprintln!("# {data}"),
@@ -422,7 +426,7 @@ impl Client {
         if !status.is_success() {
             return Err(refusal(status, body).await);
         }
-        let mut events = Events::default();
+        let mut events = EventStream::default();
         match events.next(&mut body).await? {
             Some((event, data)) if event == "snapshot" => Ok((
                 data,
@@ -451,7 +455,7 @@ impl Client {
 pub struct BackupStream {
     _connection: Connection,
     body: hyper::body::Incoming,
-    events: Events,
+    events: EventStream,
 }
 
 impl BackupStream {
@@ -489,12 +493,12 @@ async fn refusal(status: StatusCode, body: hyper::body::Incoming) -> ClientError
 /// Server-sent events read from a response body: each an event name and
 /// its data lines joined.
 #[derive(Default)]
-struct Events {
+struct EventStream {
     buffer: Vec<u8>,
     position: Option<i64>,
 }
 
-impl Events {
+impl EventStream {
     async fn next(
         &mut self,
         body: &mut hyper::body::Incoming,

@@ -6,6 +6,7 @@ mod exact_payloads;
 mod library;
 mod material_only;
 mod outside_analysis;
+mod outside_library;
 mod protocol;
 mod query_examples;
 mod sql_boundary;
@@ -296,6 +297,20 @@ async fn call(w: &World, token: Option<&str>, body: Value) -> (StatusCode, Value
     let status = resp.status();
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// `w` served on a socket, and a client of it holding `token`.
+fn serve(w: &World, token: &str) -> (tempfile::TempDir, sinex_client::Client) {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("s");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    tokio::spawn(axum::serve(listener, w.app.clone()).into_future());
+    let client = sinex_client::Client {
+        endpoint: sinex_client::Endpoint::Unix(socket),
+        token: token.into(),
+        deadline: command_surface::Deadline::None,
+    };
+    (directory, client)
 }
 
 // Functional fixtures exercise data semantics independently of latency defaults.

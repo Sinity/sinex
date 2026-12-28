@@ -11,6 +11,7 @@ async-nats.workspace = true
 futures.workspace = true
 sinex-transport.workspace = true
 sinex-client.workspace = true
+sinex-media.workspace = true
 sinex-commands.workspace = true
 sinex-model.workspace = true
 sinex-process.workspace = true

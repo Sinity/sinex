@@ -111,7 +111,7 @@ impl Library<'_> {
         let hash = reading.content.clone();
         let size = reading.size;
         let file = tokio::task::spawn_blocking(move || {
-            sinex_library::render::VerifiedFile::open(&path, size, &hash)
+            sinex_transport::verified_file::VerifiedFile::open(&path, size, &hash)
         })
         .await?
         .ok_or_else(|| Error::refused("the original file does not match the recorded bytes"))?;

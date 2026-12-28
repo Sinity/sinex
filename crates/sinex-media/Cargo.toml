@@ -1,0 +1,21 @@
+[package]
+name = "sinex-media"
+description = "The media library outside the daemon: finding and opening files through the public client."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+sinex-client.workspace = true
+sinex-model.workspace = true
+sinex-transport.workspace = true
+command-surface.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+sinex-features.workspace = true
+devkit.workspace = true
+
+[lints]
+workspace = true

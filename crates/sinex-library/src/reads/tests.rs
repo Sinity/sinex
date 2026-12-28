@@ -33,7 +33,8 @@ fn copy(part_index: u32, content: &str) -> serde_json::Value {
 
 #[devkit::test]
 fn a_replayed_library_scan_does_not_replace_newer_copy_facts() {
-    let copies = latest_copies(vec![copy(1, "new"), copy(0, "old")]).unwrap();
+    let copies =
+        FileCopy::current(decode::<FileCopy>(COPY, vec![copy(1, "new"), copy(0, "old")]).unwrap());
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].content, "new");
 }

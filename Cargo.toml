@@ -18,6 +18,7 @@ members = [
     "crates/sinex-analysis",
     "crates/sinex-analyze",
     "crates/sinex-library",
+    "crates/sinex-media",
     "crates/sinexd",
     "crates/sinex-session",
     "crates/sinex-capture",
@@ -115,6 +116,7 @@ sinex-sealing = { path = "crates/sinex-sealing" }
 sinex-derivations = { path = "crates/sinex-derivations" }
 sinex-analysis = { path = "crates/sinex-analysis" }
 sinex-analyze = { path = "crates/sinex-analyze" }
+sinex-media = { path = "crates/sinex-media" }
 sinex-library = { path = "crates/sinex-library" }
 
 [workspace.lints.rust]

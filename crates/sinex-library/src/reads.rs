@@ -22,20 +22,6 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-fn latest_copies(rows: Vec<serde_json::Value>) -> Result<Vec<FileCopy>> {
-    let mut latest = std::collections::BTreeMap::new();
-    for copy in decode::<FileCopy>(COPY, rows)? {
-        let key = (copy.host.clone(), copy.root.clone(), copy.path.clone());
-        if latest
-            .get(&key)
-            .is_none_or(|old: &FileCopy| copy.part_index >= old.part_index)
-        {
-            latest.insert(key, copy);
-        }
-    }
-    Ok(latest.into_values().collect())
-}
-
 fn decode<T: DeserializeOwned>(kind: &'static str, rows: Vec<serde_json::Value>) -> Result<Vec<T>> {
     rows.into_iter()
         .map(|v| serde_json::from_value(v).map_err(|e| Error::Decode(kind, e.to_string())))
@@ -57,7 +43,7 @@ pub async fn items_at(conn: &mut Conn, keys: &[String]) -> Result<Vec<Item>> {
 pub async fn copies(conn: &mut Conn, host: &str, root: &str) -> Result<Vec<FileCopy>> {
     let rows =
         payloads::live_where(conn, COPY, &["root"], &[root.to_owned()], RecordStates::Any).await?;
-    Ok(latest_copies(rows)?
+    Ok(FileCopy::current(decode(COPY, rows)?)
         .into_iter()
         .filter(|a| a.host == host)
         .collect())
@@ -70,7 +56,7 @@ pub async fn copies_at(conn: &mut Conn, keys: &[String]) -> Result<Vec<FileCopy>
         .filter_map(|k| k.split_once(':').map(|(_, p)| p.to_owned()))
         .collect();
     let rows = payloads::live_copies(conn, CopyField::Path, &paths).await?;
-    Ok(latest_copies(rows)?
+    Ok(FileCopy::current(decode(COPY, rows)?)
         .into_iter()
         .filter(|a| keys.contains(&format!("{}:{}", a.host, a.path)))
         .collect())
@@ -85,10 +71,7 @@ pub async fn copies_of(conn: &mut Conn, content: &str) -> Result<Vec<FileCopy>> 
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    let mut all = copies_at(conn, &keys).await?;
-    all.retain(|copy| copy.content == content);
-    all.sort_by_key(|a| a.vanished_at.is_some());
-    Ok(all)
+    Ok(FileCopy::holding(copies_at(conn, &keys).await?, content))
 }
 
 /// The current revision of an item, withdrawn or not.

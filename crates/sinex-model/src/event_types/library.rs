@@ -67,6 +67,35 @@ pub struct FileCopy {
     pub vanished_at: Option<Timestamp>,
 }
 
+impl FileCopy {
+    /// The current copy at each path of each root, from live copies in commit
+    /// order: a scan names its parts in capture order, so replaying an older
+    /// scan does not replace what a newer one found.
+    pub fn current(copies: impl IntoIterator<Item = Self>) -> Vec<Self> {
+        let mut latest = std::collections::BTreeMap::new();
+        for copy in copies {
+            let key = (copy.host.clone(), copy.root.clone(), copy.path.clone());
+            if latest
+                .get(&key)
+                .is_none_or(|old: &Self| copy.part_index >= old.part_index)
+            {
+                latest.insert(key, copy);
+            }
+        }
+        latest.into_values().collect()
+    }
+
+    /// The current copies holding `content`, those still present first.
+    /// `copies` are all live copies at the paths that ever held it: a path
+    /// whose bytes changed since holds something else.
+    pub fn holding(copies: impl IntoIterator<Item = Self>, content: &str) -> Vec<Self> {
+        let mut holding = Self::current(copies);
+        holding.retain(|copy| copy.content == content);
+        holding.sort_by_key(|copy| copy.vanished_at.is_some());
+        holding
+    }
+}
+
 /// One revision of an item. The live reading is the current revision; the
 /// original renditions describe its revisions. New bytes at the same item key
 /// make a new revision; equal bytes at an unrelated key are a different item.

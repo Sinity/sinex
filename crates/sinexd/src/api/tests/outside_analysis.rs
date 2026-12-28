@@ -83,20 +83,6 @@ fn observed(from: i64, to: i64) -> Event {
     )
 }
 
-/// `w` served on a socket, and a client of it holding `token`.
-fn serve(w: &World, token: &str) -> (tempfile::TempDir, sinex_client::Client) {
-    let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("s");
-    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    tokio::spawn(axum::serve(listener, w.app.clone()).into_future());
-    let client = sinex_client::Client {
-        endpoint: sinex_client::Endpoint::Unix(socket),
-        token: token.into(),
-        deadline: command_surface::Deadline::None,
-    };
-    (directory, client)
-}
-
 /// The daemon's stored answer and the outside one at its position.
 async fn both(w: &World, token: &str, last: i64) -> (Value, Value, Answer) {
     let (first, last) = (day(0).to_string(), day(last).to_string());

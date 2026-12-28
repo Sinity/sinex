@@ -58,6 +58,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 [dev-dependencies]
 sinex-analyze.workspace = true
 sinex-client.workspace = true
+sinex-media.workspace = true
 sinex-features.workspace = true
 signals = { workspace = true, features = ["conformance"] }
 rustix = { version = "1", features = ["fs", "process"] }

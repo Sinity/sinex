@@ -63,7 +63,7 @@ fn allowed(name: &str) -> Result<&'static [&'static str], String> {
         "sinex-query" => Ok(&["sinex-model"]),
         "sinex-protocol" | "sinex-schema" | "sinex-derivations" => Ok(&["sinex-model"]),
         "sinex-commands" => Ok(&["sinex-protocol"]),
-        "sinex-client" => Ok(&["sinex-commands", "sinex-protocol"]),
+        "sinex-client" => Ok(&["sinex-commands", "sinex-model", "sinex-protocol"]),
         // Statistics over derived events read the metric declarations.
         "sinex-analysis" => Ok(&["sinex-model", "sinex-derivations"]),
         // An application outside the daemon: the public client and pure code.
@@ -72,8 +72,8 @@ fn allowed(name: &str) -> Result<&'static [&'static str], String> {
             "sinex-client",
             "sinex-derivations",
             "sinex-model",
-            "sinex-protocol",
         ]),
+        "sinex-media" => Ok(&["sinex-client", "sinex-model", "sinex-transport"]),
         "sinex-transport" => Ok(&["sinex-model", "sinex-protocol"]),
         // Source capture uses transport helpers; shared drivers own producer frames.
         "sinex-sources" => Ok(&[
@@ -116,6 +116,7 @@ fn allowed(name: &str) -> Result<&'static [&'static str], String> {
             // Only the tests: the same question asked from outside.
             "sinex-analyze",
             "sinex-client",
+            "sinex-media",
         ]),
         "sinex-session" => Ok(&[
             "sinex-model",
@@ -132,6 +133,7 @@ fn allowed(name: &str) -> Result<&'static [&'static str], String> {
         ]),
         "sinexctl" => Ok(&[
             "sinex-client",
+            "sinex-media",
             "sinex-commands",
             "sinex-model",
             "sinex-protocol",
@@ -164,6 +166,7 @@ const RUNTIME_RULES: &[(&str, RuntimeRule)] = &[
     ("sinex-process", RuntimeRule::NoDatabase),
     ("sinex-client", RuntimeRule::NoDatabase),
     ("sinex-analyze", RuntimeRule::NoDatabase),
+    ("sinex-media", RuntimeRule::NoDatabase),
     ("sinexctl", RuntimeRule::NoDatabase),
 ];
 impl RuntimeRule {

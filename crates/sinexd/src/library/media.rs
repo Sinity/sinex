@@ -7,6 +7,7 @@ use sinex_library::{items, reads, render};
 use sinex_model::Timestamp;
 use sinex_model::event_types::library::{LibraryRecord, Rendition, RenditionRole};
 use sinex_sources::sources::library as library_source;
+use sinex_transport::verified_file::verified;
 use sqlx::PgConnection;
 use std::path::PathBuf;
 
@@ -26,7 +27,7 @@ impl Library<'_> {
             let p = PathBuf::from(&a.path);
             let size = a.size;
             let c = content.to_owned();
-            let ok = tokio::task::spawn_blocking(move || render::verified(&p, size, &c)).await?;
+            let ok = tokio::task::spawn_blocking(move || verified(&p, size, &c)).await?;
             if ok {
                 return Ok((PathBuf::from(&a.path), true));
             }
@@ -37,7 +38,7 @@ impl Library<'_> {
         let cached_target = target.clone();
         let cached_content = content.clone();
         if tokio::task::spawn_blocking(move || {
-            render::verified(
+            verified(
                 &cached_target,
                 std::fs::metadata(&cached_target)
                     .map(|value| value.len())
@@ -56,7 +57,7 @@ impl Library<'_> {
             .pop()
             .flatten();
         tokio::task::spawn_blocking(move || -> R<(PathBuf, bool)> {
-            if render::verified(&target, std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0), &content) {
+            if verified(&target, std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0), &content) {
                 return Ok((target, false));
             }
             let located = located.ok_or_else(|| Error::bad_request(format!(
@@ -109,7 +110,6 @@ impl Library<'_> {
             "media_type": media_type,
             "path": path,
             "verified_copy_on_disk": on_disk,
-            "player": render::player_for(&media_type, None),
         }))
     }
 
