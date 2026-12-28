@@ -8,4 +8,7 @@ pub mod stage;
 pub mod unimplemented;
 
 #[cfg(test)]
+mod test_sockets;
+
+#[cfg(test)]
 use sinex_source_core::test_support;

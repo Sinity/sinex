@@ -133,7 +133,7 @@ async fn doctor_keeps_search_lag_and_past_failures_informational(db: devkit::pg:
     let staged = Command::new(env!("CARGO_BIN_EXE_sinexd"))
         .args(["admin", "stage", "--database", &database, "--store"])
         .arg(&store)
-        .args(["--zone", "UTC", "--parser", "zsh"])
+        .args(["--zone", "UTC", "--parser", "zsh", "--deadline", "none"])
         .arg(&history)
         .output()
         .unwrap();

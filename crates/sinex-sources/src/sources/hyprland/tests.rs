@@ -224,7 +224,7 @@ fn open_descriptors() -> usize {
 #[devkit::test]
 fn a_finished_connection_leaves_no_socket_registered_with_stop() {
     use std::io::Write;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_sockets::socket_dir();
     let socket = dir.path().join("socket2");
     let spool = dir.path().join("spool");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -253,7 +253,7 @@ fn a_finished_connection_leaves_no_socket_registered_with_stop() {
 #[devkit::test]
 fn stop_wakes_a_capture_blocked_on_a_silent_socket() {
     use std::io::Write;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_sockets::socket_dir();
     let socket = dir.path().join("socket2");
     let spool = dir.path().join("spool");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -323,7 +323,7 @@ fn spooled(spool: &Path) -> Vec<Map<String, Value>> {
 #[devkit::test]
 fn an_instance_that_starts_after_the_producer_is_found_under_the_runtime_directory() {
     use crate::discovery::{CapturedBy, captures};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_sockets::socket_dir();
     let context = session(dir.path(), &[]);
     let planned = |context: &sinex_source_core::discovery::DiscoveryContext| {
         let plan = captures(context, CapturedBy::Session).unwrap();
@@ -350,7 +350,7 @@ fn an_instance_that_starts_after_the_producer_is_found_under_the_runtime_directo
 /// for one that answers.
 #[devkit::test]
 fn the_running_instance_is_chosen_among_those_under_the_runtime_directory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_sockets::socket_dir();
     let (stale, listener) = instance(dir.path(), "exited-instance");
     drop(listener);
     assert!(stale.exists(), "an unclean exit leaves the socket file");
@@ -408,7 +408,7 @@ fn the_running_instance_is_chosen_among_those_under_the_runtime_directory() {
 #[devkit::test]
 fn the_interval_without_an_instance_is_recorded_as_a_gap_when_capture_resumes() {
     use std::io::Write;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_sockets::socket_dir();
     let spool = dir.path().join("spool");
     let stop = sinex_source_core::capture::CaptureStop::new(None);
     let context = session(dir.path(), &[]);

@@ -171,7 +171,7 @@ fn a_shell_report_written_by_the_integration_reads_back_as_itself() {
 
 #[devkit::test]
 fn scoped_execution_capture_ignores_the_general_socket_and_pending_directory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_sockets::socket_dir();
     let legacy = dir.path().join("general.sock");
     let context = sinex_source_core::discovery::DiscoveryContext {
         runtime_dir: Some(dir.path().to_owned()),
@@ -255,8 +255,7 @@ fn start_capture_with_writer() -> (
     std::thread::JoinHandle<std::io::Result<u64>>,
     Arc<Mutex<SpoolWriter>>,
 ) {
-    let dir = std::env::temp_dir().join(format!("sx-sock-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_sockets::socket_dir().keep();
     let socket = dir.join("s.sock");
     let spool = dir.join("spool");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -370,8 +369,7 @@ fn reader_panics_are_errors() {
 
 #[devkit::test]
 fn spool_errors_are_returned_after_readers_finish() {
-    let dir = std::env::temp_dir().join(format!("sx-sock-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_sockets::socket_dir().keep();
     let listener = UnixListener::bind(dir.join("s.sock")).unwrap();
     let writer = Arc::new(Mutex::new(
         SpoolWriter::open(dir.join("spool"), Rotation::default()).unwrap(),
@@ -457,8 +455,7 @@ fn continuously_writing_peer_cannot_extend_shutdown() {
 
 #[devkit::test]
 fn public_capture_removes_its_socket_on_stop_and_setup_error() {
-    let dir = std::env::temp_dir().join(format!("sx-sock-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_sockets::socket_dir().keep();
     let socket = dir.join("s.sock");
     assert_eq!(
         capture(&socket, &dir.join("spool"), Some(Duration::ZERO)).unwrap(),
@@ -474,8 +471,7 @@ fn public_capture_removes_its_socket_on_stop_and_setup_error() {
 
 #[devkit::test]
 fn stop_is_checked_between_accept_batches_with_more_clients_pending() {
-    let dir = std::env::temp_dir().join(format!("sx-sock-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_sockets::socket_dir().keep();
     let socket = dir.join("s.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let writer = Arc::new(Mutex::new(
@@ -619,7 +615,7 @@ fn repeated_reports_reuse_the_known_roots() {
 
 #[devkit::test]
 fn session_state_keeps_pending_reports_when_runtime_directory_is_lost() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_sockets::socket_dir();
     let runtime = dir.path().join("runtime");
     let state = dir.path().join("state");
     let mut context = DiscoveryContext {
