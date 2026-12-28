@@ -1,6 +1,8 @@
 //! Failures reach the command line and MCP with the shared table's codes: the
 //! daemon's typed failure decides the exit code and the tool error's kind,
 //! and the CLI classifies its own failures the same way.
+mod follow;
+
 use command_surface::{Failure, FailureKind};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
