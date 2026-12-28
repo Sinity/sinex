@@ -1087,3 +1087,127 @@ fn confined_exclusive_reader_skips_unchanged_files_and_refuses_spills() {
     assert!(DatabaseInput::open(&path, &state.access).is_err());
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+/// A log that is copied into the database between two looks changes both
+/// files and no row. What it held and was not read yet is still read once.
+#[devkit::test]
+fn a_checkpoint_between_two_reads_neither_loses_nor_repeats_rows() {
+    let path = db();
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             INSERT INTO t VALUES ('log', 3, NULL);",
+        )
+        .unwrap();
+    let checkpoint = || {
+        let busy: i64 = writer
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(busy, 0, "the whole log was copied");
+    };
+    let d = driver(path.clone());
+    let mut state = RowState::default();
+    let first = d.poll(&Value::Null, &mut state).unwrap();
+    assert_eq!(
+        lines(&first)
+            .iter()
+            .map(|r| r["id"].clone())
+            .collect::<Vec<_>>(),
+        ["a", "b", "log"]
+    );
+    let cursor = admitted(&first);
+    state.release_admitted(&cursor);
+
+    checkpoint();
+    let quiet = d.poll(&cursor, &mut state).unwrap();
+    assert!(quiet.material.is_none(), "the rows were read from the log");
+
+    writer
+        .execute_batch("INSERT INTO t VALUES ('later', 4, NULL)")
+        .unwrap();
+    checkpoint();
+    let next = d.poll(&quiet.cursor_without_material, &mut state).unwrap();
+    let rows = lines(&next);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], json!("later"));
+}
+
+/// SQLite gives a deleted last row's ID to the next row. A read of later
+/// rows cannot see that; the next full pass reads the new row in its place.
+#[devkit::test]
+fn a_row_that_takes_a_deleted_rows_id_is_read_by_the_next_full_pass() {
+    let path = db();
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch("UPDATE t SET n = 2 WHERE id = 'b'")
+        .unwrap();
+    let incremental = driver(path.clone());
+    let mut state = RowState::default();
+    let first = incremental.poll(&Value::Null, &mut state).unwrap();
+    let cursor = admitted(&first);
+    state.release_admitted(&cursor);
+    writer
+        .execute_batch("DELETE FROM t WHERE id = 'b'; INSERT INTO t VALUES ('new', 5, NULL);")
+        .unwrap();
+    let id: i64 = writer
+        .query_row("SELECT rowid FROM t WHERE id = 'new'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(id, 2, "the case under test");
+
+    let between = incremental.poll(&cursor, &mut state).unwrap();
+    assert!(between.material.is_none());
+    let pass = full_passes(path)
+        .poll(&between.cursor_without_material, &mut state)
+        .unwrap();
+    let rows = lines(&pass);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (&rows[0]["id"], &rows[0]["_rowid"]),
+        (&json!("new"), &json!(2))
+    );
+}
+
+/// An added column travels with every row read after it. A required column
+/// that is gone makes the table unreadable and keeps the position.
+#[devkit::test]
+fn a_changed_table_is_read_with_its_new_columns_or_reported() {
+    let path = db();
+    let writer = Connection::open(&path).unwrap();
+    let d = driver(path);
+    let mut state = RowState::default();
+    let cursor = admitted(&d.poll(&Value::Null, &mut state).unwrap());
+    state.release_admitted(&cursor);
+
+    writer
+        .execute_batch(
+            "ALTER TABLE t ADD COLUMN added TEXT DEFAULT 'x';
+             INSERT INTO t VALUES ('c', 5, NULL, 'y');",
+        )
+        .unwrap();
+    let wider = d.poll(&cursor, &mut state).unwrap();
+    let rows = lines(&wider);
+    let c = rows.iter().find(|r| r["id"] == "c").expect("the new row");
+    assert_eq!(c["added"], json!("y"));
+    let cursor = admitted(&wider);
+    state.release_admitted(&cursor);
+
+    writer
+        .execute_batch(
+            "ALTER TABLE t RENAME COLUMN n TO m; INSERT INTO t VALUES ('d', 6, NULL, 'z');",
+        )
+        .unwrap();
+    let refused = d.poll(&cursor, &mut state).unwrap();
+    assert_eq!(
+        refused.observation.unavailable.as_deref(),
+        Some("table t has no column n")
+    );
+    assert!(refused.material.is_none());
+    assert_eq!(refused.cursor_without_material, cursor);
+
+    writer
+        .execute_batch("ALTER TABLE t RENAME COLUMN m TO n")
+        .unwrap();
+    let back = d.poll(&cursor, &mut state).unwrap();
+    assert!(lines(&back).iter().any(|r| r["id"] == "d"));
+}

@@ -1148,3 +1148,119 @@ fn a_staged_reader_uses_the_granted_input_at_poll_time() {
     assert!(observation.material.is_none());
     assert!(observation.observation.unavailable.is_some());
 }
+
+fn follow(path: &std::path::Path) -> AppendFile {
+    AppendFile {
+        path: path.to_owned(),
+        host: "h".into(),
+        framer: crate::Framer::incremental(lines),
+    }
+}
+
+/// The cursor after everything `read` holds was stored.
+fn stored(read: &Acquired) -> Value {
+    let m = read.material.as_ref().unwrap();
+    (m.cursor_at)(crate::test_support::body(m).len()).unwrap()
+}
+
+/// Both looks see the same inode and the same length; only the bytes differ.
+#[devkit::test]
+fn a_file_cut_and_grown_back_to_its_old_length_is_read_again() {
+    use std::os::unix::fs::MetadataExt;
+    let path = temp("log");
+    std::fs::write(&path, b"old 1\nold 2\n").unwrap();
+    let before = std::fs::metadata(&path).unwrap();
+    let d = follow(&path);
+    let mut state = AppendState::default();
+    let cursor = stored(&d.poll(&Value::Null, &mut state).unwrap());
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap();
+    file.write_all(b"new 1\nnew 2\n").unwrap();
+    let after = std::fs::metadata(&path).unwrap();
+    assert_eq!(
+        (before.ino(), before.len()),
+        (after.ino(), after.len()),
+        "the case under test"
+    );
+    let read = d.poll(&cursor, &mut state).unwrap();
+    assert_eq!(read.revision, RevisionChange::Rewritten);
+    assert_eq!(records(&read), ["new 1\n", "new 2\n"]);
+}
+
+/// Rotation by rename and by copy and truncate. The new file repeats the old
+/// one's first line, and that line keeps its earlier reading. What the
+/// writer added to the renamed file after the last look is not in the
+/// followed path any more, and this reader does not read it.
+#[devkit::test]
+fn a_rotated_file_is_read_from_its_start_and_continues_the_chain() {
+    for (by_rename, expected) in [
+        (true, RevisionChange::Replaced),
+        (false, RevisionChange::Truncated),
+    ] {
+        let path = temp("log");
+        let rotated = path.with_extension("1");
+        std::fs::write(&path, b"header\nold 1\nold 2\n").unwrap();
+        let d = follow(&path);
+        let mut state = AppendState::default();
+        let first = d.poll(&Value::Null, &mut state).unwrap();
+        let old = first.material.as_ref().unwrap();
+        let cursor = stored(&first);
+        if by_rename {
+            std::fs::rename(&path, &rotated).unwrap();
+            let between = d.poll(&cursor, &mut state).unwrap();
+            assert!(
+                between.observation.unavailable.is_some(),
+                "a missing file is not an empty one"
+            );
+            assert_eq!(between.cursor_without_material, cursor);
+        } else {
+            std::fs::copy(&path, &rotated).unwrap();
+        }
+        std::fs::write(&path, b"header\nnew 1\n").unwrap();
+        let read = d.poll(&cursor, &mut state).unwrap();
+        assert_eq!(read.revision, expected);
+        assert_eq!(records(&read), ["new 1\n"]);
+        let new = read.material.as_ref().unwrap();
+        assert_eq!(new.previous_part, Some(old.id));
+        assert_eq!(new.part_index, 1);
+        assert_eq!(
+            crate::test_support::body(new),
+            b"header\nnew 1\n",
+            "the stored material is the whole new file"
+        );
+        assert_eq!(
+            new.manifest.details.get("kept"),
+            Some(&json!([[0, 7, old.id, 0]])),
+            "the repeated line points at its earlier reading"
+        );
+    }
+}
+
+/// The half line is in the first look's file but in none of its records. A
+/// new process has only the saved cursor and the stored bytes.
+#[devkit::test]
+fn a_half_line_is_completed_after_a_restart() {
+    let path = temp("log");
+    std::fs::write(&path, b"one\ntw").unwrap();
+    let first = follow(&path)
+        .poll(&Value::Null, &mut AppendState::default())
+        .unwrap();
+    assert_eq!(records(&first), ["one\n"]);
+    let m = first.material.as_ref().unwrap();
+    let saved = serde_json::to_string(&stored(&first)).unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"o\nthree\n")
+        .unwrap();
+    let framer = crate::Framer::incremental(lines);
+    let mut state = AppendState::rebuild([(m.id, crate::test_support::body(m))], framer);
+    let cursor = serde_json::from_str(&saved).unwrap();
+    let next = follow(&path).poll(&cursor, &mut state).unwrap();
+    assert_eq!(next.revision, RevisionChange::Appended);
+    assert_eq!(records(&next), ["two\n", "three\n"]);
+}
