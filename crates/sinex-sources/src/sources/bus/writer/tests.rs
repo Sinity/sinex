@@ -130,13 +130,18 @@ fn reconnect_persists_a_single_disconnected_gap_before_new_packets() {
     assert_eq!(writer.close().unwrap(), 0);
     let bytes = std::fs::read(spool.join("000000000001.pcapng")).unwrap();
     let records = blocks(&bytes);
-    assert_eq!(records.len(), 3);
+    assert_eq!(records.len(), 4);
     let Block::Section { metadata } = &records[0] else {
         panic!()
     };
     let second: Section = serde_json::from_str(metadata).unwrap();
     assert_ne!(first.capture_uuid, second.capture_uuid);
+    // The outage was written once; what is left is the time between the writers.
     let statistics: Statistics = serde_json::from_value(stats(&records[2])).unwrap();
+    let between = statistics.gap.unwrap();
+    assert_eq!(between.reason, "not_running");
+    assert!(between.start >= gap.end && between.start <= between.end);
+    let statistics: Statistics = serde_json::from_value(stats(&records[3])).unwrap();
     assert_eq!(statistics.gap, None);
 }
 
