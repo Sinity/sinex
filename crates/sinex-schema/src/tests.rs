@@ -62,8 +62,8 @@ fn changed_declarations_come_with_a_schema_version() {
     assert_eq!(
         (VERSION, declaration_identity()),
         (
-            86,
-            "655abfc15d97207e4a5c89258f8d66648689420484e0d5cb313573cc60900381"
+            87,
+            "2dcc292e957fd3bd34f46451cdddcdec83a1d3e3311c8668babb5f172960470c"
         ),
         "the declarations changed: add an upgrade step, then record its version and identity here"
     );
@@ -88,18 +88,18 @@ async fn precision_upgrade_preserves_registrations_and_known_days(db: devkit::pg
          INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,ts_orig,ts_quality,commit_seq,payload,reading_order,record_hash)
          SELECT uuidv7(),kind,'synthetic.time',uuidv7(),uuidv7(),0,'2026-03-01 00:00:00Z','intrinsic',n,'{}',1,decode(repeat('01',32),'hex')
          FROM (VALUES ('book.status',1),('test.instant',2)) AS records(kind,n);
-         UPDATE sinex_schema.applied SET version = version - 1, declaration_hash = 'before'",
+         UPDATE sinex_schema.applied SET version = 85, declaration_hash = 'before'",
     )
     .await
     .unwrap();
     assert!(matches!(
         initialize(&mut conn, &KindPrefixes::default()).await,
-        Err(Error::UpgradeNeeded { found }) if found == VERSION - 1
+        Err(Error::UpgradeNeeded { found: 85 })
     ));
     assert_eq!(
         apply(&mut conn).await.unwrap(),
         Applied::Upgraded {
-            from: VERSION - 1,
+            from: 85,
             to: VERSION
         }
     );
@@ -800,4 +800,33 @@ async fn binding_keys_upgrade_takes_parts_from_planned_names(db: devkit::pg::Tes
             ("request:named".into(), None, None),
         ]
     );
+}
+
+/// The registration step extends an installed registry without rewriting older definitions.
+#[devkit::test]
+async fn access_upgrade_registers_both_kinds(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let kinds = "SELECT name, version FROM registry.event_types ORDER BY name, version";
+    let expected: Vec<(String, i64)> = sqlx::query_as(kinds).fetch_all(&mut conn).await.unwrap();
+    for name in ["service.accessed", "account.device"] {
+        assert!(expected.contains(&(name.to_owned(), 1)));
+    }
+    conn.execute(
+        "ALTER TABLE registry.event_types DISABLE TRIGGER USER;
+         DELETE FROM registry.event_types WHERE name IN ('service.accessed','account.device');
+         ALTER TABLE registry.event_types ENABLE TRIGGER USER;
+         UPDATE sinex_schema.applied SET version = 86, declaration_hash = 'before'",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        apply(&mut conn).await.unwrap(),
+        Applied::Upgraded {
+            from: 86,
+            to: VERSION
+        }
+    );
+    require_current(&mut conn).await.unwrap();
+    let actual: Vec<(String, i64)> = sqlx::query_as(kinds).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(actual, expected);
 }

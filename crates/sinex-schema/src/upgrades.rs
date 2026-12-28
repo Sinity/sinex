@@ -268,6 +268,11 @@ pub(crate) const STEPS: &[Step] = &[
         ]
         },
     },
+    // Register the two guarded access-log kinds at install. No stored rows change.
+    Step::Sql {
+        name: "account_access_kinds",
+        statements: Vec::new,
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and
