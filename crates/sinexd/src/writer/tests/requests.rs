@@ -47,13 +47,14 @@ async fn request_retry_after_restart_returns_committed_identity_without_second_e
         let done = handle
             .submit_request(
                 Priority::Live,
-                offered,
+                Some(offered),
                 RequestStep {
-                    operation: accepted.operation,
+                    request: StepRequest::Accepted(accepted.operation),
                     index: 0,
                     response,
                 },
                 Arc::new(|| Ok(())),
+                None,
             )
             .await
             .unwrap();
@@ -98,13 +99,14 @@ async fn failed_request_response_rolls_back_effect_and_receipt(db: devkit::pg::T
     let result = handle
         .submit_request(
             Priority::Live,
-            offered,
+            Some(offered),
             RequestStep {
-                operation: accepted.operation,
+                request: StepRequest::Accepted(accepted.operation),
                 index: 0,
                 response: Arc::new(|_| Err(Error::internal("response could not be constructed"))),
             },
             Arc::new(|| Ok(())),
+            None,
         )
         .await;
     assert!(matches!(result, Err(WriteError::Internal(_))));

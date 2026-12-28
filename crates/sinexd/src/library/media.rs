@@ -180,7 +180,7 @@ impl Library<'_> {
                 via: super::VIA_API,
                 at: Timestamp::now(),
                 cited: vec![stored],
-                planned_read: None,
+                planned: None,
             },
         )
         .await?;

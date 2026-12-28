@@ -278,9 +278,48 @@ type ResponseBuilder = Arc<dyn Fn(&Outcome) -> Result<Value> + Send + Sync>;
 /// The committed answer is computed from admission's actual outcome.
 #[derive(Clone)]
 pub(crate) struct RequestStep {
-    pub operation: OperationId,
+    pub request: StepRequest,
     pub index: usize,
     pub response: ResponseBuilder,
+}
+
+/// The request whose step this is.
+#[derive(Clone)]
+pub(crate) enum StepRequest {
+    /// Accepted before its steps ran.
+    Accepted(OperationId),
+    /// Accepted and finished with this one step, so a refusal leaves no
+    /// request behind and its ID stays free.
+    Whole {
+        caller: String,
+        id: String,
+        actor: String,
+        arguments: Value,
+    },
+}
+
+impl StepRequest {
+    async fn operation(&self, conn: &mut PgConnection) -> Result<OperationId, sinex_store::Error> {
+        match self {
+            Self::Accepted(operation) => Ok(*operation),
+            Self::Whole {
+                caller,
+                id,
+                actor,
+                arguments,
+            } => {
+                let request = sinex_store::requests::Request {
+                    caller,
+                    id,
+                    actor,
+                    arguments,
+                };
+                Ok(sinex_store::requests::begin(conn, &request)
+                    .await?
+                    .operation)
+            }
+        }
+    }
 }
 
 pub(crate) struct Admitted {
@@ -528,17 +567,19 @@ impl WriterHandle {
     pub(crate) async fn submit_request(
         &self,
         priority: Priority,
-        batch: Batch,
+        batch: Option<Batch>,
         step: RequestStep,
         check: AdmissionCheck,
+        precondition: Option<Precondition>,
     ) -> Result<Admitted, WriteError> {
         let admitted = self
             .admit(
                 priority,
                 Admit {
                     check,
+                    precondition,
                     side_write: Some(SideWrite::Request(step)),
-                    ..Admit::plain(batch.into())
+                    ..Admit::new(batch.map(Arc::new))
                 },
             )
             .await?;
@@ -1249,9 +1290,15 @@ async fn admit_batch(
     let begin_started = std::time::Instant::now();
     let mut tx = connection.begin().await?;
     let begin_time = begin_started.elapsed();
-    if let Some(SideWrite::Request(step)) = &admit.side_write
+    let request = match &admit.side_write {
+        Some(SideWrite::Request(step)) => {
+            Some((step.request.operation(tx.connection()).await?, step.index))
+        }
+        _ => None,
+    };
+    if let Some((operation, index)) = request
         && let Some(recorded) =
-            sinex_store::requests::step(tx.connection(), step.operation, step.index).await?
+            sinex_store::requests::step(tx.connection(), operation, index).await?
     {
         let recorded: sinex_store::requests::CommittedStep = serde_json::from_value(recorded)
             .map_err(|error| WriteError::Internal(format!("committed request outcome: {error}")))?;
@@ -1287,6 +1334,7 @@ async fn admit_batch(
                 &mut tx,
                 batch,
                 admit.side_write.as_ref(),
+                request,
                 &mut outcome,
                 keys,
             )
@@ -1349,6 +1397,7 @@ async fn admit_batch(
                         &mut tx,
                         Some(&failed),
                         admit.side_write.as_ref(),
+                        request,
                         &mut outcome,
                         keys,
                     )
@@ -1369,6 +1418,7 @@ async fn save_side_write(
     tx: &mut sinex_store::AdmissionTransaction<'_>,
     batch: Option<&Batch>,
     side_write: Option<&SideWrite>,
+    request: Option<(OperationId, usize)>,
     outcome: &mut Outcome,
     keys: &dyn DirtyKeys,
 ) -> Result<Option<Value>, WriteError> {
@@ -1379,20 +1429,19 @@ async fn save_side_write(
             save_stage(tx.connection(), batch, stage, outcome).await?;
         }
         Some(SideWrite::Request(step)) => {
-            let batch = batch.expect("a request step accompanies an admission batch");
+            let (operation, index) = request.expect("a request step has its request");
             let reply = (step.response)(outcome)
                 .map_err(|error| WriteError::Internal(error.to_string()))?;
-            sinex_store::runs::end(tx.connection(), batch.run).await?;
+            if let Some(batch) = batch {
+                sinex_store::runs::end(tx.connection(), batch.run).await?;
+            }
             let recorded = sinex_store::requests::CommittedStep::new(reply.clone(), outcome);
             let recorded = serde_json::to_value(recorded)
                 .map_err(|error| WriteError::Internal(error.to_string()))?;
-            sinex_store::requests::save_step(
-                tx.connection(),
-                step.operation,
-                step.index,
-                &recorded,
-            )
-            .await?;
+            sinex_store::requests::save_step(tx.connection(), operation, index, &recorded).await?;
+            if matches!(step.request, StepRequest::Whole { .. }) {
+                sinex_store::requests::finish(tx.connection(), operation, false).await?;
+            }
             return Ok(Some(reply));
         }
         Some(SideWrite::Signals(commit)) => save_signal_commit(tx, keys, commit, outcome).await?,

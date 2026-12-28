@@ -42,9 +42,42 @@ struct Stored<'a> {
     at: Timestamp,
     /// Stored bytes the records cite beyond their material (a preview).
     cited: Vec<sinex_model::OwnedBlob>,
-    /// What planned curation records rest on, checked inside the admitting
-    /// transaction.
-    planned_read: Option<sinex_model::planned_read::PlannedRead>,
+    /// For planned curation records: the receipt committed with them, and
+    /// what they rest on, checked inside the admitting transaction.
+    planned: Option<(Receipt, Option<sinex_model::planned_read::PlannedRead>)>,
+}
+
+/// A request as the log of requests keeps it, and its reply but for the
+/// material and events only admission knows.
+struct Receipt {
+    request: crate::writer::StepRequest,
+    reply: Value,
+}
+
+impl Receipt {
+    fn step(self, material: Value) -> crate::writer::RequestStep {
+        let Self { request, mut reply } = self;
+        reply["material"] = material;
+        crate::writer::RequestStep {
+            request,
+            index: 0,
+            response: std::sync::Arc::new(move |outcome| {
+                let mut reply = reply.clone();
+                let written = reply["written"].as_array_mut().expect("a list of records");
+                if outcome.admitted_ids.len() != written.len() {
+                    return Err(Error::internal(format!(
+                        "{} of {} curation records were admitted",
+                        outcome.admitted_ids.len(),
+                        written.len()
+                    )));
+                }
+                for (record, event) in written.iter_mut().zip(&outcome.admitted_ids) {
+                    record["event"] = json!(event);
+                }
+                Ok(reply)
+            }),
+        }
+    }
 }
 
 impl Library<'_> {
@@ -138,33 +171,33 @@ impl Library<'_> {
         // inline it gave each caller's debug-build poll frame a ~15 KiB slot
         // per await site, enough to overflow a 2 MiB thread stack.
         let source = std::sync::Arc::new(library_source::request_source());
-        let result = match stored.planned_read {
-            Some(planned_read) => {
-                Box::pin(crate::submit::request_planned(
-                    conn,
-                    self.writer,
-                    self.blobs,
-                    source,
-                    &binding,
-                    self.host,
-                    acquired,
-                    curation::unchanged_since(planned_read),
-                ))
-                .await?
-            }
-            None => {
-                Box::pin(crate::submit::request(
-                    conn,
-                    self.writer,
-                    self.blobs,
-                    source,
-                    &binding,
-                    self.host,
-                    acquired,
-                ))
-                .await?
-            }
-        };
+        if let Some((receipt, planned_read)) = stored.planned {
+            let material = json!(acquired.material.as_ref().map(|material| material.id));
+            return Box::pin(crate::submit::request_step(
+                conn,
+                self.writer,
+                self.blobs,
+                source,
+                &binding,
+                self.host,
+                acquired,
+                receipt.step(material),
+                planned_read.map(curation::unchanged_since),
+            ))
+            .await?
+            .reply
+            .ok_or_else(|| Error::internal("a curation request has no reply"));
+        }
+        let result = Box::pin(crate::submit::request(
+            conn,
+            self.writer,
+            self.blobs,
+            source,
+            &binding,
+            self.host,
+            acquired,
+        ))
+        .await?;
         if result.outcome.failures > 0 {
             return Err(Error::bad_request(format!(
                 "{} of {n} library records failed to read back",

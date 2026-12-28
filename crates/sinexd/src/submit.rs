@@ -85,34 +85,11 @@ impl Submitter<'_> {
         .await
     }
 
-    /// Submit planned records, admitted only while `precondition` holds.
-    pub(crate) async fn submit_planned(
-        &self,
-        acquired: drivers::Acquired,
-        precondition: Precondition,
-    ) -> Result<Submission> {
-        self.submit_using(
-            acquired,
-            Value::Null,
-            &mut Totals::default(),
-            |batch, check, _| {
-                let precondition = precondition.clone();
-                async move {
-                    self.writer
-                        .submit_checked(self.priority, batch, check, Some(precondition))
-                        .await
-                        .map(|outcome| (outcome, None))
-                        .map_err(Error::from)
-                }
-            },
-        )
-        .await
-    }
-
     async fn submit_request(
         &self,
         acquired: drivers::Acquired,
         step: crate::writer::RequestStep,
+        precondition: Option<Precondition>,
     ) -> Result<Submission> {
         self.submit_using(
             acquired,
@@ -120,10 +97,11 @@ impl Submitter<'_> {
             &mut Totals::default(),
             |batch, check, _| {
                 let step = step.clone();
+                let precondition = precondition.clone();
                 async move {
                     let admitted = self
                         .writer
-                        .submit_request(self.priority, batch, step, check)
+                        .submit_request(self.priority, Some(batch), step, check, precondition)
                         .await?;
                     Ok((admitted.outcome, admitted.reply))
                 }
@@ -279,36 +257,8 @@ pub(crate) async fn request(
     .await
 }
 
-/// [`request`] for records planned against the committed state:
-/// admitted only while `precondition` holds in the admitting transaction.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "A planned acquisition must supply its read precondition separately from source data"
-)]
-pub(crate) async fn request_planned(
-    conn: &mut PgConnection,
-    writer: &WriterHandle,
-    blobs: &Blobs,
-    source: Arc<dyn Source>,
-    binding: &str,
-    host: &str,
-    acquired: drivers::Acquired,
-    precondition: Precondition,
-) -> Result<Submission> {
-    request_inner(
-        conn,
-        writer,
-        blobs,
-        source,
-        binding,
-        host,
-        acquired,
-        Admission::Planned(precondition),
-    )
-    .await
-}
-
-/// A request's authored records and its response commit together.
+/// A request's authored records and its response commit together, while
+/// `precondition` holds.
 #[expect(
     clippy::too_many_arguments,
     reason = "A request step pairs a source acquisition with the writer’s durable request identity"
@@ -322,6 +272,7 @@ pub(crate) async fn request_step(
     host: &str,
     acquired: drivers::Acquired,
     step: crate::writer::RequestStep,
+    precondition: Option<Precondition>,
 ) -> Result<Submission> {
     request_inner(
         conn,
@@ -331,7 +282,7 @@ pub(crate) async fn request_step(
         binding,
         host,
         acquired,
-        Admission::Request(step),
+        Admission::Request(step, precondition),
     )
     .await
 }
@@ -344,8 +295,7 @@ pub(crate) async fn request_step(
 enum Admission<'a> {
     Plain,
     Signals(&'a WatchTurn, sinex_store::signals::Commit),
-    Planned(Precondition),
-    Request(crate::writer::RequestStep),
+    Request(crate::writer::RequestStep, Option<Precondition>),
 }
 
 #[expect(
@@ -391,7 +341,7 @@ async fn request_inner(
     admission: Admission<'_>,
 ) -> Result<Submission> {
     crate::request_deadline::finish_read(conn).await?;
-    let durable = matches!(&admission, Admission::Request(_));
+    let durable = matches!(&admission, Admission::Request(..));
     let spec = source.spec();
     let version = spec.parser_version.to_string();
     let run = sinex_store::runs::start(
@@ -458,10 +408,9 @@ async fn request_inner(
                     .submit_checkpoint(acquired, checkpoint, turn)
                     .await
             }
-            Admission::Planned(precondition) => {
-                submitter.submit_planned(acquired, precondition).await
+            Admission::Request(step, precondition) => {
+                submitter.submit_request(acquired, step, precondition).await
             }
-            Admission::Request(step) => submitter.submit_request(acquired, step).await,
             Admission::Plain => Ok(submitter
                 .submit(acquired, Value::Null, &mut Totals::default())
                 .await?),

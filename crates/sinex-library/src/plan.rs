@@ -17,7 +17,7 @@ use sinex_model::event_types::library::{
 use sinex_model::planned_read::{PlannedRead, Test};
 use sinex_model::{EventPayload, Timestamp};
 use sinex_store::Connection as Conn;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use authored::Placed;
 
@@ -132,6 +132,8 @@ fn slots(drafts: &[Draft], author: &str) -> Vec<authored::UniqueSlot> {
 #[derive(Clone, Debug)]
 pub struct Planned {
     pub request: String,
+    /// What the request's content is compared by when its ID is used again.
+    pub digest: String,
     pub records: Vec<Curation>,
     /// Where each draft went, in order.
     pub placed: Vec<Placed>,
@@ -188,6 +190,11 @@ fn digest_hex<T: Serialize + ?Sized>(content: &T) -> String {
         .collect()
 }
 
+/// What a request's content is compared by when its ID is used again.
+pub fn request_digest(acts: &[Act]) -> String {
+    digest_hex(acts)
+}
+
 /// Plan a request of acts from one repeatable read on `conn`. The caller
 /// closes that read before handing the plan to the writer.
 pub async fn plan(
@@ -204,7 +211,7 @@ pub async fn plan(
         }
         None => new_request(),
     };
-    let digest = digest_hex(acts);
+    let digest = request_digest(acts);
     let position = sinex_store::query::current_seq(conn)
         .await
         .map_err(curation::Error::from)?;
@@ -218,6 +225,8 @@ pub async fn plan(
         .filter(|record| record.request == id)
         .cloned()
         .collect();
+    // Requests written before their receipts were kept are known only by
+    // their records.
     if let Some(first) = earlier.first() {
         return if first.request_digest == digest {
             Ok(Outcome::Repeat(earlier))
@@ -250,9 +259,11 @@ pub async fn plan(
         on_stale: OnStale::Refuse,
     };
     let (records, placed) = place(&mut snapshot, &id, &digest, drafts, arrival, at)?;
+    check_implications(conn, &mut snapshot, &records).await?;
     Ok(Outcome::Written(Planned {
         planned_read: planned_read_of(&records, &snapshot, position),
         request: id,
+        digest,
         records,
         placed,
     }))
@@ -315,6 +326,7 @@ pub async fn plan_import(
     Ok(Planned {
         planned_read: Some(targets.clone()),
         request: id,
+        digest,
         records,
         placed,
     })
@@ -846,7 +858,7 @@ impl Resolver<'_> {
             Act::DefineScale { .. } | Act::DefineProperty { .. } | Act::DefineTag { .. } => {
                 self.define_act(conn, act, request).await
             }
-            Act::Relate { .. } => self.relate_act(conn, act, request).await,
+            Act::Relate { .. } => self.relate_act(act, request),
             Act::Dismiss { .. } => self.dismiss_act(conn, act, request).await,
             Act::Withdraw { .. } => self.withdraw_act(conn, act, request).await,
             Act::Undo { .. } => self.undo_act(conn, act, request).await,
@@ -1156,7 +1168,7 @@ impl Resolver<'_> {
                 blind,
             } => {
                 self.scale(conn, act, scale).await?;
-                let mut seen = std::collections::BTreeSet::new();
+                let mut seen = BTreeSet::new();
                 let mut groups = Vec::with_capacity(order.len());
                 for group in order {
                     if group.is_empty() {
@@ -1349,12 +1361,7 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    async fn relate_act(
-        &mut self,
-        conn: &mut Conn,
-        act: usize,
-        request: &Act,
-    ) -> Result<(), PlanError> {
+    fn relate_act(&mut self, act: usize, request: &Act) -> Result<(), PlanError> {
         match request {
             Act::Relate {
                 relation,
@@ -1371,47 +1378,7 @@ impl Resolver<'_> {
                         pair.sort();
                         pair
                     }
-                    TagRelation::Implies => {
-                        self.snapshot
-                            .load_kind(conn, CurationKind::TagRelation)
-                            .await?;
-                        let edges: Vec<(String, String)> = self
-                            .snapshot
-                            .current()?
-                            .into_iter()
-                            .chain(
-                                self.drafts
-                                    .iter()
-                                    .filter(|&d| d.kind == CurationKind::TagRelation)
-                                    .map(|d| Curation {
-                                        key: match &d.key {
-                                            Key::Text(k) => Some(k.clone()),
-                                            _ => None,
-                                        },
-                                        value: d.value.clone(),
-                                        ..placeholder(CurationKind::TagRelation)
-                                    }),
-                            )
-                            .filter(|r| {
-                                r.kind == CurationKind::TagRelation
-                                    && r.key.as_deref() == Some("implies")
-                            })
-                            .filter_map(|r| {
-                                let pair: (String, String) =
-                                    serde_json::from_value(r.value?).ok()?;
-                                Some(pair)
-                            })
-                            .collect();
-                        if closes_cycle(&edges, &tag, &other) {
-                            return Err(invalid(
-                                act,
-                                format!(
-                                    "`{tag}` implies `{other}` would close a cycle of implications"
-                                ),
-                            ));
-                        }
-                        [tag, other]
-                    }
+                    TagRelation::Implies => [tag, other],
                 };
                 self.drafts.push(Draft {
                     key: Key::Text(
@@ -1560,10 +1527,82 @@ fn label(act: usize, text: &str) -> Result<String, PlanError> {
     Ok(trimmed.to_owned())
 }
 
+/// Refuse records whose effect would close a cycle of tag implications.
+/// A relation does so directly, and a withdrawal by bringing one back when
+/// the withdrawal of that relation is itself withdrawn.
+async fn check_implications(
+    conn: &mut Conn,
+    snapshot: &mut Snapshot,
+    records: &[Curation],
+) -> Result<(), PlanError> {
+    let mut relates = records.iter().any(|r| r.kind == CurationKind::TagRelation);
+    let mut seen = BTreeSet::new();
+    let mut pending = withdrawn_roots(records)?;
+    while !relates && !pending.is_empty() {
+        pending.retain(|root| seen.insert(root.clone()));
+        snapshot.load_roots(conn, pending.iter().cloned()).await?;
+        let reached: Vec<Curation> = snapshot
+            .records()
+            .values()
+            .filter(|record| pending.contains(&record.root))
+            .cloned()
+            .collect();
+        relates = reached.iter().any(|r| r.kind == CurationKind::TagRelation);
+        pending = withdrawn_roots(&reached)?;
+    }
+    if !relates {
+        return Ok(());
+    }
+    snapshot.load_kind(conn, CurationKind::TagRelation).await?;
+    let mut edges = implications(snapshot)?;
+    for record in records {
+        snapshot.add(record.clone())?;
+    }
+    let after = implications(snapshot)?;
+    edges.retain(|edge| after.contains(edge));
+    for (tag, other) in after {
+        let edge = (tag, other);
+        if edges.contains(&edge) {
+            continue;
+        }
+        if closes_cycle(&edges, &edge.0, &edge.1) {
+            return Err(PlanError::Refused(format!(
+                "`{}` implies `{}` would close a cycle of implications",
+                edge.0, edge.1
+            )));
+        }
+        edges.push(edge);
+    }
+    Ok(())
+}
+
+/// The records these withdrawals name, by root.
+fn withdrawn_roots(records: &[Curation]) -> Result<BTreeSet<String>, PlanError> {
+    records
+        .iter()
+        .flat_map(|record| &record.withdraws)
+        .map(|target| {
+            Withdrawn::parse(target)
+                .map(|target| target.root().to_owned())
+                .map_err(|e| PlanError::Refused(e.to_string()))
+        })
+        .collect()
+}
+
+/// The implications that hold among the loaded records.
+fn implications(snapshot: &mut Snapshot) -> Result<Vec<(String, String)>, PlanError> {
+    Ok(snapshot
+        .current()?
+        .into_iter()
+        .filter(|r| r.kind == CurationKind::TagRelation && r.key.as_deref() == Some("implies"))
+        .filter_map(|r| serde_json::from_value(r.value?).ok())
+        .collect())
+}
+
 /// Whether adding `from` implies `to` to these implications closes a cycle:
 /// `to` already implies `from`, directly or through others.
 pub fn closes_cycle(edges: &[(String, String)], from: &str, to: &str) -> bool {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let mut pending = vec![to];
     while let Some(tag) = pending.pop() {
         if tag == from {
@@ -1602,28 +1641,6 @@ fn check_property(name: &str, definition: Option<&Value>, value: &Value) -> Resu
         Err(format!(
             "`{value}` is not a value of property `{name}` ({definition})"
         ))
-    }
-}
-
-/// A record holding only a kind, for comparisons inside a request.
-fn placeholder(kind: CurationKind) -> Curation {
-    Curation {
-        root: String::new(),
-        rev: String::new(),
-        revises: Vec::new(),
-        withdraws: Vec::new(),
-        kind,
-        target: None,
-        key: None,
-        value: None,
-        origin: ValueOrigin::Authored,
-        cites: None,
-        author: String::new(),
-        via: String::new(),
-        at: Timestamp::now(),
-        request: String::new(),
-        request_digest: String::new(),
-        slots: Vec::new(),
     }
 }
 

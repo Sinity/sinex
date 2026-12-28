@@ -126,10 +126,11 @@ impl Api {
             &self.host,
             acquired,
             crate::writer::RequestStep {
-                operation,
+                request: crate::writer::StepRequest::Accepted(operation),
                 index,
                 response: std::sync::Arc::new(move |outcome| authored_reply(material, outcome)),
             },
+            None,
         )
         .await?;
         if let Some(reply) = done.reply {

@@ -1,6 +1,6 @@
 //! Curation against a real database and the real writer: requests
 //! are planned, stored as request material and admitted like every write.
-use super::super::tests::{World, world};
+use super::super::tests::{World, move_event, world};
 use super::super::{Library, Stored};
 use super::{STALE_PLAN, match_sidecars, plan_request};
 use authored::{History, RootState};
@@ -780,7 +780,7 @@ async fn store_raw(w: &mut World, records: Vec<Curation>) {
                 via: "test",
                 at: Timestamp::now(),
                 cited: Vec::new(),
-                planned_read: None,
+                planned: None,
             },
         )
         .await
@@ -1213,4 +1213,190 @@ async fn an_import_names_a_media_file_it_cannot_digest(db: devkit::pg::TestDatab
     std::fs::set_permissions(&media, std::fs::Permissions::from_mode(0o600)).unwrap();
     let error = answer.expect_err("an unreadable media file is refused");
     assert!(error.to_string().contains("unreadable.png"), "{error}");
+}
+
+fn named(id: &str, writes: Value) -> Request {
+    Request::LibraryCurate {
+        request_id: Some(id.into()),
+        writes: serde_json::from_value(writes).unwrap(),
+    }
+}
+
+fn implies(tag: &str, other: &str) -> Value {
+    json!([{"act": "relate", "relation": "implies", "tag": tag, "other": other}])
+}
+
+/// The implications that hold now, read from the stored records.
+async fn implications(w: &mut World) -> Vec<Value> {
+    let mut snapshot = Snapshot::new();
+    snapshot
+        .load_kind(&mut w.conn, CurationKind::TagRelation)
+        .await
+        .unwrap();
+    let mut held: Vec<Value> = snapshot
+        .current()
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| record.value)
+        .collect();
+    held.sort_by_key(ToString::to_string);
+    held
+}
+
+/// The receipt outlives the records: a retry after archiving one and
+/// tombstoning the other names both, says where they are, and writes nothing.
+#[devkit::test]
+async fn a_retried_request_names_its_records_after_they_left(db: devkit::pg::TestDatabase) {
+    use sinex_model::lifecycle::Act;
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.txt", "a").await;
+    let send = |text: &str| {
+        named(
+            "two-notes",
+            json!([
+                {"act": "note", "target": t(&a), "text": text},
+                {"act": "tag", "target": t(&a), "tag": "x"},
+            ]),
+        )
+    };
+    let first = w.ok(send("private words")).await;
+    assert_eq!(root(&written(&first, 0)), "two-notes.1");
+    let events: Vec<uuid::Uuid> = [0, 1]
+        .iter()
+        .map(|&n: &usize| serde_json::from_value(first["written"][n]["event"].clone()).unwrap())
+        .collect();
+    let before = count(&mut w.conn).await;
+    for (act, event, states) in [
+        (Act::Archive, events[0], ["archived", "live"]),
+        (Act::Archive, events[1], ["archived", "archived"]),
+        (Act::Tombstone, events[0], ["tombstoned", "archived"]),
+    ] {
+        move_event(&mut w, act, event).await;
+        let again = w.ok(send("private words")).await;
+        assert_eq!(again["repeat"], true);
+        assert_eq!(again["writes"], first["writes"]);
+        assert_eq!(again["written"], first["written"]);
+        assert_eq!(again["states"], json!(states));
+    }
+    assert_eq!(count(&mut w.conn).await, before - 1, "only the deletion");
+    assert!(w.run(send("other words")).await.is_err());
+    let kept: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM core.operations o LEFT JOIN core.operation_requests r
+           ON r.operation_id = o.id
+         WHERE concat(o.scope, o.progress, r.input) LIKE '%private words%')",
+    )
+    .fetch_one(&mut w.conn)
+    .await
+    .unwrap();
+    assert!(
+        !kept,
+        "a deleted note's text stays nowhere in the request log"
+    );
+}
+
+/// A request that found everything already said stays answered so, also from
+/// a new session after others changed what it had found.
+#[devkit::test]
+async fn a_request_that_changed_nothing_stays_answered(db: devkit::pg::TestDatabase) {
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.txt", "a").await;
+    let tag = json!([{"act": "tag", "target": t(&a), "tag": "x"}]);
+    let tagged = w.curate(tag.clone()).await;
+    let first = w.ok(named("no-op", tag.clone())).await;
+    assert_eq!(first["written"], json!([]));
+    assert_eq!(first["writes"], json!([{"already": [written(&tagged, 0)]}]));
+    w.curate(json!([{"act": "untag", "target": t(&a), "tag": "x"}]))
+        .await;
+    let before = count(&mut w.conn).await;
+    w.conn = w.connect().await;
+    let again = w.ok(named("no-op", tag)).await;
+    assert_eq!(again["repeat"], true);
+    assert_eq!(again["writes"], first["writes"]);
+    assert_eq!(count(&mut w.conn).await, before);
+    assert_eq!(tag_state(&view(&mut w, &a).await, "x"), None);
+}
+
+/// A refused request leaves its ID free for the corrected one.
+#[devkit::test]
+async fn a_refused_request_does_not_take_its_id(db: devkit::pg::TestDatabase) {
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.txt", "a").await;
+    let to = |target: &str| json!([{"act": "tag", "target": t(target), "tag": "x"}]);
+    assert!(w.run(named("again", to("no-such-item"))).await.is_err());
+    let done = w.ok(named("again", to(&a))).await;
+    assert_eq!(done["written"].as_array().unwrap().len(), 1);
+}
+
+#[devkit::test]
+async fn bringing_an_implication_back_may_not_close_a_cycle(db: devkit::pg::TestDatabase) {
+    let mut w = world(db).await;
+    let withdraw = |record: &str| json!([{"act": "withdraw", "record": root(record)}]);
+    let forward = written(&w.curate(implies("a", "b")).await, 0);
+    let gone = written(&w.curate(withdraw(&forward)).await, 0);
+    let back = written(&w.curate(implies("b", "a")).await, 0);
+    let refused = w
+        .curate_as("operator", withdraw(&gone))
+        .await
+        .unwrap_err()
+        .failure();
+    assert_eq!(refused.kind, FailureKind::Conflict, "{refused}");
+    assert!(refused.to_string().contains("cycle"), "{refused}");
+    assert_eq!(implications(&mut w).await, [json!(["b", "a"])]);
+    // Without the inverse the same withdrawal brings the first one back.
+    w.curate(withdraw(&back)).await;
+    w.curate(withdraw(&gone)).await;
+    assert_eq!(implications(&mut w).await, [json!(["a", "b"])]);
+}
+
+/// Each request is valid on what it read, and together they would close a
+/// cycle: a withdrawal that brings `a` implies `b` back, and `b` implies `a`.
+#[devkit::test]
+async fn two_valid_requests_that_close_a_cycle_together_commit_once(db: devkit::pg::TestDatabase) {
+    let mut w = world(db).await;
+    let caller = Caller {
+        author: "operator".into(),
+        via: "api".into(),
+    };
+    let forward = written(&w.curate(implies("a", "b")).await, 0);
+    let gone = written(
+        &w.curate(json!([{"act": "withdraw", "record": root(&forward)}]))
+            .await,
+        0,
+    );
+    let mut plans = Vec::new();
+    for acts in [
+        implies("b", "a"),
+        json!([{"act": "withdraw", "record": root(&gone)}]),
+    ] {
+        let acts = serde_json::from_value::<Vec<_>>(acts).unwrap();
+        let at = Timestamp::now();
+        let Outcome::Written(planned) = plan_request(&mut w.conn, None, &acts, &caller, at)
+            .await
+            .unwrap()
+        else {
+            panic!("a new request")
+        };
+        plans.push((planned, at));
+    }
+    let mut other = w.connect().await;
+    let library = Library {
+        writer: &w.writer,
+        blobs: &w.blobs,
+        host: "h",
+        roots: &[],
+        cache: w.root.as_path(),
+        time_settings: sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .unwrap(),
+    };
+    let (restored, inverse) = (plans.pop().unwrap(), plans.pop().unwrap());
+    let (first, second) = tokio::join!(
+        library.store_planned(&mut w.conn, inverse.0, "operator", inverse.1, "curate"),
+        library.store_planned(&mut other, restored.0, "operator", restored.1, "curate"),
+    );
+    let refused = match (first, second) {
+        (Ok(_), Err(refused)) | (Err(refused), Ok(_)) => refused,
+        (first, second) => panic!("exactly one commits: {first:?} {second:?}"),
+    };
+    assert!(refused.to_string().contains(STALE_PLAN), "{refused}");
+    assert_eq!(implications(&mut w).await.len(), 1);
 }

@@ -21,6 +21,26 @@ pub async fn class_and_payload(
     .map(|row| (row.class, row.payload)))
 }
 
+/// Where each of these events is in its lifecycle now, as the caller may
+/// know it: `live`, `archived`, `tombstoned` or `withheld`.
+pub async fn states(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT CASE
+             WHEN coalesce(e.class, t.class) IS NULL
+               OR NOT core.class_visible(coalesce(e.class, t.class)) THEN 'withheld'
+             WHEN t.event_id IS NOT NULL THEN 'tombstoned'
+             WHEN EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id) THEN 'archived'
+             ELSE 'live' END AS "state!"
+           FROM unnest($1::uuid[]) WITH ORDINALITY AS asked(id, position)
+           LEFT JOIN core.visible_events e ON e.id = asked.id
+           LEFT JOIN core.event_tombstones t ON t.event_id = asked.id
+           ORDER BY asked.position"#,
+        ids
+    )
+    .fetch_all(&mut *conn)
+    .await?)
+}
+
 /// One live event of a listed type.
 pub struct LiveEvent {
     pub id: Uuid,
