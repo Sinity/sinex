@@ -1,5 +1,6 @@
 //! Google Takeout products, each its own source over the same archives. Chrome
 //! history is `takeout_chrome`, mail is `mail`, calendars are `calendar`.
+pub mod access;
 pub mod activity;
 pub mod assistant;
 pub mod cells;
@@ -25,6 +26,7 @@ type Product = (
 );
 
 const PRODUCTS: &[Product] = &[
+    (&access::SPEC, || Box::new(access::source()), access::driver),
     (
         &activity::MY_ACTIVITY,
         || Box::new(activity::my_activity()),
@@ -79,6 +81,7 @@ super::input_format! {
     /// own cursor.
     pub FORMAT = "takeout" {
     specs: [
+        access::SPEC,
         activity::MY_ACTIVITY,
         activity::YOUTUBE,
         keep::SPEC,

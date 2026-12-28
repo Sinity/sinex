@@ -317,3 +317,42 @@ pub struct LocationSample {
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extra: Map<String, Value>,
 }
+
+/// A service access reported by Google. Several identical rows may share a
+/// second. Record position preserves their multiplicity within each export.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 1, type = "service.accessed",
+    key = location, replace = repeat, time = at, quality = intrinsic
+)]
+pub struct ServiceAccessed {
+    pub gaia_id: String,
+    pub at: Timestamp,
+    pub ip: Option<String>,
+    pub proxied_host_ip: Option<String>,
+    pub non_routable: Option<bool>,
+    pub country: Option<String>,
+    pub region: Option<String>,
+    pub city: Option<String>,
+    pub user_agent: Option<String>,
+    pub product: Option<String>,
+    pub sub_product: Option<String>,
+    pub activity_type: Option<String>,
+    pub gmail_channel: Option<String>,
+}
+
+/// A device in the same export. Google supplies neither an observation
+/// time nor a device identifier shared with individual service accesses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 1, type = "account.device", key = location, replace = repeat)]
+pub struct AccountDevice {
+    pub gaia_id: String,
+    pub device_type: Option<String>,
+    pub brand: Option<String>,
+    pub marketing_name: Option<String>,
+    pub os: Option<String>,
+    pub os_version: Option<String>,
+    pub model: Option<String>,
+    pub name: Option<String>,
+    /// Free text, sometimes multiple lines.
+    pub last_location: Option<String>,
+}

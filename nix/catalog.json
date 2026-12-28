@@ -477,6 +477,7 @@
       "history": "recompute",
       "inputs": [
         "accessibility.text",
+        "account.device",
         "account.row",
         "account.setting",
         "action.recorded",
@@ -609,6 +610,7 @@
         "screen.text",
         "scrollback.captured",
         "scrollback.window",
+        "service.accessed",
         "shell.session",
         "shutdown.started",
         "signal.delivery",
@@ -2635,6 +2637,42 @@
       "expiresAfterSeconds": null,
       "name": "calendar.export",
       "purpose": "planned events beside what happened",
+      "shapes": [
+        "export-archive"
+      ]
+    },
+    {
+      "class": "guarded",
+      "discovery": [
+        {
+          "capture": false,
+          "description": {
+            "capabilities": [],
+            "captured_by": "system",
+            "credentials": [],
+            "locations": [
+              {
+                "path": "takeout",
+                "root": "input"
+              }
+            ],
+            "streams": []
+          },
+          "format": "takeout"
+        }
+      ],
+      "eventTypes": [
+        "service.accessed",
+        "account.device"
+      ],
+      "expect": {
+        "everySeconds": null,
+        "kind": "export",
+        "silentAfterSeconds": null
+      },
+      "expiresAfterSeconds": null,
+      "name": "google.access-log",
+      "purpose": "Google service accesses and account device snapshots",
       "shapes": [
         "export-archive"
       ]

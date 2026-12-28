@@ -393,6 +393,8 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<gmail::HistoryGap>(RecallClass::Incident),
     info::<gmail::ProviderMissing>(RecallClass::Incident),
     // Account exports
+    info::<account::ServiceAccessed>(RecallClass::Ambient),
+    info::<account::AccountDevice>(RecallClass::State),
     info::<account::ActionRecorded>(RecallClass::Act),
     info::<account::VideoWatched>(RecallClass::Act),
     info::<account::VideoSearched>(RecallClass::Act),
