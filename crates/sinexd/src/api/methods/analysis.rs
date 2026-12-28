@@ -7,7 +7,8 @@ impl Api {
     /// caller's grants and answers at one commit position; findings are
     /// rendered from their slots, so every surface reads the same text.
     pub(super) async fn analysis(&self, caller: &Caller, request: Request) -> Result<Reply> {
-        use crate::analysis::{self, Recipe};
+        use crate::analysis;
+        use sinex_analysis::Recipe;
         use sinex_derivations::figures::{Calculation, METRICS};
         if let Request::AnalysisCatalog = request {
             let metrics: Vec<Value> = METRICS
@@ -57,7 +58,7 @@ impl Api {
                     last,
                     partial,
                 } => {
-                    let recipe = Recipe::parse(&recipe)?;
+                    let recipe = recipe.parse::<Recipe>()?;
                     let min_observed_fraction = partial
                         .map(|p| {
                             Some(p)
@@ -70,7 +71,7 @@ impl Api {
                         admit_recorded: false,
                     };
                     let question = analysis::question(&mut conn, &ctx, &settings, "recipe", Some(recipe.id()),
-                        &analysis::tracked(),
+                        &sinex_analysis::recipes::tracked(),
                         analysis::parse_day(&first)?, analysis::parse_day(&last)?, eligibility).await?;
                     let request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(Error::no_writer)?, &self.blobs,
                         question, caller.actor, &self.host).await?;

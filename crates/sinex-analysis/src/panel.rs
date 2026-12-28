@@ -8,7 +8,9 @@ use crate::cell::{Cell, Missing};
 use serde::{Deserialize, Serialize};
 use sinex_derivations::figures::{Calculation, Metric};
 use sinex_model::Timestamp;
-use sinex_model::coverage::{Completeness, Coverage};
+use sinex_model::coverage::{self, Completeness, Coverage};
+use sinex_model::event_types::MetricFigure;
+use sinex_model::event_types::coverage::SourceCoverage;
 use sinex_model::span::{MICROS_PER_SECOND, Span, SpanSet};
 use sinex_model::time_settings::{TimeSettings, TimeSettingsError};
 
@@ -59,6 +61,14 @@ pub struct DayFigure {
     pub rows: u64,
     /// The figure's citation, `sinex:ev/<id>`.
     pub reference: String,
+}
+
+/// A stored daily figure as evidence: its citation and what it says.
+#[derive(Clone, Debug)]
+pub struct CitedFigure {
+    /// `sinex:ev/<id>`.
+    pub citation: String,
+    pub figure: MetricFigure,
 }
 
 /// One cell of a panel.
@@ -171,6 +181,109 @@ pub fn cells(
         }
     }
     out
+}
+
+/// Whether an observation covers more than an instant shared with the
+/// panel's inclusive bounds at PostgreSQL's microsecond precision: a panel
+/// that merely touches the observation does not cite it.
+pub fn coverage_overlaps(row: &SourceCoverage, start: Timestamp, end: Timestamp) -> bool {
+    let (from, until) = (row.started_at.unix_ns(), row.ended_at.unix_ns());
+    if from >= until {
+        return false;
+    }
+    let (Ok(from), Ok(until)) = (
+        Timestamp::from_unix_ns((from.div_euclid(1_000) + 1) * 1_000),
+        Timestamp::from_unix_ns((until - 1).div_euclid(1_000) * 1_000),
+    ) else {
+        return false;
+    };
+    start <= until && end >= from
+}
+
+/// The distinct coverage rows the observations state, in one order whatever
+/// order they were read in.
+pub fn coverage_rows<'a>(
+    observations: impl IntoIterator<Item = &'a SourceCoverage>,
+) -> Vec<Coverage> {
+    let mut rows: Vec<_> = observations
+        .into_iter()
+        .filter_map(coverage::from_observation)
+        .collect();
+    rows.sort_by(|a, b| {
+        (
+            &a.source,
+            a.span.start,
+            a.span.end,
+            a.completeness,
+            &a.bounded_by,
+        )
+            .cmp(&(
+                &b.source,
+                b.span.start,
+                b.span.end,
+                b.completeness,
+                &b.bounded_by,
+            ))
+    });
+    rows.dedup();
+    rows
+}
+
+/// The days from `from` to `to` and the cells of `metrics` over them. A
+/// figure computed under another day setting never fills a cell: its day is
+/// incomparable, not unobserved.
+pub fn assemble(
+    time_settings: &TimeSettings,
+    from: jiff::civil::Date,
+    to: jiff::civil::Date,
+    metrics: &[&'static Metric],
+    figures: &[CitedFigure],
+    coverage: &[Coverage],
+) -> Result<(Vec<Unit>, Vec<PanelCell>), TimeSettingsError> {
+    let units = days(time_settings, from, to)?;
+    let mut bounds = std::collections::HashMap::new();
+    let mut day = from;
+    for unit in &units {
+        bounds.insert(
+            unit.label.as_str(),
+            (time_settings.day_start(day)?, time_settings.day_end(day)?),
+        );
+        // `days` already stepped through every day of the range.
+        day = day.saturating_add(jiff::Span::new().days(1));
+    }
+    let mut comparable = Vec::new();
+    let mut incomparable = std::collections::HashSet::new();
+    for CitedFigure { citation, figure } in figures.iter().filter(|f| f.figure.grain == "day") {
+        if bounds.get(figure.day.as_str()) != Some(&(figure.period_start, figure.period_end)) {
+            incomparable.insert((figure.metric.as_str(), figure.day.as_str()));
+            continue;
+        }
+        comparable.push(DayFigure {
+            metric: figure.metric.clone(),
+            day: figure.day.clone(),
+            dimension: figure.dimension.clone(),
+            dimension_value: figure.dimension_value.clone(),
+            value: figure.value,
+            numerator: figure.numerator,
+            denominator: figure.denominator,
+            rows: figure.rows,
+            reference: citation.clone(),
+        });
+    }
+    let mut out: Vec<_> = metrics
+        .iter()
+        .flat_map(|m| cells(m, &units, &comparable, coverage))
+        .collect();
+    for cell in &mut out {
+        if cell.reference.is_none()
+            && incomparable.contains(&(cell.metric, cell.unit.label.as_str()))
+        {
+            cell.cell = Cell::Missing {
+                reason: Missing::IncomparablePeriod,
+            };
+        }
+    }
+    Ok((units, out))
 }
 
 #[cfg(test)]

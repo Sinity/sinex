@@ -10,6 +10,7 @@ license.workspace = true
 async-nats.workspace = true
 futures.workspace = true
 sinex-transport.workspace = true
+sinex-client.workspace = true
 sinex-commands.workspace = true
 sinex-model.workspace = true
 sinex-process.workspace = true
@@ -19,9 +20,6 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "io-std", "process"] }
-hyper.workspace = true
-hyper-util.workspace = true
-http-body-util.workspace = true
 rmcp.workspace = true
 mcp-relaunch.workspace = true
 jiff.workspace = true

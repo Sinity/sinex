@@ -40,7 +40,8 @@ Unrelated target capabilities are not release prerequisites.
   state and privacy reads; `sinex-source-core/sources` acquisition and parsing;
   `sinex-transport` NATS; `sinex-derivations` computation; `sinex-sealing`
   sealed payloads and data keys; `sinex-library` the media library;
-  `sinex-analysis` pure statistics over derived events; `sinex-macros`
+  `sinex-analysis` pure statistics over derived events; `sinex-client` calls to
+  the daemon; `sinex-analyze` recipes outside the daemon; `sinex-macros`
   payload and enum derives; `sinexd` runtime;
   `sinexctl` clients; `sinex-process` child lifetimes; `sinex-session/capture`
   external producers; `sinex-features` the generated third-party features test

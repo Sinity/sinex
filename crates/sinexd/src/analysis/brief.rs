@@ -1,12 +1,12 @@
 //! The daily brief and the account of why one cell is what it is.
 use super::Settings;
 use super::panel::{panel, span_text};
-use super::recipes::{correlations, deviations, input, tracked};
 use crate::{Error, Result};
 use sinex_analysis::Eligibility;
 use sinex_analysis::finding::{self, Caveat, Finding, Template};
 use sinex_analysis::methods::correlation::family;
 use sinex_analysis::panel::PanelCell;
+use sinex_analysis::recipes::{correlations, deviations, input, tracked};
 use sinex_model::coverage::{Completeness, Coverage};
 use sinex_model::presentation::{self, Context as Presented, Presentation};
 use sinex_model::span::SpanSet;
@@ -258,7 +258,7 @@ pub(super) fn sections(
         }
     }
 
-    let series = input(history, Eligibility::default());
+    let series = input(&history.cells, Eligibility::default());
     let names: Vec<&str> = tracked().iter().map(|m| m.name).collect();
     let (_, flagged) = deviations(&series, &names)?;
     let departures: Vec<Finding> = flagged

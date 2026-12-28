@@ -232,7 +232,7 @@ async fn a_recipe_answers_from_the_figures_and_refuses_when_it_must(db: devkit::
             &mut conn,
             "recipe",
             Some("trends"),
-            &super::super::recipes::tracked(),
+            &sinex_analysis::recipes::tracked(),
             from,
             to,
         )

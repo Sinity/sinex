@@ -1,24 +1,21 @@
 //! Questions are admitted once; this keyed derivation maintains their complete
 //! answer set as figures and source observations change.
-use super::{
-    Settings,
-    panel::Panel,
-    recipes::{self, Recipe},
-};
+use super::{Settings, panel::Panel};
 use crate::{Error, Result};
 use serde_json::json;
 use sinex_analysis::Eligibility;
-use sinex_analysis::panel::{self, DayFigure};
+use sinex_analysis::panel::{self, CitedFigure, coverage_overlaps};
+use sinex_analysis::recipes::{self, Recipe};
 use sinex_derivations::derived_event::derived;
 use sinex_derivations::figures::{METRICS, Metric};
 use sinex_derivations::{Computed, Env, KeyView, Keyed};
-use sinex_model::coverage::Coverage;
+use sinex_model::Event;
 use sinex_model::derivation::{InputQuery, Kind};
+use sinex_model::event_types::MetricFigure;
 use sinex_model::event_types::analysis::*;
 use sinex_model::event_types::coverage::SourceCoverage;
 use sinex_model::event_types::work::ContextPack;
 use sinex_model::time_settings::TimeSettings;
-use sinex_model::{Event, Timestamp};
 
 pub(crate) struct StoredProducts;
 impl Keyed for StoredProducts {
@@ -117,23 +114,6 @@ impl Keyed for StoredProducts {
     }
 }
 
-/// Whether an observation covers more than an instant shared with the
-/// panel's inclusive bounds at PostgreSQL's microsecond precision: a panel
-/// that merely touches the observation does not cite it.
-fn coverage_overlaps(row: &SourceCoverage, start: Timestamp, end: Timestamp) -> bool {
-    let (from, until) = (row.started_at.unix_ns(), row.ended_at.unix_ns());
-    if from >= until {
-        return false;
-    }
-    let (Ok(from), Ok(until)) = (
-        Timestamp::from_unix_ns((from.div_euclid(1_000) + 1) * 1_000),
-        Timestamp::from_unix_ns((until - 1).div_euclid(1_000) * 1_000),
-    ) else {
-        return false;
-    };
-    start <= until && end >= from
-}
-
 fn metrics(request: &AnalysisRequest) -> Vec<&'static Metric> {
     METRICS
         .iter()
@@ -156,30 +136,6 @@ fn settings(request: &AnalysisRequest) -> Result<Settings> {
     let time_settings = TimeSettings::from_parts(zone, start);
     Ok(Settings { time_settings })
 }
-fn coverage(observations: &[(&Event, SourceCoverage)]) -> Vec<Coverage> {
-    let mut rows: Vec<_> = observations
-        .iter()
-        .filter_map(|(_, row)| sinex_model::coverage::from_observation(row))
-        .collect();
-    rows.sort_by(|a, b| {
-        (
-            &a.source,
-            a.span.start,
-            a.span.end,
-            a.completeness,
-            &a.bounded_by,
-        )
-            .cmp(&(
-                &b.source,
-                b.span.start,
-                b.span.end,
-                b.completeness,
-                &b.bounded_by,
-            ))
-    });
-    rows.dedup();
-    rows
-}
 
 fn panel(
     request: &AnalysisRequest,
@@ -189,80 +145,24 @@ fn panel(
     from: jiff::civil::Date,
     to: jiff::civil::Date,
 ) -> Result<Panel> {
-    let units = panel::days(&settings.time_settings, from, to)?;
-    let bounds: std::collections::BTreeMap<_, _> = units
-        .iter()
-        .map(|unit| {
-            let day = super::parse_day(&unit.label)?;
-            Ok((
-                unit.label.clone(),
-                (
-                    settings.time_settings.day_start(day)?,
-                    settings.time_settings.day_end(day)?,
-                ),
-            ))
-        })
-        .collect::<Result<_>>()?;
     let figures: Vec<_> = inputs
         .iter()
-        .filter(|e| e.event_type == "metric.figure" && e.payload["grain"] == "day")
-        .filter(|event| {
-            event.payload["day"]
-                .as_str()
-                .and_then(|day| bounds.get(day))
-                .is_some_and(|(start, end)| {
-                    event.ts_orig.at == Some(*start)
-                        && event.payload.get("period_end").and_then(|value| {
-                            serde_json::from_value::<sinex_model::Timestamp>(value.clone()).ok()
-                        }) == Some(*end)
-                })
-        })
         .filter_map(|event| {
-            Some(DayFigure {
-                metric: event.payload["metric"].as_str()?.into(),
-                day: event.payload["day"].as_str()?.into(),
-                dimension: event.payload["dimension"].as_str()?.into(),
-                dimension_value: event.payload["dimension_value"].as_str()?.into(),
-                value: event.payload["value"].as_f64(),
-                numerator: event.payload["numerator"].as_f64(),
-                denominator: event.payload["denominator"].as_f64(),
-                rows: event.payload["rows"].as_u64()?,
-                reference: format!("sinex:ev/{}", event.id),
+            Some(CitedFigure {
+                figure: event.payload_as::<MetricFigure>()?,
+                citation: format!("sinex:ev/{}", event.id),
             })
         })
         .collect();
-    let coverage = coverage(observations);
-    let mut cells: Vec<_> = metrics(request)
-        .into_iter()
-        .flat_map(|m| panel::cells(m, &units, &figures, &coverage))
-        .collect();
-    let compatible: std::collections::HashSet<_> = figures
-        .iter()
-        .map(|figure| figure.reference.as_str())
-        .collect();
-    let incompatible: std::collections::BTreeSet<_> = inputs
-        .iter()
-        .filter(|event| {
-            event.event_type == "metric.figure"
-                && event.payload["grain"] == "day"
-                && !compatible.contains(format!("sinex:ev/{}", event.id).as_str())
-        })
-        .filter_map(|event| {
-            Some((
-                event.payload["metric"].as_str()?,
-                event.payload["day"].as_str()?,
-            ))
-        })
-        .collect();
-    for cell in &mut cells {
-        if cell.reference.is_none()
-            && incompatible.contains(&(cell.metric, cell.unit.label.as_str()))
-        {
-            cell.cell = sinex_analysis::Cell::Missing {
-                reason: sinex_analysis::cell::Missing::IncomparablePeriod,
-            };
-        }
-    }
+    let coverage = panel::coverage_rows(observations.iter().map(|(_, row)| row));
+    let (units, cells) = panel::assemble(
+        &settings.time_settings,
+        from,
+        to,
+        &metrics(request),
+        &figures,
+        &coverage,
+    )?;
     let mut coverage_observations: Vec<_> = observations
         .iter()
         .map(
@@ -332,9 +232,9 @@ fn compute(request: &AnalysisRequest, inputs: &[Event], env: &Env) -> Result<Com
         parents.iter().copied(),
     )?];
     if let Some(recipe) = &request.recipe {
-        let definition = Recipe::parse(recipe)?;
+        let definition: Recipe = recipe.parse()?;
         let mut result = recipes::evaluate(
-            &p,
+            &p.cells,
             definition,
             Eligibility {
                 min_observed_fraction: request.min_observed_fraction,

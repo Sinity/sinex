@@ -5,6 +5,7 @@ mod deadlines;
 mod exact_payloads;
 mod library;
 mod material_only;
+mod outside_analysis;
 mod protocol;
 mod query_examples;
 mod sql_boundary;

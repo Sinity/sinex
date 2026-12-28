@@ -16,10 +16,12 @@ members = [
     "crates/sinex-sealing",
     "crates/sinex-derivations",
     "crates/sinex-analysis",
+    "crates/sinex-analyze",
     "crates/sinex-library",
     "crates/sinexd",
     "crates/sinex-session",
     "crates/sinex-capture",
+    "crates/sinex-client",
     "crates/sinexctl",
     "xtask",
     "fuzz",
@@ -103,6 +105,7 @@ sinex-model = { path = "crates/sinex-model" }
 sinex-query = { path = "crates/sinex-query" }
 sinex-protocol = { path = "crates/sinex-protocol" }
 sinex-commands = { path = "crates/sinex-commands" }
+sinex-client = { path = "crates/sinex-client" }
 sinex-transport = { path = "crates/sinex-transport" }
 sinex-schema = { path = "crates/sinex-schema" }
 sinex-store = { path = "crates/sinex-store" }
@@ -111,6 +114,7 @@ sinex-source-core = { path = "crates/sinex-source-core" }
 sinex-sealing = { path = "crates/sinex-sealing" }
 sinex-derivations = { path = "crates/sinex-derivations" }
 sinex-analysis = { path = "crates/sinex-analysis" }
+sinex-analyze = { path = "crates/sinex-analyze" }
 sinex-library = { path = "crates/sinex-library" }
 
 [workspace.lints.rust]

@@ -213,7 +213,7 @@ macro_rules! from_as {
 }
 from_as!(bad_value: sinex_model::time_settings::TimeSettingsError, jiff::Error,
     time::error::ComponentRange, std::num::TryFromIntError, signals::EvaluationError,
-    zip::result::ZipError, sinex_analysis::methods::MethodError, ranking::RankError);
+    zip::result::ZipError, sinex_analysis::methods::MethodError, sinex_analysis::recipes::UnknownRecipe, ranking::RankError);
 from_as!(internal: tokio::sync::AcquireError);
 
 impl<T> From<tokio::sync::mpsc::error::SendError<T>> for Error {

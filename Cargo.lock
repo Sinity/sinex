@@ -4360,6 +4360,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "sinex-analyze"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "command-surface",
+ "devkit",
+ "jiff",
+ "serde",
+ "serde_json",
+ "sinex-analysis",
+ "sinex-client",
+ "sinex-derivations",
+ "sinex-features",
+ "sinex-model",
+ "sinex-protocol",
+ "tokio",
+]
+
+[[package]]
 name = "sinex-capture"
 version = "0.1.0"
 dependencies = [
@@ -4369,6 +4388,23 @@ dependencies = [
  "sinex-source-core",
  "sinex-sources",
  "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "sinex-client"
+version = "0.1.0"
+dependencies = [
+ "command-surface",
+ "devkit",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "sinex-commands",
+ "sinex-features",
+ "sinex-protocol",
  "tokio",
 ]
 
@@ -4792,15 +4828,13 @@ dependencies = [
  "command-surface",
  "devkit",
  "futures",
- "http-body-util",
- "hyper",
- "hyper-util",
  "jiff",
  "mcp-relaunch",
  "rmcp",
  "rustix",
  "serde",
  "serde_json",
+ "sinex-client",
  "sinex-commands",
  "sinex-features",
  "sinex-model",
@@ -4846,6 +4880,8 @@ dependencies = [
  "signal-delivery",
  "signals",
  "sinex-analysis",
+ "sinex-analyze",
+ "sinex-client",
  "sinex-commands",
  "sinex-derivations",
  "sinex-features",

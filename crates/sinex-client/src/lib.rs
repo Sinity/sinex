@@ -1,4 +1,7 @@
-//! Calling the daemon's API over its Unix socket or localhost.
+//! Calling the daemon's public operations over its Unix socket or localhost:
+//! the one client the CLI, the MCP server and applications outside the daemon
+//! share. The caller names the endpoint and the token; nothing here reads the
+//! environment.
 use command_surface::{Failure, FailureKind};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -8,7 +11,7 @@ use sinex_protocol::{Reply, Request};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
-pub(crate) enum Endpoint {
+pub enum Endpoint {
     Unix(PathBuf),
     /// `host:port` on the loopback interface.
     Tcp(String),
@@ -16,7 +19,7 @@ pub(crate) enum Endpoint {
 
 impl Endpoint {
     /// `unix:/path`, a bare path, or `http://127.0.0.1:7171`.
-    pub(crate) fn parse(s: &str) -> Result<Endpoint, Failure> {
+    pub fn parse(s: &str) -> Result<Endpoint, Failure> {
         if let Some(rest) = s.strip_prefix("http://") {
             return Ok(Endpoint::Tcp(rest.trim_end_matches('/').to_string()));
         }
@@ -51,7 +54,7 @@ impl std::fmt::Display for Endpoint {
 }
 
 #[derive(Debug)]
-pub(crate) enum ClientError {
+pub enum ClientError {
     /// The daemon is not running or not reachable.
     Unreachable {
         endpoint: String,
@@ -66,7 +69,7 @@ impl ClientError {
     /// The failure this is, in the shared table: a daemon that cannot be
     /// reached is not running, and an answer this build cannot read comes
     /// from a daemon built from other sources.
-    pub(crate) fn failure(self, operation: &str) -> Failure {
+    pub fn failure(self, operation: &str) -> Failure {
         match self {
             ClientError::Unreachable { endpoint, error } => Failure::new(
                 FailureKind::NotRunning,
@@ -83,7 +86,7 @@ impl ClientError {
 }
 
 /// An answer whose shape this build does not read.
-pub(crate) fn protocol_mismatch(operation: &str, error: impl std::fmt::Display) -> Failure {
+pub fn protocol_mismatch(operation: &str, error: impl std::fmt::Display) -> Failure {
     Failure::new(
         FailureKind::NotRunning,
         format!(
@@ -107,13 +110,13 @@ impl std::fmt::Display for ClientError {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct FollowOptions {
+pub struct FollowOptions {
     pub after: Option<i64>,
     pub until_idle: bool,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Client {
+pub struct Client {
     pub endpoint: Endpoint,
     pub token: String,
     pub deadline: command_surface::Deadline,
@@ -211,7 +214,7 @@ impl Client {
     }
 
     /// Send one request and return the daemon's reply.
-    pub(crate) async fn call(&self, request: &Request) -> Result<(StatusCode, Reply), ClientError> {
+    pub async fn call(&self, request: &Request) -> Result<(StatusCode, Reply), ClientError> {
         let default = sinex_protocol::command(request.method())
             .expect("declared command")
             .default_deadline();
@@ -234,7 +237,7 @@ impl Client {
 
     /// A typed declared request keeps its operation, options and ready calls
     /// intact across the HTTP boundary.
-    pub(crate) async fn surface<T: serde::de::DeserializeOwned>(
+    pub async fn surface<T: serde::de::DeserializeOwned>(
         &self,
         request: &command_surface::RunnableRequest,
     ) -> Result<command_surface::Answer<T>, ClientError> {
@@ -295,7 +298,7 @@ impl Client {
 
     /// Deliver the visible row and its commit position. Only an explicit
     /// idle event successfully ends a finite subscription.
-    pub(crate) async fn follow(
+    pub async fn follow(
         &self,
         query: &str,
         options: FollowOptions,
@@ -390,10 +393,7 @@ impl Client {
     /// Open `backup prepare`'s stream and wait for the copy job the daemon
     /// starts, returned as its JSON. The daemon keeps the job's snapshot open
     /// while the returned stream is alive; dropping it closes the snapshot.
-    pub(crate) async fn backup_start(
-        &self,
-        output: &str,
-    ) -> Result<(String, BackupStream), ClientError> {
+    pub async fn backup_start(&self, output: &str) -> Result<(String, BackupStream), ClientError> {
         let default = sinex_protocol::command("backup")
             .expect("backup command")
             .default_deadline();
@@ -448,14 +448,14 @@ impl Client {
 
 /// The open stream of a backup's copy job: while it lives, the daemon keeps
 /// the backup's snapshot open.
-pub(crate) struct BackupStream {
+pub struct BackupStream {
     _connection: Connection,
     body: hyper::body::Incoming,
     events: Events,
 }
 
 impl BackupStream {
-    pub(crate) async fn stopped(&mut self) -> Failure {
+    pub async fn stopped(&mut self) -> Failure {
         match self.events.next(&mut self.body).await {
             Ok(Some((event, data))) if event == "error" => serde_json::from_str(&data)
                 .unwrap_or_else(|error| protocol_mismatch("backup", error)),

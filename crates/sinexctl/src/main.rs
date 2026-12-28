@@ -8,7 +8,6 @@
 //! stopped early, 6 the daemon or a part it needs not running, 7 timed out).
 //! With `--json`, existing commands print `{"error": …}` for a failure.
 //! Selection lines retain the shared typed answer envelope. Both use stdout.
-mod client;
 mod execution;
 mod execution_feed;
 mod line;
@@ -20,9 +19,9 @@ mod status_text;
 mod diagnostics;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use client::{Client, Endpoint};
 use command_surface::{Failure, FailureKind};
 use serde_json::{Map, Value, json};
+use sinex_client::{self as client, Client, Endpoint};
 use sinex_protocol::{COMMANDS, Reply, Request};
 use std::path::PathBuf;
 use std::process::ExitCode;

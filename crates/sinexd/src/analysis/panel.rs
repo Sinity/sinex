@@ -6,7 +6,6 @@ use crate::{Error, Result};
 use serde_json::Value;
 use sinex_analysis::Cell;
 use sinex_analysis::finding::number;
-use sinex_analysis::methods::Point;
 use sinex_analysis::panel::{PanelCell, Unit};
 use sinex_derivations::figures::Metric;
 use sinex_model::coverage::{self, Coverage};
@@ -23,20 +22,6 @@ pub(crate) struct Panel {
     pub cells: Vec<PanelCell>,
     pub coverage: Vec<Coverage>,
     pub as_of: i64,
-}
-
-impl Panel {
-    /// The total series of one metric, in day order.
-    pub(crate) fn series(&self, metric: &str) -> Vec<Point> {
-        self.cells
-            .iter()
-            .filter(|c| c.metric == metric && c.dimension.is_empty())
-            .map(|c| Point {
-                unit: c.unit.label.clone(),
-                cell: c.cell.clone(),
-            })
-            .collect()
-    }
 }
 
 /// The stored cells for an admitted analysis request.

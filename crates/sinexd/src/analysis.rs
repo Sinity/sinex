@@ -16,7 +16,7 @@ pub(crate) use access::materialize;
 pub(crate) use access::question;
 pub(crate) use brief::{history_start, render_pack, why_not};
 pub(crate) use panel::{panel, table};
-pub(crate) use recipes::{Recipe, answer, tracked};
+pub(crate) use recipes::answer;
 
 /// The day setting the figures are derived under.
 #[derive(Clone)]

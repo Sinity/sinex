@@ -1,0 +1,27 @@
+[package]
+name = "sinex-analyze"
+description = "Analysis recipes run outside the daemon, from figures and coverage read through the public client."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+sinex-analysis.workspace = true
+sinex-client.workspace = true
+sinex-derivations.workspace = true
+sinex-model.workspace = true
+sinex-protocol.workspace = true
+command-surface.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+sinex-features.workspace = true
+devkit.workspace = true
+
+[lints]
+workspace = true

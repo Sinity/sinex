@@ -142,7 +142,7 @@ the compare recipe, rows of `(lane, measure, a, b, unit, a_coverage, b_coverage)
 `day_of_year(when)` and `anniversary(DATE)` match the same calendar day, under the day setting, across
 years (29 February matches only 29 February and answers "no such day" in other years).
 
-Archived visibility is a relation and read-context choice: `events` excludes readings archived at the selected position, and `archive` exposes archive history. `| as of POSITION` selects historical visibility at that exact commit; it does not make every archived reading part of the default `events`, and current privacy and tombstone policy still applies. There is no separate `archived` table name or global include-archived switch.
+Archived visibility is a relation and read-context choice: `events` excludes readings archived at the selected position, and `archive` exposes archive history. `| as of seq POSITION` selects historical visibility at that exact commit; it does not make every archived reading part of the default `events`, and current privacy and tombstone policy still applies. There is no separate `archived` table name or global include-archived switch.
 
 ```sh
 sinex 'gaps where source = desktop.hyprland | sort by start'
@@ -282,7 +282,7 @@ A word or phrase predicate narrows the rows read without changing the answer: th
   A line containing only read steps renders its views in the resolution snapshot.
   A line with lifecycle steps keeps the accepted event identities and position
   as those steps run.
-- `| as of POSITION` reads visibility at that commit, including archive, restore, replay
+- `| as of seq POSITION` reads visibility at that commit, including archive, restore, replay
   and tombstone ([as-of reads](lifecycle.md#as-of-reads)).
 - Continuations are sealed to the question and the caller-visible context. A changed
   definition, grant or incompatible change refuses with `stale_cursor` and says how to
