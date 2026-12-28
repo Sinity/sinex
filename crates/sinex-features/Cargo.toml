@@ -21,6 +21,7 @@ command-surface = { git = "https://github.com/Sinity/polylogue-sinex-common", br
 crypto-common = { version = "0.1", default-features = false, features = ["getrandom", "std"] }
 deranged = { version = "0.5", features = ["serde"] }
 digest = { version = "0.10", features = ["mac", "std"] }
+fastrand = { version = "2" }
 form_urlencoded = { version = "1" }
 futures-core = { version = "0.3" }
 futures-io = { version = "0.3" }
@@ -42,6 +43,7 @@ memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
 percent-encoding = { version = "2" }
+phf_shared = { version = "0.13" }
 proc-macro2 = { version = "1" }
 query-language = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master", default-features = false, features = ["conformance"] }
 quote = { version = "1" }
@@ -89,6 +91,7 @@ command-surface = { git = "https://github.com/Sinity/polylogue-sinex-common", br
 crypto-common = { version = "0.1", default-features = false, features = ["getrandom", "std"] }
 deranged = { version = "0.5", features = ["serde"] }
 digest = { version = "0.10", features = ["mac", "std"] }
+fastrand = { version = "2" }
 form_urlencoded = { version = "1" }
 futures-core = { version = "0.3" }
 futures-io = { version = "0.3" }
@@ -110,6 +113,7 @@ memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["i128"] }
 once_cell = { version = "1" }
 percent-encoding = { version = "2" }
+phf_shared = { version = "0.13" }
 proc-macro2 = { version = "1" }
 query-language = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master", default-features = false, features = ["conformance"] }
 quote = { version = "1" }
