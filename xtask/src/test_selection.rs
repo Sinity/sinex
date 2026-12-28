@@ -56,24 +56,65 @@ pub(crate) fn test_services(root: &Path, args: &[String]) -> Services {
 /// Cargo supplies the selected packages' binaries, but has no dependency
 /// edge for a sibling executable launched at runtime.
 pub(crate) fn missing_binaries(args: &[String]) -> Vec<&'static str> {
-    let Some(scope) = crate::arguments::test_scope(args) else {
-        return Vec::new();
+    let all = || vec!["sinexd", "sinexctl", "sinex-capture"];
+    let Some(scope) = crate::arguments::test_selection(args) else {
+        return all();
     };
     if !scope.runs_integration() {
         return Vec::new();
     }
-    let selected = |name: &str| scope.packages().iter().any(|package| package == name);
-    let mut missing = Vec::new();
-    if selected("sinexd") {
-        missing.extend(
-            ["sinexctl", "sinex-capture"]
-                .into_iter()
-                .filter(|name| !selected(name)),
-        );
-    } else if selected("sinexctl") {
-        missing.push("sinexd");
+    match (
+        scope.selects("sinexd"),
+        scope.selects("sinexctl"),
+        scope.selects("sinex-capture"),
+    ) {
+        (Some(true), Some(cli), Some(capture)) => {
+            let mut missing = Vec::new();
+            if !cli {
+                missing.push("sinexctl");
+            }
+            if !capture {
+                missing.push("sinex-capture");
+            }
+            missing
+        }
+        (Some(false), Some(true), _) => vec!["sinexd"],
+        (Some(false), Some(false), _) => Vec::new(),
+        _ => all(),
     }
-    missing
+}
+
+/// A separately built executable must land beside the selected tests.
+/// Nextest's --profile configures the runner, --cargo-profile configures Cargo.
+pub(crate) fn binary_build_options(args: &[String]) -> Result<Vec<&str>> {
+    let mut flags = args
+        .iter()
+        .map(String::as_str)
+        .take_while(|arg| *arg != "--");
+    let mut build = Vec::new();
+    while let Some(arg) = flags.next() {
+        let (key, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(key, value)| (key, Some(value)));
+        match key {
+            "-r" | "--release" => build.push("--release"),
+            "--cargo-profile" | "--target-dir" | "--target" | "--config" | "--manifest-path" => {
+                let value = inline
+                    .or_else(|| flags.next())
+                    .ok_or_else(|| format!("{key} needs a value"))?;
+                build.extend([
+                    if key == "--cargo-profile" {
+                        "--profile"
+                    } else {
+                        key
+                    },
+                    value,
+                ]);
+            }
+            _ => {}
+        }
+    }
+    Ok(build)
 }
 
 pub(crate) fn plain_affected_base(args: &[String]) -> Option<&str> {

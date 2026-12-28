@@ -349,6 +349,7 @@ fn run_tests(run: &mut Run, options: &Nextest, planned: Option<Services>) -> Res
             let mut build_env = options.env.clone();
             build_env.extend(env.iter().cloned());
             let mut args = vec!["build", "--locked"];
+            args.extend(test_selection::binary_build_options(&options.args)?);
             for name in binaries {
                 args.extend(["-p", name, "--bin", name]);
             }

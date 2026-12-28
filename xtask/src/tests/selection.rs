@@ -195,7 +195,10 @@ fn fixture_run(root: &Path, args: &[&str]) -> (Run, Nextest) {
 fn fixture_requirements_follow_the_cargo_graph_including_indirect_users() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let needs = |args: &[&str]| test_selection::test_services(root, &options(args).args);
-    assert_eq!(needs(&["-p", "sinex-query", "--lib"]), Services::default());
+    assert_eq!(
+        needs(&["-p", "sinex-query", "--lib", "--no-fail-fast"]),
+        Services::default()
+    );
     assert_eq!(
         needs(&[
             "-p",
@@ -368,7 +371,15 @@ fn daemon_integration_launches_current_clients_without_running_their_tests() {
     "#,
     )
     .unwrap();
-    let (mut run, options) = fixture_run(root, &["-p", "sinexd", "--test", "integration"]);
+    let (mut run, options) = fixture_run(
+        root,
+        &["-p", "sinexd", "--test", "integration", "--no-fail-fast"],
+    );
+    // The existing executable must not satisfy this run. Cargo should replace
+    // it with the current client even though only the daemon is selected.
+    let debug = root.join("build/debug");
+    fs::create_dir_all(&debug).unwrap();
+    fs::write(debug.join("sinex-capture"), b"stale").unwrap();
     run_tests(&mut run, &options, None).unwrap();
     assert!(
         run.tests
@@ -380,6 +391,27 @@ fn daemon_integration_launches_current_clients_without_running_their_tests() {
 #[test]
 fn integration_binaries_follow_package_and_target_selection() {
     let missing = |args: &[&str]| test_selection::missing_binaries(&options(args).args);
+    for flag in [
+        "--no-fail-fast",
+        "--fail-fast",
+        "--retries=2",
+        "--max-fail=3",
+    ] {
+        assert_eq!(
+            missing(&["-p", "sinexd", flag]),
+            ["sinexctl", "sinex-capture"]
+        );
+    }
+    assert_eq!(
+        missing(&["--workspace", "--exclude", "sinex-capture"]),
+        ["sinex-capture"]
+    );
+    for unknown in ["--unknown", "--future-option=3"] {
+        assert_eq!(
+            missing(&["-p", "sinexd", unknown]),
+            ["sinexd", "sinexctl", "sinex-capture"]
+        );
+    }
     assert_eq!(missing(&["-p", "sinexd"]), ["sinexctl", "sinex-capture"]);
     assert_eq!(
         missing(&["-p", "sinexd", "-p", "sinexctl", "--tests"]),
@@ -394,6 +426,15 @@ fn integration_binaries_follow_package_and_target_selection() {
         &["-p", "sinexctl", "--lib"],
         &["-p", "sinexd", "-p", "sinexctl", "-p", "sinex-capture"],
         &["--workspace"],
+        &[
+            "--profile",
+            "fuzz",
+            "--cargo-profile",
+            "release",
+            "-p",
+            "sinex-fuzz",
+        ],
+        &["-p", "sinex-store", "--base", "HEAD"],
         &["-p", "sinex-store"],
     ] {
         assert!(missing(args).is_empty(), "{args:?}");
@@ -443,5 +484,24 @@ fn landing_builds_ordinary_tests_but_executes_only_safety_cases() {
         run.tests
             .iter()
             .any(|case| case.name == "ordinary" && case.status == devkit::TestStatus::Filtered)
+    );
+}
+
+#[test]
+fn sibling_programs_share_the_tests_cargo_output_directory() {
+    let args = options(&[
+        "-p",
+        "sinexd",
+        "--profile",
+        "ci",
+        "--cargo-profile=release",
+        "--target-dir",
+        "out",
+        "--",
+        "--target=unused",
+    ]);
+    assert_eq!(
+        test_selection::binary_build_options(&args.args).unwrap(),
+        ["--profile", "release", "--target-dir", "out"]
     );
 }

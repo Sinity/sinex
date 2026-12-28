@@ -112,6 +112,21 @@ impl CargoSelection {
         self.workspace || !self.exclude.is_empty()
     }
 
+    /// Package globs and versioned specs cannot be compared as literal names.
+    pub(crate) fn selects(&self, name: &str) -> Option<bool> {
+        if self.packages.iter().chain(&self.exclude).any(|s| {
+            !s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        }) {
+            return None;
+        }
+        Some(if self.workspace() || self.packages.is_empty() {
+            !self.exclude.iter().any(|excluded| excluded == name)
+        } else {
+            self.packages.iter().any(|package| package == name)
+        })
+    }
+
     pub(crate) fn includes_development_targets(&self) -> bool {
         self.targets.includes_development_targets()
     }
@@ -250,14 +265,40 @@ struct FocusedTests {
     build_jobs: Option<String>,
     #[arg(short = 'j', long, alias = "jobs", allow_negative_numbers = true)]
     test_threads: Option<String>,
+    // A planned --base run already names its packages. Without them the
+    // devkit selection is still pending and the build is not known here.
+    #[arg(long)]
+    base: Option<String>,
+    #[arg(long)]
+    no_fail_fast: bool,
+    #[arg(long)]
+    fail_fast: bool,
+    #[arg(long)]
+    max_fail: Option<String>,
+    #[arg(long)]
+    retries: Option<String>,
+    #[arg(long)]
+    no_capture: bool,
+    #[arg(long)]
+    profile: Option<String>,
+    #[arg(long)]
+    cargo_profile: Option<String>,
+    #[arg(short = 'r', long)]
+    release: bool,
     names: Vec<String>,
 }
 
-pub(crate) fn test_scope(args: &[String]) -> Option<CargoSelection> {
+/// A parsed workspace and a failed parse require different decisions for
+/// integration binaries: only the former supplies all programs itself.
+pub(crate) fn test_selection(args: &[String]) -> Option<CargoSelection> {
     FocusedTests::try_parse_from(std::iter::once("test").chain(args.iter().map(String::as_str)))
         .ok()
+        .filter(|s| s.base.is_none() || s.cargo.workspace() || !s.cargo.packages.is_empty())
         .map(|selection| selection.cargo)
-        .filter(|cargo| !cargo.workspace() && !cargo.packages.is_empty())
+}
+
+pub(crate) fn test_scope(args: &[String]) -> Option<CargoSelection> {
+    test_selection(args).filter(|cargo| !cargo.workspace() && !cargo.packages.is_empty())
 }
 
 #[derive(Parser)]

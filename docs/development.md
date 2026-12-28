@@ -83,7 +83,11 @@ the daemon API. The combined commands include those tests while excluding integr
 targets and their separately built executables. For focused integration
 runs, xtask builds missing sibling executables without adding their tests.
 The daemon suite launches `sinexctl` and `sinex-capture`, and the CLI suite
-uses `sinexd` for offline commands. Merge checks plan package builds from
+uses `sinexd` for offline commands. Nextest scheduling and failure options
+such as `--no-fail-fast` preserve that selection. If xtask cannot determine
+the selected packages, it builds all three programs before allowing a test
+to use a sibling. The programs use the tests’ Cargo profile and output path.
+Merge checks plan package builds from
 the same base as `--base`. Report-only reruns keep the workspace build
 and execute only the failed cases.
 
