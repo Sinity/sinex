@@ -23,7 +23,7 @@ pub const MY_ACTIVITY: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "searches, visits and app use recorded by the Google account",
     parser: "google-my-activity",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["action.recorded"],
     framer: Framer::export(frame, Framing::Delimited(CELL)),
     ..SourceSpec::of_class(Class::Guarded)
@@ -35,7 +35,7 @@ pub const YOUTUBE: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "videos watched and searched for",
     parser: "google-youtube-history",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &["video.watched", "video.searched"],
     framer: Framer::export(frame, Framing::Delimited(CELL)),
     ..SourceSpec::of_class(Class::Guarded)

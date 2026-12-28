@@ -65,9 +65,9 @@ pub fn text(markup: &str, blocks: &[&str], dropped: &[&str]) -> String {
 }
 
 /// Reads markup given in pieces of any size. It keeps only the text it has
-/// produced and, inside a tag, the part of the tag's name that could still
-/// match one of the named elements, so memory follows the text, not the
-/// markup. A tag left open at the end gives nothing.
+/// produced, a pending reference and the part of a tag's name that could
+/// still match one of the named elements. A tag left open at the end gives
+/// nothing.
 pub struct MarkupText<'a> {
     blocks: &'a [&'a str],
     dropped: &'a [&'a str],
@@ -82,13 +82,41 @@ pub struct MarkupText<'a> {
 
 enum State {
     Text,
-    /// After `&`: the reference name read so far.
-    Reference(String),
+    Reference(PendingReference),
     /// After `<`: the first characters, until they show a comment or a tag.
     Open(String),
     Tag(Tag),
     /// Inside `<!-- … -->`: how many `-` were just read.
     Comment(usize),
+}
+
+/// Named references fit in the table's longest key. Numeric references
+/// can have arbitrarily many leading zeroes, even across input pieces.
+/// Count them so an invalid reference can still be emitted verbatim.
+struct PendingReference {
+    raw: String,
+    extra_zeroes: usize,
+}
+
+impl PendingReference {
+    fn push(&mut self, c: char) {
+        if c == '0' && number(&self.raw).is_some_and(|(digits, _)| matches!(digits, "0" | "+0")) {
+            self.extra_zeroes += 1;
+        } else {
+            self.raw.push(c);
+        }
+    }
+
+    fn literal(self, out: &mut String) {
+        if self.extra_zeroes == 0 {
+            out.push_str(&self.raw);
+        } else {
+            let at = self.raw.find('0').expect("leading zero retained");
+            out.push_str(&self.raw[..at]);
+            out.extend(std::iter::repeat_n('0', self.extra_zeroes));
+            out.push_str(&self.raw[at..]);
+        }
+    }
 }
 
 struct Tag {
@@ -124,11 +152,8 @@ impl<'a> MarkupText<'a> {
     }
 
     pub fn finish(mut self) -> String {
-        if let State::Reference(name) = std::mem::replace(&mut self.state, State::Text) {
-            self.text('&');
-            for c in name.chars() {
-                self.text(c);
-            }
+        if let State::Reference(reference) = self.state {
+            reference.literal(&mut self.out);
         }
         self.out
             .lines()
@@ -150,37 +175,30 @@ impl<'a> MarkupText<'a> {
                 '<' => self.state = State::Open(String::new()),
                 // Inside a dropped element nothing is written, references
                 // included.
-                '&' if self.skipping.is_none() => self.state = State::Reference(String::new()),
+                '&' if self.skipping.is_none() => {
+                    self.state = State::Reference(PendingReference {
+                        raw: String::from("&"),
+                        extra_zeroes: 0,
+                    })
+                }
                 c => self.text(c),
             },
-            State::Reference(mut name) => match c {
-                ';' => match reference(&name) {
-                    Some(decoded) => self.text(decoded),
-                    None => {
-                        self.text('&');
-                        for c in name.chars() {
-                            self.text(c);
-                        }
-                        self.text(';');
+            State::Reference(mut reference) => match c {
+                ';' => {
+                    reference.raw.push(';');
+                    if !push_reference(&mut self.out, &reference.raw) {
+                        reference.literal(&mut self.out);
                     }
-                },
-                '&' | '<' => {
-                    self.text('&');
-                    for c in name.chars() {
-                        self.text(c);
-                    }
-                    self.char(c);
                 }
-                c if c.is_whitespace() => {
-                    self.text('&');
-                    for c in name.chars() {
-                        self.text(c);
-                    }
-                    self.text(c);
+                c if (c.is_ascii_alphanumeric() || matches!(c, '#' | '+'))
+                    && reference.raw.len() < htmlize::ENTITY_MAX_LENGTH - 1 =>
+                {
+                    reference.push(c);
+                    self.state = State::Reference(reference);
                 }
                 c => {
-                    name.push(c);
-                    self.state = State::Reference(name);
+                    reference.literal(&mut self.out);
+                    self.char(c);
                 }
             },
             State::Open(mut start) => {
@@ -253,25 +271,39 @@ impl<'a> MarkupText<'a> {
     }
 }
 
-/// The character a reference name (between `&` and `;`) stands for.
-fn reference(name: &str) -> Option<char> {
-    match name {
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "quot" => Some('"'),
-        "apos" => Some('\''),
-        "nbsp" | "emsp" | "ensp" | "thinsp" => Some(' '),
-        _ => name
-            .strip_prefix("#x")
-            .or_else(|| name.strip_prefix("#X"))
-            .and_then(|h| u32::from_str_radix(h, 16).ok())
-            .or_else(|| name.strip_prefix('#').and_then(|d| d.parse().ok()))
-            .and_then(char::from_u32),
-    }
+/// The digits and radix of a numeric reference, before its semicolon.
+fn number(reference: &str) -> Option<(&str, u32)> {
+    let digits = reference.strip_prefix("&#")?;
+    Some(match digits.strip_prefix(['x', 'X']) {
+        Some(hex) => (hex, 16),
+        None => (digits, 10),
+    })
 }
 
-/// Text with its character references and the common named entities decoded.
+/// Append a complete reference if recognized. Use only exact table keys so
+/// a missing semicolon or a prefix of an unknown name stays literal.
+fn push_reference(out: &mut String, reference: &str) -> bool {
+    if let Some((digits, radix)) = number(&reference[..reference.len() - 1]) {
+        let Some(c) = u32::from_str_radix(digits, radix)
+            .ok()
+            .and_then(char::from_u32)
+        else {
+            return false;
+        };
+        if c != '\0' {
+            out.push(c);
+        }
+    } else if matches!(reference, "&nbsp;" | "&emsp;" | "&ensp;" | "&thinsp;") {
+        out.push(' ');
+    } else if let Some(bytes) = htmlize::ENTITIES.get(reference.as_bytes()) {
+        out.push_str(std::str::from_utf8(bytes).expect("HTML entities expand to UTF-8"));
+    } else {
+        return false;
+    }
+    true
+}
+
+/// Text with semicolon-terminated numeric and named references decoded once.
 pub fn decode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -287,17 +319,11 @@ pub fn decode(text: &str) -> String {
             rest = &rest[1..];
             continue;
         };
-        let decoded = reference(&rest[1..semi]);
-        match decoded {
-            Some(c) => {
-                out.push(c);
-                rest = &rest[semi + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
+        let reference = &rest[..=semi];
+        if !push_reference(&mut out, reference) {
+            out.push_str(reference);
         }
+        rest = &rest[semi + 1..];
     }
     out.push_str(rest);
     out.retain(|c| c != '\0');

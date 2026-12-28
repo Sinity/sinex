@@ -86,3 +86,17 @@ fn references_require_an_exact_name_and_semicolon() {
     assert_eq!(super::decode(spaces), "a    b");
     assert_eq!(super::html_text(spaces), "a b");
 }
+
+#[devkit::test]
+fn streamed_references_keep_unbounded_padding_only_when_literal() {
+    let zeroes = "0".repeat(4096);
+    let source =
+        format!("&#{zeroes}65;&#X{zeroes}1F34B; &#x{zeroes}D800; &{zeroes};&amp; &#{zeroes}");
+    let expected = format!("A🍋 &#x{zeroes}D800; &{zeroes};& &#{zeroes}");
+    assert_eq!(super::decode(&source), expected);
+    let mut reader = MarkupText::new(&[], &[]);
+    for piece in source.as_bytes().chunks(17) {
+        reader.feed(std::str::from_utf8(piece).unwrap());
+    }
+    assert_eq!(reader.finish(), expected);
+}

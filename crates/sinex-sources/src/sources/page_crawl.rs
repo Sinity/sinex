@@ -34,7 +34,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         sinex_source_core::drivers::media::whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
     ),
-    parser_version: 3,
+    parser_version: 4,
     ..SourceSpec::of_class(Class::Guarded)
 };
 
