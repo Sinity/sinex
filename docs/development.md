@@ -32,6 +32,10 @@ The [shared command guide](https://github.com/Sinity/polylogue-sinex-common/blob
 | `nix flake check` | the locked package plus Nix checks, including the VM tests |
 | `nix build` | the packages |
 
+A failed validation such as generated file drift or a denied lint leaves
+`check` failed while independent steps and tests continue. A compilation
+error stops the build. Standalone `lint` stops at the first failure.
+
 Entering the shell configures `.githooks` when Git has no hooks path; its
 commit hook checks staged whitespace and formats staged Rust files. The
 xtask command owns any services its run needs.

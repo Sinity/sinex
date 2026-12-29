@@ -47,11 +47,13 @@ fn main() -> ExitCode {
         }),
         Cli::Lint => recorded("lint", &[], lint),
         Cli::Check => recorded("check", &[], |run| {
-            run.command(
-                "Kitty watcher",
-                std::process::Command::new("python3")
-                    .args(["-B", "integrations/kitty/test_watcher.py"]),
-            )?;
+            run.validate(|run| {
+                run.command(
+                    "Kitty watcher",
+                    std::process::Command::new("python3")
+                        .args(["-B", "integrations/kitty/test_watcher.py"]),
+                )
+            })?;
             let base = merge_base();
             if base.is_some() {
                 run.ignored_errors()?;
@@ -59,20 +61,24 @@ fn main() -> ExitCode {
             } else {
                 format_and_boundaries(run)?;
             }
-            run.step("registration history and operations", |_| {
-                Ok(generate::inputs(true)?)
+            run.validate(|run| {
+                run.step("registration history and operations", |_| {
+                    Ok(generate::inputs(true)?)
+                })
             })?;
-            run.command(
-                "PostgreSQL checks",
-                std::process::Command::new("nix").args([
-                    "build",
-                    "--no-link",
-                    "--print-build-logs",
-                    ".#checks.x86_64-linux.postgresql-array-receive",
-                    ".#checks.x86_64-linux.postgresql-compression",
-                    ".#checks.x86_64-linux.postgresql-uuid-bounds",
-                ]),
-            )?;
+            run.validate(|run| {
+                run.command(
+                    "PostgreSQL checks",
+                    std::process::Command::new("nix").args([
+                        "build",
+                        "--no-link",
+                        "--print-build-logs",
+                        ".#checks.x86_64-linux.postgresql-array-receive",
+                        ".#checks.x86_64-linux.postgresql-compression",
+                        ".#checks.x86_64-linux.postgresql-uuid-bounds",
+                    ]),
+                )
+            })?;
             if base.is_some() {
                 eprintln!(
                     "Building affected tests and running safety checks. Scheduled master CI runs Clippy and the full suite."
@@ -142,9 +148,8 @@ fn exit_code(result: Result) -> ExitCode {
 
 fn recorded(command: &str, args: &[String], steps: impl FnOnce(&mut Run) -> Result) -> ExitCode {
     let mut run = Run::start("sinex", command, args);
-    if let Err(error) = steps(&mut run) {
-        run.failure.get_or_insert(error);
-    }
+    let result = steps(&mut run);
+    run.fail_with(&result);
     run.finish()
 }
 
@@ -156,18 +161,22 @@ fn lint(run: &mut Run) -> Result {
 }
 
 fn format_and_boundaries(run: &mut Run) -> Result {
-    run.command(
-        "fmt",
-        devkit::cargo_command().args(["fmt", "--all", "--", "--check"]),
-    )?;
-    run.step("shared features", |run| {
-        Ok(generate::features(&run.root, true)?)
+    run.validate(|run| {
+        run.command(
+            "fmt",
+            devkit::cargo_command().args(["fmt", "--all", "--", "--check"]),
+        )
+    })?;
+    run.validate(|run| {
+        run.step("shared features", |run| {
+            Ok(generate::features(&run.root, true)?)
+        })
     })?;
     boundaries(run)
 }
 
 fn boundaries(run: &mut Run) -> Result {
-    run.step("boundaries", |run| Ok(boundaries::check(&run.root)?))?;
+    run.validate(|run| run.step("boundaries", |run| Ok(boundaries::check(&run.root)?)))?;
     Ok(())
 }
 
