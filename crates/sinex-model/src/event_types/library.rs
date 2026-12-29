@@ -486,7 +486,8 @@ pub struct View {
 
 crate::payload_enum! {
     /// Whatever one line of a library request writes.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "record", rename_all = "snake_case")]
     pub enum LibraryRecord {
         Rendition(Rendition),
         Curation(Curation),

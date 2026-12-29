@@ -1,11 +1,6 @@
 //! Authenticated moment marks and saved queries stored as JSON-line materials.
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sinex_model::{
-    Class, InputRef, Timestamp,
-    event_types::query::{Mark, QueryRecord, Saved},
-    json::JsonExt,
-};
+use sinex_model::{Class, InputRef, Timestamp, event_types::query::QueryRecord, json::JsonExt};
 use sinex_source_core::{
     DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     SourceSpec, Stateless, StatelessParser,
@@ -28,12 +23,6 @@ pub const REQUEST: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Guarded)
 };
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "record", rename_all = "snake_case")]
-enum Line {
-    Mark(Mark),
-    Saved(Saved),
-}
 pub struct RequestParser;
 impl StatelessParser for RequestParser {
     type Record<'a> = Map<String, Value>;
@@ -65,17 +54,11 @@ impl StatelessParser for RequestParser {
         let mut object = record.clone();
         object.insert("by".into(), json!(actor));
         object.insert("written_at".into(), json!(at));
-        let line: Line = serde_json::from_value(Value::Object(object)).record("invalid record")?;
-        let payload = match line {
-            Line::Mark(mut x) => {
-                x.host = host.into();
-                x.by = actor.into();
-                x.written_at = at;
-                QueryRecord::Mark(x)
-            }
-            Line::Saved(mut x) => {
-                x.by = actor.into();
-                x.written_at = at;
+        let mut payload: QueryRecord =
+            serde_json::from_value(Value::Object(object)).record("invalid record")?;
+        match &mut payload {
+            QueryRecord::Mark(x) => x.host = host.into(),
+            QueryRecord::Saved(x) => {
                 // Authoring resolves other saved questions. Replay checks the
                 // stored declarations independently of today's definitions.
                 sinex_query::saved::validate_parameters(
@@ -87,9 +70,8 @@ impl StatelessParser for RequestParser {
                     },
                 )
                 .record("invalid record")?;
-                QueryRecord::Saved(x)
             }
-        };
+        }
         Ok(vec![payload])
     }
 }
@@ -102,10 +84,6 @@ pub fn request_source() -> DeclaredSource<Stateless<RequestParser>> {
 
 /// Keep request bytes with the author and time Sinex records.
 pub fn request_material(record: QueryRecord, actor: &str, host: &str, at: Timestamp) -> Acquired {
-    let line = match record {
-        QueryRecord::Mark(x) => Line::Mark(x),
-        QueryRecord::Saved(x) => Line::Saved(x),
-    };
     super::request::material(
         InputRef {
             kind: "query".into(),
@@ -121,7 +99,7 @@ pub fn request_material(record: QueryRecord, actor: &str, host: &str, at: Timest
             "read_at_ns": super::request::order(at),
             "media_type": "application/x-sinex-query-request",
         }),
-        [line],
+        [record],
     )
 }
 

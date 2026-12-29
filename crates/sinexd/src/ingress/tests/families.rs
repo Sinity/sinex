@@ -1402,7 +1402,7 @@ async fn a_planned_write_curates_once_and_refuses_a_competing_tag(db: devkit::pg
         writes.push(Ingress::Write {
             frame: id.into(),
             source: Some(test_source("curator")),
-            planned_read: planned.planned_read.unwrap(),
+            planned_read: planned.planned_read,
             events: vec![ProducerEvent {
                 kind: Curation::declaration().kind.clone(),
                 payload: json!(record),
