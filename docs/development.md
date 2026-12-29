@@ -159,18 +159,22 @@ feature build. The scheduled full check covers the whole workspace.
 
 ## Generated files
 
-Before assigning a kind or source version, run `cargo xtask gen` on the
-deployment host. It reads the registry through `sudo -n -u sinex psql`,
-merges the registrations into `crates/sinexd/src/catalog/registered.txt`
-and regenerates `nix/catalog.json` from the schema-backed daemon. A missing
-registry or a conflicting definition for an existing version fails the
-refresh. Keep previous registrations and choose a version above every
-registered one.
+`cargo xtask gen` regenerates `nix/catalog.json` from the schema-backed
+daemon. The catalog holds the definition hash of every kind and source
+version the build registers. A deployed database keeps those definitions
+and refuses a build that declares one differently.
 
-`cargo xtask gen --check` and `cargo xtask check` use the committed history
-and current declarations without contacting the deployment. They check
-the generated catalog and validate the JSON representation of the operation
-declarations in memory. Neither command refreshes the registry history.
+`cargo xtask check` therefore compares the catalog with the one of the
+commit the change starts from: `DEVKIT_TEST_BASE` in the landing check,
+otherwise the parent commit. A version keeps its hash, a new version is
+above every earlier one of its name, and the highest version stays. A
+payload type's doc comments are part of its kind's schema, so rewording one
+needs a new kind version. Deployments come from master, so its catalog
+covers what they registered. A name that was removed entirely is not
+remembered; do not give it to something else.
+
+`cargo xtask gen --check` checks the generated catalog. Neither command
+contacts the deployment.
 
 ## Landing
 
@@ -185,10 +189,10 @@ reporting `local-check` on the checked commit.
 The host supplies `DEVKIT_TEST_BASE` to `cargo xtask check`. During pre-release
 the queue builds the affected test targets against the current schema. Nextest
 runs the affected schema and sealing suites and safety cases covering catalog
-and registration history, admission, privacy, lifecycle, backup, replay and
+and registrations, admission, privacy, lifecycle, backup, replay and
 crash recovery. The daemon test compares the rendered catalog byte for byte,
 so the check needs no separate daemon build. The watcher, dependency boundaries,
-ignored-error scan, registration file, operation declarations and PostgreSQL
+ignored-error scan, registrations, operation declarations and PostgreSQL
 provider checks still run. Nextest retries a failure once. A test that also
 fails in isolation at the merge base does not block landing.
 

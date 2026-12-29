@@ -55,7 +55,31 @@ fn catalog(catalog: &Catalog) -> Value {
     json!({
         "sources": sources,
         "derivations": keyed.chain(per_event).collect::<Vec<_>>(),
+        "registrations": registrations(),
     })
+}
+
+/// The hash of every kind and source version this build registers, by name
+/// and version. A deployed database keeps each registered definition and
+/// refuses a build that declares it differently, so `cargo xtask check`
+/// compares this with the commit a change starts from.
+fn registrations() -> Value {
+    type Versions = std::collections::BTreeMap<String, std::collections::BTreeMap<u64, String>>;
+    let mut kinds = Versions::new();
+    for d in sinex_model::event_types::declarations() {
+        kinds
+            .entry(d.kind.name.clone())
+            .or_default()
+            .insert(d.kind.version, d.definition_hash());
+    }
+    let mut sources = Versions::new();
+    for d in source_declarations() {
+        sources
+            .entry(d.source.name.clone())
+            .or_default()
+            .insert(d.source.version.into(), d.fingerprint());
+    }
+    json!({ "kinds": kinds, "sources": sources })
 }
 
 /// One catalog entry: every declaration that shares a source name (one per

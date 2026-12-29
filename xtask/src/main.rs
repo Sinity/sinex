@@ -62,8 +62,8 @@ fn main() -> ExitCode {
                 format_and_boundaries(run)?;
             }
             run.validate(|run| {
-                run.step("registration history and operations", |_| {
-                    Ok(generate::inputs(true)?)
+                run.step("registrations and operations", |_| {
+                    Ok(generate::inputs(base.as_deref())?)
                 })
             })?;
             run.validate(|run| {

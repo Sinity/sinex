@@ -2,52 +2,65 @@ use crate::{Result, database};
 use devkit::cli::tools::{generated, output};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
-fn registrations(prior: &str, live: &str) -> Result<String> {
-    if live.trim().is_empty() {
-        return Err("deployed registry returned no rows".into());
-    }
-    let mut records = BTreeMap::new();
-    for line in prior.lines().chain(live.lines()) {
-        let [kind, name, version, hash] = line.split(' ').collect::<Vec<_>>()[..] else {
-            return Err("invalid registration".into());
-        };
-        let version = version.parse::<u64>().map_err(|e| e.to_string())?;
-        if !matches!(kind, "kind" | "source") || name.is_empty() || hash.is_empty() {
-            return Err("invalid registration".into());
-        }
-        if records
-            .insert((kind, name, version), hash)
-            .is_some_and(|old| old != hash)
-        {
-            return Err(format!(
-                "conflicting deployed definition for {kind} {name} {version}"
-            ));
-        }
-    }
-    Ok(records
-        .into_iter()
-        .map(|((kind, name, version), hash)| format!("{kind} {name} {version} {hash}\n"))
-        .collect())
+/// Hashes by kind or source name and version.
+type Versions = BTreeMap<String, BTreeMap<u64, String>>;
+
+#[derive(Default, serde::Deserialize)]
+struct Registrations {
+    kinds: Versions,
+    sources: Versions,
 }
 
-fn deployed_registry() -> Result<String> {
-    let sql = "SELECT 'kind '||name||' '||version||' '||definition_hash
-             FROM registry.event_types WHERE declaring_producer = 'sinex'
-             UNION ALL SELECT 'source '||name||' '||version||' '||fingerprint
-             FROM registry.source_declarations";
-    let live = output(Command::new("sudo").args([
-        "-n",
-        "-u",
-        "sinex",
-        "psql",
-        "-XAt",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "sinex",
-        "-c",
-        sql,
-    ]))?;
-    String::from_utf8(live).map_err(|e| e.to_string())
+#[derive(serde::Deserialize)]
+struct Catalog {
+    #[serde(default)]
+    registrations: Registrations,
+}
+
+fn registrations(catalog: &str) -> Result<Registrations> {
+    let catalog: Catalog = serde_json::from_str(catalog).map_err(|e| format!("{CATALOG}: {e}"))?;
+    Ok(catalog.registrations)
+}
+
+/// A deployed database keeps every registered definition. A version keeps its
+/// hash, a new one is above all earlier ones, and the highest one stays, or
+/// its number could be given out again.
+fn changed_registrations(before: &Registrations, after: &Registrations) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (what, before, after) in [
+        ("kind", &before.kinds, &after.kinds),
+        ("source", &before.sources, &after.sources),
+    ] {
+        for (name, versions) in after {
+            let Some(earlier) = before.get(name) else {
+                continue;
+            };
+            let top = earlier.keys().next_back().copied().unwrap_or(0);
+            for (version, hash) in versions {
+                match earlier.get(version) {
+                    Some(registered) if registered != hash => problems.push(format!(
+                        "{what} {name} version {version} is declared differently; give the change version {}",
+                        top + 1
+                    )),
+                    None if *version <= top => problems.push(format!(
+                        "{what} {name} version {version} is new but not above {top}"
+                    )),
+                    _ => {}
+                }
+            }
+            if !versions.contains_key(&top) && versions.keys().all(|version| *version < top) {
+                problems.push(format!("{what} {name} lost its highest version {top}"));
+            }
+        }
+    }
+    problems
+}
+
+/// The catalog of the commit this change starts from.
+fn earlier_catalog(base: Option<&str>) -> Result<String> {
+    let base = base.unwrap_or("HEAD^");
+    let shown = output(Command::new("git").args(["show", &format!("{base}:{CATALOG}")]))?;
+    String::from_utf8(shown).map_err(|e| e.to_string())
 }
 
 /// The features `sinex-features` gives every test build, from the lock file.
@@ -75,23 +88,24 @@ pub fn features(root: &Path, check: bool) -> Result {
     }
 }
 
-const HISTORY: &str = "crates/sinexd/src/catalog/registered.txt";
+const CATALOG: &str = "nix/catalog.json";
 
 // The daemon's catalog test compares the rendered bytes in the test build.
-pub fn inputs(check: bool) -> Result {
-    let path = Path::new(HISTORY);
-    let prior = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let rows = if check {
-        registrations("", &prior)?
-    } else {
-        registrations(&prior, &deployed_registry()?)?
-    };
+pub fn inputs(base: Option<&str>) -> Result {
     devkit::cli::tools::operations("sinex-commands")?;
-    generated(path, rows.as_bytes(), check)
+    let current = fs::read_to_string(CATALOG).map_err(|e| e.to_string())?;
+    let problems = changed_registrations(
+        &registrations(&earlier_catalog(base)?)?,
+        &registrations(&current)?,
+    );
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
 }
 
 pub fn generate(check: bool) -> Result {
-    inputs(check)?;
     let (server, db) = database::prepare(Path::new("."))?;
     let catalog = output(
         devkit::cargo_command()
@@ -100,5 +114,10 @@ pub fn generate(check: bool) -> Result {
             ])
             .envs(database::env(&server, &db)),
     )?;
-    generated(Path::new("nix/catalog.json"), &catalog, check)
+    generated(Path::new(CATALOG), &catalog, check)?;
+    // The edit being generated is usually not committed yet.
+    inputs(Some("HEAD"))
 }
+
+#[cfg(test)]
+mod tests;
