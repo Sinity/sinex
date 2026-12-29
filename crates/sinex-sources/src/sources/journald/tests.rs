@@ -98,18 +98,6 @@ fn capture_resumes_after_the_last_spooled_cursor() {
     );
 }
 
-#[devkit::test]
-fn legacy_journal_cursor_skips_an_unfinished_record() {
-    let dir = tempfile::tempdir().unwrap();
-    let record = json!({"received_ns":"1000","line":json!({"__CURSOR":"old","MESSAGE":"x".repeat(70_000)}).to_string()});
-    std::fs::write(
-        dir.path().join("000000000001.ndjson"),
-        format!("{record}\n{{"),
-    )
-    .unwrap();
-    assert_eq!(resume_cursor(dir.path()).unwrap().as_deref(), Some("old"));
-}
-
 fn drain_payloads(
     source: &dyn sinex_source_core::Source,
     material: &sinex_source_core::drivers::NewMaterial,

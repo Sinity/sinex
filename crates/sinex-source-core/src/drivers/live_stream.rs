@@ -419,59 +419,25 @@ pub fn lock_spool(dir: &Path) -> std::io::Result<File> {
     }
 }
 
-/// Close the last segment of a stopped capture so the ordinary reader
-/// can account for a damaged suffix too. The old release enumerates only
-/// .ndjson files, so leave a number it can continue from after the drain.
-#[must_use = "hold the directory lock through prepare_rollback"]
+/// Close the last segment of a stopped capture, so the reader accounts for
+/// an interrupted final frame too. Hold the lock until the drain is done.
+#[must_use = "another writer may start once the lock is dropped"]
 pub fn close_for_drain(dir: &Path) -> std::io::Result<File> {
     let lock = lock_spool(dir)?;
     let present = list(dir, &InputAccess::Local)?;
-    let Some((&last, &native)) = present.last_key_value() else {
-        return Ok(lock);
-    };
-    if native || segment_path(dir, last).symlink_metadata()?.len() != 0 {
-        let next = last
-            .checked_add(1)
-            .ok_or_else(|| std::io::Error::other("no next spool segment"))?;
-        File::create_new(segment_path(dir, next))?.sync_all()?;
+    if let Some((&last, &native)) = present.last_key_value() {
+        let mut path = segment_path(dir, last);
+        if native {
+            path.set_extension("stream");
+        }
+        if path.symlink_metadata()?.len() != 0 {
+            let next = last
+                .checked_add(1)
+                .ok_or_else(|| std::io::Error::other("no next spool segment"))?;
+            create_segment(dir, next)?;
+        }
     }
-    lock.sync_all()?;
     Ok(lock)
-}
-
-/// Verify the committed drain, including its cleanup. A retained native
-/// failure or an unread segment still needs this release's reader.
-pub fn prepare_rollback(dir: &Path, cursor: &Value) -> std::io::Result<()> {
-    let present = if dir.try_exists()? {
-        list(dir, &InputAccess::Local)?
-    } else {
-        Default::default()
-    };
-    let Some((&last, _)) = present.last_key_value() else {
-        return if cursor.is_null() {
-            Ok(())
-        } else {
-            Err(std::io::Error::other(
-                "saved spool position without a segment",
-            ))
-        };
-    };
-    if present.values().any(|&native| native) {
-        return Err(std::io::Error::other(
-            "native spool segments remain after drain",
-        ));
-    }
-    let metadata = segment_path(dir, last).symlink_metadata()?;
-    if !metadata.is_file()
-        || metadata.len() != 0
-        || cursor.u64("segment") != Some(last)
-        || cursor["inner"].u64("offset") != Some(0)
-    {
-        return Err(std::io::Error::other(
-            "spool has not drained to the empty rollback segment",
-        ));
-    }
-    Ok(())
 }
 
 fn create_segment(dir: &Path, index: u64) -> std::io::Result<File> {
