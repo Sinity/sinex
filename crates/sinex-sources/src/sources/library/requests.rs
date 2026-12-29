@@ -1,35 +1,13 @@
 //! Library requests and their captured author and time.
 use super::REQUEST;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sinex_model::event_types::library::{Curation, LibraryRecord, Rendition, View};
+use sinex_model::event_types::library::LibraryRecord;
 use sinex_model::json::JsonExt;
 use sinex_model::{Class, InputRef, ReadingOrder, Timestamp};
 use sinex_source_core::drain::RecordContext;
 use sinex_source_core::drivers::Acquired;
 use sinex_source_core::registry::DeclaredSource;
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
-
-/// One request line: a record tagged with its kind. Who wrote it, the
-/// channel and the time in the line are ignored; the parser fills them from
-/// the manifest.
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "record", rename_all = "snake_case")]
-enum Line {
-    Rendition(Rendition),
-    Curation(Curation),
-    View(View),
-}
-
-impl From<LibraryRecord> for Line {
-    fn from(record: LibraryRecord) -> Self {
-        match record {
-            LibraryRecord::Rendition(x) => Line::Rendition(x),
-            LibraryRecord::Curation(x) => Line::Curation(x),
-            LibraryRecord::View(x) => Line::View(x),
-        }
-    }
-}
 
 /// Payload bytes stay the registered library shape. A request's copy
 /// facts also make its event cite the prepared rendition.
@@ -103,13 +81,8 @@ impl StatelessParser for RequestParser {
                 );
             }
         }
-        let line: Line =
+        let record: LibraryRecord =
             serde_json::from_value(Value::Object(object)).record("not a library record")?;
-        let record = match line {
-            Line::Rendition(x) => LibraryRecord::Rendition(x),
-            Line::Curation(x) => LibraryRecord::Curation(x),
-            Line::View(x) => LibraryRecord::View(x),
-        };
         let citation = match context.manifest.details.get("owned_blobs") {
             None => None,
             Some(facts) => {
@@ -185,6 +158,6 @@ pub fn request_material(
             "written_at_ns": at.unix_ns().to_string(),
             "read_at_ns": super::super::request::order(at),
         }),
-        records.iter().cloned().map(Line::from),
+        records,
     )
 }
