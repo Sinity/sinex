@@ -149,9 +149,6 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     let physical = std::fs::read(&segment).unwrap();
     let captured = [first.as_slice(), second.as_slice()].concat();
     let metadata = std::fs::metadata(&segment).unwrap();
-    let changed = (i128::from(metadata.mtime()) * 1_000_000_000
-        + i128::from(metadata.mtime_nsec()))
-    .max(i128::from(metadata.ctime()) * 1_000_000_000 + i128::from(metadata.ctime_nsec()));
     let context = discovery::DiscoveryContext {
         host: "h".into(),
         spool: state.join("spool"),
@@ -176,14 +173,32 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
         ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
         retry: live::Backoff::PUBLISHING,
     };
+    // Commit the native part before the drain closes it for rollback.
+    let mut producer = Producer::connect(
+        nats.url(),
+        None,
+        connection.subjects.clone(),
+        &connection.producer,
+        &sinex_protocol::ProducerHello::default(),
+    )
+    .await
+    .unwrap()
+    .upload_bytes(store.clone());
+    let binding = &bindings.iter().find(|(_, b)| b.name == name).unwrap().1;
+    let (position, recovered) = producer.position(&name, &positions, &store).await.unwrap();
+    assert!(!recovered);
+    let mut driver = sinex_sources::sources::hyprland::driver(spool.clone(), "h".into());
     let first_started = Timestamp::now().unix_ns();
-    live::drain(&connection, &store, &positions, &context, bindings)
+    let acquired = driver.poll(&position.cursor).unwrap();
+    let source = sinex_sources::sources::hyprland::source();
+    producer
+        .produce(&source, binding, position, acquired, &store, &positions)
         .await
         .unwrap();
     let first_ended = Timestamp::now().unix_ns();
-    let admitted = Position::load(&positions, &name).unwrap();
+    drop(producer);
     let first_cursor: live_stream::Cursor =
-        serde_json::from_value(admitted.cursor.clone()).unwrap();
+        serde_json::from_value(Position::load(&positions, &name).unwrap().cursor).unwrap();
     let first_inner: append_file::Cursor =
         serde_json::from_value(first_cursor.inner.clone()).unwrap();
     assert!((first_started..=first_ended).contains(&first_inner.looked_ns));
@@ -334,6 +349,29 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
             .count(),
         1
     );
+    let drain_started = Timestamp::now().unix_ns();
+    live::drain(&connection, &store, &positions, &context, bindings)
+        .await
+        .unwrap();
+    let drain_ended = Timestamp::now().unix_ns();
+    let admitted = Position::load(&positions, &name).unwrap();
+    let drained: live_stream::Cursor = serde_json::from_value(admitted.cursor.clone()).unwrap();
+    let drained_inner: append_file::Cursor = serde_json::from_value(drained.inner).unwrap();
+    assert_eq!((drained.segment, drained.part_base), (1, 1));
+    assert_eq!(drained.last_material, Some(material.id));
+    assert_eq!((drained_inner.offset, drained_inner.size), (0, 0));
+    assert!(drained_inner.material.is_none());
+    assert!((drain_started..=drain_ended).contains(&drained_inner.looked_ns));
+    assert!(!segment.exists());
+    let sentinel = spool.join("000000000001.ndjson");
+    let sentinel_meta = sentinel.metadata().unwrap();
+    assert_eq!(sentinel_meta.len(), 0);
+    assert_eq!(drained_inner.inode, sentinel_meta.ino());
+    let changed = (i128::from(sentinel_meta.mtime()) * 1_000_000_000
+        + i128::from(sentinel_meta.mtime_nsec()))
+    .max(
+        i128::from(sentinel_meta.ctime()) * 1_000_000_000 + i128::from(sentinel_meta.ctime_nsec()),
+    );
     let destination = root.path().join("relocated-state");
     std::fs::rename(&state, &destination).unwrap();
     symlink(&destination, &state).unwrap();
@@ -352,14 +390,14 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     let after = Position::load(&positions, &name).unwrap();
     let second_cursor: live_stream::Cursor = serde_json::from_value(after.cursor.clone()).unwrap();
     let second_inner: append_file::Cursor = serde_json::from_value(second_cursor.inner).unwrap();
-    if second_inner.looked_ns != first_inner.looked_ns {
+    if second_inner.looked_ns != drained_inner.looked_ns {
         assert!(
-            second_inner.looked_ns > first_inner.looked_ns,
+            second_inner.looked_ns > drained_inner.looked_ns,
             "refreshed acquisition look is monotone"
         );
         assert!((second_started..=second_ended).contains(&second_inner.looked_ns));
         assert!(
-            (0..append_file::RACY_NS).contains(&(first_inner.looked_ns - changed)),
+            (0..append_file::RACY_NS).contains(&(drained_inner.looked_ns - changed)),
             "only a prior look within the existing racy-file window permits refresh"
         );
     }
@@ -370,7 +408,9 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     let expected = serde_json::to_value(admitted).unwrap();
     actual["cursor"]["inner"]["looked_ns"] = expected["cursor"]["inner"]["looked_ns"].clone();
     assert_eq!(actual, expected);
-    assert_eq!(std::fs::read(&segment).unwrap(), physical);
+    assert!(!segment.exists());
+    assert_eq!(sentinel.metadata().unwrap().ino(), sentinel_meta.ino());
+    assert_eq!(sentinel.metadata().unwrap().len(), 0);
 
     assert!(destination.join("positions").is_dir());
 }
@@ -569,11 +609,12 @@ async fn session_drain_declares_the_profile_and_retains_a_refused_mixed_spool() 
             .cursor
             .is_null()
     );
-    assert!(
-        Producer::unacknowledged_position(&binding.1.name, &positions)
-            .unwrap()
-            .is_some()
-    );
+    let pending = Producer::unacknowledged_position(&binding.1.name, &positions)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.cursor["segment"], 0);
+    assert_eq!(pending.cursor["inner"]["offset"], original.len() as u64);
+    assert!(pending.cursor["last_material"].is_string());
     assert_eq!(std::fs::read(&segment).unwrap(), original);
     let offered = |frame: &Ingress| match frame {
         Ingress::Events { events, .. } => {
@@ -627,5 +668,16 @@ async fn session_drain_declares_the_profile_and_retains_a_refused_mixed_spool() 
             .is_none()
     );
     let admitted = Position::load(&positions, &name).unwrap();
-    assert_eq!(admitted.cursor["inner"]["offset"], original.len() as u64);
+    assert_eq!(admitted.cursor["segment"], 1);
+    assert_eq!(admitted.cursor["part_base"], 1);
+    assert_eq!(admitted.cursor["inner"]["offset"], 0);
+    assert_eq!(
+        admitted.cursor["last_material"],
+        pending.cursor["last_material"]
+    );
+    assert!(!segment.exists());
+    assert_eq!(
+        spool.join("000000000001.ndjson").metadata().unwrap().len(),
+        0
+    );
 }
