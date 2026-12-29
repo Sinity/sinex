@@ -13,7 +13,7 @@ pub struct Hold {
     pub schema_version: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub name: String,
     pub committed_end: u64,
@@ -60,7 +60,7 @@ pub struct Manifest {
 /// copied into the output while producers were paused. The daemon keeps the
 /// snapshot's exporting transaction open for as long as the client's
 /// connection stays open, and no longer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyJob {
     pub boundary: Hold,
     /// The exported snapshot's name, for `SET TRANSACTION SNAPSHOT` and
