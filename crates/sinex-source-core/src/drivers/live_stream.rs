@@ -35,6 +35,7 @@ use sinex_model::json::JsonExt;
 use sinex_model::{InputRef, MaterialId, RevisionChange, Timestamp};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, Write};
+use std::ops::ControlFlow;
 use std::os::unix::{ffi::OsStrExt, fs::FileExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -890,6 +891,7 @@ pub struct LiveStream {
     staged: Option<InputAccess>,
     more: bool,
     read: Option<SpoolRead>,
+    next_offer: Option<Instant>,
 }
 
 impl LiveStream {
@@ -900,6 +902,7 @@ impl LiveStream {
             staged: None,
             more: false,
             read: None,
+            next_offer: None,
         }
     }
 }
@@ -915,6 +918,21 @@ pub struct Cursor {
     pub last_material: Option<MaterialId>,
 }
 
+// Pace only the open segment. Rotation and a restarted reader get a turn
+// immediately. No checkpoint or deadline moves while the tail grows.
+pub(super) fn small_tail(path: &Path, cursor: &Value) -> bool {
+    let offset = super::spool_health::line_offset(cursor);
+    path.metadata().is_ok_and(|meta| {
+        meta.len()
+            .checked_sub(offset)
+            .is_some_and(|n| n < 256 * 1024)
+    })
+}
+
+pub(super) fn next_offer(now: Instant, acquired: &Acquired, more: bool) -> Option<Instant> {
+    (acquired.material.is_some() && !more).then(|| now + Duration::from_secs(5))
+}
+
 impl Reader for LiveStream {
     fn stage_from(&mut self, access: InputAccess) -> Result<(), String> {
         self.staged = Some(access);
@@ -923,6 +941,31 @@ impl Reader for LiveStream {
 
     fn spool(&self) -> Option<super::spool_health::Spool> {
         Some(super::spool_health::Spool::Lines)
+    }
+
+    fn poll_live(
+        &mut self,
+        cursor: &Value,
+        now: Instant,
+    ) -> Result<ControlFlow<Instant, Acquired>, DriverError> {
+        if let Some(deadline) = self.next_offer
+            && now < deadline
+            && let Some(segment) = cursor.u64("segment")
+            && let Some(next) = segment.checked_add(1)
+            && !segment_path(&self.spool, next).exists()
+            && !segment_path(&self.spool, next)
+                .with_extension("stream")
+                .exists()
+            && small_tail(
+                &segment_path(&self.spool, segment).with_extension("stream"),
+                cursor,
+            )
+        {
+            return Ok(ControlFlow::Break(deadline));
+        }
+        let acquired = self.poll(cursor)?;
+        self.next_offer = next_offer(now, &acquired, self.more);
+        Ok(ControlFlow::Continue(acquired))
     }
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {

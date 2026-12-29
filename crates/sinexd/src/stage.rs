@@ -976,7 +976,7 @@ pub(crate) async fn drive(
             .unwrap_or((serde_json::Value::Null, serde_json::Value::Null));
         let poll_started = Instant::now();
         let polled = reader.acquire(cursor.clone(), priority);
-        let (mut acquired, more, looked) = if reader.remote {
+        let result = if reader.remote {
             // A provider can keep a poll waiting for minutes. Nothing of it is
             // stored yet, so a stop leaves the answer unread.
             tokio::select! {
@@ -990,13 +990,13 @@ pub(crate) async fn drive(
             polled.await?
         };
         totals.poll_time += poll_started.elapsed();
-        if !looked {
+        let Some((mut acquired, more)) = result else {
             // The reader held off and asked nothing: nothing was observed,
             // so nothing is stored. When no poll of this read looked, the
             // outcome on record stands.
             totals.held = !looked_before;
             break true;
-        }
+        };
         looked_before = true;
         drivers::note_previous_through(&cursor, &mut acquired);
         let carry = material.carry(read_conn, binding, carry, &acquired).await?;

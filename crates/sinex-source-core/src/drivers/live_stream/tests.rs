@@ -46,6 +46,82 @@ fn end_cursor(a: &Acquired) -> Value {
 }
 
 #[devkit::test]
+fn live_turns_bound_the_small_tail_without_delaying_a_drain() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
+    let mut live = stream(dir.path());
+    let start = Instant::now();
+    let mut cursor = Value::Null;
+    let mut records = Vec::new();
+    let mut offers = Vec::new();
+    // Two minutes at ten lines per second. Advance only the polling clock.
+    for tick in 0..1200 {
+        let line = format!("workspacev2>>{tick},synthetic\n");
+        writer.append(Timestamp::now(), line.as_bytes()).unwrap();
+        if tick % 10 == 9 {
+            writer.sync().unwrap();
+        }
+        let now = start + Duration::from_millis(tick * 100);
+        match live.poll_live(&cursor, now).unwrap() {
+            ControlFlow::Continue(part) => {
+                offers.push(tick);
+                records.extend(lines_of(&part));
+                cursor = end_cursor(&part);
+            }
+            ControlFlow::Break(until) => {
+                assert!(until > now);
+                assert_eq!(until, start + Duration::from_secs((tick / 50 + 1) * 5));
+            }
+        }
+    }
+    assert_eq!(offers, (0..1200).step_by(50).collect::<Vec<_>>());
+    assert_eq!(writer.syncs(), 120);
+    let tail = live.poll(&cursor).unwrap();
+    assert_eq!(lines_of(&tail).len(), 49);
+    records.extend(lines_of(&tail));
+    assert_eq!(
+        records,
+        (0..1200)
+            .map(|i| format!("workspacev2>>{i},synthetic\n"))
+            .collect::<Vec<_>>()
+    );
+    assert!(live.poll(&end_cursor(&tail)).unwrap().material.is_none());
+}
+
+#[devkit::test]
+fn quiet_streams_and_large_or_restarted_tails_are_offered_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
+    let mut live = stream(dir.path());
+    let now = Instant::now();
+    let mut cursor = Value::Null;
+    for (delay, line) in [(0, "first"), (30, "after quiet"), (31, "more")] {
+        writer.append(Timestamp::now(), line.as_bytes()).unwrap();
+        writer.sync().unwrap();
+        let at = now + Duration::from_secs(delay);
+        if delay == 31 {
+            assert!(live.poll_live(&cursor, at).unwrap().is_break());
+            live = stream(dir.path());
+        }
+        let part = live
+            .poll_live(&cursor, at)
+            .unwrap()
+            .continue_value()
+            .unwrap();
+        assert_eq!(lines_of(&part), [line]);
+        cursor = end_cursor(&part);
+    }
+    let large = "x".repeat(256 * 1024);
+    writer.append(Timestamp::now(), large.as_bytes()).unwrap();
+    let part = live
+        .poll_live(&cursor, now + Duration::from_secs(32))
+        .unwrap()
+        .continue_value()
+        .unwrap();
+    assert_eq!(lines_of(&part), [large]);
+}
+
+#[devkit::test]
 fn captured_lines_are_acquired_once_in_order() {
     let spool = dir();
     let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();

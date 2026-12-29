@@ -35,6 +35,34 @@ fn admitted(material: &NewMaterial) -> Value {
 }
 
 #[devkit::test]
+fn closing_a_binary_stream_releases_a_short_pending_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut writer = SegmentWriter::open(root, Rotation::default(), header("a"), false).unwrap();
+    let mut reader = reader(root);
+    let at = Instant::now();
+    let packet = |i| pcapng::packet(0, i, i, &[42; 200], "{}").unwrap();
+    writer.append(1, &packet(1)).unwrap();
+    writer.sync().unwrap();
+    let first = reader
+        .poll_live(&Value::Null, at)
+        .unwrap()
+        .continue_value()
+        .unwrap();
+    let cursor = admitted(first.material.as_ref().unwrap());
+    writer.append(2, &packet(2)).unwrap();
+    writer.sync().unwrap();
+    assert!(reader.poll_live(&cursor, at).unwrap().is_break());
+    writer.close().unwrap();
+    let last = reader
+        .poll_live(&cursor, at)
+        .unwrap()
+        .continue_value()
+        .unwrap();
+    assert_eq!(body(last.material.as_ref().unwrap()), packet(2));
+}
+
+#[devkit::test]
 fn rotation_preserves_capture_and_acknowledgment_releases_only_unpinned_predecessors() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

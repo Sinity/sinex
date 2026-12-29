@@ -711,7 +711,7 @@ where
         for live in lives.iter() {
             connected.monitor(&live.binding.name, live.health.clone());
         }
-        let mut had_material = false;
+        let mut next_offer = None;
         let mut reconnect = false;
         for live in lives
             .iter_mut()
@@ -720,8 +720,8 @@ where
             // A saved batch must finish before its reader advances.
             // Restarted attempts keep their material and record identities.
             match produce_spool(connected, store, positions, live).await {
-                Ok(produced) => {
-                    had_material |= produced;
+                Ok(next) => {
+                    next_offer = next_offer.into_iter().chain(next).min();
                     live.health.lock().unwrap().publisher_error = None;
                     live.retry.recovered(&live.binding.name);
                 }
@@ -784,7 +784,8 @@ where
             producer = None;
             continue;
         }
-        if had_material {
+        let now = Instant::now();
+        if next_offer.is_some_and(|at| at <= now) {
             // A backlog gets another turn without waiting for the next poll.
             tokio::task::yield_now().await;
         } else {
@@ -792,9 +793,10 @@ where
                 .iter()
                 .filter(|live| live.health.lock().unwrap().error.is_none())
                 .filter_map(|live| live.retry.after)
+                .chain(next_offer)
                 .min();
             let wait = next_retry.map_or(every, |after| {
-                every.min(after.saturating_duration_since(Instant::now()))
+                every.min(after.saturating_duration_since(now))
             });
             tokio::time::sleep(wait.max(Duration::from_millis(100))).await;
         }
@@ -806,7 +808,7 @@ async fn produce_spool(
     store: &Store,
     positions: &Path,
     live: &mut Live,
-) -> Result<bool, Error> {
+) -> Result<Option<Instant>, Error> {
     let publication = producer.publication();
     let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
     let (position, recovering) = producer
@@ -814,9 +816,12 @@ async fn produce_spool(
         .await?;
     if recovering {
         remove_passed(live.reader.as_mut(), &live.health, &position)?;
-        return Ok(true);
+        return Ok(Some(Instant::now()));
     }
-    let acquired = live.reader.poll(&position.cursor)?;
+    let acquired = match live.reader.poll_live(&position.cursor, Instant::now())? {
+        std::ops::ControlFlow::Break(until) => return Ok(Some(until)),
+        std::ops::ControlFlow::Continue(acquired) => acquired,
+    };
     let had_material = acquired.material.is_some();
     let committed = producer
         .produce(
@@ -829,7 +834,7 @@ async fn produce_spool(
         )
         .await?;
     remove_passed(live.reader.as_mut(), &live.health, &committed)?;
-    Ok(had_material)
+    Ok(had_material.then(Instant::now))
 }
 
 fn remove_passed(

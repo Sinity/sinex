@@ -421,7 +421,8 @@ impl Producer {
                     kind,
                 });
             }
-            if !self.resumed.contains(binding) {
+            let restarting = !self.resumed.contains(binding);
+            if restarting || matches!(batch.frames.first(), Some(Ingress::Material { .. })) {
                 if let Some(frame) = batch.frames.first_mut() {
                     let body = serde_json::to_vec(frame).expect("frame serializes");
                     let prepared = self.frame_for_message(frame.clone(), &body);
@@ -458,11 +459,28 @@ impl Producer {
                         ) || (kind == Some(FrameRefusal::Content)
                             && matches!(frame, Ingress::Material { .. }))
                     };
-                    if retryable(batch.refusal)
-                        || recorded
-                            .iter()
-                            .filter_map(Acknowledgment::refusal)
-                            .any(|(kind, _)| retryable(Some(kind)))
+                    if let Ingress::Material { material, .. } = &*frame
+                        && recorded.iter().any(|ack| {
+                            matches!(
+                                &ack.result,
+                                sinex_protocol::FrameResult::Admitted { material: Some(id), .. }
+                                    if *id == material.id
+                            )
+                        })
+                    {
+                        // The authenticated receipt above matched the exact frame
+                        // body. Its spool tail can have vanished in the crash.
+                        self.clear_frame_directories(&[prepared], store)?;
+                        batch.frames.remove(0);
+                        batch.mismatch = None;
+                        batch.refusal = None;
+                        self.frames_changed(binding, batch.frames.len());
+                    } else if restarting
+                        && (retryable(batch.refusal)
+                            || recorded
+                                .iter()
+                                .filter_map(Acknowledgment::refusal)
+                                .any(|(kind, _)| retryable(Some(kind))))
                     {
                         retry(frame);
                         batch.refusal = None;
@@ -619,7 +637,8 @@ impl Producer {
             batch.frames.remove(0);
             batch.refusal = None;
             batch.mismatch = None;
-            batch.save(state, binding)?;
+            // Keep the original batch until its position is durable. A retry
+            // reuses the same identities and receipts for its accepted prefix.
             self.frames_changed(binding, batch.frames.len());
             if let Some(transfer) = &transfer {
                 self.clear_frame_directories(std::slice::from_ref(transfer), store)?;
@@ -634,7 +653,7 @@ impl Producer {
         sources: &[CapturedRange],
         store: &Store,
     ) -> Result<Ingress, Error> {
-        let snapshots = Snapshots::new()?;
+        let snapshots = Snapshots::default();
         let Ingress::Material { material, .. } = frame else {
             return self.prepare(frame.clone(), &snapshots, store);
         };
@@ -818,7 +837,7 @@ impl Producer {
                 "sealed producer storage is unsupported".into(),
             ));
         }
-        let snapshots = Snapshots::new()?;
+        let snapshots = Snapshots::default();
         let batches = drivers::batches(
             source,
             binding,

@@ -25,6 +25,23 @@ Every interval in which a stream may have missed data is a `capture.gap` event (
 
 ## Spools
 
+### Offering live records
+
+Capture keeps its own sync deadlines. The first poll after a quiet spell
+offers complete records immediately. For the next five seconds a live reader
+leaves a tail smaller than 256 KiB in the open spool segment. It checks again
+on each poll. The deadline runs from the last offer, so new arrivals cannot
+postpone publication indefinitely. The next turn after rotation, a restart,
+a large tail or an explicit drain bypasses the wait. This applies to text
+and pcapng streams, including the journal. Media recordings are already
+separate units. A slow reader, broker or writer can add to this delay.
+
+The producer saves a batch once before sending it, then advances the position
+once every frame has a receipt. A retry of an interrupted batch checks the
+recorded material identity and body before relying on its receipt instead of
+the original spool bytes. Remaining frames retain their identities. Refusals
+that change the offer are saved before resending it.
+
 ### Text records
 
 Each record in `N.stream` has a 56-byte header and the exact native bytes,
