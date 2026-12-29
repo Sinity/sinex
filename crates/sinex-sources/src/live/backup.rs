@@ -1,7 +1,7 @@
 //! Copy producer state while publication and spool removal are paused.
 use super::*;
 use notify::{RecursiveMode, Watcher};
-use sinex_source_core::drivers::media;
+use sinex_source_core::drivers::{live_stream, media};
 use sinex_transport::backup::{Captured, capture_tree};
 use std::{
     collections::BTreeMap,
@@ -98,6 +98,46 @@ fn wait_media(
     }
 }
 
+/// A live watch renews this file in place. Copy the contents before
+/// latching the stream, and keep the inode open to detect replacement.
+fn pin_watch(input: &Path, pinned: &Path) -> std::io::Result<Option<std::fs::File>> {
+    use rustix::fs::{Mode, OFlags, open};
+    let mut file = match open(
+        input.join(live_stream::UNABLE_FILE),
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(fd) => std::fs::File::from(fd),
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("unsupported watch mark"));
+    }
+    let mut copy = std::fs::File::create_new(pinned.join(live_stream::UNABLE_FILE))?;
+    std::io::copy(&mut file, &mut copy)?;
+    Ok(Some(file))
+}
+
+fn check_watch(input: &Path, pinned: Option<&std::fs::File>) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let current = match input.join(live_stream::UNABLE_FILE).symlink_metadata() {
+        Ok(metadata) => Some(metadata.ino()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if pinned
+        .map(|file| file.metadata().map(|m| m.ino()))
+        .transpose()?
+        != current
+    {
+        return Err(std::io::Error::other(
+            "watch changed during producer backup",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn capture(
     positions: Option<&Path>,
     bindings: &[Binding],
@@ -161,55 +201,62 @@ pub(super) fn capture(
                 Err(e) => return Err(e.to_string()),
             }
         } else {
-            let mut active: Option<PathBuf> = None;
-            for entry in std::fs::read_dir(&binding.input).map_err(|e| e.to_string())? {
+            let watch = pin_watch(&binding.input, pinned.path()).map_err(|e| e.to_string())?;
+            let segments = if binding.source == sources::bus::SPEC.name {
+                Vec::new()
+            } else {
+                let position = Position::load(&directory.path().join("positions"), &binding.name)
+                    .map_err(|e| e.to_string())?;
+                live_stream::backup_segments(
+                    &binding.input,
+                    position.cursor.get("segment").and_then(Value::as_u64),
+                )
+                .map_err(|e| e.to_string())?
+            };
+            let pin = |path: &Path| -> Result<(), String> {
                 if cancelled.load(Ordering::Acquire) {
                     return Err("producer capture cancelled while pinning source".into());
                 }
-                let entry = entry.map_err(|e| e.to_string())?;
-                let name = entry.file_name();
-                if name == "resume-cursor"
-                    || name.to_string_lossy().ends_with(".tmp")
-                    || entry.path() == pinned.path()
+                if !path
+                    .symlink_metadata()
+                    .map_err(|e| e.to_string())?
+                    .is_file()
                 {
-                    continue;
-                }
-                if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
                     return Err("unsupported spool entry".into());
                 }
+                std::fs::hard_link(
+                    path,
+                    pinned
+                        .path()
+                        .join(path.file_name().ok_or("missing spool name")?),
+                )
+                .map_err(|e| e.to_string())
+            };
+            for path in &segments {
+                if path.extension().is_some_and(|ext| ext == "stream") {
+                    pin(&path.with_extension("times"))?;
+                }
+                pin(path)?;
+            }
+            for entry in std::fs::read_dir(&binding.input).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name();
                 let path = entry.path();
-                // Pin each index with its stream. The writer creates the
-                // index first, so directory enumeration alone can race it.
-                if path.extension().is_some_and(|ext| ext == "times") {
+                if name == "resume-cursor"
+                    || name == live_stream::UNABLE_FILE
+                    || matches!(
+                        path.extension().and_then(|ext| ext.to_str()),
+                        Some("tmp" | "stream" | "times" | "ndjson")
+                    )
+                    || path == pinned.path()
+                {
                     continue;
                 }
-                if path.extension().is_some_and(|ext| ext == "stream") {
-                    let times = path.with_extension("times");
-                    if !times
-                        .symlink_metadata()
-                        .map_err(|e| e.to_string())?
-                        .is_file()
-                    {
-                        return Err("unsupported spool index".into());
-                    }
-                    std::fs::hard_link(
-                        &times,
-                        pinned.path().join(name.clone()).with_extension("times"),
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
-                if path
-                    .extension()
-                    .is_some_and(|ext| ext == "stream" || ext == "ndjson")
-                    && active.as_ref().is_none_or(|last| path > *last)
-                {
-                    active = Some(path.clone());
-                }
-                std::fs::hard_link(path, pinned.path().join(name)).map_err(|e| e.to_string())?;
+                pin(&path)?;
             }
             // Closed segments, including any torn tail, go into the ordinary
             // tree copy. The open segment needs a single cut of both files.
-            if let Some(active) = active
+            if let Some(active) = segments.last()
                 && active.extension().is_some_and(|ext| ext == "stream")
             {
                 let name = active.file_name().ok_or("stream has no name")?;
@@ -230,6 +277,7 @@ pub(super) fn capture(
                     std::fs::remove_file(path).map_err(|e| e.to_string())?;
                 }
             }
+            check_watch(&binding.input, watch.as_ref()).map_err(|e| e.to_string())?;
         }
         add(pinned.path(), &format!("spool/{index}"), &mut files)?;
     }

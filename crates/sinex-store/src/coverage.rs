@@ -190,7 +190,6 @@ pub async fn facet(
     .await?
     .into_iter()
     .collect();
-    let live = liveness(conn, &names, instant(from), instant(to)).await?;
     let clip = |start: Option<OffsetDateTime>, end: Option<OffsetDateTime>| {
         let start = start.map_or(from, micros).max(from);
         let end = end.map_or(to, micros).min(to);
@@ -209,7 +208,8 @@ pub async fn facet(
         });
         gap_spans.entry(&gap.source).or_default().push(span);
     }
-    let stalled = stalls(
+    let mut covered: BTreeMap<&str, Spans> = BTreeMap::new();
+    let evidence = evidence(
         conn,
         &names,
         instant(from),
@@ -218,25 +218,22 @@ pub async fn facet(
         seq,
     )
     .await?;
-    for (source, start, end) in &stalled {
+    for interval in &evidence {
         let Some(span) = clip(
-            Some(*start),
-            Some(end.unwrap_or_else(|| instant(as_micros(now)))),
+            Some(interval.start),
+            Some(interval.end.unwrap_or_else(|| instant(as_micros(now)))),
         ) else {
             continue;
         };
-        listed.entry(source).or_default().push(RecordedGap {
-            from: Some(text(micros(*start))),
-            to: end.map(micros).map(text),
-            reason: "stalled".into(),
-        });
-        gap_spans.entry(source).or_default().push(span);
-    }
-    let mut covered: BTreeMap<&str, Spans> = BTreeMap::new();
-    for (source, start, end) in &live {
-        if !withheld.contains(source)
-            && let Some(span) = clip(Some(*start), Some(*end))
-        {
+        let source = interval.source.as_str();
+        if interval.stalled {
+            listed.entry(source).or_default().push(RecordedGap {
+                from: Some(text(micros(interval.start))),
+                to: interval.end.map(micros).map(text),
+                reason: "stalled".into(),
+            });
+            gap_spans.entry(source).or_default().push(span);
+        } else if !withheld.contains(source) {
             covered.entry(source).or_default().push(span);
         }
     }
@@ -347,147 +344,121 @@ fn subtract(spans: &[(i64, i64)], holes: &[(i64, i64)]) -> Spans {
     out
 }
 
-/// The stretches each of `sources` is known to have been live around
-/// `[from, to)`. Its evidence is every delivery a producer made for it and
-/// every outcome its readers recorded; two consecutive pieces no further
-/// apart than its declared bound (`silent_after` for a continuous source,
-/// `every` for a scheduled one), with no failed read between, show it live
-/// between them: a reader's cursor took in everything written meanwhile, and a
-/// stream records every interval it may have missed as a gap. Bounded
-/// observations a reader declared complete are live stretches too. A source
-/// with no declared bound has only those.
-async fn liveness(
-    conn: &mut PgConnection,
-    sources: &[String],
-    from: OffsetDateTime,
-    to: OffsetDateTime,
-) -> Result<Vec<(String, OffsetDateTime, OffsetDateTime)>> {
-    let chained = sqlx::query!(
-        r#"WITH bound AS (
-             SELECT name AS source,
-               CASE expectation WHEN 'continuous' THEN silent_after ELSE every END AS bound
-             FROM registry.sources
-             WHERE name = ANY($1) AND expectation IN ('continuous', 'cadence')
-           ), points AS (
-             SELECT f.source_name AS source, f.received_at AS at, false AS failed
-             FROM core.ingress_frames f JOIN bound b ON b.source = f.source_name
-             WHERE f.refusal IS NULL
-               AND f.received_at >= $2::timestamptz - b.bound AND f.received_at <= $3::timestamptz + b.bound
-             UNION ALL
-             SELECT c.source, c.ended_at, c.missing
-             FROM core.visible_coverage_readings c JOIN bound b ON b.source = c.source
-             WHERE c.ended_at >= $2::timestamptz - b.bound AND c.ended_at <= $3::timestamptz + b.bound
-           ), links AS (
-             SELECT p.source, p.at,
-               lag(p.at) OVER w AS prev,
-               coalesce(p.failed OR lag(p.failed) OVER w OR p.at - lag(p.at) OVER w > b.bound, true)
-                 AS breaks
-             FROM points p JOIN bound b ON b.source = p.source
-             WINDOW w AS (PARTITION BY p.source ORDER BY p.at)
-           ), islands AS (
-             SELECT source, prev, at, breaks,
-               sum(breaks::int) OVER (PARTITION BY source ORDER BY at ROWS UNBOUNDED PRECEDING)
-                 AS island
-             FROM links
-           )
-           SELECT source AS "source!", min(prev) AS "start!", max(at) AS "end!"
-           FROM islands WHERE NOT breaks GROUP BY source, island"#,
-        sources,
-        from,
-        to,
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    let declared = sqlx::query!(
-        r#"SELECT c.source AS "source!",
-             core.payload_time(e.payload->>'started_at') AS started,
-             core.payload_time(e.payload->>'ended_at') AS ended
-           FROM core.visible_coverage_readings c
-           JOIN core.visible_events e ON e.id = c.event_id
-           WHERE NOT c.missing AND c.source = ANY($1)
-             AND e.payload->>'completeness' = 'complete'
-             AND e.payload->>'state' <> 'recorded_unknown_coverage'"#,
-        sources,
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut out: Vec<_> = chained
-        .into_iter()
-        .map(|row| (row.source, row.start, row.end))
-        .collect();
-    out.extend(
-        declared
-            .into_iter()
-            .filter_map(|row| Some((row.source, row.started?, row.ended?))),
-    );
-    Ok(out)
+struct Interval {
+    source: String,
+    start: OffsetDateTime,
+    end: Option<OffsetDateTime>,
+    stalled: bool,
 }
 
-/// A missing read ends at the next success of that binding on that host.
-/// A producer's silence starts at its declared deadline, never before its
-/// first delivery. Include the predecessor of the window so a long outage
-/// remains visible to a query made entirely inside it.
-async fn stalls(
+/// A single chain of contacts decides both liveness and silence. Keep the
+/// neighbors outside the requested window for a query wholly inside a gap.
+/// A newer reading preserves its predecessor as historical evidence. An
+/// explicit archive removes that evidence until restored at the read cut.
+async fn evidence(
     conn: &mut PgConnection,
     sources: &[String],
     from: OffsetDateTime,
     to: OffsetDateTime,
     now: OffsetDateTime,
     seq: i64,
-) -> Result<Vec<(String, OffsetDateTime, Option<OffsetDateTime>)>> {
+) -> Result<Vec<Interval>> {
     if from >= now {
         return Ok(Vec::new());
     }
-    let rows = sqlx::query!(
-        r#"WITH streams AS (
-             SELECT name, silent_after FROM registry.sources
-             WHERE name = ANY($1) AND expectation = 'continuous' AND exclusion IS NULL
+    let to = to.min(now);
+    // Native admission time is the UUIDv7 millisecond. Use primary-key
+    // ranges for the window and ordered seeks for its neighbors.
+    let first_id = |t: OffsetDateTime| {
+        let ms = (micros(t) + 999).div_euclid(1000).clamp(0, (1 << 48) - 1);
+        uuid::Uuid::from_u128((ms as u128) << 80)
+    };
+    Ok(sqlx::query_as!(Interval,
+        r#"WITH policy AS (
+             SELECT name AS source, expectation, coalesce(silent_after, every) AS bound,
+                    expectation = 'cadence' OR NOT (shapes && ARRAY['live-stream','media']) AS poll
+             FROM registry.sources WHERE name = ANY($1) AND exclusion IS NULL
+               AND expectation IN ('continuous','cadence')
+           ), readings AS (
+             SELECT c.source, c.commit_seq, c.ended_at, c.missing,
+                    e.payload->>'binding' AS binding, e.payload->>'host' AS host,
+                    CASE WHEN NOT c.missing AND e.payload->>'completeness' = 'complete'
+                        AND e.payload->>'state' <> 'recorded_unknown_coverage'
+                      THEN core.payload_time(e.payload->>'started_at') END AS declared
+             FROM core.visible_coverage_readings c
+             LEFT JOIN core.visible_events e ON e.id = c.event_id
+             WHERE c.source = ANY($1) AND c.commit_seq <= $5 AND c.ended_at <= $4
+               AND NOT coalesce((SELECT a.archived AND a.reason <> 'newer_reading'
+                  FROM audit.archive_changes a WHERE a.event_id = c.event_id
+                    AND a.commit_seq <= $5 ORDER BY a.commit_seq DESC LIMIT 1), false)
+           ), native AS NOT MATERIALIZED (
+             SELECT e.source, e.id, e.ts_coided AS at FROM core.visible_events e
+             WHERE e.commit_seq <= $5 AND e.ts_coided <= $4 AND NOT audit.is_archived_at(e.id, $5)
+           ), frames AS NOT MATERIALIZED (
+             SELECT source_name AS source, received_at AS at FROM core.ingress_frames
+             WHERE refusal IS NULL AND received_at <= $4 AND (commit_seq <= $5 OR
+               (commit_seq IS NULL AND $5 >= (SELECT value FROM core.counters WHERE name='commit_seq')))
            ), deliveries AS (
-             SELECT s.name, s.silent_after, d.received_at
-             FROM streams s CROSS JOIN LATERAL (
-                (SELECT received_at FROM core.ingress_frames
-                 WHERE source_name = s.name AND refusal IS NULL AND received_at < $2
-                 ORDER BY received_at DESC LIMIT 1)
+             SELECT p.source, d.at FROM policy p
+             LEFT JOIN core.source_counts sc ON sc.source = p.source
+             CROSS JOIN LATERAL (
+                (SELECT at FROM frames WHERE source = p.source AND at < $2 ORDER BY at DESC LIMIT 1)
+                UNION ALL SELECT at FROM frames WHERE source = p.source AND at >= $2 AND at < $3
+                UNION ALL (SELECT at FROM frames WHERE source = p.source AND at >= $3 ORDER BY at LIMIT 1)
                 UNION ALL
-                SELECT received_at FROM core.ingress_frames
-                WHERE source_name = s.name AND refusal IS NULL AND received_at >= $2 AND received_at < $3
-                UNION ALL
-                (SELECT received_at FROM core.ingress_frames
-                 WHERE source_name = s.name AND refusal IS NULL AND received_at >= $3 AND received_at <= $4
-                 ORDER BY received_at LIMIT 1)
-             ) d
-           ), silent AS (
-             SELECT name AS source, received_at + silent_after + interval '1 microsecond' AS started,
-                    lead(received_at) OVER (PARTITION BY name ORDER BY received_at) AS ended
-             FROM deliveries
-           ), failures AS (
-             SELECT c.source, c.ended_at AS started, e.payload->>'binding' AS binding,
-                    e.payload->>'host' AS host, c.commit_seq
-             FROM core.visible_coverage_readings c JOIN core.visible_events e ON e.id = c.event_id
-             WHERE c.source = ANY($1) AND c.missing AND c.commit_seq <= $5
-               AND c.ended_at < $3 AND e.payload ? 'binding' AND e.payload ? 'host'
-           ), missing AS (
-             SELECT f.source, f.started, (
-               SELECT c.ended_at FROM core.visible_coverage_readings c
-               JOIN core.visible_events e ON e.id = c.event_id
-               WHERE c.source = f.source AND c.commit_seq > f.commit_seq AND c.commit_seq <= $5
-                 AND NOT c.missing AND c.ended_at <= $4
-                 AND e.payload->>'binding' = f.binding AND e.payload->>'host' = f.host
-               ORDER BY c.commit_seq LIMIT 1
-             ) AS ended FROM failures f
+                (SELECT at FROM native WHERE source = p.source AND id < $6
+                   AND (sc.last_seen IS NOT NULL OR $5 < (SELECT value FROM core.counters WHERE name='commit_seq'))
+                   ORDER BY id DESC LIMIT 1)
+                UNION ALL (SELECT at FROM native WHERE source = p.source AND id >= $7
+                   AND (sc.last_seen >= $3 OR $5 < (SELECT value FROM core.counters WHERE name='commit_seq'))
+                   ORDER BY id LIMIT 1)
+             ) d WHERE p.expectation = 'continuous'
+             UNION ALL
+             SELECT source, at FROM native JOIN policy USING(source)
+             WHERE expectation = 'continuous' AND id >= $6 AND id < $7
+           ), contacts AS (
+             SELECT source, at FROM deliveries
+             UNION
+             SELECT source, ended_at FROM readings JOIN policy USING(source) WHERE poll AND NOT missing
+           ), links AS (
+             SELECT source, at, lead(at) OVER (PARTITION BY source ORDER BY at) AS next_at,
+                    at + bound AS deadline
+             FROM contacts JOIN policy USING(source)
+           ), outcomes AS (
+             SELECT source, ended_at, missing,
+               min(commit_seq) FILTER (WHERE NOT missing) OVER (
+                 PARTITION BY source, binding, host ORDER BY commit_seq
+                 ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS recovery
+             FROM readings WHERE binding IS NOT NULL AND host IS NOT NULL
+           ), intervals AS (
+             SELECT source, at AS started, next_at AS ended, false AS stalled FROM links l
+             WHERE next_at <= deadline AND NOT EXISTS (
+               SELECT 1 FROM readings r WHERE r.source = l.source AND r.missing
+                 AND r.ended_at BETWEEN l.at AND l.next_at)
+             UNION ALL SELECT source, declared, ended_at, false FROM readings WHERE declared IS NOT NULL
+             UNION ALL SELECT source, deadline + interval '1 microsecond', next_at, true FROM links
+             WHERE next_at IS NULL OR next_at > deadline
+             UNION ALL
+             SELECT o.source, o.ended_at, r.ended_at, true FROM outcomes o
+             LEFT JOIN readings r ON r.commit_seq = o.recovery AND r.source = o.source
+             WHERE o.missing
+           ), stretches AS (
+             SELECT *, max(coalesce(ended,$4)) OVER (PARTITION BY source, stalled
+               ORDER BY started, ended ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous
+             FROM intervals WHERE started < $3 AND coalesce(ended,$4) > greatest(started,$2)
+           ), islands AS (
+             SELECT *, count(*) FILTER (WHERE previous IS NULL OR started > previous)
+               OVER (PARTITION BY source, stalled ORDER BY started, ended) AS island
+             FROM stretches
            )
-           SELECT source AS "source!", min(started) AS "started!", ended AS "ended?"
-           FROM (SELECT * FROM silent UNION ALL SELECT * FROM missing) intervals
-           WHERE started < $3 AND coalesce(ended,$4) > greatest(started,$2)
-           GROUP BY source, ended ORDER BY source, min(started)"#,
-        sources, from, to.min(now), now, seq,
+           SELECT source AS "source!", min(started) AS "start!",
+             CASE WHEN bool_and(ended IS NOT NULL) THEN max(ended) END AS "end?",
+             stalled AS "stalled!"
+           FROM islands GROUP BY source, stalled, island ORDER BY source, min(started)"#,
+        sources, from, to, now, seq, first_id(from), first_id(to),
     )
     .fetch_all(conn)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| (r.source, r.started, r.ended))
-        .collect())
+    .await?)
 }
 
 #[cfg(test)]

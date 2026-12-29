@@ -151,9 +151,12 @@ fn journal_export_entries_keep_binary_and_repeated_fields() {
     let second = b"__CURSOR=second\nMESSAGE=next\n\n";
     let data = [first.as_slice(), second.as_slice()].concat();
     let mut writer = SpoolWriter::open(spool, Rotation::default()).unwrap();
+    let (mut send, receive) = std::os::unix::net::UnixStream::pair().unwrap();
+    std::io::Write::write_all(&mut send, &data).unwrap();
+    drop(send);
     assert_eq!(
         spool_entries(
-            BufReader::with_capacity(2, data.as_slice()),
+            BufReader::with_capacity(2, receive),
             &mut writer,
             spool,
             Duration::from_secs(60)

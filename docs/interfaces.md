@@ -49,7 +49,11 @@ The generated help, tool schemas and `GET /v1/commands` describe each build.
   A deployment proxy handles remote access.
 - Offline, `sinexd admin` runs the same operations as the operator. Supply command
   words to print the result or `request --request JSON` to exchange whole envelopes.
-  The database, store and identity file stay local to the process. A local stage
+  Pass `--sources FILE` to use the daemon's derivation profiles and switches.
+  Offline commands and `admin catalog` check a supplied file against every built
+  derivation. Without it they use the same empty configuration as a daemon
+  started without a source file. The file, database, store and identity file
+  stay local to the process. A local stage
   records absolute paths and waits for completion before the writer shuts down.
 - Requests are strict: unknown fields are refused, and a state change has no default
   scope. Health is its own route. The client names its protocol (a hash of the declared

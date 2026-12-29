@@ -705,15 +705,16 @@ pub fn capture(
 /// Copy entries into the spool, syncing at least every `sync_every` and then
 /// recording the last synced entry's cursor in the resume file.
 fn spool_entries(
-    mut reader: impl BufRead,
+    reader: impl live_stream::CaptureInput,
     writer: &mut SpoolWriter,
     spool: &Path,
     sync_every: Duration,
 ) -> std::io::Result<u64> {
     live_stream::capture_records(
+        reader,
         writer,
         sync_every,
-        |raw| read_export(&mut reader, raw, |_, _, _| {}),
+        |mut reader, raw| read_export(&mut reader, raw, |_, _, _| {}),
         |raw| {
             if let Some(cursor) = entry_cursor(raw)? {
                 save_resume_cursor(spool, &cursor)?;

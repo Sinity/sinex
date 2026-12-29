@@ -29,12 +29,11 @@ pub(crate) async fn install_built_in_sources(conn: &mut PgConnection) -> Result<
         .map_err(|error| Error::from(error).within("committing source catalog"))
 }
 
-pub(crate) fn catalog() -> Value {
+fn catalog(catalog: &Catalog) -> Value {
     let sources: Vec<Value> = sources(readers())
         .into_iter()
         .map(|s| s.to_json())
         .collect();
-    let catalog = Catalog::declared();
     let keyed = catalog.keyed.iter().map(|d| {
         json!({
             "name": d.name(),
@@ -165,8 +164,8 @@ pub(crate) fn registry_sources() -> Vec<sinex_store::registry::Source> {
 }
 
 /// The catalog as committed: pretty JSON with a trailing newline.
-pub(crate) fn render() -> String {
-    let mut catalog = catalog();
+pub(crate) fn render(derivations: &Catalog) -> String {
+    let mut catalog = catalog(derivations);
     catalog.sort_all_objects();
     let mut text = serde_json::to_string_pretty(&catalog).expect("catalog serializes");
     text.push('\n');

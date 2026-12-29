@@ -225,8 +225,20 @@ pub(crate) async fn run(
         .collect(),
     };
     let in_scope_list: Vec<Uuid> = in_scope.iter().copied().collect();
-    let inputs = replay::inputs_of(read_conn, &in_scope_list).await?;
-    let stored = replay::materials_of(read_conn, &inputs, &in_scope_list).await?;
+    let stored = if let Some(context) = prior_scope
+        .as_ref()
+        .and_then(|s| s.get("context_materials"))
+    {
+        // Only the accepted inputs can supply parser carry and withdrawals.
+        // In particular a later full pass cannot widen an already committed range.
+        let mut ids: Vec<Uuid> = serde_json::from_value(context.clone())
+            .map_err(|error| Error::conflict(format!("unreadable replay context: {error}")))?;
+        ids.extend_from_slice(&in_scope_list);
+        replay::materials_of(read_conn, &[], &ids).await?
+    } else {
+        let inputs = replay::inputs_of(read_conn, &in_scope_list).await?;
+        replay::materials_of(read_conn, &inputs, &in_scope_list).await?
+    };
     // An archived material is not replayed until it is restored, and a
     // tombstoned one never is.
     if let Some(m) = stored
@@ -258,13 +270,33 @@ pub(crate) async fn run(
         .filter(|m| m.status != "tombstoned")
         .collect();
 
+    let sequences = accepted_sequences(&stored, &in_scope)?;
     let saved_scope = match &prior_scope {
-        Some(saved) => saved.clone(),
+        Some(saved) => {
+            if sequences.iter().any(|s| !done.contains(&s.parts[0].id)) {
+                if saved["identity"] != build_identity()? {
+                    return Err(Error::conflict(
+                        "replay_build_changed: running build or declarations differ",
+                    ));
+                }
+                // Whole-sequence operations predating range checkpoints have
+                // no accepted context. Never invent one for an unfinished run.
+                if saved.get("context_materials").is_none()
+                    || saved["context_identity"] != context_identity(&sequences)?
+                {
+                    return Err(Error::conflict(
+                        "accepted replay context changed or is unavailable",
+                    ));
+                }
+            }
+            saved.clone()
+        }
         None => {
             let mut saved = scope.to_json();
             saved["identity"] = build_identity()?;
             saved["sealed"] = Value::Bool(o.unlock.is_some());
             saved["selected_materials"] = json!(in_scope_list);
+            pin_context(&mut saved, &stored, &in_scope, &sequences)?;
             saved["parsers"] = json!(
                 stored
                     .iter()
@@ -284,49 +316,13 @@ pub(crate) async fn run(
         operation,
         ..Report::default()
     };
-    let sequences = sequences(&stored);
-    let accounted: BTreeSet<Uuid> = sequences.iter().flatten().map(|m| m.id).collect();
-    if let Some(missing) = stored
-        .iter()
-        .map(|m| m.id)
-        .find(|id| in_scope.contains(id) && !accounted.contains(id))
-    {
-        // A cycle of predecessors has no first part; nothing reads it.
-        return Err(Error::internal(format!(
-            "material {missing} is in no replay sequence"
-        )));
-    }
-    for sequence in sequences {
-        let mut last = match sequence.iter().rposition(|m| in_scope.contains(&m.id)) {
-            Some(i) => i,
-            None => continue,
-        };
-        let root = sequence[0].id;
+    for AcceptedSequence { parts, cut_through } in sequences {
+        let root = parts[0].id;
         if done.contains(&root) {
             report.sequences_skipped += 1;
             continue;
         }
-        if saved_scope["identity"] != build_identity()? {
-            return Err(Error::conflict(
-                "replay_build_changed: running build or declarations differ",
-            ));
-        }
-        if sequence.iter().any(|stored| {
-            u64::try_from(stored.length).is_ok_and(|length| {
-                drivers::sqlite_rows::records_removals(&stored.manifest, length)
-            })
-        }) {
-            // Later parts can establish removal of an earlier offered row.
-            // They are context only unless already in the accepted scope.
-            last = sequence.len() - 1;
-        }
-        // Where a successor left off reading the last kept part outlives
-        // dropping that successor from the replay.
-        let cut_through = sequence
-            .get(last + 1)
-            .filter(|next| next.previous == Some(sequence[last].id))
-            .and_then(|next| next.manifest.previous_through);
-        let sequence: Vec<Stored> = sequence[..=last].iter().map(|m| (*m).clone()).collect();
+        let sequence: Vec<Stored> = parts.into_iter().cloned().collect();
         let parsers = match sources_of(read_conn, &sequence).await {
             Ok(parsers) => parsers,
             Err(reason) => {
@@ -515,6 +511,91 @@ fn sequences(stored: &[Stored]) -> Vec<Vec<&Stored>> {
     out
 }
 
+struct AcceptedSequence<'a> {
+    parts: Vec<&'a Stored>,
+    cut_through: Option<u64>,
+}
+
+fn accepted_sequences<'a>(
+    stored: &'a [Stored],
+    selected: &BTreeSet<Uuid>,
+) -> Result<Vec<AcceptedSequence<'a>>> {
+    let mut pending = selected.clone();
+    let mut accepted = Vec::new();
+    for mut parts in sequences(stored) {
+        let Some(mut last) = parts.iter().rposition(|m| selected.contains(&m.id)) else {
+            continue;
+        };
+        if parts.iter().any(|m| {
+            u64::try_from(m.length)
+                .is_ok_and(|length| drivers::sqlite_rows::records_removals(&m.manifest, length))
+        }) {
+            // Later parts can establish removal of an earlier offered row.
+            last = parts.len() - 1;
+        }
+        let cut_through = parts
+            .get(last + 1)
+            .and_then(|m| m.manifest.previous_through);
+        parts.truncate(last + 1);
+        for m in &parts {
+            pending.remove(&m.id);
+        }
+        accepted.push(AcceptedSequence { parts, cut_through });
+    }
+    if let Some(missing) = pending.first() {
+        return Err(Error::conflict(format!(
+            "material {missing} is in no replay sequence"
+        )));
+    }
+    Ok(accepted)
+}
+
+/// Keep each material ID once. The ordered digest binds each root, parser
+/// input and final cut to the selection without copying manifests into the operation.
+fn pin_context(
+    saved: &mut Value,
+    stored: &[Stored],
+    selected: &BTreeSet<Uuid>,
+    sequences: &[AcceptedSequence<'_>],
+) -> Result<()> {
+    saved["context_materials"] = json!(
+        stored
+            .iter()
+            .filter(|m| !selected.contains(&m.id))
+            .map(|m| m.id)
+            .collect::<Vec<_>>()
+    );
+    saved["context_identity"] = context_identity(sequences)?;
+    Ok(())
+}
+
+fn context_identity(sequences: &[AcceptedSequence<'_>]) -> Result<Value> {
+    let mut digest = blake3::Hasher::new();
+    for sequence in sequences {
+        serde_json::to_writer(&mut digest, &(sequence.parts.len(), sequence.cut_through))?;
+        for m in &sequence.parts {
+            serde_json::to_writer(
+                &mut digest,
+                &(
+                    m.id,
+                    m.input,
+                    m.previous,
+                    m.part_index,
+                    &m.blob,
+                    m.length,
+                    &m.parser,
+                    m.parser_version,
+                    &m.manifest,
+                    &m.binding,
+                    &m.host,
+                    m.sent.as_ref().map(|sent| (&sent.producer, &sent.source)),
+                ),
+            )?;
+        }
+    }
+    Ok(json!(digest.finalize().to_hex().to_string()))
+}
+
 /// What reading one sequence counted.
 #[derive(Debug, Default)]
 struct Read {
@@ -543,6 +624,7 @@ struct SequenceReader {
 impl SequenceReader {
     async fn prepare(self, conn: &mut PgConnection) -> Result<(prepared::Plan, Read)> {
         let root = self.sequence[0].id;
+        let keys = sinex_store::privacy::StorageKeys::read(conn).await?;
         // Dropping the request closes this receiver, including while the
         // blocking parser is waiting on stored input. Its reader checks it at
         // each read and each prepared batch.
@@ -555,7 +637,7 @@ impl SequenceReader {
                     Ok(())
                 }
             });
-            self.read(&check)
+            self.read(&check, keys)
         });
         let (mut plan, read) = reading.await??;
         drop(pending);
@@ -641,7 +723,11 @@ impl SequenceReader {
 
     /// Drain materials in order, carrying parser state. A read failure
     /// discards preparation before any replacement reaches admission.
-    fn read(&self, check: &crate::writer::AdmissionCheck) -> Result<(prepared::Plan, Read)> {
+    fn read(
+        &self,
+        check: &crate::writer::AdmissionCheck,
+        keys: sinex_store::privacy::StorageKeys,
+    ) -> Result<(prepared::Plan, Read)> {
         let Self {
             blobs,
             sequence,
@@ -655,7 +741,7 @@ impl SequenceReader {
         } = self;
         let unlock = unlock.as_ref();
         let mut report = Read::default();
-        let mut prepared = prepared::Builder::new(blobs.root())?;
+        let mut prepared = prepared::Builder::new(blobs.root(), keys)?;
         let mut send = |batch, start, bytes| {
             check()?;
             if let Some(unlock) = unlock {

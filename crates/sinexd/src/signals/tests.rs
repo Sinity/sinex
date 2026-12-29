@@ -1517,15 +1517,29 @@ fn stall_notifies_once_and_again_after_recovery() {
     let mut state = state();
     let mut watch = source_watch();
     let mut delivered = Vec::new();
-    for (at, start) in [
-        (1, None),
-        (2, Some(2)),
-        (3, Some(2)),
-        (4, None),
-        (5, Some(5)),
+    for (at, start, reason) in [
+        (1, None, None),
+        (2, Some(2), Some("first input busy")),
+        (3, Some(3), Some("first input unreadable")),
+        (4, Some(4), Some("second input missing")),
+        (5, Some(3), Some("first input unreadable")),
+        (50, Some(42), Some("new failure while offline")),
+        (51, None, None),
+        (52, Some(52), Some("second input missing")),
     ] {
         watch.stalled = start.map(|t| timestamp(t).unwrap().0);
+        watch.reason = reason.map(str::to_owned);
+        watch.event = EventId::new().0;
         let (output, _) = tick_source(&mut state, &watch, at, &BTreeMap::new());
+        assert_eq!(
+            state.rules["source/capture-stalled-test.input"].event.0,
+            watch.event
+        );
+        if at == 5 {
+            // No healthy observation between saving the checkpoint
+            // and resuming it, even if a recovery happened in between.
+            state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        }
         for delivery in output {
             assert_eq!(delivery.fired.rule_name, "capture-stalled-test.input");
             assert_eq!(
@@ -1537,7 +1551,7 @@ fn stall_notifies_once_and_again_after_recovery() {
     }
     assert_eq!(
         delivered.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
-        [2, 5]
+        [2, 52]
     );
     assert_ne!(delivered[0].1, delivered[1].1);
 }

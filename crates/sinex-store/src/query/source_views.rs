@@ -92,7 +92,7 @@ pub async fn source_watches(
              AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
            ORDER BY e.id DESC LIMIT 1)
         ) evidence
-        WHERE s.exclusion IS NULL AND (s.expectation IN ('continuous','cadence') OR s.state = 'stalled')
+        WHERE s.exclusion IS NULL AND (s.expectation IN ('continuous','cadence') OR s.coverage_id IS NOT NULL)
         ORDER BY s.name"#
         )
     });
@@ -122,7 +122,7 @@ const CURRENT_SQL: &str = r#"(
       END AS state_since,
       contact.at + s.expires_after AS expires_at,
       CASE WHEN c.missing THEN c.failed_id
-           WHEN s.expectation = 'cadence' OR contact.at > sc.last_seen OR sc.last_seen IS NULL
+           WHEN s.expectation <> 'continuous' OR (contact.at = c.ended_at AND contact.at > sc.last_seen) OR sc.last_seen IS NULL
            THEN c.boundary_id END AS coverage_id,
       CASE
         WHEN s.exclusion IS NOT NULL THEN s.exclusion
@@ -189,21 +189,27 @@ const CURRENT_SQL: &str = r#"(
       FROM raw.waiting_histories wh JOIN raw.bindings wb ON wb.binding = wh.binding
       WHERE wb.source = s.name
     ) w
+    LEFT JOIN LATERAL (
+      SELECT received_at FROM core.ingress_frames
+      WHERE s.expectation = 'continuous' AND source_name = s.name AND refusal IS NULL
+      ORDER BY received_at DESC LIMIT 1
+    ) frame ON true
     CROSS JOIN LATERAL (
-      SELECT greatest(sc.last_seen, CASE WHEN NOT c.missing
-        AND NOT (s.shapes && ARRAY['live-stream','media']) THEN c.ended_at END) AS at
+      SELECT greatest(sc.last_seen, frame.received_at, CASE WHEN NOT c.missing
+        AND (s.expectation = 'cadence' OR NOT (s.shapes && ARRAY['live-stream','media']))
+        THEN c.ended_at END) AS at
     ) contact
     CROSS JOIN LATERAL (
       SELECT
         CASE WHEN s.expectation = 'continuous' THEN contact.at + s.silent_after END AS silence,
         CASE WHEN s.expectation = 'cadence' THEN c.ended_at + s.every END AS cadence,
-        greatest(sc.last_seen, c.last_seen) + interval '1 hour' AS quiet
+        greatest(sc.last_seen, frame.received_at, c.last_seen) + interval '1 hour' AS quiet
     ) b
     CROSS JOIN LATERAL (
       SELECT
         b.silence < clock.evaluated_at AS silent,
         b.cadence < clock.evaluated_at AS overdue,
-        coalesce(sc.events, 0) = 0 AND coalesce(c.readings, 0) = 0 AS absent,
+        coalesce(sc.events, 0) = 0 AND frame.received_at IS NULL AND coalesce(c.readings, 0) = 0 AS absent,
         clock.evaluated_at <= b.quiet AS recent
     ) f
 ) {t}"#;

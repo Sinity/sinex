@@ -3,7 +3,9 @@ use crate::lifecycle::{self, Answer};
 use crate::writer::WriteError;
 use sinex_model::Class;
 use sinex_model::lifecycle::{Act, Scope as LifecycleScope};
+use sinex_source_core::drivers::sqlite_rows::{Changes, RowState, SqliteRows};
 use sinex_source_core::{DrainOutput, RecordError, SourceSpec};
+use sinex_sources::sources::atuin;
 use sinex_store::{lifecycle as store_lifecycle, query};
 use std::sync::Mutex;
 use tokio::sync::oneshot;
@@ -66,13 +68,14 @@ async fn context(db: &devkit::pg::TestDatabase) -> (tempfile::TempDir, ReaderCon
 }
 
 pub(super) async fn reader(context: &mut ReaderContext) -> (SequenceReader, Value) {
-    let scope = Scope {
-        batch_events: Some(1),
-        ..whole_binding()
-    };
+    reader_for(context, whole_binding()).await
+}
+
+async fn reader_for(context: &mut ReaderContext, mut scope: Scope) -> (SequenceReader, Value) {
+    scope.batch_events = Some(1);
     let materials = replay::select(
         &mut context.read_conn,
-        &[],
+        &scope.materials,
         scope.binding.as_deref(),
         None,
         None,
@@ -103,6 +106,14 @@ pub(super) async fn reader(context: &mut ReaderContext) -> (SequenceReader, Valu
     saved_scope["identity"] = build_identity().unwrap();
     saved_scope["selected_materials"] = json!(materials);
     saved_scope["sealed"] = json!(false);
+    let selected = materials.iter().copied().collect();
+    pin_context(
+        &mut saved_scope,
+        &sequence,
+        &selected,
+        &accepted_sequences(&sequence, &selected).unwrap(),
+    )
+    .unwrap();
     (
         SequenceReader {
             blobs: context.blobs.clone(),
@@ -168,17 +179,97 @@ async fn admit_live(context: &mut ReaderContext, directory: &Path, command: &str
 }
 
 #[devkit::test]
-async fn live_admission_between_replay_ranges_survives_restart(db: devkit::pg::TestDatabase) {
-    let (directory, mut context) = context(&db).await;
-    let original = live_ids(&mut context.read_conn).await;
-    let (reader, scope) = reader(&mut context).await;
+async fn a_masked_key_moving_earlier_is_replaced_with_its_old_location(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_store::privacy::{self, Action, NewRule};
+    let mut f = fixture(db).await;
+    privacy::add_rule(
+        &mut f.ctx.read_conn,
+        &NewRule {
+            name: "hide command".into(),
+            source: zsh::SPEC.name.into(),
+            event_type: None,
+            field: Some("/command".into()),
+            matcher: "all".into(),
+            matcher_arg: None,
+            class: Class::Guarded,
+            action: Action::Mask,
+            author: "operator".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let path = history(&f.dir, ": 1:0;first\n: 2:0;second\n");
+    let acquired = zsh::driver(path, "h".into())
+        .poll(&Value::Null, &mut AppendState::default())
+        .unwrap();
+    let mut batches = drivers::batches(
+        &zsh::source("h".into()),
+        "zsh@h",
+        RunId::new(),
+        acquired,
+        Value::Null,
+        &Sink(f.ctx.blobs.clone()),
+        Limits::default(),
+    )
+    .unwrap();
+    // The old parser emitted the first command only at the second record.
+    // The new parser offers the same key and record hash at byte zero.
+    let [
+        RecordOutcome::Events { events: first, .. },
+        RecordOutcome::Events { events: second, .. },
+    ] = batches[0].records.as_mut_slice()
+    else {
+        panic!("expected two commands")
+    };
+    let mut moved = first.pop().unwrap();
+    moved.origin = second[0].origin.clone();
+    moved.reading_order = second[0].reading_order;
+    let key = moved.equivalence_key.clone().unwrap();
+    second[0] = moved;
+    for batch in batches {
+        f.ctx.writer.submit(Priority::Bulk, batch).await.unwrap();
+    }
+    let old: (String, i64) = sqlx::query_as("SELECT e.equivalence_key, e.record_offset FROM core.events e JOIN core.live_equivalence l ON l.event_id=e.id")
+        .fetch_one(&mut f.ctx.read_conn).await.unwrap();
+    assert_ne!(old.0, key.0);
+    assert!(old.1 > 0);
+    let report = run(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        &f.ctx.writer,
+        options(
+            Scope {
+                batch_events: Some(1),
+                ..whole_binding()
+            },
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.archived, report.admitted), (1, 2));
+    let offset: i64 = sqlx::query_scalar("SELECT e.record_offset FROM core.events e JOIN core.live_equivalence l ON l.event_id=e.id WHERE e.equivalence_key=$1")
+        .bind(old.0).fetch_one(&mut f.ctx.read_conn).await.unwrap();
+    assert_eq!(offset, 0);
+    assert_eq!(
+        live_commands(&mut f.ctx.read_conn).await,
+        [privacy::MASK, privacy::MASK]
+    );
+}
+
+/// Commit one range and drop the prepared file, as on interruption.
+async fn start_replay(
+    context: &mut ReaderContext,
+    scope: Scope,
+) -> (OperationId, Uuid, RecordLocation, Uuid) {
+    let (reader, scope) = reader_for(context, scope).await;
     let operation = reader.operation;
     let root = reader.sequence[0].id;
     let (mut plan, _) = reader.prepare(&mut context.read_conn).await.unwrap();
     let batches = plan.next(1).unwrap().unwrap();
     let next = batches.range().end.unwrap();
-    assert_eq!(next.material.0, root);
-    assert_eq!(next.record_offset, b": 1:0;original-1\n".len() as u64);
     let (results, diff) = context
         .writer
         .replay(ReplaySequence {
@@ -192,13 +283,188 @@ async fn live_admission_between_replay_ranges_survives_restart(db: devkit::pg::T
         })
         .await
         .unwrap();
-    drop(plan);
     assert_eq!(diff.unchanged, 1);
     let first = results
         .iter()
         .find_map(|o| o.admitted_ids.first())
         .unwrap()
         .0;
+    (operation, root, next, first)
+}
+
+async fn resume_replay(context: &mut ReaderContext, operation: OperationId) -> Result<Report> {
+    run(
+        &mut context.read_conn,
+        &context.blobs,
+        &context.writer,
+        Options {
+            resume: Some(operation),
+            ..options(Scope::default(), false)
+        },
+    )
+    .await
+}
+
+#[devkit::test]
+async fn losing_an_unselected_predecessor_cannot_restart_a_committed_prefix(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 1:0;earlier\n");
+    let mut state = AppendState::default();
+    ingest(&mut f.ctx, &path, &mut state).await;
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b": 2:0;one\n: 3:0;two\n")
+        .unwrap();
+    ingest(&mut f.ctx, &path, &mut state).await;
+    let selected: Uuid =
+        sqlx::query_scalar("SELECT id FROM raw.materials WHERE previous_part_id IS NOT NULL")
+            .fetch_one(&mut f.ctx.read_conn)
+            .await
+            .unwrap();
+    let (operation, root, next, _) = start_replay(
+        &mut f.ctx,
+        Scope {
+            materials: vec![selected],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_ne!(root, selected);
+    assert_eq!(next.material.0, selected);
+    for act in [Act::Archive, Act::Tombstone] {
+        let answer = lifecycle::run(
+            &mut f.ctx.read_conn,
+            &f.ctx.writer,
+            act,
+            "operator",
+            LifecycleScope::Materials {
+                materials: vec![MaterialId(root)],
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(answer, Answer::Done(_)), "{answer:?}");
+    }
+    let before = live_ids(&mut f.ctx.read_conn).await;
+    let err = resume_replay(&mut f.ctx, operation).await.unwrap_err();
+    assert!(err.to_string().contains("replay context"), "{err}");
+    assert_eq!(
+        replay::next_record(&mut f.ctx.read_conn, operation, root)
+            .await
+            .unwrap(),
+        Some(next)
+    );
+    assert_eq!(live_ids(&mut f.ctx.read_conn).await, before);
+}
+
+fn sqlite_history(dir: &Path) -> (rusqlite::Connection, SqliteRows) {
+    let path = dir.join("history.db");
+    let sqlite = rusqlite::Connection::open(&path).unwrap();
+    sqlite.execute_batch("CREATE TABLE history(id TEXT, timestamp INTEGER, duration INTEGER, exit INTEGER, command TEXT, cwd TEXT, session TEXT, hostname TEXT);
+        INSERT INTO history VALUES ('a',1,-1,-1,'first','/synthetic','s','h'), ('b',2,-1,-1,'second','/synthetic','s','h');").unwrap();
+    let driver = SqliteRows {
+        changes: Changes::InPlace {
+            mutable: "duration = -1",
+            full_pass_secs: 0,
+        },
+        ..atuin::driver(path, "h".into())
+    };
+    (sqlite, driver)
+}
+
+#[devkit::test]
+async fn sqlite_removal_appended_between_ranges_does_not_change_the_accepted_replay(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut f = fixture(db).await;
+    let (sqlite, driver) = sqlite_history(&f.dir);
+    let mut state = RowState::default();
+    ingest_as(&mut f.ctx, &atuin::source(), |cursor| {
+        driver.poll(cursor, &mut state).unwrap()
+    })
+    .await;
+    let (operation, _, _, _) = start_replay(&mut f.ctx, whole_binding()).await;
+    sqlite
+        .execute_batch("DELETE FROM history WHERE id='a'")
+        .unwrap();
+    ingest_as(&mut f.ctx, &atuin::source(), |cursor| {
+        driver.poll(cursor, &mut state).unwrap()
+    })
+    .await;
+    let before = live_states(&mut f.ctx.read_conn).await;
+    assert_eq!(
+        before,
+        [
+            ("first".into(), "removed".into()),
+            ("second".into(), "present".into())
+        ]
+    );
+    let resumed = resume_replay(&mut f.ctx, operation).await.unwrap();
+    assert_eq!((resumed.events_read, resumed.admitted), (1, 1));
+    assert_eq!(live_states(&mut f.ctx.read_conn).await, before);
+}
+
+#[devkit::test]
+async fn repeated_sqlite_offers_are_withdrawn_at_the_surviving_head(db: devkit::pg::TestDatabase) {
+    let mut f = fixture(db).await;
+    let (sqlite, driver) = sqlite_history(&f.dir);
+    // Two full snapshots with the same database identity and identical rows.
+    let mut initial = RowState::default();
+    ingest_as(&mut f.ctx, &atuin::source(), |cursor| {
+        driver.poll(cursor, &mut initial).unwrap()
+    })
+    .await;
+    let first = live_ids(&mut f.ctx.read_conn).await;
+    let mut state = RowState::default();
+    ingest_as(&mut f.ctx, &atuin::source(), |cursor| {
+        driver.poll(cursor, &mut state).unwrap()
+    })
+    .await;
+    assert_eq!(live_ids(&mut f.ctx.read_conn).await, first);
+    sqlite
+        .execute_batch("DELETE FROM history WHERE id='a'")
+        .unwrap();
+    ingest_as(&mut f.ctx, &atuin::source(), |cursor| {
+        driver.poll(cursor, &mut state).unwrap()
+    })
+    .await;
+    let report = run(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        &f.ctx.writer,
+        options(
+            Scope {
+                batch_events: Some(1),
+                ..whole_binding()
+            },
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.events_read, 4);
+    assert_eq!(
+        live_states(&mut f.ctx.read_conn).await,
+        [
+            ("first".into(), "removed".into()),
+            ("second".into(), "present".into())
+        ]
+    );
+}
+
+#[devkit::test]
+async fn live_admission_between_replay_ranges_survives_restart(db: devkit::pg::TestDatabase) {
+    let (directory, mut context) = context(&db).await;
+    let original = live_ids(&mut context.read_conn).await;
+    let (operation, root, next, first) = start_replay(&mut context, whole_binding()).await;
+    assert_eq!(next.material.0, root);
+    assert_eq!(next.record_offset, b": 1:0;original-1\n".len() as u64);
     assert_eq!(
         replay::next_record(&mut context.read_conn, operation, root)
             .await

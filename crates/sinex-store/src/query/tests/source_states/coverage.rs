@@ -19,9 +19,9 @@ const REPEATED_SOURCES: &str = r#"(
            WHEN NOT f.absent AND f.recent IS FALSE
              THEN greatest(sc.last_seen, c.last_seen) + interval '1 hour 1 microsecond'
       END AS state_since,
-      sc.last_seen + s.expires_after AS expires_at,
+      greatest(sc.last_seen, CASE WHEN s.expectation = 'cadence' AND NOT c.missing THEN c.ended_at END) + s.expires_after AS expires_at,
       CASE WHEN c.missing THEN c.failed_id
-           WHEN s.expectation = 'cadence' OR sc.last_seen IS NULL THEN c.boundary_id END AS coverage_id,
+           WHEN s.expectation <> 'continuous' OR sc.last_seen IS NULL THEN c.boundary_id END AS coverage_id,
       CASE
         WHEN s.exclusion IS NOT NULL THEN s.exclusion
         WHEN c.missing THEN c.last_error

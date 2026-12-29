@@ -440,7 +440,12 @@ pub(super) fn observe_source(
         let version = Notice {
             name,
             query: format!("{title} for {}", source.name),
-            fires: Fires::OnNew,
+            // Crossing from healthy to unhealthy owns the occurrence. Its
+            // evidence can change without starting another outage.
+            fires: Fires::OnThreshold {
+                value: 0.0,
+                compare: ::signals::Compare::Greater,
+            },
             interrupt,
             event,
             class: Class::Guarded,
@@ -451,7 +456,7 @@ pub(super) fn observe_source(
             && (kind == "capture-stalled" || deadline_millis(since)? <= now)
         {
             rows.push(Row {
-                occurrence: Occurrence { id: source.name.clone(), period: since.unix_ns().to_string() },
+                occurrence: Occurrence { id: source.name.clone(), period: "current".into() },
                 reference: format!("sinex:ev/{event}"),
                 observed: now, start: None, end: None, origin: Origin::Source,
                 evidence: serde_json::to_value(Evidence {
@@ -464,8 +469,8 @@ pub(super) fn observe_source(
             rule: version,
             at: now,
             complete: true,
+            value: Some(if rows.is_empty() { 0.0 } else { 1.0 }),
             rows,
-            value: None,
         })?;
     }
     Ok(())

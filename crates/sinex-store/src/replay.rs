@@ -59,8 +59,9 @@ pub async fn visit_keys(
     while let Some(row) = rows.try_next().await? {
         let location = RecordLocation {
             material: MaterialId(row.material),
-            record_offset: u64::try_from(row.offset)
-                .map_err(|_| crate::Error::Invalid("negative replay record offset".into()))?,
+            record_offset: u64::try_from(row.offset).map_err(|error| {
+                crate::Error::Invalid(format!("negative replay record offset: {error}"))
+            })?,
         };
         visit(location, &row.source, &row.event_type, &row.key);
     }

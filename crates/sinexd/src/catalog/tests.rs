@@ -1,9 +1,13 @@
+fn declared() -> super::Catalog {
+    super::Catalog::declared(&Default::default()).unwrap()
+}
+
 #[devkit::test]
 fn committed_catalog_is_current() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../nix/catalog.json");
     let committed = std::fs::read_to_string(path).unwrap_or_default();
     assert!(
-        committed == super::render(),
+        committed == super::render(&declared()),
         "nix/catalog.json is stale; regenerate it with `cargo xtask db exec -- \
          bash -c 'cargo run --locked --quiet -p sinexd -- admin catalog > nix/catalog.json'`"
     );
@@ -11,7 +15,7 @@ fn committed_catalog_is_current() {
 
 #[devkit::test]
 fn every_source_has_discovery_and_shared_formats_keep_their_descriptions() {
-    let catalog = super::catalog();
+    let catalog = super::catalog(&declared());
     let sources = catalog["sources"].as_array().unwrap();
     for source in sources {
         let descriptions = source["discovery"].as_array().unwrap();
@@ -251,7 +255,7 @@ fn execution_capture_publishes_only_declared_session_kinds() {
     let source = sinex_sources::sources::source_for(&binding).unwrap();
     let approved = source.publication_kinds(&context);
     let spec = source.spec();
-    let catalog = super::catalog();
+    let catalog = super::catalog(&declared());
     let option = catalog["sources"]
         .as_array()
         .unwrap()

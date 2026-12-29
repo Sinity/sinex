@@ -1,7 +1,7 @@
 //! `sinexd admin`: administration that needs the database but not the running
 //! daemon, and declared operations run locally.
 use crate::{Error, Result};
-use crate::{api, catalog, reader_context};
+use crate::{api, catalog, derivation_runner::Catalog, reader_context};
 use clap::Subcommand;
 use sinex_protocol::domain::{DomainRequest, Replay, Stage, Unlock};
 use std::path::PathBuf;
@@ -43,7 +43,11 @@ pub(crate) enum Admin {
     },
     /// Print every source and derivation as JSON, for the NixOS module's
     /// generated options (`nix/catalog.json`).
-    Catalog,
+    Catalog {
+        /// Check the declarations with the daemon's source profiles.
+        #[arg(long)]
+        sources: Option<PathBuf>,
+    },
     /// Copy a backup under the copy job the daemon started, read as JSON from
     /// standard input; print the manifest. `sinexctl backup prepare` runs it
     /// while it holds the daemon's snapshot open.
@@ -187,8 +191,9 @@ pub(crate) async fn run(
                 .await
                 .map_err(Error::from)
         }
-        Admin::Catalog => {
-            emit(&catalog::render().to_string());
+        Admin::Catalog { sources } => {
+            let (_, declarations) = Catalog::load(sources.as_deref(), Catalog::declared)?;
+            emit(&catalog::render(&declarations));
             Ok(())
         }
         // `sinexctl` reads the manifest, or the failure, from standard output.
@@ -391,7 +396,8 @@ async fn admin_table(
     } else {
         None
     };
-    let derivations = crate::derivation_runner::Catalog::new(&Default::default())?;
+    let (sources, derivations) =
+        Catalog::load(option("sources").map(std::path::Path::new), Catalog::new)?;
     let keys = crate::dirty_keys::Registered::new(
         &derivations.keyed,
         sinex_model::time_settings::TimeSettings::from_parts(zone.clone(), day_start),
@@ -414,7 +420,7 @@ async fn admin_table(
         changes: None,
         backup_copy: Default::default(),
         backup_producers: None,
-        source_config: Default::default(),
+        source_config: std::sync::Arc::new(sources),
         source_status: Default::default(),
         sampler: Default::default(),
         running_stages: Default::default(),

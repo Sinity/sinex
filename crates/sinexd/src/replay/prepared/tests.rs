@@ -51,7 +51,7 @@ fn preparation_preserves_valid_deep_payloads_and_unknown_source_time() {
         serde_json::from_slice::<ReadBatch>(&encoded).is_err(),
         "the default preparation decoder rejects this otherwise valid payload"
     );
-    let mut preparation = Builder::new(directory.path()).unwrap();
+    let mut preparation = Builder::new(directory.path(), Default::default()).unwrap();
     let scope = ReplayScope {
         materials: vec![material],
         ..ReplayScope::default()
@@ -80,7 +80,7 @@ fn moved_key_repeated_offer_and_withdrawal_form_one_indivisible_range() {
         material,
         record_offset,
     };
-    let mut builder = Builder::new(directory.path()).unwrap();
+    let mut builder = Builder::new(directory.path(), Default::default()).unwrap();
     let mut moved = None;
     // The first offer used to be at 20. The second is offered again at
     // 30 and withdrawn at 40. Only the record at 50 is independent.

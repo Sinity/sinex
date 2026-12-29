@@ -130,9 +130,26 @@ impl Catalog {
         Self::with_readers(configuration, false, pdf_reader, engine)
     }
 
-    /// The build's declarations, independent of installed readers and rules.
-    pub(crate) fn declared() -> Self {
-        Self::with_readers(&Default::default(), true, None, None).expect("empty rules are valid")
+    /// Catalog generation includes unconfigured rules and never probes local tools.
+    pub(crate) fn declared(configuration: &sinex_derivations::Configuration) -> Result<Self> {
+        Self::with_readers(configuration, true, None, None)
+    }
+
+    /// The daemon, offline operations and catalog generation all consume the
+    /// same profiles. Only an explicitly supplied file must name every switch.
+    pub(crate) fn load(
+        path: Option<&std::path::Path>,
+        build: fn(&sinex_derivations::Configuration) -> Result<Self>,
+    ) -> Result<(crate::binding_runner::Config, Self)> {
+        let config = path
+            .map(crate::binding_runner::Config::load)
+            .transpose()?
+            .unwrap_or_default();
+        let catalog = build(&config.derivation_configuration())?;
+        if path.is_some() {
+            config.validate_derivations(&catalog.built_names())?;
+        }
+        Ok((config, catalog))
     }
 
     fn with_readers(

@@ -295,13 +295,6 @@ impl RuleSet {
         }
     }
 
-    fn keyed(&self, value: &str) -> String {
-        format!(
-            "{HASH_PREFIX}{}",
-            blake3::keyed_hash(&self.hash_key, value.as_bytes()).to_hex()
-        )
-    }
-
     /// Apply storage policy to a reading, never to its original material.
     /// Sealing happens before admission. Rules cannot inspect ciphertext
     /// and raising a plaintext reading to sealed must fail closed.
@@ -345,7 +338,7 @@ impl RuleSet {
         if applied.changed
             && let Some(key) = &mut event.equivalence_key
         {
-            *key = EquivalenceKey(self.keyed(&key.0));
+            *key = EquivalenceKey(keyed(&self.hash_key, &key.0));
         }
         applied
     }
@@ -390,7 +383,7 @@ impl RuleSet {
                 }
                 match rule.action {
                     Action::Classify => {}
-                    Action::Hash => *s = self.keyed(s),
+                    Action::Hash => *s = keyed(&self.hash_key, s),
                     Action::Mask | Action::DropField => *s = mask_spans(s, &spans),
                 }
                 true
@@ -416,7 +409,7 @@ impl RuleSet {
                 }
                 match rule.action {
                     Action::Classify => {}
-                    Action::Hash => *value = Value::String(self.keyed(&text)),
+                    Action::Hash => *value = Value::String(keyed(&self.hash_key, &text)),
                     Action::Mask | Action::DropField => *value = Value::String(MASK.into()),
                 }
                 true
@@ -476,15 +469,47 @@ pub(crate) async fn hash_key(conn: &mut PgConnection) -> Result<[u8; 32]> {
     )
     .execute(&mut *conn)
     .await?;
-    let stored = sqlx::query_scalar!("SELECT hash_key FROM privacy.settings WHERE id")
-        .fetch_one(&mut *conn)
-        .await?;
-    stored.try_into().map_err(|bytes: Vec<u8>| {
-        Error::Invalid(format!(
-            "privacy.settings.hash_key is not 32 bytes (got {} bytes)",
-            bytes.len()
-        ))
-    })
+    Ok(StorageKeys::read(conn).await?.0)
+}
+
+fn keyed(hash_key: &[u8; 32], value: &str) -> String {
+    format!(
+        "{HASH_PREFIX}{}",
+        blake3::keyed_hash(hash_key, value.as_bytes()).to_hex()
+    )
+}
+
+/// Possible identities at admission, independent of which rules are active
+/// then. Preparation must not apply rules or acquire the writer's connection.
+#[derive(Default)]
+pub struct StorageKeys([u8; 32]);
+
+impl StorageKeys {
+    pub fn candidates<'a>(
+        &self,
+        event: &'a Event,
+    ) -> impl Iterator<Item = std::borrow::Cow<'a, str>> {
+        use std::borrow::Cow;
+        let key = event.equivalence_key.as_ref().map(|k| k.0.as_str());
+        // Sealing has already keyed the offer. Admission skips rules for ciphertext.
+        let transformed = key
+            .filter(|_| !sinex_sealing::is_sealed(&event.payload))
+            .map(|k| Cow::Owned(keyed(&self.0, k)));
+        key.map(Cow::Borrowed).into_iter().chain(transformed)
+    }
+
+    /// The writer initialized this database's immutable key before serving replay.
+    pub async fn read(conn: &mut PgConnection) -> Result<Self> {
+        let stored = sqlx::query_scalar!("SELECT hash_key FROM privacy.settings WHERE id")
+            .fetch_one(&mut *conn)
+            .await?;
+        stored.try_into().map(Self).map_err(|bytes: Vec<u8>| {
+            Error::Invalid(format!(
+                "privacy.settings.hash_key is not 32 bytes (got {} bytes)",
+                bytes.len()
+            ))
+        })
+    }
 }
 
 /// The rules and minimum classes in force for `sources`.

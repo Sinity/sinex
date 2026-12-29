@@ -14,6 +14,8 @@ fn local_stage_records_absolute_paths_and_waits_in_both_forms() {
     for args in [
         vec![
             "stage",
+            "--sources",
+            "sources.json",
             "--database",
             "fixture",
             "input",
@@ -26,6 +28,8 @@ fn local_stage_records_absolute_paths_and_waits_in_both_forms() {
         ],
         vec![
             "request",
+            "--sources",
+            "sources.json",
             "--store",
             "store",
             "--request",
@@ -42,6 +46,7 @@ fn local_stage_records_absolute_paths_and_waits_in_both_forms() {
             .unwrap();
         assert_eq!(parsed.calling_process["database"], "fixture");
         assert_eq!(parsed.calling_process["store"], "store");
+        assert_eq!(parsed.calling_process["sources"], "sources.json");
         let request = local_request(parsed.request, "stage-1").unwrap();
         assert_eq!(request.operation, "stage");
         assert_eq!(request.deadline, command_surface::Deadline::None);
@@ -53,6 +58,7 @@ fn local_stage_records_absolute_paths_and_waits_in_both_forms() {
         assert_eq!(request.arguments["follow"], true);
         assert!(request.arguments.get("database").is_none());
         assert!(request.arguments.get("store").is_none());
+        assert!(request.arguments.get("sources").is_none());
     }
 }
 

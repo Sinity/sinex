@@ -31,7 +31,9 @@ impl DerivationRunner {
             per_event,
             readers_stop: Default::default(),
         };
-        let mut built = Catalog::declared().built_names();
+        let mut built = Catalog::declared(&Default::default())
+            .unwrap()
+            .built_names();
         built.extend(active.names());
         Self::start(read, writer, active, &built, host, time_settings, build).await
     }
@@ -559,8 +561,18 @@ async fn a_busy_lower_rank_does_not_hold_back_a_higher_rank(db: devkit::pg::Test
 async fn telemetry_samples_carry_each_derivations_work_since_the_previous_sample(
     db: devkit::pg::TestDatabase,
 ) {
-    use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter, segment_records};
-    let w = World::new(db).await;
+    use sinex_source_core::drivers::live_stream::{
+        Rotation, SpoolWriter, segment_records, segments,
+    };
+    use sinex_sources::sources::telemetry::{FORMAT, SPEC};
+    let store = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(store.path()).unwrap();
+    let w = World::with_store(
+        db,
+        sinex_derivations::keyed_with(&Default::default()),
+        Some(blobs.clone()),
+    )
+    .await;
     w.admit(vec![atuin("1", "make", 0, 0, 1), zsh("make", 1, 10)])
         .await;
     let mut d = w.runner().await;
@@ -581,8 +593,8 @@ async fn telemetry_samples_carry_each_derivations_work_since_the_previous_sample
     let confirmed = subjects.confirmed_stream();
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
     // One sample's derivation measures by name.
+    let dir = tempfile::tempdir().unwrap();
     let mut sample = async |work: &mut crate::telemetry::DerivationWork| {
-        let dir = tempfile::tempdir().unwrap();
         let mut spool = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
         crate::telemetry::sample(
             &mut conn,
@@ -596,7 +608,8 @@ async fn telemetry_samples_carry_each_derivations_work_since_the_previous_sample
         .unwrap();
         drop(spool);
         let mut measures = BTreeMap::new();
-        for record in segment_records(dir.path(), 0).unwrap() {
+        let last = *segments(dir.path()).unwrap().last().unwrap();
+        for record in segment_records(dir.path(), last).unwrap() {
             let sample: sinex_sources::sources::telemetry::Sample =
                 serde_json::from_slice(&record.unwrap().bytes).unwrap();
             if sample.component == "derivation" {
@@ -644,6 +657,38 @@ async fn telemetry_samples_carry_each_derivations_work_since_the_previous_sample
         for figure in FIGURES {
             assert!(!measures.contains_key(figure), "{name} {figure}");
         }
+    }
+
+    // The operator reads the admitted samples through the telemetry relation.
+    // No work has six numeric zeroes. A stopped producer has six nulls.
+    let binding = sinex_source_core::Binding::of(
+        &SPEC,
+        dir.path(),
+        sinex_source_core::Settings::new("fixture"),
+    );
+    let reader = crate::binding_reader::BindingReader::new(&FORMAT, binding).unwrap();
+    crate::binding_reader::once(&mut conn, &blobs, &w.handle, vec![reader])
+        .await
+        .unwrap();
+    let answer = sinex_store::query::run(
+        &mut conn,
+        "telemetry where component = derivation AND name = command.fusion \
+         | fields keys_computed, inputs_read, outputs_written, read_s, compute_s, write_s",
+        None,
+        &sinex_query::Context::utc(jiff::Timestamp::now()),
+        &sinex_store::query::Page::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer.rows.len(), 3);
+    for expected in [Some(fusion), Some(&second["command.fusion"]), None] {
+        assert!(
+            answer.rows.iter().any(|row| FIGURES
+                .iter()
+                .all(|&figure| { row[figure].as_f64() == expected.map(|sample| sample[figure]) })),
+            "{expected:?} in {:?}",
+            answer.rows
+        );
     }
 }
 

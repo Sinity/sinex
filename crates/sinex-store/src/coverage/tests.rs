@@ -319,6 +319,10 @@ async fn a_failed_read_breaks_the_live_stretch(db: devkit::pg::TestDatabase) {
     .execute(&mut conn)
     .await
     .unwrap();
+    sqlx::query("UPDATE core.counters SET value=1 WHERE name='commit_seq'")
+        .execute(&mut conn)
+        .await
+        .unwrap();
     let (_, facet) = facet_of(&mut conn, QUIET).await;
     let atuin = &facet.sources[0];
     // Live only 08:10-09:50: no whole hour.

@@ -667,33 +667,94 @@ fn a_known_cause_replaces_the_bare_end_of_capture() {
 
 #[devkit::test]
 fn sync_does_not_wait_for_another_record() {
+    use std::os::unix::net::UnixStream;
     let dir = tempfile::tempdir().unwrap();
     let mut writer = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
-    let (sent, synced) = std::sync::mpsc::channel();
-    let mut first = true;
+    let (mut send, receive) = UnixStream::pair().unwrap();
+    receive
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    send.write_all(b"quiet\npartial").unwrap();
     let count = capture_records(
+        std::io::BufReader::new(receive),
         &mut writer,
         Duration::from_millis(10),
-        |line| {
-            if first {
-                first = false;
-                line.extend_from_slice(b"quiet\n");
-                return Ok(true);
-            }
-            // The input remains open until the normal timer confirms a sync.
-            assert_eq!(
-                synced.recv_timeout(Duration::from_secs(5)).unwrap(),
-                b"quiet\n"
-            );
-            Ok(false)
-        },
+        |input, line| Ok(input.read_until(b'\n', line)? > 0),
         |last| {
-            sent.send(last.to_vec()).unwrap();
+            if last == b"quiet\n" {
+                send.write_all(b" rest\n")?;
+                send.shutdown(std::net::Shutdown::Write)?;
+            } else {
+                assert_eq!(last, b"partial rest\n");
+            }
             Ok(())
         },
     )
     .unwrap();
-    assert_eq!((count, writer.syncs()), (1, 1));
+    assert_eq!((count, writer.syncs()), (2, 2));
+}
+
+#[devkit::test]
+fn sync_failure_ends_an_idle_capture_without_consuming_the_next_record() {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
+    let (mut send, mut receive) = UnixStream::pair().unwrap();
+    receive
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    send.write_all(b"first\n").unwrap();
+    let error = capture_records(
+        std::io::BufReader::new(&receive),
+        &mut writer,
+        Duration::from_millis(10),
+        |input, line| Ok(input.read_until(b'\n', line)? > 0),
+        |last| {
+            assert_eq!(last, b"first\n");
+            send.write_all(b"second\n")?;
+            Err(std::io::Error::other("cannot save cursor"))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "cannot save cursor");
+    let mut remaining = [0; 7];
+    receive.read_exact(&mut remaining).unwrap();
+    assert_eq!(&remaining, b"second\n");
+}
+
+#[devkit::test]
+fn rotation_prefix_includes_intervening_gaps_but_never_skips_a_missing_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path();
+    let mut writer = SpoolWriter::open(spool, Default::default()).unwrap();
+    writer.append(Timestamp::now(), b"first").unwrap();
+    writer.sync().unwrap();
+    let mut live = stream(spool);
+    let cursor = end_cursor(&live.poll(&Value::Null).unwrap());
+    // Model a first walk seeing the last rotation, not the intervening gap.
+    let gap = segment_path(spool, 1);
+    std::fs::write(&gap, wrapped_record(Timestamp::now(), b"middle")).unwrap();
+    let mut next = SpoolWriter::open(spool, Default::default()).unwrap();
+    next.append(Timestamp::now(), b"last").unwrap();
+    next.sync().unwrap();
+    let last = next.segment();
+    let _later = SpoolWriter::open(spool, Default::default()).unwrap();
+    assert_eq!(
+        list_through(spool, &InputAccess::Local, last)
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    std::fs::remove_file(&gap).unwrap();
+    assert!(live.poll(&cursor).is_err());
+    let first = live.poll(&Value::Null).unwrap();
+    assert_eq!(lines_of(&first), ["first"]);
+    assert!(live.poll(&end_cursor(&first)).is_err());
+    assert_eq!(live.committed(&cursor).unwrap(), 0);
+    std::fs::write(&gap, wrapped_record(Timestamp::now(), b"middle")).unwrap();
+    assert_eq!(lines_of(&live.poll(&cursor).unwrap()), ["middle"]);
 }
 
 #[devkit::test]

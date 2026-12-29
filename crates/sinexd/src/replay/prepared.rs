@@ -114,15 +114,17 @@ impl Cuts {
 }
 
 pub(crate) struct Builder {
+    keys: sinex_store::privacy::StorageKeys,
     file: BufWriter<File>,
     cuts: Cuts,
 }
 
 impl Builder {
-    pub(crate) fn new(blob_root: &Path) -> Result<Self> {
+    pub(crate) fn new(blob_root: &Path, keys: sinex_store::privacy::StorageKeys) -> Result<Self> {
         let scratch = blob_root.join("incoming");
         std::fs::create_dir_all(&scratch)?;
         Ok(Self {
+            keys,
             file: BufWriter::new(tempfile::tempfile_in(scratch)?),
             cuts: Cuts::default(),
         })
@@ -178,8 +180,8 @@ impl Builder {
             };
             self.cuts.chunks[index].events += events.len();
             for event in events {
-                if let Some(key) = &event.equivalence_key {
-                    let key = identity(&event.source, &event.event_type, &key.0);
+                for key in self.keys.candidates(event) {
+                    let key = identity(&event.source, &event.event_type, &key);
                     if let Some(previous) = self.cuts.offers.insert(key, index) {
                         self.cuts.join(previous, index);
                     }
@@ -298,8 +300,9 @@ impl Plan {
         let lower = start.filter(|s| Some(&s.material) == scope.materials.first());
         let upper = next.filter(|s| Some(&s.material) == scope.materials.last());
         let offset = |at: RecordLocation| {
-            i64::try_from(at.record_offset)
-                .map_err(|_| Error::internal("replay offset exceeds database range"))
+            i64::try_from(at.record_offset).map_err(|error| {
+                Error::internal(format!("replay offset exceeds database range: {error}"))
+            })
         };
         let operation = self.operation;
         let first = Batch {

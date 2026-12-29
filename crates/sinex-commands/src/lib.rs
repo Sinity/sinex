@@ -168,6 +168,7 @@ impl Operations {
             &[
                 ("database", "PostgreSQL connection URL"),
                 ("store", "content store directory"),
+                ("sources", "daemon source and derivation configuration file"),
                 (
                     "identity_file",
                     "file holding the identity for sealed material",

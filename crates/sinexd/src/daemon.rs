@@ -306,19 +306,13 @@ async fn serve(
     }
     // The configured derivations run in the runner, keyed and per-event
     // (screen text included).
-    let mut sources = match &o.sources {
-        Some(file) => binding_runner::Config::load(file)?,
-        None => binding_runner::Config::default(),
-    };
     // Fusion runs only the families with a written definition; an invalid
     // declaration refuses to start, naming the family and the reason.
     sinex_derivations::fusion::declaration::check().map_err(Error::bad_value)?;
-    let catalog = derivation_runner::Catalog::new(&sources.derivation_configuration())?;
+    let (mut sources, catalog) =
+        derivation_runner::Catalog::load(o.sources.as_deref(), derivation_runner::Catalog::new)?;
     let daemon_derivations = catalog.names();
     let built_names = catalog.built_names();
-    if o.sources.is_some() {
-        sources.validate_derivations(&built_names)?;
-    }
     sinex_sources::discovery::apply_exclusions(&mut sources.exclude);
     let exclusions = sources
         .exclude

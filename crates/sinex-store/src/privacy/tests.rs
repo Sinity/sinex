@@ -260,7 +260,12 @@ fn an_unsealed_event_of_a_sealed_class_fails_closed() {
     sinex_sealing::seal_event(&mut sealed, &key).unwrap();
     let mask = rule(None, Matcher::All, Class::Open, Action::Mask);
     let before = sealed.payload.clone();
+    let offered = StorageKeys([7; 32])
+        .candidates(&sealed)
+        .map(|key| key.into_owned())
+        .collect::<Vec<_>>();
     set(vec![mask]).protect_for_storage(&mut sealed).unwrap();
+    assert_eq!(offered, [sealed.equivalence_key.unwrap().0]);
     assert_eq!(
         sealed.payload, before,
         "rules never rewrite a sealed payload"

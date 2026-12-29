@@ -146,8 +146,8 @@ time and nothing else.
 
 Cargo's selected packages, default features and explicit feature flags own
 feature resolution for everything else. `sinex-sources` defaults to its full source set, and
-`sinexd` explicitly enables that set, archive/SQLite readers and CLI
-protocol support. Selecting different packages can produce a different
+`sinexd` explicitly enables that set and the archive and SQLite readers.
+Selecting different packages can produce a different
 feature build. The scheduled full check covers the whole workspace.
 
 ## Generated files

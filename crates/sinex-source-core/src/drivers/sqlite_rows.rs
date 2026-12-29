@@ -471,7 +471,7 @@ pub fn generation(manifest: &sinex_model::Manifest) -> Option<&str> {
 /// remembered reading. A row that failed interpretation, or whose readings
 /// fall outside the replay's scope, offered nothing and is not withdrawn.
 #[derive(Default)]
-pub struct ReplayRemovals(HashMap<i64, RecordLocation>);
+pub struct ReplayRemovals(HashMap<i64, Vec<RecordLocation>>);
 
 impl ReplayRemovals {
     /// `record` is the framed line at `location` that offered readings.
@@ -483,7 +483,9 @@ impl ReplayRemovals {
         }
         let framed: Framed = serde_json::from_slice(record)
             .map_err(|e| DriverError::Read(format!("rows part record has no rowid: {e}")))?;
-        self.0.insert(framed.rowid, location);
+        // A confirmation keeps the live event at its first location. Only
+        // admission knows which of these offers actually replaced the head.
+        self.0.entry(framed.rowid).or_default().push(location);
         Ok(())
     }
 
@@ -497,6 +499,7 @@ impl ReplayRemovals {
         Ok(recorded_removals(manifest, body, admitted)?
             .into_iter()
             .filter_map(|row| self.0.remove(&row))
+            .flatten()
             .collect())
     }
 }

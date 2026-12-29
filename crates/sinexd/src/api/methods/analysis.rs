@@ -9,30 +9,30 @@ use sinex_derivations::figures::{Calculation, METRICS};
 impl Api {
     pub(super) fn analysis_catalog(&self) -> Value {
         let metrics: Vec<Value> = METRICS
-                .iter()
-                .map(|m| {
-                    let counts: Vec<Value> = m
-                        .kinds()
-                        .iter()
-                        .map(|k| {
-                            let only: serde_json::Map<String, Value> = k
-                                .equal
-                                .iter()
-                                .map(|(f, v)| ((*f).to_owned(), v.clone()))
-                                .collect();
-                            json!({"event_type": k.event_type, "only": only})
-                        })
-                        .collect();
-                    let calculation = match m.calculation {
-                        Calculation::Count => "count",
-                        Calculation::Seconds { .. } => "seconds",
-                        Calculation::Ratio { .. } => "ratio",
-                    };
-                    json!({"id": m.name, "description": m.description, "counts": counts,
-                           "calculation": calculation, "sources": m.sources, "dimensions": m.dimensions,
-                           "tracked": m.tracked})
-                })
-                .collect();
+            .iter()
+            .map(|m| {
+                let counts: Vec<Value> = m
+                    .kinds()
+                    .iter()
+                    .map(|k| {
+                        let only: serde_json::Map<String, Value> = k
+                            .equal
+                            .iter()
+                            .map(|(f, v)| ((*f).to_owned(), v.clone()))
+                            .collect();
+                        json!({"event_type": k.event_type, "only": only})
+                    })
+                    .collect();
+                let calculation = match m.calculation {
+                    Calculation::Count => "count",
+                    Calculation::Seconds { .. } => "seconds",
+                    Calculation::Ratio { .. } => "ratio",
+                };
+                json!({"id": m.name, "description": m.description, "counts": counts,
+                       "calculation": calculation, "sources": m.sources, "dimensions": m.dimensions,
+                       "tracked": m.tracked})
+            })
+            .collect();
         let methods: Vec<Value> = sinex_analysis::methods::catalog()
             .into_iter()
             .map(|(id, version, summary)| json!({"id": id, "version": version, "summary": summary}))
@@ -48,6 +48,23 @@ impl Api {
             sinex_model::time_settings::TimeSettings::from_parts(ctx.zone.clone(), ctx.day_start);
 
         (ctx, analysis::Settings { time_settings })
+    }
+
+    async fn materialize(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        caller: &Caller,
+        question: sinex_model::event_types::analysis::AnalysisRequest,
+    ) -> Result<String> {
+        analysis::materialize(
+            conn,
+            self.writer.as_ref().ok_or_else(Error::no_writer)?,
+            &self.blobs,
+            question,
+            caller.actor,
+            &self.host,
+        )
+        .await
     }
 
     pub(super) async fn analysis_run(
@@ -86,15 +103,7 @@ impl Api {
             eligibility,
         )
         .await?;
-        let request = analysis::materialize(
-            &mut conn,
-            self.writer.as_ref().ok_or_else(Error::no_writer)?,
-            &self.blobs,
-            question,
-            caller.actor,
-            &self.host,
-        )
-        .await?;
+        let request = self.materialize(&mut conn, caller, question).await?;
         let run = analysis::answer(&mut conn, &request).await?;
         Ok(json!({
             "recipe": recipe.id(), "as_of": run.as_of, "day_setting": settings.label(),
@@ -128,15 +137,7 @@ impl Api {
             Default::default(),
         )
         .await?;
-        let request = analysis::materialize(
-            &mut conn,
-            self.writer.as_ref().ok_or_else(Error::no_writer)?,
-            &self.blobs,
-            question,
-            caller.actor,
-            &self.host,
-        )
-        .await?;
+        let request = self.materialize(&mut conn, caller, question).await?;
         let p = analysis::panel(&mut conn, &request).await?;
         Ok(json!({
             "text": analysis::table(&p, &metrics, by.as_deref()),
@@ -166,15 +167,7 @@ impl Api {
             Default::default(),
         )
         .await?;
-        let request = analysis::materialize(
-            &mut conn,
-            self.writer.as_ref().ok_or_else(Error::no_writer)?,
-            &self.blobs,
-            question,
-            caller.actor,
-            &self.host,
-        )
-        .await?;
+        let request = self.materialize(&mut conn, caller, question).await?;
         let text = analysis::why_not(&mut conn, &request, &settings, metric, day).await?;
         Ok(json!({ "text": text }))
     }
@@ -212,15 +205,7 @@ impl Api {
             Default::default(),
         )
         .await?;
-        let pack_request = analysis::materialize(
-            &mut conn,
-            self.writer.as_ref().ok_or_else(Error::no_writer)?,
-            &self.blobs,
-            question,
-            caller.actor,
-            &self.host,
-        )
-        .await?;
+        let pack_request = self.materialize(&mut conn, caller, question).await?;
         let (p, citation) =
             analysis::render_pack(&mut conn, &format!("query:{pack_request}"), budget).await?;
         Ok(json!({"text": p.markdown, "context_pack": citation, "presentation": p}))

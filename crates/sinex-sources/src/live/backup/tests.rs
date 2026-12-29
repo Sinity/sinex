@@ -172,3 +172,64 @@ fn backup_keeps_closed_torn_bytes_and_the_indexed_prefix_of_an_open_stream() {
         assert!(records.next().is_none());
     }
 }
+
+#[devkit::test]
+fn watch_cut_precedes_later_renewal_and_rejects_replacement() {
+    let spool = tempfile::tempdir().unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    let path = spool.path().join(live_stream::UNABLE_FILE);
+    std::fs::write(&path, b"before").unwrap();
+    let original = pin_watch(spool.path(), copy.path()).unwrap();
+    std::fs::write(&path, b"after!").unwrap();
+    check_watch(spool.path(), original.as_ref()).unwrap();
+    assert_eq!(
+        std::fs::read(copy.path().join(live_stream::UNABLE_FILE)).unwrap(),
+        b"before"
+    );
+    std::fs::remove_file(&path).unwrap();
+    assert!(check_watch(spool.path(), original.as_ref()).is_err());
+    std::fs::write(&path, b"replacement").unwrap();
+    assert!(check_watch(spool.path(), original.as_ref()).is_err());
+    assert!(check_watch(spool.path(), None).is_err());
+}
+
+#[devkit::test]
+fn backup_requires_every_segment_from_the_saved_position() {
+    let spool = tempfile::tempdir().unwrap();
+    let positions = tempfile::tempdir().unwrap();
+    let binding = Binding::of(
+        &crate::sources::hyprland::SPEC,
+        spool.path(),
+        Settings::new("synthetic-host"),
+    );
+    for i in [0, 2, 3] {
+        std::fs::write(spool.path().join(format!("{i:012}.ndjson")), b"record\n").unwrap();
+    }
+    let cut = || {
+        capture(
+            Some(positions.path()),
+            std::slice::from_ref(&binding),
+            &AtomicBool::new(false),
+        )
+    };
+    assert!(cut().is_err());
+    // A held failure before the committed cursor need not be contiguous.
+    Position {
+        cursor: json!({"segment":2,"inner":null}),
+        ..Position::default()
+    }
+    .save(positions.path(), &binding.name)
+    .unwrap();
+    let backup = cut().unwrap();
+    for i in [0, 2, 3] {
+        assert!(
+            backup
+                .directory
+                .path()
+                .join(format!("spool/0/{i:012}.ndjson"))
+                .exists()
+        );
+    }
+    std::fs::remove_file(spool.path().join("000000000002.ndjson")).unwrap();
+    assert!(cut().is_err());
+}

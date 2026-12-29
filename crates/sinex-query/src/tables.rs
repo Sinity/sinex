@@ -187,7 +187,7 @@ table!(RUNS, RunField, Run, [] {
 });
 table!(SOURCES, SourceField, Source, [] {
     State = ("state", FieldType::Enum(sinex_model::SourceState::VALUES), "input state"),
-    StateSince = ("state_since", FieldType::Time, "known start of a stall or quiet interval"),
+    StateSince = ("state_since", FieldType::Time, "time a deadline passed or the current missing read was reported"),
     Reason = ("reason", FieldType::Text, "reason for the input state"),
     LastError = ("last_error", FieldType::Text, "the current missing input's error"),
     WaitingBytes = ("waiting_bytes", FieldType::Integer, "existing bytes of found inputs waiting for acceptance"),

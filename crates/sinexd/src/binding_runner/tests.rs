@@ -948,16 +948,17 @@ async fn a_moved_input_no_longer_keeps_its_source_stalled_after_a_restart(
 
 #[devkit::test]
 fn a_configuration_names_every_built_derivation() {
-    let catalog = crate::derivation_runner::Catalog::new(&Default::default()).unwrap();
-    let names = crate::derivation_runner::Catalog::declared().built_names();
+    use crate::derivation_runner::Catalog;
+    let names = Catalog::declared(&Default::default())
+        .unwrap()
+        .built_names();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sources.json");
     std::fs::write(&path, b"{}").unwrap();
-    let error = Config::load(&path)
-        .unwrap()
-        .validate_derivations(&catalog.built_names())
-        .unwrap_err()
-        .to_string();
+    let Err(error) = Catalog::load(Some(&path), Catalog::new) else {
+        panic!("an incomplete switch list should be refused")
+    };
+    let error = error.to_string();
     for name in &names {
         assert!(error.contains(name), "missing {name}: {error}");
     }
@@ -967,8 +968,7 @@ fn a_configuration_names_every_built_derivation() {
         serde_json::to_vec(&json!({"derivations":derivations})).unwrap(),
     )
     .unwrap();
-    let mut config = Config::load(&path).unwrap();
-    config.validate_derivations(&catalog.built_names()).unwrap();
+    let (mut config, catalog) = Catalog::load(Some(&path), Catalog::declared).unwrap();
     for name in names {
         assert_eq!(config.runs(&name), Some(false));
     }

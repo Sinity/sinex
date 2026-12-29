@@ -95,7 +95,7 @@ request!(Stage, "stage", {
     pub export_date: Option<String>,
     /// wait for the stage to end and return the files and counts per result
     pub follow: Option<bool>,
-    /// events written per transaction instead of 10,000; smaller transactions commit more often
+    /// target readings per stage batch
     pub batch_events: Option<u64>,
 });
 
@@ -129,7 +129,7 @@ request!(Replay, "replay", {
     pub dry_run: Option<bool>,
     /// list every change, not only the first few of each kind
     pub every_change: Option<bool>,
-    /// events written per transaction instead of 10,000; smaller transactions commit more often
+    /// target readings per replay batch; related records stay in one transaction
     pub batch_events: Option<u64>,
 });
 

@@ -95,7 +95,9 @@ impl World {
             connection,
             queues,
             Arc::new(Keys::new(
-                &crate::derivation_runner::Catalog::declared().keyed,
+                &crate::derivation_runner::Catalog::declared(&Default::default())
+                    .unwrap()
+                    .keyed,
                 sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                     .expect("fixture day setting"),
             )),

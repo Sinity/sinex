@@ -50,7 +50,7 @@ quote = { version = "1" }
 rand = { version = "0.8" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
-rustix = { version = "1", features = ["fs", "param", "process", "time"] }
+rustix = { version = "1", features = ["event", "fs", "param", "process", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 schemars = { version = "1", features = ["chrono04", "uuid1"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
@@ -120,7 +120,7 @@ quote = { version = "1" }
 rand = { version = "0.8" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
-rustix = { version = "1", features = ["fs", "param", "process", "time"] }
+rustix = { version = "1", features = ["event", "fs", "param", "process", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 schemars = { version = "1", features = ["chrono04", "uuid1"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }

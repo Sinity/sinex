@@ -225,17 +225,8 @@ async fn run_derive(
     day_start: String,
     report_timings: bool,
 ) -> Result<()> {
-    let config = sources
-        .as_deref()
-        .map(binding_runner::Config::load)
-        .transpose()?;
-    let catalog = derivation_runner::Catalog::new(&config.as_ref().map_or_else(
-        Default::default,
-        binding_runner::Config::derivation_configuration,
-    ))?;
-    if let Some(config) = &config {
-        config.validate_derivations(&catalog.built_names())?;
-    }
+    let (_, catalog) =
+        derivation_runner::Catalog::load(sources.as_deref(), derivation_runner::Catalog::new)?;
     let (mut runner, writer_task) = local_runner(
         &database,
         &host,

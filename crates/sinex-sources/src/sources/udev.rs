@@ -134,14 +134,15 @@ pub fn driver(spool: PathBuf, host: String) -> LiveStream {
 /// every `sync_every`. A last block without its empty line is complete when
 /// the stream ends. Returns the number of blocks.
 fn spool_blocks(
-    mut reader: impl BufRead,
+    reader: impl live_stream::CaptureInput,
     writer: &mut SpoolWriter,
     sync_every: Duration,
 ) -> std::io::Result<u64> {
     live_stream::capture_records(
+        reader,
         writer,
         sync_every,
-        |block| {
+        |reader, block| {
             let mut content = false;
             loop {
                 let start = block.len();
