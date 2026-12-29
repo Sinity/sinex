@@ -1100,8 +1100,34 @@ impl Cursor {
     }
 }
 
-/// Live committed and unhidden events after `after`, in writer order,
-/// ending early once their payloads pass `bytes` (the first is always read).
+struct InputPosition {
+    id: Uuid,
+    commit_seq: i64,
+    event_type: String,
+    ts_orig: Option<OffsetDateTime>,
+}
+
+async fn read_inputs(
+    conn: &mut PgConnection,
+    rows: Vec<InputPosition>,
+    bytes: i64,
+) -> Result<Vec<Committed>> {
+    let selected: Vec<_> = rows
+        .into_iter()
+        .map(|row| crate::commit_log::Selected {
+            commit_seq: row.commit_seq,
+            event: Some(crate::commit_log::SelectedEvent {
+                id: row.id,
+                event_type: row.event_type,
+                ts_orig: row.ts_orig,
+            }),
+        })
+        .collect();
+    let (events, _) = crate::commit_log::fetch_selected(conn, &selected, bytes).await?;
+    events.into_iter().map(Committed::try_from).collect()
+}
+
+/// Production follows changes, including every restore after its cursor.
 pub async fn after_seq(
     conn: &mut PgConnection,
     event_types: &[String],
@@ -1109,7 +1135,8 @@ pub async fn after_seq(
     limit: i64,
     bytes: i64,
 ) -> Result<Vec<Committed>> {
-    let selected: Vec<crate::commit_log::Selected> = sqlx::query_file!(
+    let rows = sqlx::query_file_as!(
+        InputPosition,
         "src/derivations/sql/after_seq.sql",
         event_types,
         after.seq,
@@ -1117,57 +1144,121 @@ pub async fn after_seq(
         after.after,
     )
     .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .map(|row| crate::commit_log::Selected {
-        commit_seq: row.commit_seq,
-        event: Some(crate::commit_log::SelectedEvent {
-            id: row.id,
-            event_type: row.event_type,
-            ts_orig: row.ts_orig,
-        }),
-    })
-    .collect();
-    let (events, _) = crate::commit_log::fetch_selected(conn, &selected, bytes).await?;
-    events.into_iter().map(Committed::try_from).collect()
+    .await?;
+    read_inputs(conn, rows, bytes).await
 }
 
-/// Live inputs that start in this time range, without overlapping intervals
-/// or neighbours. Continue from the last returned event's time and position.
+/// Whole-history trials and recomputes enumerate admissions, never notifications.
+pub async fn live_inputs(
+    conn: &mut PgConnection,
+    event_types: &[String],
+    after: Cursor,
+    limit: i64,
+    bytes: i64,
+) -> Result<Vec<Committed>> {
+    let rows = sqlx::query_file_as!(
+        InputPosition,
+        "src/derivations/sql/live_inputs.sql",
+        event_types,
+        after.seq,
+        limit,
+        after.after,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    read_inputs(conn, rows, bytes).await
+}
+
+/// A live input is behind if either admission or its latest restore is
+/// beyond production. A cursor can be partway through one restore.
+pub async fn behind(
+    conn: &mut PgConnection,
+    cursor: Cursor,
+    inputs: &[Committed],
+) -> Result<HashSet<Uuid>> {
+    let ids: Vec<_> = inputs
+        .iter()
+        .filter(|row| !cursor.before(row))
+        .map(|row| row.event.id.0)
+        .collect();
+    let mut behind: HashSet<_> = inputs
+        .iter()
+        .filter(|row| cursor.before(row))
+        .map(|row| row.event.id.0)
+        .collect();
+    if !ids.is_empty() {
+        behind.extend(
+            sqlx::query_scalar!(
+                "SELECT DISTINCT event_id FROM audit.archive_changes
+             WHERE event_id = ANY($1) AND NOT archived AND (commit_seq, event_id) > ($2, $3)",
+                &ids,
+                cursor.seq,
+                cursor.after.unwrap_or(Uuid::max())
+            )
+            .fetch_all(conn)
+            .await?,
+        );
+    }
+    Ok(behind)
+}
+
+/// A partial trial has at least one bound. Only an absent range covers
+/// all inputs, including those with no known event time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputTimes {
+    Since(Timestamp),
+    Until(Timestamp),
+    Between(Timestamp, Timestamp),
+}
+
+impl InputTimes {
+    pub fn from_bounds(since: Option<Timestamp>, until: Option<Timestamp>) -> Option<Self> {
+        match (since, until) {
+            (Some(start), Some(end)) => Some(Self::Between(start, end)),
+            (Some(start), None) => Some(Self::Since(start)),
+            (None, Some(end)) => Some(Self::Until(end)),
+            (None, None) => None,
+        }
+    }
+
+    pub fn bounds(self) -> (Option<Timestamp>, Option<Timestamp>) {
+        match self {
+            Self::Since(start) => (Some(start), None),
+            Self::Until(end) => (None, Some(end)),
+            Self::Between(start, end) => (Some(start), Some(end)),
+        }
+    }
+}
+
+/// A partial recompute reads starting instants, without overlaps or neighbours.
 pub async fn inputs_in_time_range(
     conn: &mut PgConnection,
     event_types: &[String],
-    range: (Timestamp, Timestamp),
+    range: InputTimes,
     after: Option<(Timestamp, i64)>,
     limit: i64,
     bytes: i64,
 ) -> Result<Vec<Committed>> {
-    let (from, after_seq) = after.unwrap_or((range.0, i64::MIN));
-    let Some(from) = ceiling(from) else {
+    let (from, until) = range.bounds();
+    let start = from.and_then(ceiling);
+    if from.is_some() && start.is_none() {
         return Ok(Vec::new());
+    }
+    let kinds: Vec<_> = event_types.iter().map(|name| Kind::all(name)).collect();
+    let bounds = Bounds {
+        start,
+        end: until.and_then(ceiling),
     };
-    let selected: Vec<_> = sqlx::query_file!(
-        "src/derivations/sql/inputs_in_time_range.sql",
-        event_types,
-        from,
-        ceiling(range.1),
-        after_seq,
+    let (page, _) = window_page(
+        conn,
+        &kinds,
+        bounds,
+        after.map(|(at, seq)| (at.0, seq)),
         limit,
+        bytes,
     )
-    .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .map(|row| crate::commit_log::Selected {
-        commit_seq: row.commit_seq,
-        event: Some(crate::commit_log::SelectedEvent {
-            id: row.id,
-            event_type: row.event_type,
-            ts_orig: Some(row.ts_orig),
-        }),
-    })
-    .collect();
-    let (events, _) = crate::commit_log::fetch_selected(conn, &selected, bytes).await?;
-    events.into_iter().map(Committed::try_from).collect()
+    .await?;
+    Ok(page)
 }
 
 /// Stored output-order maxima for the requested producers, without reading history.
@@ -1632,7 +1723,7 @@ pub struct StoredComparison {
     pub id: i64,
     pub derivation: String,
     pub version: i64,
-    pub range: Option<(Option<Timestamp>, Option<Timestamp>)>,
+    pub range: Option<InputTimes>,
     pub made_at: Timestamp,
     pub keys: i64,
     pub unchanged: i64,
@@ -1646,7 +1737,7 @@ pub struct StoredComparison {
 /// Keep a comparison. Comparisons are operations records, not events; they are
 /// written by the command that made them.
 pub async fn store_comparison(conn: &mut PgConnection, c: &StoredComparison) -> Result<i64> {
-    let (from, until) = c.range.unwrap_or((None, None));
+    let (from, until) = c.range.map(InputTimes::bounds).unwrap_or_default();
     Ok(sqlx::query_scalar!(
         r#"INSERT INTO derivation.comparisons
              (derivation, version, range_from, range_until, keys, unchanged, added, changed, removed, examples, context)
@@ -1692,8 +1783,10 @@ pub async fn comparisons(
             id: r.id,
             derivation: r.derivation,
             version: r.version,
-            range: (r.range_from.is_some() || r.range_until.is_some())
-                .then(|| (r.range_from.map(Timestamp), r.range_until.map(Timestamp))),
+            range: InputTimes::from_bounds(
+                r.range_from.map(Timestamp),
+                r.range_until.map(Timestamp),
+            ),
             made_at: Timestamp(r.made_at),
             keys: r.keys,
             unchanged: r.unchanged,

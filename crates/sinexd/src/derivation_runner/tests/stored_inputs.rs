@@ -197,14 +197,23 @@ async fn ranged_recompute_marks_one_key_and_uses_its_older_inputs(db: devkit::pg
         entry_at("z", "upper boundary", 5, Some(at(3_600))),
     ])
     .await;
-    d.recompute_all(ByLabel::NAME, Some((at(-9 * 86_400), at(-8 * 86_400))))
-        .await
-        .unwrap();
+    d.recompute_all(
+        ByLabel::NAME,
+        Some(derivations::InputTimes::Between(
+            at(-9 * 86_400),
+            at(-8 * 86_400),
+        )),
+    )
+    .await
+    .unwrap();
     d.catch_up().await.unwrap();
     assert_eq!(by_label(&w).await, ["x=old"]);
 
     let result = d
-        .recompute_all(ByLabel::NAME, Some((at(0), at(3_600))))
+        .recompute_all(
+            ByLabel::NAME,
+            Some(derivations::InputTimes::Between(at(0), at(3_600))),
+        )
         .await
         .unwrap();
     assert_eq!(result.inputs_read, 1);

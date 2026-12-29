@@ -206,7 +206,7 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
         let rows = inputs_in_time_range(
             &mut conn,
             &[LogEntry::EVENT_TYPE.into()],
-            (bound(1_800_000_001), bound(1_800_000_004)),
+            InputTimes::Between(bound(1_800_000_001), bound(1_800_000_004)),
             after,
             3,
             1,

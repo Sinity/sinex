@@ -57,9 +57,9 @@ async fn admit(writer: &mut AdmissionContext, event: Event) -> EventId {
 /// A stored comparison of version 3 by `BUILD`, over the whole history or
 /// one hour of it.
 async fn compared(conn: &mut PgConnection, full: bool) -> i64 {
-    let hour = (
-        Some(Timestamp::from_unix_secs(1_600_000_000).unwrap()),
-        Some(Timestamp::from_unix_secs(1_600_003_600).unwrap()),
+    let hour = crate::derivations::InputTimes::Between(
+        Timestamp::from_unix_secs(1_600_000_000).unwrap(),
+        Timestamp::from_unix_secs(1_600_003_600).unwrap(),
     );
     crate::derivations::store_comparison(
         conn,

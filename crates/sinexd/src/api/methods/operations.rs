@@ -269,12 +269,7 @@ impl Api {
             .as_deref()
             .map(|text| timestamp(&context, "until", text))
             .transpose()?;
-        let range = (since.is_some() || until.is_some()).then(|| {
-            (
-                since.unwrap_or(sinex_model::Timestamp(time::OffsetDateTime::UNIX_EPOCH)),
-                until.unwrap_or_else(sinex_model::Timestamp::now),
-            )
-        });
+        let range = sinex_store::derivations::InputTimes::from_bounds(since, until);
         self.recompute(
             caller,
             &derivation,
@@ -322,8 +317,8 @@ impl Api {
         };
         let rows: Vec<Value> = kept.into_iter().map(|comparison| json!({
             "id": comparison.id, "derivation": comparison.derivation, "version": comparison.version,
-            "context": comparison.context, "since": comparison.range.and_then(|range| range.0),
-            "until": comparison.range.and_then(|range| range.1), "made_at": comparison.made_at,
+            "context": comparison.context, "since": comparison.range.and_then(|range| range.bounds().0),
+            "until": comparison.range.and_then(|range| range.bounds().1), "made_at": comparison.made_at,
             "keys": comparison.keys, "unchanged": comparison.unchanged, "added": comparison.added,
             "changed": comparison.changed, "removed": comparison.removed, "examples": comparison.examples,
         })).collect();
@@ -450,7 +445,7 @@ impl Api {
         derivation: &str,
         compare: bool,
         switch: Option<i64>,
-        range: Option<(sinex_model::Timestamp, sinex_model::Timestamp)>,
+        range: Option<sinex_store::derivations::InputTimes>,
         examples: usize,
     ) -> Result<Answer<Value>> {
         let writer = self.writer()?;

@@ -664,7 +664,11 @@ async fn keyed_comparison_with_typed_refusal_preserves_outputs_and_switch_eligib
         .driver_with(vec![producer::<2, true>(&mode, &calls)], vec![])
         .await;
     let partial = next
-        .compare("test.refusing", Some((at(0), at(1))), 1)
+        .compare(
+            "test.refusing",
+            Some(derivations::InputTimes::Between(at(0), at(1))),
+            1,
+        )
         .await
         .unwrap();
     assert_eq!((partial.keys, partial.refused, partial.removed), (1, 1, 0));

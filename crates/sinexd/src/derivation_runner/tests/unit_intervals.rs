@@ -83,7 +83,11 @@ async fn comparison_keeps_the_members_of_a_unit_key_created_in_rust(db: devkit::
     assert_eq!(runs(&w).await.len(), 1);
 
     let comparison = runner
-        .compare("unit.intervals", Some((at(1), at(3))), 0)
+        .compare(
+            "unit.intervals",
+            Some(derivations::InputTimes::Between(at(1), at(3))),
+            0,
+        )
         .await
         .unwrap();
     assert_eq!(

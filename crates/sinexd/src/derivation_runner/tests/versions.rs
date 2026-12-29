@@ -442,7 +442,10 @@ async fn another_build_of_the_selected_version_recomputes_a_time_range(
     // The first day's input is in the range; the next day's is not.
     assert_eq!(
         later
-            .recompute_all("test.days", Some((at(-3_600), at(3_600))))
+            .recompute_all(
+                "test.days",
+                Some(derivations::InputTimes::Between(at(-3_600), at(3_600)))
+            )
             .await
             .unwrap()
             .keys_marked,

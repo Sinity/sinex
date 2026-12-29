@@ -286,5 +286,5 @@ async fn members_of_one_material_load_its_manifest_once(db: devkit::pg::TestData
     expected.sort();
     assert_eq!(read, expected);
     assert_eq!(runner.counts["document.text"].failed, 0);
-    assert_eq!(runner.material_loads, 1);
+    assert_eq!(runner.bytes.material_loads, 1);
 }
