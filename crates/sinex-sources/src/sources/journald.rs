@@ -66,7 +66,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_hours(1),
     purpose: "machine timeline, service health, unit and boot intervals, and recall",
     parser: "journald-json",
-    parser_version: 5,
+    parser_version: 6,
     event_types: &[
         "journal.entry",
         "capture.gap",
@@ -301,12 +301,14 @@ fn read_export(
             let len = u64::from_le_bytes(size);
             let data = raw.len();
             // Read only available bytes rather than allocating a declared size.
-            if input.by_ref().take(len).read_to_end(raw)? != len {
+            let mut field = input.by_ref().take(len);
+            field.read_to_end(raw)?;
+            if field.limit() != 0 {
                 return Err(truncated());
             }
             let mut separator = [0];
             input.read_exact(&mut separator)?;
-            if separator != [b'\n'] {
+            if separator != *b"\n" {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "missing journal field separator",

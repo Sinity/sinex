@@ -47,7 +47,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(1),
     purpose: "work episodes, project attribution and recall",
     parser: "file-watch",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["file.changed", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
     // Paths name projects, people and documents.

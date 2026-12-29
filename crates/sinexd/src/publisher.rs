@@ -306,13 +306,12 @@ impl Session {
             sequence: stream.cached_info().state.last_sequence,
         };
         let saved = commit_log::consumer_position(conn, &consumer).await?;
-        let position =
-            position_on_stream(conn, &stream, &consumer, saved, stream_start.position).await?;
         let state = &stream.cached_info().state;
-        if state.messages == 0 && state.last_sequence > 0 {
+        let position = if state.messages == 0 && state.last_sequence > 0 {
             // A purge keeps the instance and its sequence counter. Even an
             // idle store needs a new message snapshots can resume from.
             // The old marker ID can still be in the deduplication window.
+            let position = saved.max(stream_start.position);
             let marker = Confirmed::PositionComplete {
                 commit_seq: position,
             };
@@ -324,7 +323,10 @@ impl Session {
                 .await?
                 .await?;
             appended.check(&ack)?;
-        }
+            position
+        } else {
+            position_on_stream(conn, &stream, &consumer, saved, stream_start.position).await?
+        };
         Ok(Self {
             stream_start,
             consumer,

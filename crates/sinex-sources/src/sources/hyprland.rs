@@ -44,7 +44,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(2),
     purpose: "focus intervals, attention and recall",
     parser: "hyprland-socket2",
-    parser_version: 5,
+    parser_version: 6,
     event_types: &[
         "capture.gap",
         "window.focused",
