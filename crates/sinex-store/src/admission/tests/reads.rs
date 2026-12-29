@@ -85,6 +85,15 @@ fn instant(second: i64, scope: &str) -> Event {
 
 /// A batch of `derivation` that computes each key to its outputs and reads.
 fn computed(derivation: &str, keys: Vec<(Value, Vec<Event>, Vec<Read>)>) -> Batch {
+    computed_at(derivation, keys, 0, None)
+}
+
+fn computed_at(
+    derivation: &str,
+    keys: Vec<(Value, Vec<Event>, Vec<Read>)>,
+    position: i64,
+    replaces_at_most: Option<usize>,
+) -> Batch {
     let (scopes, records) = keys
         .into_iter()
         .map(|(key, events, reads)| {
@@ -107,10 +116,10 @@ fn computed(derivation: &str, keys: Vec<(Value, Vec<Event>, Vec<Read>)>) -> Batc
         kind: BatchKind::Derived {
             derivation: derivation.into(),
             scope: DerivedScope::Keys {
-                position: 0,
+                position,
                 keys: scopes,
                 read: ReadMark::default(),
-                replaces_at_most: None,
+                replaces_at_most,
             },
         },
         records,
@@ -339,7 +348,7 @@ async fn a_concurrent_input_is_checked_against_the_new_reads(db: devkit::pg::Tes
     let position = crate::query::current_seq(&mut conn).await.unwrap();
     admit(&mut conn, &batch(vec![instant(50, "a")])).await;
     let head = crate::query::current_seq(&mut conn).await.unwrap();
-    let mut offer = computed(
+    let offer = computed_at(
         NAME,
         vec![
             (
@@ -353,11 +362,9 @@ async fn a_concurrent_input_is_checked_against_the_new_reads(db: devkit::pg::Tes
                 vec![between(Kind::all(KIND), Some(60), Some(100), false)],
             ),
         ],
+        position,
+        None,
     );
-    let BatchKind::Derived { scope, .. } = &mut offer.kind else {
-        unreachable!()
-    };
-    scope["keys"]["position"] = json!(position);
     admit(&mut conn, &offer).await;
     let marked: Vec<(Value, i64)> =
         sqlx::query_as("SELECT key, last_dirty_seq FROM derivation.dirty WHERE derivation=$1")
@@ -391,7 +398,7 @@ async fn a_concurrent_tombstone_cannot_hide_a_read(db: devkit::pg::TestDatabase)
         ));
     }
     let head = crate::query::current_seq(&mut conn).await.unwrap();
-    let mut offer = computed(
+    let offer = computed_at(
         NAME,
         vec![
             (
@@ -410,11 +417,9 @@ async fn a_concurrent_tombstone_cannot_hide_a_read(db: devkit::pg::TestDatabase)
                 vec![between(Kind::all(KIND), Some(500), Some(600), false)],
             ),
         ],
+        position,
+        None,
     );
-    let BatchKind::Derived { scope, .. } = &mut offer.kind else {
-        unreachable!()
-    };
-    scope["keys"]["position"] = json!(position);
     admit(&mut conn, &offer).await;
     let dirty: BTreeSet<(String, i64)> = sqlx::query_as::<_, (Value, i64)>(
         "SELECT key,last_dirty_seq FROM derivation.dirty WHERE derivation=$1",
@@ -492,11 +497,7 @@ async fn a_shared_output_retires_only_after_its_last_key_leaves(db: devkit::pg::
         assert_eq!(outputs(&a).await, [reading]);
         if separate {
             admit(&mut conn, &computed(NAME, vec![gone(&a)])).await;
-            let mut empty_b = computed(NAME, vec![gone(&b)]);
-            let BatchKind::Derived { scope, .. } = &mut empty_b.kind else {
-                unreachable!();
-            };
-            scope["keys"]["replaces_at_most"] = json!(0);
+            let empty_b = computed_at(NAME, vec![gone(&b)], 0, Some(0));
             let mut tx = conn.begin().await.unwrap();
             let refused = tx.admit(&empty_b, &Reads).await.unwrap_err();
             assert!(matches!(refused, crate::Error::ArchiveFirst(ids) if ids == [reading.0]));
