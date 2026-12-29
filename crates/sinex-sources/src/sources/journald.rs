@@ -66,7 +66,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_hours(1),
     purpose: "machine timeline, service health, unit and boot intervals, and recall",
     parser: "journald-json",
-    parser_version: 5,
+    parser_version: 6,
     event_types: &[
         "journal.entry",
         "capture.gap",

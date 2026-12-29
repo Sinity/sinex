@@ -21,6 +21,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(1),
     purpose: "kernel resource counters by boot, process, control group and device",
     parser: "linux-resources",
+    parser_version: 2,
     event_types: &["resource.counter", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::of_class(Class::Guarded)

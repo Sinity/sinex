@@ -32,7 +32,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     purpose: "recall: what was copied where",
     parser: "wl-clipboard",
     // 4 and 5 belong to the lake lane (`sinnix_lake`).
-    parser_version: 6,
+    parser_version: 7,
     event_types: &["clipboard.copied", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
     // Anything the operator copies, passwords included unless marked secret.
