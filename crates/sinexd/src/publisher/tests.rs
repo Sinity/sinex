@@ -1,14 +1,3 @@
-#[devkit::test]
-fn publisher_reserves_eight_gib_by_default_and_refuses_an_empty_window() {
-    use clap::Parser;
-    let args = ["sinexd", "publish", "--database", "db", "--nats", "broker"];
-    let crate::Command::Publish { stream, .. } = crate::Cli::parse_from(args).command else {
-        unreachable!()
-    };
-    assert_eq!(stream.bytes(), 8 << 30);
-    assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--confirmed-mib", "0"])).is_err());
-}
-
 use super::*;
 use futures::StreamExt;
 use sinex_model::lifecycle::{Act, Scope};
@@ -17,6 +6,18 @@ use sinex_model::{
     RecordOutcome, RunId, Timestamp, event_types::CommandExecuted,
 };
 use sinex_store::lifecycle::{Ended, Progress};
+
+#[devkit::test]
+fn publisher_reserves_eight_gib_by_default_and_refuses_an_empty_window() {
+    use clap::Parser;
+    let args = ["sinexd", "publish", "--database", "db", "--nats", "broker"];
+    let crate::Command::Publish { broker, .. } = crate::Cli::try_parse_from(args).unwrap().command
+    else {
+        unreachable!()
+    };
+    assert_eq!(broker.confirmed_bytes(), 8 << 30);
+    assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--confirmed-mib", "0"])).is_err());
+}
 
 fn executed(native_id: &str, command: &str, order: i64, class: Class) -> Event {
     Event::build(
