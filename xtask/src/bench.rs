@@ -28,10 +28,10 @@
 //! directory until the processes using them stop. Logs and measurements stay.
 //! Every process that reads the sample holds the root's lock.
 //!
-//! `bench synthetic` measures admission alone: it stages a generated shell
-//! history of small events into its own PostgreSQL and records the rate under
-//! `synthetic-admission`.
-mod cases;
+//! Generated scenarios share the same isolated cluster, input generation,
+//! consumer measurements and devkit result history.
+mod backup;
+mod catchup;
 pub(crate) mod measurements;
 mod root;
 
@@ -71,42 +71,20 @@ pub enum Bench {
         #[command(flatten)]
         root: RootArg,
     },
-    /// Backfill a synthetic zsh history of `events` commands and record
-    /// admission's rate: a fixed stream of small events, so runs compare
-    /// across commits.
-    Synthetic {
-        #[arg(long, default_value_t = 1_000_000)]
-        events: u64,
-        /// `disk` or `memory`, as for `run`.
-        #[arg(long, default_value = "disk", value_parser = ["disk", "memory"])]
-        storage: String,
-        #[arg(long, default_value = "6G")]
-        memory_max: String,
-        /// A PostgreSQL setting over the deployment's, `name=value`;
-        /// repeatable. Recorded with the run.
-        #[arg(long = "postgres")]
-        settings: Vec<String>,
-        /// Parent directory for kept run artifacts, instead of the root's.
-        #[arg(long)]
-        output: Option<PathBuf>,
+    /// Admit generated inputs, optionally alongside live consumers.
+    Admit {
         #[command(flatten)]
-        root: RootArg,
-        /// Check that an older sinexd refuses the resulting schema.
+        options: Generated,
         #[arg(long)]
-        older_binary: Option<PathBuf>,
-        /// Populate and consume this many live keyed journal events before measurement.
-        #[arg(long, default_value_t = 0)]
-        prefill_keys: u64,
-        /// Measure admission while search and publication consume it.
-        #[arg(long)]
-        consumers: bool,
-        /// Add keyed journal records and variable payload widths.
-        #[arg(long)]
-        mixed: bool,
+        concurrent: bool,
     },
+    /// Measure protected queries after the search reader catches up.
+    Query(Generated),
+    /// Prepare a backup of the generated population and restore it from scratch.
+    Backup(Generated),
     /// Exercise repeats, an archived reading read again, known-field replacements and derivations.
-    Cases {
-        #[arg(long, default_value_t = 10_000)]
+    Catchup {
+        #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..))]
         events: u64,
         /// Parent directory for kept run artifacts, instead of the root's.
         #[arg(long)]
@@ -130,30 +108,13 @@ pub fn execute(command: Bench) -> ExitCode {
         } => root
             .resolve()
             .and_then(|root| run(&root, &storage, &memory_max)),
-        Bench::Synthetic {
-            events,
-            storage,
-            memory_max,
-            settings,
-            output,
-            root,
-            older_binary,
-            prefill_keys,
-            consumers,
-            mixed,
-        } => synthetic(SyntheticOptions {
-            events,
-            storage,
-            memory_max,
-            settings,
-            output,
-            root,
-            older_binary,
-            prefill_keys,
-            consumers,
-            mixed,
-        }),
-        Bench::Cases {
+        Bench::Admit {
+            options,
+            concurrent,
+        } => generated(options, Scenario::Admit { concurrent }),
+        Bench::Query(options) => generated(options, Scenario::Query),
+        Bench::Backup(options) => generated(options, Scenario::Backup),
+        Bench::Catchup {
             events,
             output,
             root,
@@ -161,7 +122,7 @@ pub fn execute(command: Bench) -> ExitCode {
             Some(parent) => Ok(parent),
             None => root.resolve().map(|root| root.results()),
         }
-        .and_then(|parent| cases::run(events, &parent)),
+        .and_then(|parent| catchup::run(events, &parent)),
         Bench::Shared(b) => return devkit::cli::bench("sinex", b),
     };
     match result {
@@ -304,7 +265,7 @@ fn sample(root: &Root, per_input: u64, seed: u64) -> Result<(), String> {
 }
 
 fn sinexd_binary(out: &Path) -> Result<PathBuf, String> {
-    sinexd_binary_measured(out).map(|(binary, _)| binary)
+    sinexd_binary_measured(out, false).map(|(binary, _)| binary)
 }
 
 /// Build this checkout's schema tool, which creates the schema it declares.
@@ -323,7 +284,7 @@ fn schema_tool() -> Result<PathBuf, String> {
     Ok(target.join("debug/sinex-schema"))
 }
 
-fn sinexd_binary_measured(out: &Path) -> Result<(PathBuf, Value), String> {
+fn sinexd_binary_measured(out: &Path, client: bool) -> Result<(PathBuf, Value), String> {
     let root = env::current_dir().map_err(|e| e.to_string())?;
     let target = root.join("target/bench");
     let schema_started = Instant::now();
@@ -347,8 +308,12 @@ fn sinexd_binary_measured(out: &Path) -> Result<(PathBuf, Value), String> {
     measurements::save(out, "compiler-schema.json", &compiler_schema)?;
     let schema_setup_s = schema_started.elapsed().as_secs_f64();
     let compile_started = Instant::now();
-    let built = devkit::cargo_command()
-        .args(["build", "--locked", "--release", "-p", "sinexd"])
+    let mut build = devkit::cargo_command();
+    build.args(["build", "--locked", "--release", "-p", "sinexd"]);
+    if client {
+        build.args(["-p", "sinexctl"]);
+    }
+    let built = build
         .env("CARGO_TARGET_DIR", &target)
         .env(
             "DATABASE_URL",
@@ -659,21 +624,44 @@ fn apply_schema(binary: &Path, url: &str) -> Result<(), String> {
     Ok(())
 }
 
-struct SyntheticOptions {
+#[derive(Debug, clap::Args)]
+pub struct Generated {
+    #[arg(long, default_value_t = 1_000_000, value_parser = clap::value_parser!(u64).range(1..))]
     events: u64,
+    /// `disk` or `memory`, as for `run`.
+    #[arg(long, default_value = "disk", value_parser = ["disk", "memory"])]
     storage: String,
+    #[arg(long, default_value = "6G")]
     memory_max: String,
+    /// A PostgreSQL setting over the deployment's, `name=value`;
+    /// repeatable. Recorded with the run.
+    #[arg(long = "postgres")]
     settings: Vec<String>,
+    /// Parent directory for kept run artifacts, instead of the root's.
+    #[arg(long)]
     output: Option<PathBuf>,
+    #[command(flatten)]
     root: RootArg,
+    /// Check that an older sinexd refuses the resulting schema.
+    #[arg(long)]
     older_binary: Option<PathBuf>,
+    /// Populate and consume this many live keyed journal events before measurement.
+    #[arg(long, default_value_t = 0)]
     prefill_keys: u64,
-    consumers: bool,
+    /// Include journal entries, both unindexed and split across pieces.
+    #[arg(long)]
     mixed: bool,
 }
 
-fn synthetic(options: SyntheticOptions) -> Result<(), String> {
-    let SyntheticOptions {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Admit { concurrent: bool },
+    Query,
+    Backup,
+}
+
+fn generated(options: Generated, scenario: Scenario) -> Result<(), String> {
+    let Generated {
         events,
         storage,
         memory_max,
@@ -682,9 +670,15 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
         root,
         older_binary,
         prefill_keys,
-        consumers,
         mixed,
     } = options;
+    let consumers = !matches!(scenario, Scenario::Admit { concurrent: false });
+    let workload = match scenario {
+        Scenario::Admit { concurrent: false } => "admit",
+        Scenario::Admit { concurrent: true } => "admit-concurrent",
+        Scenario::Query => "query",
+        Scenario::Backup => "backup",
+    };
     let out = match output {
         Some(parent) => measurements::run_directory(&parent)?,
         None => output_dir(
@@ -717,13 +711,24 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .as_secs_f64();
     let build = Instant::now();
-    let (built_binary, build_times) = sinexd_binary_measured(&out)?;
+    let (built_binary, build_times) = sinexd_binary_measured(&out, scenario == Scenario::Backup)?;
     let build_s = build.elapsed().as_secs_f64();
     let work = tempfile::tempdir_in(&out).map_err(|error| error.to_string())?;
     let binary = work.path().join("sinexd");
     fs::copy(&built_binary, &binary).map_err(|e| e.to_string())?;
+    if scenario == Scenario::Backup {
+        fs::copy(
+            built_binary.with_file_name("sinexctl"),
+            work.path().join("sinexctl"),
+        )
+        .map_err(|e| e.to_string())?;
+    }
     let setup = Instant::now();
+    let mut digest = blake3::Hasher::new();
     let inputs = measurements::synthetic_inputs(work.path(), events, mixed)?;
+    for input in &inputs {
+        measurements::hash_input(&mut digest, input)?;
+    }
     let mut cluster = Cluster::start(&out.join("pg"), storage == "disk", &settings)?;
     let url = cluster.url();
     apply_schema(&binary, &url)?;
@@ -750,6 +755,7 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
         let prefill_input = work.path().join("prefill");
         fs::create_dir(&prefill_input).map_err(|error| error.to_string())?;
         let input = measurements::journal_input(&prefill_input, prefill_keys, "prefill")?;
+        measurements::hash_input(&mut digest, &input)?;
         measurements::with_consumers(
             &binary,
             &cluster,
@@ -774,6 +780,7 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
             &measurements::snapshot(&cluster)?,
         )?;
     }
+    let input_digest = digest.finalize().to_hex().to_string();
     let effective = measurements::settings(&cluster)?;
     measurements::save(&out, "settings.json", &effective)?;
     measurements::save(&out, "environment.json", &measurements::environment(&out))?;
@@ -792,11 +799,14 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
             &out,
             work.path(),
             &inputs,
-            measurements::ConsumerCounts::all_new(
-                events
-                    .checked_add(prefill_keys)
-                    .ok_or("event count overflow")?,
-            ),
+            measurements::ConsumerCounts {
+                backup: scenario == Scenario::Backup,
+                ..measurements::ConsumerCounts::all_new(
+                    events
+                        .checked_add(prefill_keys)
+                        .ok_or("event count overflow")?,
+                )
+            },
             &memory_max,
         )
     } else {
@@ -868,7 +878,8 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
     measurements::save(&out, "statements-per-batch.json", &normalized)?;
     let mut metrics = json!({
         "harness_started_unix_s": harness_started_unix_s,
-        "complete": complete, "events": events, "prefill_keys": prefill_keys, "offered": totals["events_offered"],
+        "scenario": workload, "input_digest": input_digest,
+        "events": events, "prefill_keys": prefill_keys, "offered": totals["events_offered"],
         "admitted": correctness["events"].as_u64().and_then(|n| n.checked_sub(prefill_keys)), "batches": batches,
         "build_s": build_s, "build": build_times, "setup_s": setup_s, "execution_s": execution_s,
         "wall_s": totals["wall_s"], "admission_s": totals["admission_s"],
@@ -893,10 +904,17 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
         "stored_bytes": measurements::stored_bytes(&before, &after, events),
         "artifacts": out,
     });
-    measurements::save(&out, "metrics.json", &metrics)?;
-    if consumers {
+    if scenario == Scenario::Query {
         metrics["query_probes"] = measurements::query_probes(&cluster, &out)?;
+        measurements::verify_probes(
+            &metrics["query_probes"],
+            commands,
+            events - commands,
+            prefill_keys,
+            mixed,
+        )?;
     }
+    metrics["backup"] = result["backup"].clone();
     metrics["teardown_s"] = match cluster.stop() {
         Ok(seconds) => json!(seconds),
         Err(error) => {
@@ -908,6 +926,7 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
             return Err(error);
         }
     };
+    metrics["complete"] = json!(complete);
     measurements::save(&out, "metrics.json", &metrics)?;
     let id = if complete {
         let store = Store::open().map_err(|e| e.to_string())?;
@@ -917,12 +936,8 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
                 &store,
                 &checkout,
                 "sinex",
-                if consumers {
-                    "synthetic-consumers"
-                } else {
-                    "synthetic-admission"
-                },
-                &format!("{}-{events}", if mixed { "mixed" } else { "zsh" }),
+                workload,
+                &input_digest,
                 &out,
                 &json!({"metrics": metrics, "load": load.to_json()}),
             )

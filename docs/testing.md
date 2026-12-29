@@ -370,13 +370,27 @@ performance is measured, never asserted: no test checks elapsed time.
 - Benchmark PostgreSQL directories are released after shutdown. Temporary
   stores, synthetic inputs, copied binaries and runtime state leave with
   the processes that use them. Manifests, measurements and logs stay.
-- `bench synthetic --consumers` starts only the sources for the generated
-  workload. It binds the empty shell history before appending commands so
-  they arrive as live input. The run includes that wait and the append. It
-  checks admission, search and confirmed publication against the same input.
-  Source coverage observations count toward commit positions and publication,
-  separately from input events and their keys.
-  With no new inputs, `bench cases` runs the readers on the staged store.
+- `bench admit --events N` stages a generated shell history. Add
+  `--concurrent` to append to a bound live source while search and confirmed
+  publication run. `--mixed` assigns a third of the inputs to shell history
+  and the rest to journal entries. The first two journal entries have zero
+  and two search pieces. The check compares (event, part) pairs after the
+  consumer reaches the commit frontier. Coverage has its own count.
+- `bench catchup --events N` exercises new, repeated, archived and replaced
+  Takeout readings, then derives and checks parent links. It measures the
+  readers against a backlog after each stage.
+- `bench query --mixed --events N` checks protected prefix and regex probes
+  against counts from the numbered inputs. Its timings are database plans,
+  excluding client and transport time.
+- `bench backup --events N` uses the generated daemon's own client to prepare
+  a pair, restores both dumps into a fresh cluster, and compares ordered
+  event IDs and payloads. The restore checks segment custody. The temporary
+  pair leaves with the run. Preparation and restore times are separate.
+- Generated runs use devkit history and identify the input by the BLAKE3
+  digest of length-framed roles and contents, including any prefill. Use
+  10, 100 and 1,000 for small checks. Larger series of one, three and ten
+  million require an isolated measurement host. The generated mix is a
+  fixture, not a calibration against real traffic.
 - A change is measured with paired runs, before and after, on the same
   sample and machine.
 - Reports carry the hardware-independent figures (bytes and WAL written per

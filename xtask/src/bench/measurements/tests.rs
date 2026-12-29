@@ -160,3 +160,70 @@ fn nats_readiness_requires_its_client_listener() {
     ));
     server.join().unwrap();
 }
+
+#[devkit::test]
+fn equal_piece_counts_cannot_hide_a_lost_piece_and_a_spurious_hit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cluster = Cluster::start(
+        &dir.path().join("pg"),
+        true,
+        &["shared_buffers=16MB".into()],
+    )
+    .unwrap();
+    cluster
+        .psql(
+            "CREATE SCHEMA core;
+        CREATE TABLE core.events(id integer, event_type text, payload jsonb);
+        INSERT INTO core.events VALUES
+          (1,'journal.entry',jsonb_build_object('message','')),
+          (2,'journal.entry',jsonb_build_object('message',repeat('payload ',4097))),
+          (3,'command.imported','{}'),(4,'source.coverage','{}');
+        CREATE TABLE core.search_text(event_id integer,part integer);
+        INSERT INTO core.search_text VALUES (2,0),(2,1),(3,0);",
+        )
+        .unwrap();
+    let expected = search_population(&cluster).unwrap();
+    assert_eq!(expected["ids"], 2);
+    assert_eq!(expected["pieces"], 3);
+    cluster
+        .psql("UPDATE core.search_text SET event_id=1,part=0 WHERE part=1")
+        .unwrap();
+    let error = search_population(&cluster).unwrap_err();
+    assert!(
+        error.contains("\"missing\":1") && error.contains("\"extra\":1"),
+        "{error}"
+    );
+    cluster.stop().unwrap();
+}
+
+#[devkit::test]
+fn digest_follows_input_bytes_at_each_size_across_temporary_roots() {
+    let digest = |n, alter| {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = synthetic_inputs(dir.path(), n, true).unwrap();
+        if alter {
+            fs::write(&inputs[0].path, "other command\n").unwrap();
+        }
+        let mut hash = blake3::Hasher::new();
+        for input in inputs {
+            hash_input(&mut hash, &input).unwrap();
+        }
+        hash.finalize()
+    };
+    for n in [10, 100, 1000] {
+        assert_eq!(digest(n, false), digest(n, false));
+        assert_ne!(digest(n, false), digest(n, true));
+    }
+}
+
+#[devkit::test]
+fn query_oracle_counts_timed_commands_and_journal_entries_separately() {
+    let mut probes = json!({"observations": [
+        {"matches":{"count":0}}, {"matches":{"count":2}},
+        {"matches":{"count":55}}, {"matches":{"count":0}}
+    ]});
+    // 120..129, 340..349, 1200..1234. Command 1234 is untimed.
+    verify_probes(&probes, 1235, 1235, 1235, true).unwrap();
+    probes["observations"][1]["matches"]["count"] = json!(1);
+    assert!(verify_probes(&probes, 1235, 1235, 1235, true).is_err());
+}

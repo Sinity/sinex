@@ -6,7 +6,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
     if bench::storage_of(&out) != "disk" {
         return Err("case benchmarks require disk storage".into());
     }
-    let (built, build) = sinexd_binary_measured(&out)?;
+    let (built, build) = sinexd_binary_measured(&out, false)?;
     let work = tempfile::tempdir_in(&out).map_err(|error| error.to_string())?;
     let binary = work.path().join("sinexd");
     let store_path = work.path().join("store");
@@ -21,12 +21,13 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
     let load = LoadMonitor::start()?;
     let started = Instant::now();
     let mut phases = Vec::new();
+    let mut digest = blake3::Hasher::new();
     for (name, changed) in [("new", false), ("repeat", false), ("replace", true)] {
         let phase = out.join(name);
         fs::create_dir(&phase).map_err(|e| e.to_string())?;
         let input = work.path().join(format!("{name}-takeout.zip"));
         let generator = work.path().join("generate.py");
-        fs::write(&generator, include_str!("cases.py")).map_err(|e| e.to_string())?;
+        fs::write(&generator, include_str!("catchup.py")).map_err(|e| e.to_string())?;
         let generated = Command::new("python3")
             .arg(generator)
             .arg(&input)
@@ -37,6 +38,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
         if !generated.success() {
             return Err("generating case input failed".into());
         }
+        measurements::hash_file(&mut digest, name, &input)?;
         if changed && events > 0 {
             let id = query(
                 &cluster,
@@ -132,6 +134,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
     let phase = out.join("derived");
     fs::create_dir(&phase).map_err(|e| e.to_string())?;
     let inputs = measurements::synthetic_inputs(work.path(), 1, false)?;
+    measurements::hash_input(&mut digest, &inputs[0])?;
     sinexd_recorded(
         &binary,
         "6G",
@@ -186,7 +189,8 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
     let execution_s = started.elapsed().as_secs_f64();
     let load = load.finish()?;
     let teardown_s = cluster.stop()?;
-    let metrics = json!({"complete": true, "events": events, "build": build, "execution_s": execution_s,
+    let input_digest = digest.finalize().to_hex().to_string();
+    let metrics = json!({"input_digest": input_digest, "complete": true, "events": events, "build": build, "execution_s": execution_s,
         "teardown_s": teardown_s, "phases": phases, "artifacts": out,
         "scope": "Synthetic lifecycle cases with consumer catch-up after each source phase; separate from concurrent pipeline throughput."});
     save(&out, "metrics.json", &metrics)?;
@@ -197,8 +201,8 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
         &store,
         &checkout,
         "sinex",
-        "synthetic-cases",
-        &format!("video-{events}"),
+        "catchup",
+        &input_digest,
         &out,
         &json!({"metrics": metrics, "load": load.to_json()}),
     )
@@ -217,6 +221,7 @@ fn counts(cluster: &Cluster) -> Result<ConsumerCounts, String> {
     }
     let events = counts["events"].as_u64().ok_or("missing event count")?;
     Ok(ConsumerCounts {
+        backup: false,
         events,
         live: counts["live"].as_u64().ok_or("missing live count")?,
         messages: events + counts["changes"].as_u64().ok_or("missing change count")?,

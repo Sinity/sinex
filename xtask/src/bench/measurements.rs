@@ -225,6 +225,28 @@ pub(super) struct SyntheticInput {
     pub path: PathBuf,
 }
 
+// Frame each file by logical role and byte length. Names of temporary
+// directories, host paths and execution timings are not workload identity.
+pub(super) fn hash_file(hash: &mut blake3::Hasher, role: &str, path: &Path) -> Result<(), String> {
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    hash.update(&(role.len() as u64).to_le_bytes())
+        .update(role.as_bytes())
+        .update(&size.to_le_bytes());
+    if std::io::copy(&mut file, hash).map_err(|e| e.to_string())? != size {
+        return Err("generated input changed while hashing".into());
+    }
+    Ok(())
+}
+
+pub(super) fn hash_input(hash: &mut blake3::Hasher, input: &SyntheticInput) -> Result<(), String> {
+    if input.format == "journald" {
+        hash_file(hash, input.format, &input.path.join("000000000000.ndjson"))
+    } else {
+        hash_file(hash, input.format, &input.path)
+    }
+}
+
 pub(super) fn synthetic_inputs(
     out: &Path,
     events: u64,
@@ -271,10 +293,14 @@ pub(super) fn journal_input(
         // Multiplication permutes the keys so ordered input does not make
         // equivalence-index insertion sequential.
         let key = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let message = format!(
-            "synthetic café record {i} {}",
-            "payload ".repeat((i % 257) as usize)
-        );
+        let message = match i {
+            0 => String::new(),
+            1 => "payload ".repeat(4097),
+            _ => format!(
+                "synthetic café record {i} {}",
+                "payload ".repeat((i % 257) as usize)
+            ),
+        };
         let us = 1_600_000_000_000_000u64 + i * 1_000_000;
         let entry = format!(
             "__CURSOR={namespace}:s={key:016x};i={i}\n__REALTIME_TIMESTAMP={us}\nMESSAGE={message}\nPRIORITY=6\n\n"
@@ -519,6 +545,7 @@ fn nats_ready(port: u16, monitoring: u16) -> bool {
 
 #[derive(Clone, Copy)]
 pub(super) struct ConsumerCounts {
+    pub backup: bool,
     pub live: u64,
     pub events: u64,
     pub messages: u64,
@@ -526,11 +553,41 @@ pub(super) struct ConsumerCounts {
 impl ConsumerCounts {
     pub fn all_new(events: u64) -> Self {
         Self {
+            backup: false,
             live: events,
             events,
             messages: events,
         }
     }
+}
+
+// These are the generated sources' known search contracts. In particular
+// the first two journal entries contribute zero and two pieces. A count of
+// two would also pass if the reader wrote one for each.
+fn search_population(cluster: &Cluster) -> Result<Value, String> {
+    let result = query(
+        cluster,
+        "WITH expected AS (
+        SELECT id AS event_id, 0 AS part FROM core.events
+        WHERE event_type IN ('command.imported','command.fused') OR
+          (event_type='journal.entry' AND payload->>'message' <> '')
+        UNION ALL SELECT id, 1 FROM core.events
+        WHERE event_type='journal.entry' AND payload->>'message'=repeat('payload ',4097)
+      ), missing AS (
+        SELECT * FROM expected EXCEPT SELECT event_id,part FROM core.search_text
+      ), extra AS (
+        SELECT event_id,part FROM core.search_text EXCEPT SELECT * FROM expected
+      )
+      SELECT json_build_object('ids',(SELECT count(DISTINCT event_id) FROM expected),
+        'pieces',(SELECT count(*) FROM expected),'missing',(SELECT count(*) FROM missing),
+        'extra',(SELECT count(*) FROM extra))",
+    )?;
+    if result["missing"] != 0 || result["extra"] != 0 {
+        return Err(format!(
+            "search pieces do not match the generated events: {result}"
+        ));
+    }
+    Ok(result)
 }
 
 fn consumer_positions(cluster: &Cluster) -> Result<Value, String> {
@@ -829,17 +886,27 @@ pub(super) fn with_consumers(
                     continue;
                 }
                 let correctness = correctness(cluster, expected.events)?;
-                if correctness["events"].as_u64() != Some(expected.events)
-                    || correctness["search_rows"].as_u64() != Some(expected.events)
-                {
-                    return Err("stored and searched event counts do not match the workload".into());
+                if correctness["events"].as_u64() != Some(expected.events) {
+                    return Err("stored event count does not match the workload".into());
                 }
+                let search = search_population(cluster)?;
+                let backup = if expected.backup {
+                    Some(backup::round_trip(
+                        binary,
+                        runtime.path(),
+                        work,
+                        cluster,
+                        expected.events,
+                    )?)
+                } else {
+                    None
+                };
                 return Ok(
-                    json!({"peak_rss_mb": peak_rss_mb, "scope_memory_peak_bytes": memory_peak_bytes, "memory_cap_not_applied": not_capped,
+                    json!({"backup": backup, "peak_rss_mb": peak_rss_mb, "scope_memory_peak_bytes": memory_peak_bytes, "memory_cap_not_applied": not_capped,
                         "consumers": {"setup_s": setup_s, "complete_wall_s": elapsed, "admission_s": admission_s, "search_s": search_s, "publisher_s": publication_s,
                     "search_catch_up_s": search_s.zip(admission_s).map(|(s,a)| s-a),
                     "publisher_catch_up_s": publication_s.zip(admission_s).map(|(p,a)| p-a),
-                    "acknowledged_events": expected.events, "confirmed_messages": messages,
+                    "positions": positions, "search_population": search, "acknowledged_events": expected.events, "confirmed_messages": messages,
                     "expected_messages": expected_messages,
                     "additional_messages": messages.map(|messages| messages - expected_messages),
                     "position_resolution_s": 0.2}}),
@@ -1061,6 +1128,46 @@ pub(super) fn stored_bytes(before: &Value, after: &Value, events: u64) -> Value 
     json!({"bytes": total, "per_event": per_event(total), "tables": tables})
 }
 
+// Count decimal suffixes from the generator, independently of PostgreSQL
+// tokenization and indexing. Only timed commands start with "echo synthetic".
+pub(super) fn verify_probes(
+    probes: &Value,
+    commands: u64,
+    journals: u64,
+    prefill: u64,
+    mixed: bool,
+) -> Result<(), String> {
+    let mut expected = [0_u64; 4];
+    for n in 0..commands {
+        let text = n.to_string();
+        if (!mixed || n % 2 == 1) && text.starts_with("1234") {
+            expected[0] += 1;
+        }
+        if text.len() > 2 && (text.starts_with("12") || text.starts_with("34")) {
+            expected[2] += 1;
+        }
+    }
+    for n in (0..journals).chain(0..prefill) {
+        if n.to_string().starts_with("1234") {
+            expected[1] += 1;
+        }
+    }
+    let observations = probes["observations"]
+        .as_array()
+        .ok_or("missing query observations")?;
+    if observations.len() != expected.len()
+        || observations
+            .iter()
+            .zip(expected)
+            .any(|(row, n)| row["matches"]["count"].as_u64() != Some(n))
+    {
+        return Err(format!(
+            "protected query counts differ from the generator, expected {expected:?}"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn query_probes(cluster: &Cluster, out: &Path) -> Result<Value, String> {
     let mut observations = Vec::new();
     for (kind, shape, pattern) in [
@@ -1070,7 +1177,7 @@ pub(super) fn query_probes(cluster: &Cluster, out: &Path) -> Result<Value, Strin
             "prefix",
             "synthetic <-> café <-> record <-> 1234:*",
         ),
-        ("command", "regex", "synthetic (12|34)[0-9]+$"),
+        ("command", "regex", "synthetic (12|34)[0-9]+( |$)"),
         ("journal", "regex", "café record (12|34)[0-9]+ "),
     ] {
         let predicate = if shape == "prefix" {
