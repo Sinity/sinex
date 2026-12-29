@@ -100,7 +100,7 @@ impl AdmissionContext {
         Self::claim(PgConnection::connect(url).await?).await
     }
 
-    /// All admissions in a replay share this transaction and this session cache.
+    /// All admissions in one replay range share this transaction and session cache.
     pub async fn begin(&mut self) -> Result<AdmissionTransaction<'_>> {
         Ok(AdmissionTransaction {
             transaction: Some(self.connection.begin().await?),

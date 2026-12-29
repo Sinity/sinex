@@ -432,6 +432,7 @@ async fn gap_replay_keeps_the_occurrence_and_cites_the_current_reading(
                 events: vec![event],
             }],
             archive: vec![ArchiveRequest::Replay {
+                offsets: None..None,
                 operation,
                 scope: ReplayScope {
                     materials: vec![material],

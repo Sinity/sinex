@@ -2,11 +2,10 @@ use super::*;
 use sinex_model::Timestamp;
 
 fn parse(line: &[u8]) -> ClipboardCopied {
-    let rec: Map<String, Value> = serde_json::from_slice(&live_stream::frame(
-        Timestamp::from_unix_ns(1).unwrap(),
-        line,
-    ))
-    .unwrap();
+    let rec = live_stream::Captured {
+        received: Timestamp::from_unix_ns(1).unwrap(),
+        bytes: line.to_vec(),
+    };
     ClipboardParser
         .parse(&rec, &sinex_source_core::RecordContext::none())
         .unwrap()

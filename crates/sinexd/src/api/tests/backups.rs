@@ -182,13 +182,8 @@ async fn backup_discovers_inputs_before_pausing_producer_publication(db: devkit:
         requests.next().now_or_never().is_none(),
         "discovery must finish before Pause is sent"
     );
-    let (_, holds) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"backup","action":"list"}),
-    )
-    .await;
-    assert_eq!(holds["result"]["holds"], json!([]));
+    let (_, holds) = domain(&w, Some(OPERATOR), "backup", json!({"action":"list"})).await;
+    assert_eq!(holds["value"]["holds"], json!([]));
     assert!(!artifact.join("main/sinex.dump").exists());
 }
 
@@ -198,63 +193,50 @@ async fn backup_holds_require_operator_access_and_page_without_expiry(
 ) {
     let w = world(db).await;
     for token in [READ, AGENT] {
-        let (status, _) =
-            call_unbounded(&w, Some(token), json!({"method":"backup","action":"hold"})).await;
+        let (status, _) = domain(&w, Some(token), "backup", json!({"action":"hold"})).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
-    let (_, one) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"backup","action":"hold"}),
-    )
-    .await;
+    let (_, one) = domain(&w, Some(OPERATOR), "backup", json!({"action":"hold"})).await;
     assert_eq!(one["outcome"], "ok", "{one}");
-    assert_eq!(one["result"]["hold"]["actor"], "operator");
-    let (_, two) = call_unbounded(
+    assert_eq!(one["value"]["hold"]["actor"], "operator");
+    let (_, two) = domain(&w, Some(OPERATOR), "backup", json!({"action":"hold"})).await;
+    let (_, first) = domain(
         &w,
         Some(OPERATOR),
-        json!({"method":"backup","action":"hold"}),
+        "backup",
+        json!({"action":"list","page_size":1}),
     )
     .await;
-    let (_, first) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"backup","action":"list","page_size":1}),
-    )
-    .await;
-    assert_eq!(first["result"]["holds"].as_array().unwrap().len(), 1);
-    let cursor = first["result"]["page"]["cursor"].as_str().unwrap();
-    let (_, second) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"backup","action":"list","page_size":1,"cursor":cursor}),
-    )
-    .await;
-    assert_eq!(second["result"]["holds"].as_array().unwrap().len(), 1);
+    assert_eq!(first["value"]["holds"].as_array().unwrap().len(), 1);
+    let cursor = first["value"]["page"]["cursor"].as_str().unwrap();
+    let mut request = command_surface::RunnableRequest::new(
+        "backup",
+        json!({"action":"list","page_size":1}),
+        sinex_model::OperationId::new().to_string(),
+    );
+    request.cursor = Some(cursor.to_owned());
+    let (_, second) = declared(&w, Some(OPERATOR), request).await;
+    assert_eq!(second["value"]["holds"].as_array().unwrap().len(), 1);
     assert_ne!(
-        first["result"]["holds"][0]["id"],
-        second["result"]["holds"][0]["id"]
+        first["value"]["holds"][0]["id"],
+        second["value"]["holds"][0]["id"]
     );
     let (_, status) = surface::status_call(&w, Some(READ), json!({})).await;
     assert_eq!(status["value"]["backup_holds"]["open"], 2);
     assert!(status["value"]["backup_holds"]["oldest"].is_string());
     for hold in [&one, &two] {
-        let (_, released) = call_unbounded(
+        let (_, released) = domain(
             &w,
             Some(OPERATOR),
-            json!({"method":"backup","action":"release","hold":hold["result"]["hold"]["id"]}),
+            "backup",
+            json!({"action":"release","hold":hold["value"]["hold"]["id"]}),
         )
         .await;
         assert_eq!(released["outcome"], "ok", "{released}");
-        assert!(!released["result"]["hold"]["released_at"].is_null());
+        assert!(!released["value"]["hold"]["released_at"].is_null());
     }
-    let (_, listed) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"backup","action":"list"}),
-    )
-    .await;
-    assert_eq!(listed["result"]["holds"], json!([]));
+    let (_, listed) = domain(&w, Some(OPERATOR), "backup", json!({"action":"list"})).await;
+    assert_eq!(listed["value"]["holds"], json!([]));
 }
 
 /// Staging a directory in Sinex's spool format stores its bytes as
@@ -292,13 +274,14 @@ async fn backup_skips_staged_spool_directories_and_refuses_unreadable_spools(
         },
     )
     .await;
-    let (_, stage) = call_unbounded(
+    let (_, stage) = domain(
         &w,
         Some(OPERATOR),
-        json!({"method": "stage", "path": [staged], "parser": ["hyprland"], "follow": true}),
+        "stage",
+        json!({"path": [staged], "parser": ["hyprland"], "follow": true}),
     )
     .await;
-    assert_eq!(stage["result"]["result"], "ok", "{stage}");
+    assert_eq!(stage["value"]["result"], "ok", "{stage}");
     let mut conn = w.reads.acquire().await.unwrap();
     let saved: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM raw.bindings WHERE source = 'desktop.hyprland' AND input = $1",
@@ -339,10 +322,11 @@ async fn backup_skips_staged_spool_directories_and_refuses_unreadable_spools(
         "{daemon}"
     );
     let hold = prepared["artifact"]["boundary"]["id"].clone();
-    let (_, released) = call_unbounded(
+    let (_, released) = domain(
         &w,
         Some(OPERATOR),
-        json!({"method":"backup","action":"release","hold":hold}),
+        "backup",
+        json!({"action":"release","hold":hold}),
     )
     .await;
     assert_eq!(released["outcome"], "ok", "{released}");
@@ -404,13 +388,8 @@ async fn backup_skips_staged_spool_directories_and_refuses_unreadable_spools(
     let message = refused.to_string();
     assert!(message.contains("@daemon"), "{refused}");
     assert!(message.contains("released"), "{refused}");
-    let (_, holds) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"backup","action":"list"}),
-    )
-    .await;
-    assert_eq!(holds["result"]["holds"], json!([]), "{holds}");
+    let (_, holds) = domain(&w, Some(OPERATOR), "backup", json!({"action":"list"})).await;
+    assert_eq!(holds["value"]["holds"], json!([]), "{holds}");
 }
 
 /// The daemon only starts the job: it copies no dump or segment itself, and

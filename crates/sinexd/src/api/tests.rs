@@ -283,8 +283,42 @@ async fn start_read_models(
     tokio::spawn(reader.run(commits, completed, stop))
 }
 
-async fn call(w: &World, token: Option<&str>, body: Value) -> (StatusCode, Value) {
-    let mut req = HttpRequest::post("/v1").header("content-type", "application/json");
+/// Exercise the declared route and its real authentication. The functional
+/// fixtures do not depend on the latency budget of the host running them.
+async fn declared(
+    w: &World,
+    token: Option<&str>,
+    mut request: command_surface::RunnableRequest,
+) -> (StatusCode, Value) {
+    request.deadline = command_surface::Deadline::None;
+    let route = sinex_commands::declarations()
+        .spec_named(&request.operation)
+        .and_then(|spec| spec.http_route.as_deref())
+        .unwrap_or_else(|| panic!("no HTTP route for {}", request.operation));
+    post_json(w, route, token, serde_json::to_value(request).unwrap()).await
+}
+
+async fn domain(
+    w: &World,
+    token: Option<&str>,
+    operation: &str,
+    arguments: Value,
+) -> (StatusCode, Value) {
+    let request = command_surface::RunnableRequest::new(
+        operation,
+        arguments,
+        sinex_model::OperationId::new().to_string(),
+    );
+    declared(w, token, request).await
+}
+
+async fn post_json(
+    w: &World,
+    route: &str,
+    token: Option<&str>,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut req = HttpRequest::post(route).header("content-type", "application/json");
     if let Some(t) = token {
         req = req.header("authorization", format!("Bearer {t}"));
     }
@@ -313,15 +347,6 @@ fn serve(w: &World, token: &str) -> (tempfile::TempDir, sinex_client::Client) {
     (directory, client)
 }
 
-// Functional fixtures exercise data semantics independently of latency defaults.
-async fn call_unbounded(w: &World, token: Option<&str>, mut body: Value) -> (StatusCode, Value) {
-    body.as_object_mut()
-        .unwrap()
-        .entry("deadline")
-        .or_insert(Value::Null);
-    call(w, token, body).await
-}
-
 #[devkit::test]
 async fn tokens_grant_levels(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
@@ -336,17 +361,13 @@ async fn tokens_grant_levels(db: devkit::pg::TestDatabase) {
         surface::rows_as(&w, READ, surface::lifecycle_request("x", "archive")).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body["error"]["message"].as_str().unwrap().contains("write"));
-    let (status, _) = call_unbounded(
-        &w,
-        Some(AGENT),
-        json!({"method": "tombstone", "target": "x"}),
-    )
-    .await;
+    let (status, _) = domain(&w, Some(AGENT), "tombstone", json!({"target": "x"})).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = call_unbounded(
+    let (status, _) = domain(
         &w,
         Some(AGENT),
-        json!({"method": "library-release-copy", "event": uuid::Uuid::nil(),
+        "library_release_copy",
+        json!({"event": uuid::Uuid::nil(),
                "content": format!("blake3:{}", "0".repeat(64))}),
     )
     .await;
@@ -368,44 +389,49 @@ async fn bad_queries_are_refused_with_the_place(db: devkit::pg::TestDatabase) {
 #[devkit::test]
 async fn replay_is_offered_through_the_api(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(AGENT),
-        json!({"method": "replay", "binding": "nothing@here", "dry_run": true}),
+        "replay",
+        json!({"binding": "nothing@here", "dry_run": true}),
     )
     .await;
     assert_eq!(body["outcome"], json!("ok"), "{body}");
-    assert_eq!(body["result"]["sequences"], json!(0));
-    assert_eq!(body["result"]["compare_only"], json!(true));
+    assert_eq!(body["value"]["sequences"], json!(0));
+    assert_eq!(body["value"]["compare_only"], json!(true));
     for token in [AGENT, OPERATOR] {
-        let (_, body) = call_unbounded(
+        let (_, body) = domain(
             &w,
             Some(token),
-            json!({"method":"replay","sealed":true,"binding":"nothing@here"}),
+            "replay",
+            json!({"sealed":true,"binding":"nothing@here"}),
         )
         .await;
-        assert_eq!(body["outcome"], "failed", "{body}");
+        assert_eq!(body["outcome"], "error", "{body}");
     }
     let identity = sinex_sealing::Identity::generate();
     use age::secrecy::ExposeSecret;
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(OPERATOR),
-        json!({"method":"unlock","identity":identity.to_string().expose_secret()}),
+        "unlock",
+        json!({"identity":identity.to_string().expose_secret()}),
     )
     .await;
     assert_eq!(body["outcome"], "ok", "{body}");
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(AGENT),
-        json!({"method":"replay","sealed":true,"binding":"nothing@here"}),
+        "replay",
+        json!({"sealed":true,"binding":"nothing@here"}),
     )
     .await;
-    assert_eq!(body["outcome"], "failed", "{body}");
-    let (_, body) = call_unbounded(
+    assert_eq!(body["outcome"], "error", "{body}");
+    let (_, body) = domain(
         &w,
         Some(OPERATOR),
-        json!({"method":"replay","sealed":true,"binding":"nothing@here"}),
+        "replay",
+        json!({"sealed":true,"binding":"nothing@here"}),
     )
     .await;
     assert_eq!(body["outcome"], "ok", "{body}");
@@ -883,10 +909,11 @@ async fn follow_reports_a_failed_follow_position(db: devkit::pg::TestDatabase) {
 async fn guarded_values_follow_the_token(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
     // An agent may raise a minimum class.
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(AGENT),
-        json!({"method": "privacy-class", "source": "terminal.atuin", "class": "guarded"}),
+        "privacy_class",
+        json!({"source": "terminal.atuin", "class": "guarded"}),
     )
     .await;
     assert_eq!(body["outcome"], json!("ok"), "{body}");
@@ -917,37 +944,35 @@ async fn guarded_values_follow_the_token(db: devkit::pg::TestDatabase) {
     );
 
     // Lowering a minimum class weakens protection: the operator's alone.
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(AGENT),
-        json!({"method": "privacy-class", "source": "terminal.atuin", "class": "open"}),
+        "privacy_class",
+        json!({"source": "terminal.atuin", "class": "open"}),
     )
     .await;
-    assert_eq!(body["outcome"], json!("failed"), "{body}");
-    let (status, _) = call_unbounded(
-        &w,
-        Some(AGENT),
-        json!({"method": "privacy-end", "name": "x"}),
-    )
-    .await;
+    assert_eq!(body["outcome"], json!("error"), "{body}");
+    let (status, _) = domain(&w, Some(AGENT), "privacy_end", json!({"name": "x"})).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(AGENT),
-        json!({"method": "privacy-rule", "name": "implicit", "source": "terminal.atuin"}),
+        "privacy_rule",
+        json!({"name": "implicit", "source": "terminal.atuin"}),
     )
     .await;
-    assert_eq!(body["outcome"], json!("failed"), "{body}");
-    let (_, body) = call_unbounded(
+    assert_eq!(body["outcome"], json!("error"), "{body}");
+    let (_, body) = domain(
         &w,
         Some(AGENT),
-        json!({"method": "privacy-rule", "name": "pw", "source": "terminal.atuin",
+        "privacy_rule",
+        json!({"name": "pw", "source": "terminal.atuin",
                "matcher": "pattern", "pattern": "PW=\\S+"}),
     )
     .await;
     assert_eq!(body["outcome"], json!("ok"), "{body}");
-    let (_, body) = call_unbounded(&w, Some(READ), json!({"method": "privacy-verify"})).await;
-    assert_eq!(body["result"]["below_minimum"], json!(0), "{body}");
+    let (_, body) = domain(&w, Some(READ), "privacy_verify", json!({})).await;
+    assert_eq!(body["value"]["below_minimum"], json!(0), "{body}");
 }
 
 /// Sealed values: unreadable at rest and while locked, readable to the
@@ -1008,10 +1033,11 @@ async fn sealed_values_need_the_unlocked_operator_and_die_with_their_key(
     let (_, locked) = query(&w, OPERATOR, "events", None, None).await;
     assert!(!first(&locked).contains("diary"), "locked: {locked}");
     use age::secrecy::ExposeSecret;
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(OPERATOR),
-        json!({"method": "unlock", "identity": identity.to_string().expose_secret(), "minutes": 5}),
+        "unlock",
+        json!({"identity": identity.to_string().expose_secret(), "minutes": 5}),
     )
     .await;
     assert_eq!(body["outcome"], json!("ok"), "{body}");
@@ -1022,17 +1048,16 @@ async fn sealed_values_need_the_unlocked_operator_and_die_with_their_key(
         !first(&agent).contains("diary"),
         "the agent never reads sealed: {agent}"
     );
-    let (status, _) = call_unbounded(&w, Some(AGENT), json!({"method": "lock"})).await;
+    let (status, _) = domain(&w, Some(AGENT), "lock", json!({})).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[devkit::test]
 async fn analysis_calls_run_and_brief_through_the_api(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
-    let (status, body) =
-        call_unbounded(&w, Some(READ), json!({"method": "analysis-catalog"})).await;
+    let (status, body) = domain(&w, Some(READ), "analysis_catalog", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let commands = body["result"]["metrics"]
+    let commands = body["value"]["metrics"]
         .as_array()
         .unwrap()
         .iter()
@@ -1041,35 +1066,31 @@ async fn analysis_calls_run_and_brief_through_the_api(db: devkit::pg::TestDataba
         .clone();
     assert_eq!(commands["counts"][0]["event_type"], "command.fused");
 
-    let run = json!({"method": "analysis-run", "recipe": "deviations", "first": "2026-09-01", "last": "2026-09-30"});
-    let (status, body) = call_unbounded(&w, Some(READ), run).await;
+    let run = json!({"recipe": "deviations", "first": "2026-09-01", "last": "2026-09-30"});
+    let (status, body) = domain(&w, Some(READ), "analysis_run", run).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        body["result"]["tables"]["metrics"][0]["anomaly"]["status"], "not_estimable",
+        body["value"]["tables"]["metrics"][0]["anomaly"]["status"], "not_estimable",
         "nothing observed: an answer, not a number"
     );
 
-    let (status, body) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "brief", "day": "2026-09-14"}),
-    )
-    .await;
+    let (status, body) = domain(&w, Some(READ), "brief", json!({"day": "2026-09-14"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let text = body["result"]["text"].as_str().unwrap();
+    let text = body["value"]["text"].as_str().unwrap();
     assert!(
         text.contains("## Data quality") && text.contains("days 04:00:00 UTC"),
         "{text}"
     );
 
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(READ),
-        json!({"method": "analysis-run", "recipe": "astrology", "first": "2026-09-01", "last": "2026-09-02"}),
+        "analysis_run",
+        json!({"recipe": "astrology", "first": "2026-09-01", "last": "2026-09-02"}),
     )
     .await;
     assert!(
-        body["failure"]["message"]
+        body["error"]["message"]
             .as_str()
             .unwrap()
             .starts_with("no recipe astrology")
@@ -1079,56 +1100,59 @@ async fn analysis_calls_run_and_brief_through_the_api(db: devkit::pg::TestDataba
 #[devkit::test]
 async fn analysis_panel_and_why_answer_through_the_api(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
-    let (status, body) = call_unbounded(
+    let (status, body) = domain(
         &w,
         Some(READ),
-        json!({"method": "analysis-panel", "first": "2026-09-14", "last": "2026-09-15", "metric": ["shell.commands"]}),
+        "analysis_panel",
+        json!({"first": "2026-09-14", "last": "2026-09-15", "metric": ["shell.commands"]}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let cells = body["result"]["cells"].as_array().unwrap();
+    let cells = body["value"]["cells"].as_array().unwrap();
     assert_eq!(cells.len(), 2, "one total cell per day: {body}");
     assert_eq!(
         cells[0]["cell"]["reason"], "no_coverage",
         "nothing stored: missing, never zero"
     );
     assert!(
-        body["result"]["text"]
+        body["value"]["text"]
             .as_str()
             .unwrap()
             .contains("2026-09-14")
     );
 
-    let (status, body) = call_unbounded(
+    let (status, body) = domain(
         &w,
         Some(READ),
-        json!({"method": "analysis-why", "metric": "shell.commands", "day": "2026-09-14"}),
+        "analysis_why",
+        json!({"metric": "shell.commands", "day": "2026-09-14"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
-        body["result"]["text"]
+        body["value"]["text"]
             .as_str()
             .unwrap()
             .contains("no declared temporal coverage stored"),
         "{body}"
     );
     assert!(
-        body["result"]["text"]
+        body["value"]["text"]
             .as_str()
             .unwrap()
             .contains("Stored panel: sinex:ev/"),
         "{body}"
     );
 
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(READ),
-        json!({"method": "analysis-why", "metric": "astrology", "day": "2026-09-14"}),
+        "analysis_why",
+        json!({"metric": "astrology", "day": "2026-09-14"}),
     )
     .await;
     assert!(
-        body["failure"]["message"]
+        body["error"]["message"]
             .as_str()
             .unwrap()
             .starts_with("no metric astrology")

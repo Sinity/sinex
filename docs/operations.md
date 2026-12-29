@@ -73,6 +73,16 @@ stay in the lab. Keep measurements private. A successful rehearsal covers
 the daemon and client protocol only. Producer state changes still require
 the drain and transition described above.
 
+The `deployed_state_samples` tests read synthetic positions and pending
+frames with the saved field names, including a failed byte range, a
+binary capture across segment rotation and a pending window focus. Keep
+these inputs independent of the current type definitions. Before a
+producer switch, rehearse the candidate on the corresponding isolated
+producer state at the same cut. Check the first unacknowledged frame,
+the next record and its material link, and the first new capture after
+restart. Synthetic examples cannot establish which bytes an installed
+producer still needs.
+
 ### PostgreSQL tuning
 
 The module sets PostgreSQL's memory, WAL and checkpoint settings from overridable defaults ([`nix/postgres.json`](../nix/postgres.json), exposed as `services.sinex.database.*` options), keeps synchronous commit on (the segment log's agreement with the database depends on it, [materials](materials.md#bytes-before-rows)) and logs temporary files over 16 MB. The defaults suit a workstation; buffer sizes, WAL size, checkpoint interval and work memory are host tuning, and Sinex's targets are stated independently of them ([architecture.md](architecture.md#throughput-targets)).
@@ -185,6 +195,7 @@ One configurable day boundary per deployment, used by every day- and hour-grain 
 
 `status` reports the daemon's stored progress, its consumer rates and each source's computed state; `status --offline` reads stored state without the daemon, `status --verify` checks it, and `status --line` is the bar form. The [status view](interfaces.md#the-status-view) owns its fields. Offline status and `doctor` read sources through the same query relation as public queries, so the three agree.
 
+- **Derivation costs.** The [telemetry query](query.md#derivation-costs) reports keys computed, inputs read, outputs committed and seconds spent reading, computing and writing in each interval.
 - **A backlog is not a failure.** A search backlog or failures recorded in the last 24 hours are informational doctor results.
 - **After moving an input**, a source row can stay stalled from the retired path's missing outcome while the new path already produces records, and an empty list of reader failures only says no reader is failing now. Reading a record from the new binding verifies capture there.
 - **Located contents are checked on request.** Doctor reports the number of located contents with no available recorded path on this machine ([held and located files](materials.md#held-and-located-files)); ordinary status does not inspect these files, and the count does not verify external hashes.

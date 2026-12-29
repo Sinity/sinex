@@ -72,7 +72,8 @@ fn stage_history(daemon: &Daemon, history: &Path, contents: &str) {
     std::fs::write(history, contents).unwrap();
     let staged = daemon.call(
         OPERATOR,
-        json!({"method":"stage","path":[history],"parser":["zsh"],"follow":true}),
+        "stage",
+        json!({"path":[history],"parser":["zsh"],"follow":true}),
     );
     assert_eq!(staged["result"], "ok", "{staged}");
 }
@@ -84,7 +85,8 @@ async fn signal_start_stays_unknown_for_plain_history_after_reevaluation() {
     watch["query"] = json!("events where event_type = command.imported | fields id");
     daemon.call(
         OPERATOR,
-        json!({"method":"watch","action":"add","name":"history","rule":watch.to_string()}),
+        "watch",
+        json!({"action":"add","name":"history","rule":watch.to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
 
@@ -158,12 +160,20 @@ async fn real_daemon_checkpoints_precede_effects_and_unknown_actions_survive_res
     let mut invalid = rule("unconfigured", "action");
     invalid["command"] = json!("missing");
     assert_eq!(
-        daemon.reply(Some(OPERATOR), json!({"method":"watch","action":"add","name":"unconfigured","rule":invalid.to_string()})).1["outcome"],
-        "failed"
+        daemon
+            .reply(
+                OPERATOR,
+                "watch",
+                json!({"action":"add","name":"unconfigured","rule":invalid.to_string()})
+            )
+            .1["outcome"],
+        "error"
     );
     for (name, deliver) in [("file", "value"), ("controlled", "action")] {
-        daemon.call(OPERATOR,
-            json!({"method":"watch","action":"add","name":name,"rule":rule(name,deliver).to_string()}),
+        daemon.call(
+            OPERATOR,
+            "watch",
+            json!({"action":"add","name":name,"rule":rule(name,deliver).to_string()}),
         );
     }
     // Both rules are adopted, with their empty baseline, before the input.

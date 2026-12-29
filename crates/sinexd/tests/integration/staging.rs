@@ -7,20 +7,17 @@ async fn a_stage_of_nothing_readable_is_refused() {
     let mut w = Daemon::new(&[]);
     w.start().await;
     for (body, reason) in [
+        (json!({"path": ["/synthetic/absent"]}), "no such file"),
+        (json!({"path": ["relative"]}), "absolute"),
         (
-            json!({"method": "stage", "path": ["/synthetic/absent"]}),
-            "no such file",
-        ),
-        (json!({"method": "stage", "path": ["relative"]}), "absolute"),
-        (
-            json!({"method": "stage", "path": ["/a", "/b"], "parser": ["x", "y", "z"]}),
+            json!({"path": ["/a", "/b"], "parser": ["x", "y", "z"]}),
             "3 parsers for 2 paths",
         ),
     ] {
-        let (_, answer) = w.reply(Some(OPERATOR), body);
-        assert_eq!(answer["outcome"], "failed", "{answer}");
+        let (_, answer) = w.reply(OPERATOR, "stage", body);
+        assert_eq!(answer["outcome"], "error", "{answer}");
         assert!(
-            answer["failure"]["message"]
+            answer["error"]["message"]
                 .as_str()
                 .unwrap()
                 .contains(reason),
@@ -28,10 +25,11 @@ async fn a_stage_of_nothing_readable_is_refused() {
         );
     }
     let (_, missing) = w.reply(
-        Some(READ),
-        json!({"method": "stage-show", "operation": uuid::Uuid::now_v7()}),
+        READ,
+        "stage_show",
+        json!({"operation": uuid::Uuid::now_v7()}),
     );
-    assert_eq!(missing["outcome"], "failed");
+    assert_eq!(missing["outcome"], "error");
 }
 
 /// An agent stages only under the declared source locations and the
@@ -54,27 +52,18 @@ async fn an_agent_stages_only_under_the_allowed_roots() {
     w.start().await;
 
     for refused in [secret.clone(), home.join(".ssh")] {
-        let (_, answer) = w.reply(
-            Some(AGENT),
-            json!({"method": "stage", "path": [refused], "follow": true}),
-        );
-        assert_eq!(answer["outcome"], "failed", "{answer}");
-        let reason = answer["failure"]["message"].as_str().unwrap();
+        let (_, answer) = w.reply(AGENT, "stage", json!({"path": [refused], "follow": true}));
+        assert_eq!(answer["outcome"], "error", "{answer}");
+        let reason = answer["error"]["message"].as_str().unwrap();
         assert!(reason.contains("needs the operator"), "{reason}");
         assert!(reason.contains(&allowed.display().to_string()), "{reason}");
     }
-    let (_, answer) = w.reply(
-        Some(AGENT),
-        json!({"method": "stage", "path": [export], "follow": true}),
-    );
+    let (_, answer) = w.reply(AGENT, "stage", json!({"path": [export], "follow": true}));
     assert_eq!(answer["outcome"], "ok", "{answer}");
-    let (_, answer) = w.reply(
-        Some(OPERATOR),
-        json!({"method": "stage", "path": [secret], "follow": true}),
-    );
+    let (_, answer) = w.reply(OPERATOR, "stage", json!({"path": [secret], "follow": true}));
     assert_eq!(answer["outcome"], "ok", "{answer}");
     assert_eq!(
-        answer["result"]["inventory"]["files"][0]["reading"]["as"],
+        answer["value"]["inventory"]["files"][0]["reading"]["as"],
         "unparsed"
     );
 }
@@ -89,18 +78,18 @@ async fn library_add_outside_declared_roots_refused() {
     std::fs::create_dir(&outside).unwrap();
     w.config["staging_roots"] = json!([allowed]);
     w.start().await;
-    for method in ["library-add", "library-import"] {
-        let (_, refused) = w.reply(Some(AGENT), json!({"method": method, "path": outside}));
-        assert_eq!(refused["outcome"], "failed", "{refused}");
+    for operation in ["library_add", "library_import"] {
+        let (_, refused) = w.reply(AGENT, operation, json!({"path": outside}));
+        assert_eq!(refused["outcome"], "error", "{refused}");
         assert!(
-            refused["failure"]["message"]
+            refused["error"]["message"]
                 .as_str()
                 .unwrap()
                 .contains("outside the places an agent may stage from"),
             "{refused}"
         );
         for (token, path) in [(AGENT, &allowed), (OPERATOR, &outside)] {
-            let (_, accepted) = w.reply(Some(token), json!({"method": method, "path": path}));
+            let (_, accepted) = w.reply(token, operation, json!({"path": path}));
             assert_eq!(accepted["outcome"], "ok", "{accepted}");
         }
     }

@@ -323,7 +323,10 @@ enum SameFile<'a> {
     /// so the check of those bytes is carried on from the last look and they
     /// are read again only by a new reader or in a new file. A segment cut or
     /// changed in place, which capture never does, leaves no gap.
-    Content(&'a mut Option<SpoolRead>),
+    Content(
+        &'a mut Option<SpoolRead>,
+        Option<&'a mut super::live_stream::Index>,
+    ),
     /// Nothing: the record the cursor rests at is gone, so the file is read
     /// as a new revision.
     Rewritten,
@@ -539,12 +542,13 @@ impl AppendFile {
         read: &mut Option<SpoolRead>,
         access: &InputAccess,
         eof: Framer,
+        index: Option<&mut super::live_stream::Index>,
     ) -> Result<Acquired, DriverError> {
         self.read(
             cursor,
             &mut AppendState::default(),
             PART,
-            SameFile::Content(read),
+            SameFile::Content(read, index),
             access,
             eof,
         )
@@ -634,13 +638,13 @@ impl AppendFile {
         let kept = if !cursor.is_null()
             && match same {
                 SameFile::Inode => previous.inode == inode || previous.history_waits,
-                SameFile::Content(_) => true,
+                SameFile::Content(..) => true,
                 SameFile::Rewritten => false,
             }
             && previous.offset <= size
         {
             let carried = match &mut same {
-                SameFile::Content(read) => read
+                SameFile::Content(read, _) => read
                     .take()
                     .filter(|read| read.inode == inode && read.offset == previous.offset),
                 _ => None,
@@ -650,7 +654,7 @@ impl AppendFile {
                 None => Prefix::read(&mut file, previous.offset)?,
             };
             let unchanged = Some(prefix.digest()) == previous.window;
-            if let SameFile::Content(read) = &mut same
+            if let SameFile::Content(read, _) = &mut same
                 && unchanged
             {
                 **read = Some(SpoolRead {
@@ -707,6 +711,13 @@ impl AppendFile {
         } else {
             available.min(part.max(1))
         };
+        let indexed = if let SameFile::Content(_, Some(index)) = &mut same {
+            let ranges = index.ranges(start, size, part)?;
+            want = ranges.last().map_or(0, |&(_, end)| end as u64);
+            Some(ranges)
+        } else {
+            None
+        };
         let mut data = Vec::new();
         let (mut records, mut consumed) = loop {
             data.clear();
@@ -715,6 +726,14 @@ impl AppendFile {
             data.reserve_exact(usize::try_from(want).unwrap_or(usize::MAX));
             file.seek(SeekFrom::Start(start))?;
             (&mut file).take(want).read_to_end(&mut data)?;
+            if let Some(records) = indexed {
+                if data.len() as u64 != want {
+                    return Err(DriverError::Read(
+                        "indexed spool shortened while reading".into(),
+                    ));
+                }
+                break (records, data.len());
+            }
             if want >= available {
                 break eof.frame(&data);
             }
@@ -743,7 +762,7 @@ impl AppendFile {
                 || after.ctime_ns != facts.ctime_ns;
             let racy = looked < mtime.max(ctime) + RACY_NS;
             let stable = same_file
-                && if matches!(same, SameFile::Content(_)) {
+                && if matches!(same, SameFile::Content(..)) {
                     after.size >= Some(start + consumed as u64)
                 } else if changed || racy {
                     let expected = if start > 0 {
@@ -979,7 +998,7 @@ impl AppendFile {
             Some(prefix) if start > 0 => prefix,
             _ => Prefix::empty(),
         };
-        if let SameFile::Content(read) = same {
+        if let SameFile::Content(read, _) = same {
             let mut prefix = prefix.clone();
             prefix.0.update(&bytes);
             *read = Some(SpoolRead {

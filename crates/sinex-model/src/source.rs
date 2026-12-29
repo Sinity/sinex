@@ -49,6 +49,24 @@ impl SnapshotCatalog {
     }
 }
 
+/// The current assessment of a source, in attention order. Window coverage
+/// and discovery availability are separate facts.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, crate::DbCheck,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceState {
+    Stalled,
+    Waiting,
+    Unavailable,
+    Capturing,
+    Quiet,
+    Excluded,
+}
+
+#[cfg(test)]
+mod tests;
+
 /// When a source should have something, so a quiet source can be told from a
 /// dead one. Declared per source as a fact about its provider, never per host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

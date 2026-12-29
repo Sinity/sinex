@@ -3,7 +3,6 @@
 //! events) and spools one JSON line per part, which this source reads like any
 //! live capture. Samples use the same event admission and replay as other sources.
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::InputRef;
 use sinex_model::event_types::telemetry::SinexTelemetry;
@@ -40,17 +39,17 @@ pub struct Sample {
 pub struct TelemetryParser;
 
 impl StatelessParser for TelemetryParser {
-    type Record<'a> = Map<String, Value>;
+    type Record<'a> = live_stream::Captured;
     type Payload = SinexTelemetry;
 
     fn parse(
         &self,
-        record: &Map<String, Value>,
+        record: &live_stream::Captured,
 
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<SinexTelemetry>, RecordError> {
-        let (sampled_at, bytes) = live_stream::received(record).map_err(RecordError::new)?;
-        let sample: Sample = serde_json::from_slice(&bytes).record("telemetry sample")?;
+        let sampled_at = record.received;
+        let sample: Sample = serde_json::from_slice(&record.bytes).record("telemetry sample")?;
         Ok(vec![SinexTelemetry {
             component: sample.component,
             name: sample.name,

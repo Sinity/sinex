@@ -37,7 +37,25 @@ async fn drain_cleanup(cleanup: &Cleanup) {
     }
 }
 
+/// Typed calls share cancellation with their transport. Streaming reads
+/// instead have a fresh duration for each page.
+pub(crate) enum Limit<'a> {
+    Request(&'a command_surface::RequestContext),
+    Duration(Option<Duration>),
+}
+impl From<Option<Duration>> for Limit<'_> {
+    fn from(duration: Option<Duration>) -> Self {
+        Self::Duration(duration)
+    }
+}
+impl<'a> From<&'a command_surface::RequestContext> for Limit<'a> {
+    fn from(request: &'a command_surface::RequestContext) -> Self {
+        Self::Request(request)
+    }
+}
+
 struct Budget {
+    request: Option<command_surface::RequestContext>,
     pool_us: AtomicU64,
     acquisitions: AtomicU64,
     start: Instant,
@@ -86,6 +104,11 @@ pub(crate) fn check_read() -> Result<()> {
 pub(crate) fn admit() -> Result<()> {
     if let Some(budget) = current() {
         budget.check()?;
+        // The transport and database must agree on who owns the result
+        // before the writer can commit any kind of mutation.
+        if let Some(request) = &budget.request {
+            request.finish_read_phase()?;
+        }
         budget.admitted.store(true, Ordering::Release);
     }
     Ok(())
@@ -159,13 +182,23 @@ where
     }
 }
 
-pub(crate) async fn run<T: Send + 'static>(
+pub(crate) async fn run<'a, T: Send + 'static>(
     name: &'static str,
-    duration: Option<Duration>,
+    limit: impl Into<Limit<'a>>,
     operation: impl Future<Output = Result<T>> + Send + 'static,
 ) -> Result<T> {
     let response_cleanup = RESPONSE_CLEANUP.try_with(Arc::clone).ok();
+    let (duration, request) = match limit.into() {
+        Limit::Duration(duration) => (duration, None),
+        Limit::Request(context) => (
+            context
+                .read_deadline()
+                .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now())),
+            Some(context.clone()),
+        ),
+    };
     let budget = Arc::new(Budget {
+        request,
         pool_us: Default::default(),
         acquisitions: Default::default(),
         start: Instant::now(),

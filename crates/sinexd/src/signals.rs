@@ -209,12 +209,6 @@ async fn step(
     clock: impl FnOnce() -> Timestamp,
 ) -> Result<Step> {
     let (api, config, calendar) = (host.api, host.config, host.calendar);
-    let _serial: crate::writer::WatchTurn = api
-        .writer
-        .as_ref()
-        .ok_or_else(|| Error::not_configured("watches require the writer"))?
-        .lock_watches()
-        .await;
     let mut conn = api.reads.acquire().await?;
     let now = clock();
     let (revision, mut state) = load(host, &mut conn, now).await?;
@@ -320,7 +314,7 @@ async fn step(
     // A conflicting commit retries the step. A basis that changed after the
     // check above is found by the next step's check and cancelled there, so
     // the same frozen inputs are never retried twice.
-    match persist(api, &mut conn, records, commit, now, &_serial).await {
+    match persist(api, &mut conn, records, commit, now).await {
         Ok(()) => {
             // A stale write keeps the deadlines from the last accepted read.
             if reselect {
@@ -678,7 +672,6 @@ async fn persist(
     records: Vec<SignalRecord>,
     mut commit: Commit,
     at: Timestamp,
-    turn: &crate::writer::WatchTurn,
 ) -> Result<()> {
     drop_begun_notices(&mut commit.checkpoint);
     let writer = api
@@ -686,10 +679,10 @@ async fn persist(
         .as_ref()
         .ok_or_else(|| Error::not_configured("watches require the writer"))?;
     if records.is_empty() {
-        writer.submit_signals(turn, None, commit, None).await?;
+        writer.submit_signals(None, Box::new(commit), None).await?;
         return Ok(());
     }
-    crate::submit::request_checkpoint(
+    crate::submit::request(
         conn,
         writer,
         &api.blobs,
@@ -697,8 +690,7 @@ async fn persist(
         &format!("signals.host:{}", api.host),
         &api.host,
         sinex_sources::sources::signals::material(&records, "sinexd", "host", &api.host, at),
-        commit,
-        turn,
+        crate::submit::Admission::Signals(Box::new(commit)),
     )
     .await?;
     Ok(())
@@ -708,12 +700,6 @@ async fn persist(
 /// receipts append to their deliveries.
 async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -> Result<()> {
     let api = host.api;
-    let _serial: crate::writer::WatchTurn = api
-        .writer
-        .as_ref()
-        .ok_or_else(|| Error::not_configured("watches require the writer"))?
-        .lock_watches()
-        .await;
     let mut conn = api.reads.acquire().await?;
     let at = Timestamp::now();
     let (revision, mut state) = load(host, &mut conn, at).await?;
@@ -747,7 +733,6 @@ async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -
             checkpoint: state,
         },
         at,
-        &_serial,
     )
     .await?;
     // The commit survives cancellation of its waiter.
@@ -813,12 +798,6 @@ async fn dispatch(
 /// Drop an outbox entry that owes nothing any more.
 async fn forget(host: &Host<'_>, id: &str) -> Result<()> {
     let api = host.api;
-    let _serial: crate::writer::WatchTurn = api
-        .writer
-        .as_ref()
-        .ok_or_else(|| Error::not_configured("watches require the writer"))?
-        .lock_watches()
-        .await;
     let mut conn = api.reads.acquire().await?;
     let (revision, mut state) = load(host, &mut conn, Timestamp::now()).await?;
     if state.outbox.remove(id).is_none() {
@@ -837,7 +816,6 @@ async fn forget(host: &Host<'_>, id: &str) -> Result<()> {
             checkpoint: state,
         },
         Timestamp::now(),
-        &_serial,
     )
     .await
 }
@@ -851,12 +829,6 @@ async fn record_effect(
     result: ::signals::AttemptResult,
 ) -> Result<bool> {
     let api = host.api;
-    let _serial: crate::writer::WatchTurn = api
-        .writer
-        .as_ref()
-        .ok_or_else(|| Error::not_configured("watches require the writer"))?
-        .lock_watches()
-        .await;
     let mut conn = api.reads.acquire().await?;
     let at = Timestamp::now();
     let (revision, mut state) = load(host, &mut conn, at).await?;
@@ -876,7 +848,6 @@ async fn record_effect(
             checkpoint: state,
         },
         at,
-        &_serial,
     )
     .await?;
     Ok(true)

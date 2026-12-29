@@ -4,14 +4,11 @@
 //!
 //! Each part sequence (an input's parts, linked first to last) is replayed
 //! from its first part, because a parser's carried state flows from part to
-//! part; only in-scope materials' readings are archived and admitted. A sequence
-//! is one transaction: its live in-scope readings (and their live derived
-//! descendants) are archived and the new readings admitted together, so a
-//! failure changes nothing and a crash leaves the sequence as it was. Finished
-//! sequences are journaled under the operation, and `resume` skips them.
-//! Parsing finishes into private, unlinked preparation before the sequence is
-//! queued, so neither parser work nor producer waits hold the writer. Atomic
-//! application still holds the writer for the sequence's admission work.
+//! part. Preparation finds complete record boundaries and joins batches
+//! sharing a key or a source removal. Each writer turn replaces one or more
+//! such groups and saves the next boundary with them. A finished sequence
+//! has only a receipt. A retry reconstructs parser carry from the originals
+//! without admitting the committed prefix again.
 //! The new readings carry the operation's ID as their run, so an undo finds
 //! what the replay admitted.
 //!
@@ -20,10 +17,7 @@
 use crate::writer::{ReplaySequence, WriterHandle};
 use crate::{Error, Result};
 use serde_json::{Value, json};
-use sinex_model::{
-    ArchiveRequest, Batch, BatchKind, MaterialId, OperationId, RecordOutcome, ReplayScope, RunId,
-    Timestamp,
-};
+use sinex_model::{MaterialId, OperationId, RecordLocation, RecordOutcome, ReplayScope, Timestamp};
 use sinex_source_core::{DrainInput, Limits, Source, drivers};
 use sinex_sources::sources;
 use sinex_store::Blobs;
@@ -63,7 +57,7 @@ pub(crate) struct Scope {
     pub event_types: Option<Vec<String>>,
     pub from: Option<Timestamp>,
     pub until: Option<Timestamp>,
-    /// Readings per admission batch; the drain's default when unset.
+    /// Explicit readings per admission batch. Otherwise adapt the number of chunks per writer turn.
     pub batch_events: Option<u64>,
 }
 
@@ -368,7 +362,7 @@ pub(crate) async fn run(
             o.unlock.as_ref(),
         )
         .await?;
-        let (read, outcomes, diff) = SequenceReader {
+        let read = SequenceReader {
             blobs: blobs.clone(),
             sequence,
             parsers,
@@ -379,7 +373,13 @@ pub(crate) async fn run(
             unlock: o.unlock.clone(),
             cut_through,
         }
-        .replace(writer, o.actor.clone(), saved_scope.clone(), o.compare)
+        .replace(
+            read_conn,
+            writer,
+            o.actor.clone(),
+            saved_scope.clone(),
+            o.compare,
+        )
         .await
         .map_err(|e| e.within(format!("sequence from material {root}")))?;
         report.materials += read.materials;
@@ -389,11 +389,9 @@ pub(crate) async fn run(
         report.events_read += read.events_read;
         report.failures += read.failures;
         report.sequences += 1;
-        for out in &outcomes {
-            report.archived += out.replay_archived;
-            report.admitted += out.admitted;
-        }
-        merge(&mut report.diff, diff);
+        report.archived += read.archived;
+        report.admitted += read.admitted;
+        merge(&mut report.diff, read.diff);
     }
     Ok(report)
 }
@@ -524,6 +522,9 @@ struct Read {
     materials_without_events: Vec<MaterialId>,
     events_read: usize,
     failures: usize,
+    admitted: usize,
+    archived: usize,
+    diff: Diff,
 }
 
 struct SequenceReader {
@@ -540,16 +541,8 @@ struct SequenceReader {
 }
 
 impl SequenceReader {
-    async fn replace(
-        self,
-        writer: &WriterHandle,
-        actor: String,
-        scope: Value,
-        compare: bool,
-    ) -> Result<(Read, Vec<sinex_store::Outcome>, Diff)> {
+    async fn prepare(self, conn: &mut PgConnection) -> Result<(prepared::Plan, Read)> {
         let root = self.sequence[0].id;
-        let operation = self.operation;
-        let unlock = self.unlock.clone();
         // Dropping the request closes this receiver, including while the
         // blocking parser is waiting on stored input. Its reader checks it at
         // each read and each prepared batch.
@@ -562,281 +555,318 @@ impl SequenceReader {
                     Ok(())
                 }
             });
-            let mut prepared = prepared::Builder::new(self.blobs.root())?;
-            let mut read = Read::default();
-            let archive = read_sequence_into(
-                &self.blobs,
-                &self.sequence,
-                &self.parsers,
-                &self.in_scope,
-                &self.scope,
-                operation,
-                &mut |batch| prepared.push(batch),
-                &mut read,
-                &self.bytes,
-                self.unlock.as_ref(),
-                &check,
-                self.cut_through,
-            )?;
-            Ok((prepared.finish(archive)?, read))
+            self.read(&check)
         });
-        let (batches, read) = reading.await??;
+        let (mut plan, read) = reading.await??;
         drop(pending);
-        let (outcomes, diff) = writer
-            .replay(ReplaySequence {
-                operation,
-                actor,
-                scope,
-                root,
-                mode: if compare {
-                    crate::writer::ReplayMode::Compare
-                } else {
-                    crate::writer::ReplayMode::Apply
-                },
-                batches,
-                check: std::sync::Arc::new(move || {
-                    if let Some(unlock) = &unlock {
-                        unlock.check()?;
-                    }
-                    Ok(())
-                }),
-            })
-            .await?;
-        Ok((read, outcomes, diff))
+        plan.prepare(conn, root).await?;
+        Ok((plan, read))
     }
-}
 
-/// Drain and prepare every material in order, carrying parser state. A read
-/// failure discards preparation before any replacement reaches admission.
-#[allow(clippy::too_many_arguments)]
-fn read_sequence_into(
-    blobs: &sinex_store::Blobs,
-    sequence: &[Stored],
-    parsers: &[LocalReplaySource],
-    in_scope: &BTreeSet<Uuid>,
-    scope: &Scope,
-    operation: OperationId,
-    out: &mut impl FnMut(Batch) -> Result<()>,
-    report: &mut Read,
-    bytes: &HashMap<Uuid, crate::material_access::sealing::ReplayBytes>,
-    unlock: Option<&crate::material_access::sealing::Unlock>,
-    check: &crate::writer::AdmissionCheck,
-    cut_through: Option<u64>,
-) -> Result<Batch> {
-    let mut send = |batch: Batch| {
-        check()?;
-        if let Some(unlock) = unlock {
-            unlock.check()?;
-        }
-        out(batch)
-    };
-    let whole = scope.event_types.is_none() && scope.from.is_none() && scope.until.is_none();
-    let narrowing = ReplayScope {
-        materials: Vec::new(),
-        event_types: scope.event_types.clone(),
-        from: scope.from,
-        until: scope.until,
-    };
-    let mut failed_records = Vec::new();
-    let mut read_materials = Vec::new();
-    let mut carry = Value::Null;
-    let mut removals = drivers::sqlite_rows::ReplayRemovals::default();
-    let mut generation: Option<String> = None;
-    for (position, (m, parser)) in sequence.iter().zip(parsers).enumerate() {
-        let source = &parser.source;
-        // A later part read again what the reader had not admitted of this one.
-        let admitted = match sequence.get(position + 1) {
-            Some(next) => (next.previous == Some(m.id))
-                .then_some(next.manifest.previous_through)
-                .flatten(),
-            None => cut_through,
-        };
-        if m.manifest.role == sinex_model::MaterialRole::OriginalArchive {
-            continue;
-        }
-        let bytes = bytes
-            .get(&m.id)
-            .ok_or_else(|| Error::internal("replay material bytes were not resolved"))?;
-        let reference = sinex_model::MaterialRef {
-            id: MaterialId(m.id),
-            input: m.input.map(sinex_model::InputId),
-            blob: m.blob.clone(),
-            length: u64::try_from(m.length).map_err(|error| {
-                Error::internal(format!("material {}: negative length: {error}", m.id))
-            })?,
-            part_index: u32::try_from(m.part_index).map_err(|error| {
-                Error::internal(format!("material {}: negative part: {error}", m.id))
-            })?,
-            previous_part: m.previous.map(MaterialId),
-            parser: m.parsed_with().map_err(Error::refused)?.0.to_owned(),
-            parser_version: u32::try_from(m.parsed_with().map_err(Error::refused)?.1).map_err(
-                |error| {
-                    Error::internal(format!(
-                        "material {}: negative parser version: {error}",
-                        m.id
-                    ))
-                },
-            )?,
-            manifest: m.manifest.clone(),
-        };
-        let stored = crate::material_access::open_checked(
-            blobs,
-            &bytes.located,
-            reference,
-            bytes.key.clone(),
-            unlock,
-            check.clone(),
-        )?
-        .body;
-        let mut records = stored.records(&m.manifest, source.spec().framer)?;
-        let rows_generation = drivers::sqlite_rows::generation(&m.manifest);
-        if rows_generation != generation.as_deref() {
-            // A row ID names a row only within one database file.
-            removals = drivers::sqlite_rows::ReplayRemovals::default();
-            generation = rows_generation.map(str::to_owned);
-        }
-        if let Some(admitted) = admitted {
-            records.retain(|&(_, end)| end as u64 <= admitted);
-        }
-        let records_at = &records;
-        let order = drivers::reading_order(&m.manifest);
-        // Chunks are drained one at a time, so a material's events are never
-        // all in memory at once. A material out of scope is still read for
-        // the carry it passes on.
-        let chunks = source
-            .drainer(DrainInput {
-                source: source.spec().name,
-                class: source.spec().class,
-                material: MaterialId(m.id),
-                bytes: sinex_source_core::drain::RecordBytes::Reader(&*stored),
-                records: &records,
-                carry: carry.clone(),
-                reading_order: &*order,
-                limits: match scope.batch_events {
-                    Some(n) => Limits {
-                        max_events: usize::try_from(n).unwrap_or(usize::MAX),
-                        ..Limits::default()
+    async fn replace(
+        self,
+        conn: &mut PgConnection,
+        writer: &WriterHandle,
+        actor: String,
+        scope: Value,
+        compare: bool,
+    ) -> Result<Read> {
+        let root = self.sequence[0].id;
+        let operation = self.operation;
+        let unlock = self.unlock.clone();
+        let explicit_limit = self.scope.batch_events.is_some();
+        let (mut plan, mut read) = self.prepare(conn).await?;
+        let check: crate::writer::AdmissionCheck = std::sync::Arc::new(move || {
+            if let Some(unlock) = &unlock {
+                unlock.check()?;
+            }
+            Ok(())
+        });
+        let mut removed = BTreeSet::new();
+        let mut size = 1;
+        while let Some(batches) = plan.next(size)? {
+            let (events, failures) = batches.counts();
+            let result = writer
+                .replay(ReplaySequence {
+                    operation,
+                    actor: actor.clone(),
+                    scope: scope.clone(),
+                    root,
+                    mode: if compare {
+                        crate::writer::ReplayMode::Compare
+                    } else {
+                        crate::writer::ReplayMode::Apply
                     },
-                    None => Limits::default(),
-                },
-                manifest: &m.manifest,
-            })
-            .map_err(|e| Error::internal(format!("material {}: {e}", m.id)))?;
-        let scoped = in_scope.contains(&m.id);
-        if scoped {
-            report.materials += 1;
-        }
-        let mut yielded_events = false;
-        for chunk in chunks {
-            let chunk = chunk.map_err(|e| Error::internal(format!("material {}: {e}", m.id)))?;
-            carry = chunk.carry.clone();
-            if !scoped {
-                continue;
-            }
-            let mut offered = Vec::new();
-            let mut records: Vec<RecordOutcome> = chunk
-                .outcomes
-                .into_iter()
-                .filter_map(|outcome| match outcome {
-                    RecordOutcome::Events { location, events } => {
-                        yielded_events |= !events.is_empty();
-                        let events: Vec<_> = events
-                            .into_iter()
-                            .filter(|e| narrowing.includes(e))
-                            .collect();
-                        if rows_generation.is_some()
-                            && !events.is_empty()
-                            && let Some(location) = location
-                        {
-                            offered.push(location);
-                        }
-                        report.events_read += events.len();
-                        (!events.is_empty()).then_some(RecordOutcome::Events { location, events })
-                    }
-                    RecordOutcome::Failure { location, .. } => {
-                        failed_records.push(location);
-                        report.failures += 1;
-                        whole.then_some(outcome)
-                    }
+                    batches,
+                    check: check.clone(),
                 })
-                .collect();
-            for location in offered.drain(..) {
-                let start = usize::try_from(location.record_offset).map_err(|error| {
-                    Error::internal(format!("record offset exceeds address space: {error}"))
-                })?;
-                let end = records_at
-                    .binary_search_by_key(&start, |&(start, _)| start)
-                    .map(|i| records_at[i].1)
-                    .map_err(|index| {
-                        Error::internal(format!(
-                            "offered record at offset {start} is not framed at index {index}"
-                        ))
-                    })?;
-                let record = sinex_source_core::drain::RecordBytes::Reader(&*stored)
-                    .record(start, end)
-                    .map_err(|e| Error::internal(format!("material {}: {e}", m.id)))?;
-                removals.offered(location, &record)?;
+                .await;
+            let (mut admitted, mut changed) = match result {
+                Err(crate::writer::WriteError::Stale(_)) => {
+                    // Another continuation committed this range. Its
+                    // checkpoint, not our proposed end, decides where to go.
+                    if plan.resume(conn, root).await? {
+                        continue;
+                    }
+                    break;
+                }
+                other => other?,
+            };
+            let Some(archive) = admitted.first_mut() else {
+                // A concurrent continuation already finished the sequence.
+                break;
+            };
+            if !explicit_limit && let Some(&held) = archive.timings.get("replay_transaction") {
+                size = crate::writer::next_bulk_size(size, held);
             }
-            if records.is_empty() {
+            if compare {
+                // Rollback restores a child shared by records on both sides
+                // of a cut. Its second simulated archive is not another loss.
+                let before = changed.removed.len();
+                changed
+                    .removed
+                    .retain(|c| c.archived_id.is_none_or(|id| removed.insert(id)));
+                archive.replay_archived -= before - changed.removed.len();
+            }
+            read.events_read += events;
+            read.failures += failures;
+            for outcome in admitted {
+                read.admitted += outcome.admitted;
+                read.archived += outcome.replay_archived;
+            }
+            merge(&mut read.diff, changed);
+        }
+        Ok(read)
+    }
+
+    /// Drain materials in order, carrying parser state. A read failure
+    /// discards preparation before any replacement reaches admission.
+    fn read(&self, check: &crate::writer::AdmissionCheck) -> Result<(prepared::Plan, Read)> {
+        let Self {
+            blobs,
+            sequence,
+            parsers,
+            in_scope,
+            scope,
+            operation,
+            bytes,
+            unlock,
+            cut_through,
+        } = self;
+        let unlock = unlock.as_ref();
+        let mut report = Read::default();
+        let mut prepared = prepared::Builder::new(blobs.root())?;
+        let mut send = |batch, start, bytes| {
+            check()?;
+            if let Some(unlock) = unlock {
+                unlock.check()?;
+            }
+            prepared.push(batch, start, bytes)
+        };
+        let whole = scope.event_types.is_none() && scope.from.is_none() && scope.until.is_none();
+        let narrowing = ReplayScope {
+            materials: Vec::new(),
+            event_types: scope.event_types.clone(),
+            from: scope.from,
+            until: scope.until,
+        };
+        let mut failed_records = Vec::new();
+        let mut read_materials = Vec::new();
+        let mut carry = Value::Null;
+        let mut removals = drivers::sqlite_rows::ReplayRemovals::default();
+        let mut generation: Option<String> = None;
+        for (position, (m, parser)) in sequence.iter().zip(parsers).enumerate() {
+            let source = &parser.source;
+            // A later part read again what the reader had not admitted of this one.
+            let admitted = match sequence.get(position + 1) {
+                Some(next) => (next.previous == Some(m.id))
+                    .then_some(next.manifest.previous_through)
+                    .flatten(),
+                None => *cut_through,
+            };
+            if m.manifest.role == sinex_model::MaterialRole::OriginalArchive {
                 continue;
             }
-            crate::material_access::sealing::seal_records(&mut records, bytes.key.as_ref())?;
-            send(Batch {
-                run: RunId(operation.0),
-                kind: BatchKind::Replay {
-                    operation,
-                    source: Some(sinex_model::SourceRef {
-                        name: source.spec().name.into(),
-                        version: source.spec().parser_version,
-                    }),
-                    host: parser.host.clone(),
-                },
-                records,
-                archive: Vec::new(),
-            })?;
-        }
-        let locations = if rows_generation.is_some() {
-            removals.withdraw(&m.manifest, &*stored, admitted)?
-        } else {
-            Vec::new()
-        };
-        if !locations.is_empty() {
-            send(Batch {
-                run: RunId(operation.0),
-                kind: BatchKind::Replay {
-                    operation,
-                    source: None,
-                    host: None,
-                },
-                records: Vec::new(),
-                archive: vec![ArchiveRequest::RemovedAtSource { locations }],
-            })?;
-        }
-        if scoped {
-            if yielded_events {
-                read_materials.push(MaterialId(m.id));
+            let bytes = bytes
+                .get(&m.id)
+                .ok_or_else(|| Error::internal("replay material bytes were not resolved"))?;
+            let reference = sinex_model::MaterialRef {
+                id: MaterialId(m.id),
+                input: m.input.map(sinex_model::InputId),
+                blob: m.blob.clone(),
+                length: u64::try_from(m.length).map_err(|error| {
+                    Error::internal(format!("material {}: negative length: {error}", m.id))
+                })?,
+                part_index: u32::try_from(m.part_index).map_err(|error| {
+                    Error::internal(format!("material {}: negative part: {error}", m.id))
+                })?,
+                previous_part: m.previous.map(MaterialId),
+                parser: m.parsed_with().map_err(Error::refused)?.0.to_owned(),
+                parser_version: u32::try_from(m.parsed_with().map_err(Error::refused)?.1).map_err(
+                    |error| {
+                        Error::internal(format!(
+                            "material {}: negative parser version: {error}",
+                            m.id
+                        ))
+                    },
+                )?,
+                manifest: m.manifest.clone(),
+            };
+            let stored = crate::material_access::open_checked(
+                blobs,
+                &bytes.located,
+                reference,
+                bytes.key.clone(),
+                unlock,
+                check.clone(),
+            )?
+            .body;
+            let mut records = stored.records(&m.manifest, source.spec().framer)?;
+            let rows_generation = drivers::sqlite_rows::generation(&m.manifest);
+            if rows_generation != generation.as_deref() {
+                // A row ID names a row only within one database file.
+                removals = drivers::sqlite_rows::ReplayRemovals::default();
+                generation = rows_generation.map(str::to_owned);
+            }
+            if let Some(admitted) = admitted {
+                records.retain(|&(_, end)| end as u64 <= admitted);
+            }
+            let records_at = &records;
+            let order = drivers::reading_order(&m.manifest);
+            // Chunks are drained one at a time, so a material's events are never
+            // all in memory at once. A material out of scope is still read for
+            // the carry it passes on.
+            let chunks = source
+                .drainer(DrainInput {
+                    source: source.spec().name,
+                    class: source.spec().class,
+                    material: MaterialId(m.id),
+                    bytes: sinex_source_core::drain::RecordBytes::Reader(&*stored),
+                    records: &records,
+                    carry: carry.clone(),
+                    reading_order: &*order,
+                    // Keep the first writer turn small. Later turns combine
+                    // adjacent chunks according to measured writer service time.
+                    limits: Limits {
+                        max_events: usize::try_from(scope.batch_events.unwrap_or(512))
+                            .unwrap_or(usize::MAX),
+                        max_bytes: 1 << 20,
+                    },
+                    manifest: &m.manifest,
+                })
+                .map_err(|e| Error::internal(format!("material {}: {e}", m.id)))?;
+            let scoped = in_scope.contains(&m.id);
+            if scoped {
+                report.materials += 1;
+            }
+            let mut yielded_events = false;
+            let mut through = 0;
+            for chunk in chunks {
+                let chunk =
+                    chunk.map_err(|e| Error::internal(format!("material {}: {e}", m.id)))?;
+                carry = chunk.carry.clone();
+                if !scoped {
+                    continue;
+                }
+                let mut offered = Vec::new();
+                let mut records: Vec<RecordOutcome> = chunk
+                    .outcomes
+                    .into_iter()
+                    .filter_map(|outcome| match outcome {
+                        RecordOutcome::Events { location, events } => {
+                            yielded_events |= !events.is_empty();
+                            let events: Vec<_> = events
+                                .into_iter()
+                                .filter(|e| narrowing.includes(e))
+                                .collect();
+                            if rows_generation.is_some()
+                                && !events.is_empty()
+                                && let Some(location) = location
+                            {
+                                offered.push(location);
+                            }
+                            (!events.is_empty())
+                                .then_some(RecordOutcome::Events { location, events })
+                        }
+                        RecordOutcome::Failure { location, .. } => {
+                            failed_records.push(location);
+                            whole.then_some(outcome)
+                        }
+                    })
+                    .collect();
+                for location in offered.drain(..) {
+                    let start = usize::try_from(location.record_offset).map_err(|error| {
+                        Error::internal(format!("record offset exceeds address space: {error}"))
+                    })?;
+                    let end = records_at
+                        .binary_search_by_key(&start, |&(start, _)| start)
+                        .map(|i| records_at[i].1)
+                        .map_err(|index| {
+                            Error::internal(format!(
+                                "offered record at offset {start} is not framed at index {index}"
+                            ))
+                        })?;
+                    let record = sinex_source_core::drain::RecordBytes::Reader(&*stored)
+                        .record(start, end)
+                        .map_err(|e| Error::internal(format!("material {}: {e}", m.id)))?;
+                    removals.offered(location, &record)?;
+                }
+                let start = RecordLocation {
+                    material: MaterialId(m.id),
+                    record_offset: through,
+                };
+                through = through
+                    .max(u64::try_from(chunk.end).map_err(|e| Error::internal(e.to_string()))?);
+                let size = through - start.record_offset;
+                crate::material_access::sealing::seal_records(&mut records, bytes.key.as_ref())?;
+                send(
+                    prepared::ReadBatch {
+                        source: Some(sinex_model::SourceRef {
+                            name: source.spec().name.into(),
+                            version: source.spec().parser_version,
+                        }),
+                        host: parser.host.clone(),
+                        records,
+                        removals: Vec::new(),
+                    },
+                    start,
+                    size,
+                )?;
+            }
+            let locations = if rows_generation.is_some() {
+                removals.withdraw(&m.manifest, &*stored, admitted)?
             } else {
-                report.materials_without_events.push(MaterialId(m.id));
+                Vec::new()
+            };
+            if !locations.is_empty() {
+                send(
+                    prepared::ReadBatch {
+                        source: None,
+                        host: None,
+                        records: Vec::new(),
+                        removals: locations,
+                    },
+                    RecordLocation {
+                        material: MaterialId(m.id),
+                        record_offset: through,
+                    },
+                    0,
+                )?;
+            }
+            if scoped {
+                if yielded_events {
+                    read_materials.push(MaterialId(m.id));
+                } else {
+                    report.materials_without_events.push(MaterialId(m.id));
+                }
             }
         }
+        let scope = ReplayScope {
+            materials: read_materials,
+            ..narrowing
+        };
+        Ok((prepared.finish(*operation, scope, failed_records)?, report))
     }
-    Ok(Batch {
-        run: RunId(operation.0),
-        kind: BatchKind::Replay {
-            operation,
-            source: None,
-            host: None,
-        },
-        records: Vec::new(),
-        archive: vec![ArchiveRequest::Replay {
-            scope: ReplayScope {
-                materials: read_materials,
-                ..narrowing
-            },
-            operation,
-            failed_records,
-        }],
-    })
 }
 
 fn merge(into: &mut Diff, from: Diff) {

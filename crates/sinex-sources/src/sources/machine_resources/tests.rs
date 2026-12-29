@@ -11,8 +11,10 @@ fn parse(path: &str, body: &[u8], boot_ns: i64) -> ResourceCounter {
         data: Ok(STANDARD.encode(body)),
     };
     let raw = serde_json::to_vec(&sample).unwrap();
-    let line = live_stream::frame(Timestamp::from_unix_secs(55).unwrap(), &raw);
-    let record = serde_json::from_slice(&line).unwrap();
+    let record = live_stream::Captured {
+        received: Timestamp::from_unix_secs(55).unwrap(),
+        bytes: raw,
+    };
     let mut rows = Resources {
         host: "host".into(),
     }
@@ -105,25 +107,26 @@ fn restart_keeps_raw_records_and_reports_a_known_interruption() {
     let mut rows = Vec::new();
     let mut gaps = 0;
     let segments = live_stream::segments(&spool).unwrap();
-    assert_eq!(segments.len(), 2);
     for index in segments {
-        let data = fs::read_to_string(spool.join(format!("{index:012}.ndjson"))).unwrap();
-        for line in data.lines() {
-            if let Some(gap) = live_stream::spooled_gap(line.as_bytes(), SPEC.name) {
-                assert_eq!(gap.unwrap().reason, "capture_failed");
-                gaps += 1;
-            } else {
-                let record = serde_json::from_str(line).unwrap();
-                let parser = Resources {
-                    host: "host".into(),
-                };
-                let output = parser.parse(&record, &RecordContext::none()).unwrap();
-                assert_eq!(
-                    output,
-                    parser.parse(&record, &RecordContext::none()).unwrap()
-                );
-                rows.extend(output);
-            }
+        let path = spool.join(format!("{index:012}.ndjson"));
+        if path.exists() {
+            let gap = live_stream::spooled_gap(&fs::read(path).unwrap(), SPEC.name)
+                .unwrap()
+                .unwrap();
+            assert_eq!(gap.reason, "capture_failed");
+            gaps += 1;
+        }
+        for record in live_stream::segment_records(&spool, index).unwrap() {
+            let record = record.unwrap();
+            let parser = Resources {
+                host: "host".into(),
+            };
+            let output = parser.parse(&record, &RecordContext::none()).unwrap();
+            assert_eq!(
+                output,
+                parser.parse(&record, &RecordContext::none()).unwrap()
+            );
+            rows.extend(output);
         }
     }
     assert_eq!(gaps, 1);
@@ -158,15 +161,14 @@ fn unavailable_subtrees_and_non_unicode_group_names_leave_other_scopes_readable(
     };
     collector.collect().unwrap();
     let index = live_stream::segments(&spool).unwrap()[0];
-    let data = fs::read_to_string(spool.join(format!("{index:012}.ndjson"))).unwrap();
+    let data = live_stream::segment_records(&spool, index).unwrap();
     let parser = Resources {
         host: "host".into(),
     };
     let rows = data
-        .lines()
-        .map(|line| {
+        .map(|record| {
             parser
-                .parse(&serde_json::from_str(line).unwrap(), &RecordContext::none())
+                .parse(&record.unwrap(), &RecordContext::none())
                 .unwrap()
                 .remove(0)
         })

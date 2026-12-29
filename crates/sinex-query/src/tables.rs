@@ -186,7 +186,8 @@ table!(RUNS, RunField, Run, [] {
     Failed = ("failed", FieldType::Integer, "records that failed"),
 });
 table!(SOURCES, SourceField, Source, [] {
-    State = ("state", FieldType::Enum(&["excluded", "stalled", "waiting", "unavailable", "capturing", "quiet"]), "input state"),
+    State = ("state", FieldType::Enum(sinex_model::SourceState::VALUES), "input state"),
+    StateSince = ("state_since", FieldType::Time, "known start of a stall or quiet interval"),
     Reason = ("reason", FieldType::Text, "reason for the input state"),
     LastError = ("last_error", FieldType::Text, "the current missing input's error"),
     WaitingBytes = ("waiting_bytes", FieldType::Integer, "existing bytes of found inputs waiting for acceptance"),
@@ -204,6 +205,9 @@ table!(SOURCES, SourceField, Source, [] {
     SilentAfter = ("silent_after", FieldType::Integer, "seconds without a record after which a continuous source is suspicious", seconds),
     Every = ("every", FieldType::Integer, "seconds without a read after which a scheduled source is suspicious", seconds),
     ExpiresAfter = ("expires_after", FieldType::Integer, "seconds the provider keeps its own records", seconds),
+    ExpiryMargin = ("expiry_margin", FieldType::Integer, "seconds until provider expiry catches up with the last capture", seconds),
+    LastCapturedHour = ("last_captured_hour", FieldType::Time, "newest UTC hour with recorded activity in the coverage model"),
+    ExportAge = ("export_age", FieldType::Integer, "seconds since the latest export reading", seconds),
     Events = ("events", FieldType::Integer, "live events"),
     First = ("first", FieldType::Time, "oldest event time of any reading"),
     LastEvent = ("last_event", FieldType::Time, "newest event time of any reading"),
@@ -423,6 +427,12 @@ pub const ALIASES: &[Alias] = &[
         fields: &[
             f("component", FieldType::Text, "component"),
             f("name", FieldType::Text, "component name"),
+            f("keys_computed", FieldType::Number, "keys computed"),
+            f("inputs_read", FieldType::Number, "inputs read"),
+            f("outputs_written", FieldType::Number, "committed outputs"),
+            f("read_s", FieldType::Number, "seconds reading"),
+            f("compute_s", FieldType::Number, "seconds computing"),
+            f("write_s", FieldType::Number, "seconds writing"),
         ],
         spans: false,
         only: None,

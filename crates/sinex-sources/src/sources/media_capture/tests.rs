@@ -7,14 +7,11 @@ use sinex_source_core::{DrainInput, Limits, Source};
 fn a_stored_segment_drains_to_one_event_from_its_manifest() {
     let dir = std::env::temp_dir().join(format!("sinex-mc-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
-    let partial = dir.join("x.partial");
-    std::fs::write(&partial, b"\xff\xd8jpeg").unwrap();
-    media::publish_segment(
-        &dir,
-        &partial,
-        "00000000001000000000-00000000001000000000.screen-DP-3",
+    let recording = Recording::begin(&dir).unwrap();
+    std::fs::write(recording.partial("jpg"), b"\xff\xd8jpeg").unwrap();
+    recording.publish(
         "jpg",
-        &json!({"kind": "screen", "started_ns": "1000000000", "ended_ns": "1000000000", "mime": "image/jpeg",
+        json!({"kind": "screen", "started_ns": "1000000000", "ended_ns": "1000000000", "mime": "image/jpeg",
                 "target": "DP-3", "width": 3840, "height": 2160}),
     )
     .unwrap();
@@ -146,24 +143,30 @@ fn a_failed_still_is_a_gap_for_its_output_and_the_next_still_is_kept() {
         still: still.as_os_str(),
         outputs: &outputs,
     };
-    let published = |suffix: &str| {
+    let published = |kind: &str, target: &str| {
         media::complete(&spool)
             .unwrap_or_default()
             .iter()
-            .filter(|(stem, _)| stem.ends_with(suffix))
+            .filter(|(stem, _)| {
+                let sidecar: Value = serde_json::from_slice(
+                    &std::fs::read(spool.join(format!("{stem}.json"))).unwrap(),
+                )
+                .unwrap();
+                sidecar["kind"] == kind && sidecar["target"] == target
+            })
             .count()
     };
     std::thread::scope(|scope| {
         let capture =
             scope.spawn(|| capture_screen(&spool, Duration::from_millis(20), &stop, &programs));
         // The first cycle: a gap for the left output, a still of the right.
-        while published(".screen-left-gap") == 0 || published(".screen-right") == 0 {
+        while published("gap", "left") == 0 || published("screen", "right") == 0 {
             std::thread::yield_now();
         }
-        assert_eq!(published(".screen-left"), 0, "no still was completed");
+        assert_eq!(published("screen", "left"), 0, "no still was completed");
         // The output recovers: its next still is taken.
         std::fs::remove_file(&refusing).unwrap();
-        while published(".screen-left") == 0 {
+        while published("screen", "left") == 0 {
             std::thread::yield_now();
         }
         stop.stop();

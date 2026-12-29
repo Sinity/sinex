@@ -25,19 +25,12 @@ const IMPORT_REQUEST_RECORDS: usize = 2000;
 const STALE_PLAN: &str = "the state this curation request was planned on changed";
 
 pub(super) fn unchanged_since(read: PlannedRead) -> crate::writer::Precondition {
-    let check = crate::writer::unchanged_since(read, None);
-    Arc::new(move |conn, batch| {
-        let result = check(conn, batch);
-        Box::pin(async move {
-            result.await.map_err(|error| match error {
-                // The writer checks all changes, including evidence outside the caller's grants.
-                crate::writer::WriteError::Stale(_) => {
-                    crate::writer::WriteError::Stale(STALE_PLAN.into())
-                }
-                other => other,
-            })
-        })
-    })
+    crate::writer::unchanged_since(
+        read,
+        crate::writer::ReadScope::All {
+            conflict: STALE_PLAN,
+        },
+    )
 }
 
 /// Request IDs name the records a request writes, so they are one namespace
@@ -204,7 +197,13 @@ impl Library<'_> {
             };
             let admitted = self
                 .writer
-                .submit_request(Priority::Live, None, step, Arc::new(|| Ok(())), None)
+                .submit_request(
+                    Priority::Live,
+                    None,
+                    step,
+                    Arc::new(|| Ok(())),
+                    Some(unchanged_since(planned.planned_read)),
+                )
                 .await?;
             return admitted
                 .reply

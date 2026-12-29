@@ -1,7 +1,8 @@
 //! Selection lines use the declared steps, and declared operations their
 //! declared command words; query and reference interpretation remains with
-//! the daemon. Remaining table commands retain their owning handlers.
+//! the daemon. Only direct command lines can read files or launch a player.
 mod bundle;
+mod commands;
 
 use command_surface::{
     Failure, FailureKind, Format, RunnableRequest,
@@ -25,6 +26,8 @@ struct Options {
     token_file: Option<String>,
     json: bool,
     has_request_options: bool,
+    direct: bool,
+    all: bool,
     directory: Option<std::path::PathBuf>,
 }
 
@@ -48,7 +51,10 @@ struct Rules;
 impl SelectionRules for Rules {
     type Additional = Infallible;
     fn is_command(&self, word: &str) -> bool {
-        sinex_protocol::command(word).is_some()
+        sinex_commands::declarations()
+            .descriptions()
+            .iter()
+            .any(|row| row.spec.command.first().is_some_and(|first| first == word))
             || matches!(
                 word,
                 "status"
@@ -182,14 +188,15 @@ fn listing(
     Ok(true)
 }
 
-/// None selects the existing command parser, with the original argv intact.
+/// None selects a local command with the original argv intact.
 /// Parsing never opens stdin, a token file or a connection.
 pub(crate) fn parse(args: &[String]) -> Result<Option<Line>, (Failure, bool)> {
     let mut options = Options::default();
     parse_input(args, &mut options).map_err(|error| (error, options.json))
 }
 
-fn command_start(args: &[String]) -> (usize, bool) {
+fn command_start(args: &[String]) -> (usize, bool, Option<usize>) {
+    let mut all = None;
     let mut index = 0;
     let mut json = false;
     while index < args.len() {
@@ -203,21 +210,40 @@ fn command_start(args: &[String]) -> (usize, bool) {
                 json = true;
                 index += 1;
             }
-            "--all" => index += 1,
+            "--all" if !inline => {
+                all = Some(index);
+                index += 1;
+            }
             _ => break,
         }
     }
-    (index, json)
+    (index, json, all)
 }
 
 pub(crate) fn help(args: &[String]) -> Option<String> {
-    let (index, _) = command_start(args);
+    let (index, _, _) = command_start(args);
     let words: Vec<_> = args.get(index..)?.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["dev", "sql", "--help" | "-h"] | ["help", "dev", "sql"] | ["dev", "--help" | "-h"] => {
             Some(sql_help())
         }
         ["help", "query"] => Some(sinex_commands::query_help("sinexctl")),
+        [command @ .., "--help" | "-h"] | ["help", command @ ..] => {
+            let declarations = sinex_commands::declarations();
+            let row = declarations.descriptions().iter().find(|row| {
+                !row.spec.command.is_empty()
+                    && row.spec.name != "status"
+                    && row
+                        .spec
+                        .command
+                        .iter()
+                        .map(String::as_str)
+                        .eq(command.iter().copied())
+            })?;
+            declarations
+                .help_for(&row.spec.name)
+                .map(|help| help.replacen("sinex ", "sinexctl ", 1))
+        }
         _ => None,
     }
 }
@@ -232,14 +258,17 @@ pub(crate) fn sql_help() -> String {
 /// Whether the words at `start` name a declared operation other than bare
 /// `status`, whose command also attaches the local capture report.
 fn declared_command(args: &[String], start: usize) -> bool {
-    let words = &args[start..];
-    words.first().is_some_and(|word| word == "dev")
-        || sinex_commands::declarations()
-            .descriptions()
-            .iter()
-            .any(|description| {
-                description.spec.command.len() > 1 && words.starts_with(&description.spec.command)
-            })
+    let Some(words) = args.get(start..) else {
+        return false;
+    };
+    sinex_commands::declarations()
+        .descriptions()
+        .iter()
+        .any(|description| {
+            !description.spec.command.is_empty()
+                && description.spec.name != "status"
+                && words.starts_with(&description.spec.command)
+        })
 }
 
 fn time_options(args: &[String], mut index: usize) -> Result<Option<(String, usize)>, Failure> {
@@ -280,14 +309,27 @@ fn time_options(args: &[String], mut index: usize) -> Result<Option<(String, usi
 }
 
 fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, Failure> {
-    // The original command parser still owns these commands and their flags.
-    // In particular its --all means pagination, unlike selection-line --all.
-    let (command, json) = command_start(args);
+    let (command, json, all) = command_start(args);
     if declared_command(args, command) {
         options.json = json;
+
+        // The list commands own --all. Before their name, move it past the
+        // command word without disturbing a literal flag inside an argument.
+        let mut reordered;
+        let args = if let Some(index) = all {
+            reordered = args.to_vec();
+            reordered[index..=command].rotate_left(1);
+            &reordered[..]
+        } else {
+            args
+        };
         let parsed = sinex_commands::declarations()
             .parse_cli(args, sinex_model::OperationId::new().to_string())?;
+        options.direct = sinex_commands::declarations()
+            .spec_named(&parsed.request.operation)
+            .is_some_and(|spec| spec.command.len() == 1);
         options.json = parsed.json;
+        options.all = parsed.calling_process.get("all") == Some(&Value::Bool(true));
         options.endpoint = parsed
             .calling_process
             .get("endpoint")
@@ -570,18 +612,22 @@ fn validate(request: &RunnableRequest, format: Option<ReadFormat>) -> Result<(),
         if format.is_some() {
             return Err(bad("citation and schema need a listing or a plain read"));
         }
-        // The daemon checks the arguments against the same declaration.
-        return match sinex_commands::declarations()
+        let row = sinex_commands::declarations()
             .descriptions()
             .iter()
-            .any(|description| description.spec.name == request.operation)
+            .find(|description| description.spec.name == request.operation)
+            .ok_or_else(|| bad(format!("{} is not a declared operation", request.operation)))?;
+        for name in row.input_schema["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
         {
-            true => Ok(()),
-            false => Err(bad(format!(
-                "{} is not a declared operation",
-                request.operation
-            ))),
-        };
+            if request.arguments.get(name).is_none() {
+                return Err(bad(format!("{} needs {name}", request.operation)));
+            }
+        }
+        return Ok(());
     }
     let rows: Rows = serde_json::from_value(request.arguments.clone())
         .map_err(|error| bad(error.to_string()))?;
@@ -654,13 +700,7 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         return super::sql::whole(&client, line.request, line.options.json).await;
     }
     if line.request.operation != "rows" {
-        let operation = line.request.operation.clone();
-        let answer = match client.surface::<Value>(&line.request).await {
-            Ok(answer) => answer,
-            Err(error) => command_surface::Answer::error(error.failure(&operation)),
-        };
-        let exit = answer.exit_code();
-        return print_answer(&line, &answer, exit, None);
+        return commands::run(&client, line).await;
     }
     if let Some(directory) = &line.options.directory {
         return match bundle::write(&client, line.request, directory).await {

@@ -1,13 +1,14 @@
 //! Media library commands. Scans and previews feed the library derivation;
 //! curation goes through the request path as planned curation records. Reads
 //! use live events.
+use crate::api::{Api, Caller};
 use crate::writer::WriterHandle;
 use crate::{Error, Result};
 use serde_json::{Value, json};
 use sinex_library::reads;
 use sinex_model::event_types::library::{FileCopy, Item, LibraryRecord};
 use sinex_model::{EventId, EventPayload, Timestamp};
-use sinex_protocol::Request;
+use sinex_protocol::domain;
 use sinex_sources::sources::library as library_source;
 use sinex_store::Blobs;
 use sqlx::PgConnection;
@@ -44,7 +45,7 @@ struct Stored<'a> {
     cited: Vec<sinex_model::OwnedBlob>,
     /// For planned curation records: the receipt committed with them, and
     /// what they rest on, checked inside the admitting transaction.
-    planned: Option<(Receipt, Option<sinex_model::planned_read::PlannedRead>)>,
+    planned: Option<(Receipt, sinex_model::planned_read::PlannedRead)>,
 }
 
 /// A request as the log of requests keeps it, and its reply but for the
@@ -173,7 +174,7 @@ impl Library<'_> {
         let source = std::sync::Arc::new(library_source::request_source());
         if let Some((receipt, planned_read)) = stored.planned {
             let material = json!(acquired.material.as_ref().map(|material| material.id));
-            return Box::pin(crate::submit::request_step(
+            return Box::pin(crate::submit::request(
                 conn,
                 self.writer,
                 self.blobs,
@@ -181,8 +182,10 @@ impl Library<'_> {
                 &binding,
                 self.host,
                 acquired,
-                receipt.step(material),
-                planned_read.map(curation::unchanged_since),
+                crate::submit::Admission::Step(
+                    receipt.step(material),
+                    Some(curation::unchanged_since(planned_read)),
+                ),
             ))
             .await?
             .reply
@@ -196,6 +199,7 @@ impl Library<'_> {
             &binding,
             self.host,
             acquired,
+            crate::submit::Admission::Plain(None),
         ))
         .await?;
         if result.outcome.failures > 0 {
@@ -217,113 +221,154 @@ impl Library<'_> {
     }
 }
 
-/// Run one library command: reads need only `conn`; writes need the writer.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Dispatch borrows the caller’s storage and access policy without giving library reads a writer of their own"
-)]
-pub(crate) async fn dispatch(
-    conn: &mut PgConnection,
-    writer: Option<&WriterHandle>,
-    blobs: &Blobs,
-    host: &str,
-    roots: &[std::path::PathBuf],
-    cache: &std::path::Path,
-    time_settings: sinex_model::time_settings::TimeSettings,
-    request: Request,
-    actor: &str,
-) -> R<Value> {
-    let reads_only = matches!(
-        request,
-        Request::LibraryItem { .. }
-            | Request::LibraryCollection { .. }
-            | Request::LibraryRank { .. }
-    );
-    let writer = match (writer, reads_only) {
-        (_, true) => {
-            return match request {
-                Request::LibraryItem { item } => item_view(conn, &item).await,
-                Request::LibraryCollection { collection } => {
-                    collection_view(conn, collection.as_deref()).await
-                }
-                Request::LibraryRank {
-                    scale,
-                    judges,
-                    collection,
-                    next_size,
-                    rule,
-                } => {
-                    rank_view(
-                        conn,
-                        &scale,
-                        judges.as_deref(),
-                        collection.as_deref(),
-                        next_size,
-                        rule.as_deref(),
-                    )
-                    .await
-                }
-                _ => unreachable!("reads only"),
-            };
+impl Api {
+    fn library_writer(&self) -> Result<Library<'_>> {
+        Ok(Library {
+            writer: self.writer.as_ref().ok_or_else(Error::no_writer)?,
+            blobs: &self.blobs,
+            host: &self.host,
+            roots: &self.library_roots,
+            cache: &self.library_cache,
+            time_settings: sinex_model::time_settings::TimeSettings::from_parts(
+                self.zone.clone(),
+                self.day_start,
+            ),
+        })
+    }
+
+    async fn library_input(&self, caller: &Caller, path: String) -> Result<std::path::PathBuf> {
+        let path = std::path::PathBuf::from(path);
+        if caller.actor == "operator" {
+            return Ok(path);
         }
-        (Some(w), false) => w,
-        (None, false) => {
-            return Err(Error::no_writer());
-        }
-    };
-    let library = Library {
-        writer,
-        blobs,
-        host,
-        roots,
-        cache,
-        time_settings,
-    };
-    match request {
-        Request::LibraryReleaseCopy { event, content } => {
-            library.release_copy(conn, &event, &content, actor).await
-        }
-        Request::LibraryAdd { path, reference } => {
-            library
-                .add(
-                    conn,
-                    std::path::Path::new(&path),
-                    reference.unwrap_or(false),
-                )
-                .await
-        }
-        Request::LibraryCurate {
-            request_id: id,
-            writes,
-        } => library.curate(conn, id, &writes, actor).await,
-        Request::LibraryOpen { item, rendition } => {
-            library.open(conn, &item, rendition.as_deref()).await
-        }
-        Request::LibraryViewed {
-            item,
-            seconds,
-            player,
-        } => {
-            if seconds.is_some_and(|seconds| seconds < 0.0) {
-                return Err(Error::bad_request("seconds must not be negative"));
-            }
-            library
-                .viewed(
-                    conn,
-                    &item,
-                    seconds,
-                    player.as_deref().unwrap_or("unknown"),
-                    actor,
-                )
-                .await
-        }
-        Request::LibraryPreview { item } => library.preview(conn, &item, actor).await,
-        Request::LibraryImport { path } => {
-            library
-                .import(conn, std::path::Path::new(&path), actor)
-                .await
-        }
-        _ => unreachable!("only library requests reach here"),
+        let config = self.source_config.clone();
+        let host = self.host.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::stage::within_roots([path.as_path()], &config.agent_stage_roots(&host)?)?;
+            Ok(path)
+        })
+        .await?
+    }
+
+    pub(crate) async fn library_item(
+        &self,
+        caller: &Caller,
+        request: domain::LibraryItem,
+    ) -> Result<Value> {
+        let mut conn = self.acquire(caller).await?;
+        item_view(&mut conn, &request.item).await
+    }
+
+    pub(crate) async fn library_collection(
+        &self,
+        caller: &Caller,
+        request: domain::LibraryCollection,
+    ) -> Result<Value> {
+        let mut conn = self.acquire(caller).await?;
+        collection_view(&mut conn, request.collection.as_deref()).await
+    }
+
+    pub(crate) async fn library_rank(
+        &self,
+        caller: &Caller,
+        request: domain::LibraryRank,
+    ) -> Result<Value> {
+        let mut conn = self.acquire(caller).await?;
+        rank_view(
+            &mut conn,
+            &request.scale,
+            request.judges.as_deref(),
+            request.collection.as_deref(),
+            request.next_size,
+            request.rule.as_deref(),
+        )
+        .await
+    }
+
+    pub(crate) async fn library_release_copy(
+        &self,
+        caller: &Caller,
+        request: domain::LibraryReleaseCopy,
+    ) -> Result<Value> {
+        let mut conn = self.acquire(caller).await?;
+        self.library_writer()?
+            .release_copy(&mut conn, &request.event, &request.content, caller.actor)
+            .await
+    }
+
+    pub(crate) async fn library_add(
+        &self,
+        caller: &Caller,
+        request: domain::LibraryAdd,
+    ) -> Result<Value> {
+        let path = self.library_input(caller, request.path).await?;
+        let mut conn = self.acquire(caller).await?;
+        self.library_writer()?
+            .add(&mut conn, &path, request.reference.unwrap_or(false))
+            .await
+    }
+
+    pub(crate) async fn library_import(
+        &self,
+        caller: &Caller,
+        request: domain::LibraryImport,
+    ) -> Result<Value> {
+        let path = self.library_input(caller, request.path).await?;
+        let mut conn = self.acquire(caller).await?;
+        self.library_writer()?
+            .import(&mut conn, &path, caller.actor)
+            .await
+    }
+
+    pub(crate) async fn library_curate(
+        &self,
+        caller: &Caller,
+        request: domain::LibraryCurate,
+        request_id: Option<String>,
+    ) -> Result<Value> {
+        let mut conn = self.acquire(caller).await?;
+        self.library_writer()?
+            .curate(&mut conn, request_id, &request.writes, caller.actor)
+            .await
+    }
+
+    pub(crate) async fn library_open(
+        &self,
+        caller: &Caller,
+        request: domain::LibraryOpen,
+    ) -> Result<Value> {
+        let mut conn = self.acquire(caller).await?;
+        self.library_writer()?
+            .open(&mut conn, &request.item, request.rendition.as_deref())
+            .await
+    }
+
+    pub(crate) async fn library_viewed(
+        &self,
+        caller: &Caller,
+        request: domain::LibraryViewed,
+    ) -> Result<Value> {
+        let mut conn = self.acquire(caller).await?;
+        self.library_writer()?
+            .viewed(
+                &mut conn,
+                &request.item,
+                request.seconds,
+                request.player.as_deref().unwrap_or("unknown"),
+                caller.actor,
+            )
+            .await
+    }
+
+    pub(crate) async fn library_preview(
+        &self,
+        caller: &Caller,
+        request: domain::LibraryPreview,
+    ) -> Result<Value> {
+        let mut conn = self.acquire(caller).await?;
+        self.library_writer()?
+            .preview(&mut conn, &request.item, caller.actor)
+            .await
     }
 }
 

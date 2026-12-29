@@ -1,14 +1,15 @@
 use super::*;
 use sinex_model::Timestamp;
-use sinex_source_core::drivers::live_stream::frame;
 
 #[devkit::test]
 fn a_spooled_sample_is_one_telemetry_event_at_its_sampling_time() {
     let at = Timestamp::from_unix_secs(1_800_000_000).unwrap();
     let line =
         br#"{"component":"derivation","name":"command.fusion","measures":{"dirty_keys":3.0}}"#;
-    let spooled = frame(at, line);
-    let record: Map<String, Value> = serde_json::from_slice(&spooled).unwrap();
+    let record = live_stream::Captured {
+        received: at,
+        bytes: line.to_vec(),
+    };
     let out = TelemetryParser
         .parse(&record, &sinex_source_core::RecordContext::none())
         .unwrap();
@@ -21,8 +22,10 @@ fn a_spooled_sample_is_one_telemetry_event_at_its_sampling_time() {
             measures: BTreeMap::from([("dirty_keys".into(), 3.0)]),
         }]
     );
-    let bad = frame(at, b"not a sample");
-    let record: Map<String, Value> = serde_json::from_slice(&bad).unwrap();
+    let record = live_stream::Captured {
+        received: at,
+        bytes: b"not a sample".to_vec(),
+    };
     assert!(
         TelemetryParser
             .parse(&record, &sinex_source_core::RecordContext::none())

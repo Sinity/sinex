@@ -121,6 +121,7 @@ pub(crate) async fn materialize(
                 &format!("analysis.request:{actor}@{host}"),
                 host,
                 acquired,
+                crate::submit::Admission::Plain(None),
             )
             .await?;
             if done.outcome.failures > 0 {

@@ -559,7 +559,7 @@ async fn a_busy_lower_rank_does_not_hold_back_a_higher_rank(db: devkit::pg::Test
 async fn telemetry_samples_carry_each_derivations_work_since_the_previous_sample(
     db: devkit::pg::TestDatabase,
 ) {
-    use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter, received};
+    use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter, segment_records};
     let w = World::new(db).await;
     w.admit(vec![atuin("1", "make", 0, 0, 1), zsh("make", 1, 10)])
         .await;
@@ -596,18 +596,11 @@ async fn telemetry_samples_carry_each_derivations_work_since_the_previous_sample
         .unwrap();
         drop(spool);
         let mut measures = BTreeMap::new();
-        for entry in std::fs::read_dir(dir.path()).unwrap() {
-            for line in std::fs::read_to_string(entry.unwrap().path())
-                .unwrap()
-                .lines()
-            {
-                let record: serde_json::Map<String, Value> = serde_json::from_str(line).unwrap();
-                let (_, bytes) = received(&record).unwrap();
-                let sample: sinex_sources::sources::telemetry::Sample =
-                    serde_json::from_slice(&bytes).unwrap();
-                if sample.component == "derivation" {
-                    measures.insert(sample.name, sample.measures);
-                }
+        for record in segment_records(dir.path(), 0).unwrap() {
+            let sample: sinex_sources::sources::telemetry::Sample =
+                serde_json::from_slice(&record.unwrap().bytes).unwrap();
+            if sample.component == "derivation" {
+                measures.insert(sample.name, sample.measures);
             }
         }
         measures

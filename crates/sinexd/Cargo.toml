@@ -32,7 +32,7 @@ ranking.workspace = true
 sinex-derivations.workspace = true
 authored.workspace = true
 sinex-analysis.workspace = true
-sinex-protocol = { workspace = true, features = ["cli"] }
+sinex-protocol.workspace = true
 canonical-json.workspace = true
 serde_json = { workspace = true, features = ["unbounded_depth"] }
 sqlx.workspace = true

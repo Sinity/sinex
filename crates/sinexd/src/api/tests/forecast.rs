@@ -1,14 +1,24 @@
 use super::*;
 
+fn forecast(probability: f64) -> Value {
+    json!({
+        "target": "synthetic completion",
+        "probability": probability,
+        "criteria": "synthetic command observed",
+        "horizon": "2099-01-01T00:00:00Z",
+        "cutoff": "2026-01-01T00:00:00Z",
+    })
+}
+
 async fn issue(w: &World, p: f64) -> Value {
-    let (_,body)=call_unbounded(w,Some(OPERATOR),json!({"method":"forecast-issue","target":"synthetic completion","probability":p,"criteria":"synthetic command observed","horizon":"2099-01-01T00:00:00Z","cutoff":"2026-01-01T00:00:00Z"})).await;
+    let (_, body) = domain(w, Some(OPERATOR), "forecast_issue", forecast(p)).await;
     assert_eq!(body["outcome"], "ok", "{body}");
-    body["result"].clone()
+    body["value"].clone()
 }
 async fn score(w: &World, token: &str) -> Value {
-    let (_, body) = call_unbounded(w, Some(token), json!({"method":"forecast-report"})).await;
+    let (_, body) = domain(w, Some(token), "forecast_report", json!({})).await;
     assert_eq!(body["outcome"], "ok", "{body}");
-    body["result"].clone()
+    body["value"].clone()
 }
 #[devkit::test]
 async fn forecast_public_workflow_withdraws_archived_and_tombstoned_inputs(
@@ -27,17 +37,35 @@ async fn forecast_public_workflow_withdraws_archived_and_tombstoned_inputs(
     let evidence = command("synthetic forecast evidence", 0);
     let evidence_id = evidence.id.0.to_string();
     admit_events(&w, vec![evidence]).await;
-    let (_,unknown)=call_unbounded(&w,Some(OPERATOR),json!({"method":"forecast-resolve","forecast":issued_ref,"outcome":"unknown","evidence":[evidence_id]})).await;
+    let (_, unknown) = domain(
+        &w,
+        Some(OPERATOR),
+        "forecast_resolve",
+        json!({"forecast":issued_ref,"outcome":"unknown","evidence":[evidence_id]}),
+    )
+    .await;
     assert_eq!(unknown["outcome"], "ok", "{unknown}");
     assert!(score(&w, OPERATOR).await["report"]["brier"].is_null());
-    let (_,resolved)=call_unbounded(&w,Some(OPERATOR),json!({"method":"forecast-resolve","forecast":issued_ref,"outcome":"true","evidence":[evidence_id]})).await;
+    let (_, resolved) = domain(
+        &w,
+        Some(OPERATOR),
+        "forecast_resolve",
+        json!({"forecast":issued_ref,"outcome":"true","evidence":[evidence_id]}),
+    )
+    .await;
     assert_eq!(resolved["outcome"], "ok", "{resolved}");
     let report = score(&w, OPERATOR).await;
     assert!((report["report"]["brier"].as_f64().unwrap() - 0.04).abs() < 1e-12);
     assert_eq!(report["report"]["calibration"][8]["outcome_frequency"], 1.0);
-    let (_,duplicate)=call_unbounded(&w,Some(OPERATOR),json!({"method":"forecast-resolve","forecast":issued_ref,"outcome":"false","evidence":[evidence_id]})).await;
-    assert_eq!(duplicate["outcome"], "failed");
-    let resolution = resolved["result"]["citation"].as_str().unwrap();
+    let (_, duplicate) = domain(
+        &w,
+        Some(OPERATOR),
+        "forecast_resolve",
+        json!({"forecast":issued_ref,"outcome":"false","evidence":[evidence_id]}),
+    )
+    .await;
+    assert_eq!(duplicate["outcome"], "error");
+    let resolution = resolved["value"]["citation"].as_str().unwrap();
     let (_, archived) = surface::rows_as(
         &w,
         OPERATOR,
@@ -65,12 +93,7 @@ async fn forecast_public_workflow_withdraws_archived_and_tombstoned_inputs(
         let (_, removed) = if method == "archive" {
             surface::rows_as(&w, OPERATOR, surface::lifecycle_request(issued_ref, method)).await
         } else {
-            call_unbounded(
-                &w,
-                Some(OPERATOR),
-                json!({"method":method,"target":issued_ref}),
-            )
-            .await
+            domain(&w, Some(OPERATOR), method, json!({"target":issued_ref})).await
         };
         assert_eq!(removed["outcome"], "ok", "{removed}");
         assert_eq!(score(&w, OPERATOR).await["report"]["issued"], 0);
@@ -82,11 +105,11 @@ async fn forecast_public_commands_refuse_invalid_inputs_and_ungranted_authors(
 ) {
     let w = world(db).await;
     for p in [-0.1, 1.01] {
-        let (_,body)=call_unbounded(&w,Some(OPERATOR),json!({"method":"forecast-issue","target":"synthetic","probability":p,"criteria":"evidence","horizon":"2099-01-01T00:00:00Z","cutoff":"2026-01-01T00:00:00Z"})).await;
-        assert_eq!(body["outcome"], "failed", "{body}");
+        let (_, body) = domain(&w, Some(OPERATOR), "forecast_issue", forecast(p)).await;
+        assert_eq!(body["outcome"], "error", "{body}");
     }
-    let (_,body)=call_unbounded(&w,Some(AGENT),json!({"method":"forecast-issue","target":"synthetic","probability":0.5,"criteria":"evidence","horizon":"2099-01-01T00:00:00Z","cutoff":"2026-01-01T00:00:00Z"})).await;
-    assert_eq!(body["outcome"], "failed", "{body}");
+    let (_, body) = domain(&w, Some(AGENT), "forecast_issue", forecast(0.5)).await;
+    assert_eq!(body["outcome"], "error", "{body}");
 }
 
 #[devkit::test]
@@ -104,10 +127,11 @@ async fn forecast_new_authoring_continues_after_an_unrelated_forecast_is_tombsto
             )
             .await
         } else {
-            call_unbounded(
+            domain(
                 &w,
                 Some(OPERATOR),
-                json!({"method":method,"target":first["citation"]}),
+                method,
+                json!({"target":first["citation"]}),
             )
             .await
         };
@@ -131,13 +155,13 @@ async fn forecast_commands_preserve_temporal_and_evidence_boundaries(db: devkit:
         json!({"cutoff":"2099-01-01T00:00:00Z"}),
         json!({"information":[evidence_id]}),
     ] {
-        let mut request = json!({"method":"forecast-issue","target":"synthetic","probability":0.5,"criteria":"recorded evidence","horizon":"2099-01-01T00:00:00Z","cutoff":"2026-01-01T00:00:00Z"});
+        let mut request = forecast(0.5);
         request
             .as_object_mut()
             .unwrap()
             .extend(change.as_object().unwrap().clone());
-        let (_, body) = call_unbounded(&w, Some(OPERATOR), request).await;
-        assert_eq!(body["outcome"], "failed", "{body}");
+        let (_, body) = domain(&w, Some(OPERATOR), "forecast_issue", request).await;
+        assert_eq!(body["outcome"], "error", "{body}");
     }
     let issued = issue(&w, 0.8).await;
     for change in [
@@ -147,13 +171,14 @@ async fn forecast_commands_preserve_temporal_and_evidence_boundaries(db: devkit:
         json!({"evidence":[]}),
         json!({"evidence":["00000000-0000-7000-8000-000000000000"]}),
     ] {
-        let mut request = json!({"method":"forecast-resolve","forecast":issued["citation"],"outcome":"true","evidence":[evidence_id]});
+        let mut request =
+            json!({"forecast":issued["citation"],"outcome":"true","evidence":[evidence_id]});
         request
             .as_object_mut()
             .unwrap()
             .extend(change.as_object().unwrap().clone());
-        let (_, body) = call_unbounded(&w, Some(OPERATOR), request).await;
-        assert_eq!(body["outcome"], "failed", "{body}");
+        let (_, body) = domain(&w, Some(OPERATOR), "forecast_resolve", request).await;
+        assert_eq!(body["outcome"], "error", "{body}");
     }
     assert_eq!(score(&w, OPERATOR).await["report"]["unresolved"], 1);
 }
@@ -196,10 +221,10 @@ async fn forecast_report_refuses_conflicting_visible_resolution_records(
         );
     }
     admit_events(&w, events).await;
-    let (_, body) = call_unbounded(&w, Some(OPERATOR), json!({"method":"forecast-report"})).await;
-    assert_eq!(body["outcome"], "failed", "{body}");
+    let (_, body) = domain(&w, Some(OPERATOR), "forecast_report", json!({})).await;
+    assert_eq!(body["outcome"], "error", "{body}");
     assert!(
-        body["failure"]["message"]
+        body["error"]["message"]
             .as_str()
             .unwrap()
             .contains("multiple visible known resolutions")
@@ -211,6 +236,9 @@ async fn a_relative_horizon_counts_forward_and_a_relative_cutoff_back(
     db: devkit::pg::TestDatabase,
 ) {
     let w = world(db).await;
-    let (_, body) = call_unbounded(&w, Some(OPERATOR), json!({"method":"forecast-issue","target":"synthetic","probability":0.5,"criteria":"evidence","horizon":"30d","cutoff":"2h"})).await;
-    assert_ne!(body["outcome"], "failed", "{body}");
+    let mut request = forecast(0.5);
+    request["horizon"] = json!("30d");
+    request["cutoff"] = json!("2h");
+    let (_, body) = domain(&w, Some(OPERATOR), "forecast_issue", request).await;
+    assert_eq!(body["outcome"], "ok", "{body}");
 }

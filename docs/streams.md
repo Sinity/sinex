@@ -25,6 +25,26 @@ Every interval in which a stream may have missed data is a `capture.gap` event (
 
 ## Spools
 
+### Text records
+
+`N.stream` holds the bytes received, including separators. The matching
+`N.times` holds one 16-byte little-endian entry per complete record, an
+unsigned end offset followed by signed Unix nanoseconds of receipt. Capture
+writes and syncs data before its index. A timer syncs completed records even
+when a blocking input goes quiet. A journal resume cursor follows the sync.
+A backup takes both prefixes at one indexed boundary of the active stream.
+
+The material stores the original bytes with `records` and `received_ns` in
+its manifest. Replay uses these boundaries and times. Once a later segment
+exists, a suffix without a complete entry becomes one failed record citing
+its bytes. A segment that cannot be read holds the cursor in place.
+
+Text capture writes gaps to separate numbered `.ndjson` segments. Earlier
+wrapped segments and stored materials remain readable in their original
+order. A restart opens the next number, leaving earlier bytes untouched.
+Upgrade the producer and reader together. Before reverting to a reader that
+only understands wrapped records, drain the native segments.
+
 ### pcapng
 
 Every binary spool is pcapng, so any standard pcapng reader can parse it. D-Bus and AT-SPI use `LINKTYPE_DBUS` (231); evdev uses `LINKTYPE_USER0` with one interface description block per device open and one enhanced packet block per `SYN_REPORT` packet; netlink uses `LINKTYPE_NETLINK`. Text streams (Hyprland socket2, journal export, the selection journal) keep their own framing.
@@ -42,11 +62,11 @@ Every pcapng segment follows the same conventions:
 
 ### The segment spool driver
 
-One segment spool driver in `sinex-source-core` writes every spool, binary or text:
+The capture drivers in `sinex-source-core` share these conventions:
 
 - **Rotation** at 100 MiB or one hour, whichever comes first, as targets. Rotation happens only between records; an oversized valid record is written whole into its own segment.
 - **Sync** at least once a second, including when idle, on close and on shutdown, and a directory sync when a segment is created or rotated. The driver reports the last synced sequence; a crash can lose the unsynced interval, and that window is reported, not hidden.
-- **A closed marker** is written after each finished segment's final record. Restart opens the next segment rather than appending over a torn suffix.
+- **Closing a segment** is signalled by the next segment or a binary close marker. Restart opens the next segment rather than appending over a torn suffix.
 - **An interrupted tail is kept,** and its readable records are admitted.
 - **Gaps** use the one gap encoding: sequence numbers are assigned before a record is enqueued, so a record lost to a local overflow leaves a counted hole, and the driver writes the `capture.gap` once storage resumes. Gap counters travel on a separate small control path, so a saturated packet queue cannot hide the fault.
 - **Reading turns** continue across already-closed text segments within the normal byte, record and time budgets. An active segment yields after its acquisition; an unchanged or partial active tail waits for the next round. Each acquisition commits its original bytes and cursor before the next one; cancellation leaves the next acquisition unacknowledged. Other bindings receive their turn when a budget is spent.
@@ -343,6 +363,8 @@ Each line of the `resources` spool holds the receive time and a sample containin
 ## journald
 
 Journald entries in the selected acquisition scope are kept with all their fields and cursor, in the full-fidelity export format ([source families](source-families.md)); reading resumes by the cursor. Capture settings select the journal directory, a start and end time and whether to follow; a saved cursor takes precedence over the start time when resuming, an end time means a finite capture that does not follow, and unknown or ill-typed settings fail before capture starts. The module's defaults are the continuous capture, so configured values and the running capture agree.
+
+The capture reads `journalctl --output=export`. A blank line ends an entry only outside length-prefixed binary data. A typed field such as `message` reads the first value. When a name repeats, `fields` preserves every value in order, including the first, with binary values represented as byte arrays. The same projection applies to staged `journal-json` files and historical journal JSON records. The resume file advances only after the entry and its receive time have synced.
 
 Known unwanted historical periods are excluded by selecting the intervals to acquire; earlier periods can be exported as complementary time ranges and staged as journal exports, which share entry interpretation with live capture. Staging a whole export keeps the whole file, since suppressing parsed events would not remove its bytes. There is no automatic flood classifier, journal substring filter or learned list of noisy units.
 

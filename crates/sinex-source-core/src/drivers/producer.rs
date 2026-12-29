@@ -821,7 +821,14 @@ impl Producer {
                     .manifest
                     .detail("spool_segment")
                     .as_u64()
-                    .map(|segment| spool.join(format!("{segment:012}.ndjson")))
+                    .map(|segment| {
+                        let extension = if m.manifest.details.contains_key("received_ns") {
+                            "stream"
+                        } else {
+                            "ndjson"
+                        };
+                        spool.join(format!("{segment:012}.{extension}"))
+                    })
                     .or_else(|| {
                         m.manifest
                             .detail("file")

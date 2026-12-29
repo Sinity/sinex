@@ -28,7 +28,7 @@ fn a_shared_filesystem_counts_available_bytes_and_combined_consumption_once() {
             ],
         )
     };
-    // Five hours do not show a day's trend.
+    // Five hours do not establish a trend.
     for hour in 0..=5 {
         let early = observe(hour);
         assert_eq!(early.len(), 3);
@@ -124,4 +124,32 @@ fn a_restart_continues_from_the_stored_samples() {
     // Samples of a clock that was ahead are dropped, not counted.
     let earlier = disk(&mut restarted, HOUR, 4900);
     assert_eq!(earlier.reason.as_deref(), Some("insufficient history"));
+}
+
+#[test]
+fn a_missing_sample_preserves_the_three_day_window_and_its_low() {
+    let mut history = History::default();
+    for hour in 0..=71 {
+        let free = if hour == 0 { 900 } else { 2000 };
+        disk(&mut history, hour * HOUR, free);
+    }
+    let failed = history.observe(
+        at(72 * HOUR - 60),
+        [("store".into(), Err("unavailable".into()))],
+    );
+    assert_eq!(failed[0].reason.as_deref(), Some("unavailable"));
+    let end = disk(&mut history, 72 * HOUR, 2000);
+    assert_eq!(end.first_sample, Some(at(0)));
+    assert_eq!(end.lowest_available_bytes, Some(900));
+    assert_eq!(end.consumed_bytes, Some(0));
+    assert_eq!(
+        end.reading().unwrap().measures["lowest_available_bytes"],
+        900.
+    );
+    let next = disk(&mut history, 73 * HOUR, 2000);
+    assert_eq!(next.first_sample, Some(at(HOUR)));
+    assert_eq!(next.lowest_available_bytes, Some(2000));
+    let stale = next.current(at(73 * HOUR + 181).unix_ns());
+    assert_eq!(stale.reason.as_deref(), Some("stale observation"));
+    assert!(stale.available_bytes.is_none() && stale.seconds_left.is_none());
 }

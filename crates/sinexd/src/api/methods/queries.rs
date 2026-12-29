@@ -20,7 +20,6 @@ impl Api {
         caller: &Caller,
         operation: sinex_model::OperationId,
         index: usize,
-        metadata: &command_surface::RequestContext,
     ) -> Result<Value> {
         let mut conn = self.query_authoring_connection(caller).await?;
         if let Some(saved) = sinex_store::requests::step(&mut conn, operation, index).await? {
@@ -46,7 +45,7 @@ impl Api {
             by: caller.actor.into(),
             written_at: now,
         });
-        self.admit_query_record(&mut conn, caller, record, now, (operation, index, metadata))
+        self.admit_query_record(&mut conn, caller, record, now, (operation, index))
             .await
     }
 
@@ -57,7 +56,6 @@ impl Api {
         caller: &Caller,
         operation: sinex_model::OperationId,
         index: usize,
-        metadata: &command_surface::RequestContext,
     ) -> Result<Value> {
         let mut conn = self.query_authoring_connection(caller).await?;
         if let Some(saved) = sinex_store::requests::step(&mut conn, operation, index).await? {
@@ -89,7 +87,7 @@ impl Api {
             by: caller.actor.into(),
             written_at: now,
         });
-        self.admit_query_record(&mut conn, caller, record, now, (operation, index, metadata))
+        self.admit_query_record(&mut conn, caller, record, now, (operation, index))
             .await
     }
 
@@ -99,11 +97,7 @@ impl Api {
         caller: &Caller,
         record: QueryRecord,
         now: Timestamp,
-        step: (
-            sinex_model::OperationId,
-            usize,
-            &command_surface::RequestContext,
-        ),
+        step: (sinex_model::OperationId, usize),
     ) -> Result<Value> {
         let writer = self.writer.as_ref().ok_or_else(Error::no_writer)?;
         let acquired =
@@ -115,9 +109,8 @@ impl Api {
             .ok_or_else(|| Error::internal("query acquisition has no material"))?;
         let source = std::sync::Arc::new(sinex_sources::sources::query::request_source());
         let binding = format!("query.request:{}@{}", caller.actor, self.host);
-        let (operation, index, metadata) = step;
-        metadata.finish_read_phase()?;
-        let done = crate::submit::request_step(
+        let (operation, index) = step;
+        let done = crate::submit::request(
             conn,
             writer,
             &self.blobs,
@@ -125,12 +118,14 @@ impl Api {
             &binding,
             &self.host,
             acquired,
-            crate::writer::RequestStep {
-                request: crate::writer::StepRequest::Accepted(operation),
-                index,
-                response: std::sync::Arc::new(move |outcome| authored_reply(material, outcome)),
-            },
-            None,
+            crate::submit::Admission::Step(
+                crate::writer::RequestStep {
+                    request: crate::writer::StepRequest::Accepted(operation),
+                    index,
+                    response: std::sync::Arc::new(move |outcome| authored_reply(material, outcome)),
+                },
+                None,
+            ),
         )
         .await?;
         if let Some(reply) = done.reply {

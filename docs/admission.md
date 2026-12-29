@@ -13,13 +13,14 @@ Admission is the one way an event enters Sinex. This page owns the admission fun
 A batch is admitted in one transaction. Its events, the materials they cite, its record failures, the source cursor and parser carry, the operation's progress and the producer's frame receipt commit together or not at all. A producer or caller is told success only after commit.
 
 - **Every event cites what exists.** A source reading cites a registered live material at a record offset within the material's decoded length. A derived reading cites parents that are live. A keyed built-in reading cites an immutable input. An invalid citation refuses the whole batch, including its progress and any registrations, so no reading can point at bytes Sinex does not hold.
-- **A planned read is checked at commit.** A caller that planned its batch against committed state supplies a precondition: a commit position and the scopes of readings its plan read (readings of a kind selected by the text or array at a payload path). If any reading in a scope was admitted, archived or restored after that position, the batch is refused as a conflict, nothing commits, and the caller plans again. The writer holds no lock across a caller's planning, so a slow planner never blocks capture. Library curation and outside [application writes](producers.md#application-writes) use this.
-- **A content refusal costs only the refused records.** When a source's batch is refused for its content, the records refused on their own are recorded as failures and the rest are admitted with the cursor. A refusal that belongs to the batch as a whole records every record as failed. Either way the cursor moves past the batch, and the bytes stay for a [replay](lifecycle.md#replay).
+- **A planned read is checked at commit.** A caller that planned its batch against committed state supplies a precondition: a commit position and the scopes of readings its plan read (readings of a kind selected by the text or array at a payload path). If any reading in a scope was admitted, archived or restored after that position, the batch is refused as a conflict, nothing commits, and the caller plans again. The writer holds no lock across a caller's planning, so a slow planner never blocks capture. Library curation, changes to a named watch and outside [application writes](producers.md#application-writes) use this. When a check spans classes outside the caller's grants, the conflict omits the changed IDs.
+- **A batch and its acknowledgment commit together.** A stage saves its accounting, a request step saves its answer, and a watch evaluation saves its deliveries and checkpoint in the same transaction as the readings. The writer also checks a plan that saves only an answer or checkpoint. A committed request retry gets its stored answer before any new plan is checked. Watch evaluations check their input position and checkpoint revision, so editing a rule need not wait for evaluation.
+- **A content refusal costs only the refused records.** When a source's batch is refused for its content, the records refused on their own are recorded as failures and the rest are admitted with the cursor. A refusal that belongs to the batch as a whole records every record as failed. Either way the cursor moves past the batch, and the bytes stay for a [replay](lifecycle.md#replay). A failed check or acknowledgment rolls back the transaction and leaves the cursor in place.
 - **Detector hits are not written here**: they are a [read model](#read-models).
 
 **Outcomes** returned to the caller, per row or per batch: `admitted`, `repeats` (same content as the live reading), `replaced` (a newer reading archived the live one), `older`, `superseded` (by a newer reading of the same record in this batch), `superseded_input` (a derived output dropped because a parent was archived meanwhile), `failures`, `replay_archived`, `removed_at_source`, the dirty keys, the committed position, and the ID mapping a caller needs to cite what it sent.
 
-A replay sequence shares one transaction across its batches so that its comparison can roll back; a lifecycle operation commits one transaction per batch ([the operation is the unit](lifecycle.md#the-operation-is-the-unit)).
+Replay commits each independent record range together with its progress, or rolls it back for comparison. Producer frames commit whole. Each lifecycle operation commits one transaction per batch ([the operation is the unit](lifecycle.md#the-operation-is-the-unit)).
 
 ### One writer
 
@@ -117,3 +118,13 @@ The pipeline's throughput and live-latency targets are in [architecture.md](arch
 | day queries over three months on compressed chunks | latency of the day query, with archive, restore, replay and tombstone on the same chunks |
 
 Figures are reported with bytes/s, bytes kept per event (every table's heap, TOAST and indexes, by table), WAL per event, syncs per group and stage utilisation. No test asserts elapsed time; measurement is the bench of [testing.md](testing.md).
+
+With `sinexd --report-timings`, each `admission_batch` identifies live
+capture on the writer's live queue (source batches and non-refused source
+frames without a planned replacement). For that population the bench reports
+`live_capture.submission_to_commit_p99_ms` and the batch count. Each sample
+adds that batch's queue wait, including queue reservation, to its service
+through commit. The nearest-rank p99 combines all batch sizes, counting
+each submission once. A missing duration makes the percentile unknown.
+For a live claim, restrict the samples to the actual concurrent import
+interval and identify the installed revision and workload.

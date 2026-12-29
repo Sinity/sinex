@@ -12,6 +12,16 @@ const REPEATED_SOURCES: &str = r#"(
         WHEN f.recent THEN 'capturing'
         ELSE 'quiet'
       END AS state,
+      CASE WHEN s.exclusion IS NOT NULL THEN NULL
+           WHEN c.missing THEN c.failed_at
+           WHEN f.silent THEN sc.last_seen + s.silent_after + interval '1 microsecond'
+           WHEN f.overdue THEN c.ended_at + s.every + interval '1 microsecond'
+           WHEN NOT f.absent AND f.recent IS FALSE
+             THEN greatest(sc.last_seen, c.last_seen) + interval '1 hour 1 microsecond'
+      END AS state_since,
+      sc.last_seen + s.expires_after AS expires_at,
+      CASE WHEN c.missing THEN c.failed_id
+           WHEN s.expectation = 'cadence' OR sc.last_seen IS NULL THEN c.boundary_id END AS coverage_id,
       CASE
         WHEN s.exclusion IS NOT NULL THEN s.exclusion
         WHEN c.missing THEN c.last_error
@@ -44,6 +54,10 @@ const REPEATED_SOURCES: &str = r#"(
         bool_or(e.payload->>'state' = 'missing') AS missing,
         (array_agg((e.payload->>'ended_at')::timestamptz ORDER BY e.commit_seq DESC))[1] AS ended_at,
         max(e.ts_coided) AS last_seen,
+        (array_agg(e.id ORDER BY e.commit_seq DESC))[1] AS boundary_id,
+        (array_agg(e.id ORDER BY e.commit_seq DESC) FILTER (WHERE e.payload->>'state'='missing'))[1] AS failed_id,
+        (array_agg((e.payload->>'ended_at')::timestamptz ORDER BY e.commit_seq DESC)
+          FILTER (WHERE e.payload->>'state'='missing'))[1] AS failed_at,
         (array_agg(e.payload->>'reason' ORDER BY e.commit_seq DESC)
           FILTER (WHERE e.payload->>'state' = 'missing'))[1] AS last_error
       FROM core.visible_events e

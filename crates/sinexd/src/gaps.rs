@@ -17,21 +17,18 @@ pub(crate) async fn gaps(
     sources: Option<&[String]>,
     from: jiff::civil::Date,
     to: jiff::civil::Date,
+    now: jiff::Timestamp,
 ) -> Result<CoverageReply> {
     let range = settings.day_span(from, to)?;
 
-    let names: Vec<String> = match sources {
-        Some(s) => s.to_vec(),
-        None => sinex_store::coverage::sources(conn).await?,
-    };
     let scope = sinex_query::CoverageScope {
         from: jiff::Timestamp::from_microsecond(range.start)?,
         to: jiff::Timestamp::from_microsecond(range.end)?,
         kinds: None,
-        sources: Some(names.into_iter().collect()),
+        sources: sources.map(|names| names.iter().cloned().collect()),
     };
     let seq = sinex_store::query::current_seq(conn).await?;
-    let coverage = sinex_store::coverage::facet(conn, &scope, seq).await?;
+    let coverage = sinex_store::coverage::facet(conn, &scope, seq, now).await?;
     let observations = observed(conn).await?;
     let mut out = Vec::new();
     for source in &coverage.sources {
@@ -91,8 +88,15 @@ pub(crate) async fn gaps(
         rows.sort_by(|a, b| a.from.cmp(&b.from));
         out.extend(rows);
     }
+    let differences = match sources {
+        Some([left, right]) if left != right => {
+            Some(sinex_store::coverage::compare_hours(conn, &scope, left, right).await?)
+        }
+        _ => None,
+    };
     Ok(CoverageReply {
         coverage,
+        differences,
         day_setting: settings.label(),
         gaps: out,
     })

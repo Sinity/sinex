@@ -158,18 +158,18 @@ async fn current_of(
 }
 
 impl Api {
-    pub(super) async fn decide_pair(&self, request: Request, caller: &Caller) -> Result<Value> {
+    pub(super) async fn decide_pair(
+        &self,
+        caller: &Caller,
+        decision: Option<Decision>,
+        a: String,
+        b: String,
+    ) -> Result<Value> {
         if !caller.grants.split(',').any(|g| g == "guarded") {
             return Err(Error::refused(
                 "duplicate decisions cite guarded records and need the guarded grant",
             ));
         }
-        let (decision, a, b) = match request {
-            Request::Same { a, b } => (Some(Decision::Same), a, b),
-            Request::Distinct { a, b } => (Some(Decision::Distinct), a, b),
-            Request::WithdrawDecision { a, b } => (None, a, b),
-            _ => return Err(Error::bad_request("not a duplicate decision")),
-        };
         let mut conn = self.acquire(caller).await?;
         let (a, b) = (side(&mut conn, &a).await?, side(&mut conn, &b).await?);
         if a.citation == b.citation {
@@ -251,6 +251,7 @@ impl Api {
             &format!("duplicate.request:{}@{}", caller.actor, self.host),
             &self.host,
             acquired,
+            crate::submit::Admission::Plain(None),
         )
         .await?;
         if done.outcome.admitted != 1 || done.outcome.failures != 0 {

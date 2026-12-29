@@ -178,20 +178,79 @@ async fn an_unacknowledged_batch_is_resent_with_uploaded_bytes() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Writing a Position or UnacknowledgedFrames would also rename the sample
+/// when a field changes, hiding data lost through serde defaults.
 #[devkit::test]
-fn position_survives_a_restart() {
-    let dir = std::env::temp_dir().join(format!("sinex-pos-{}", uuid::Uuid::now_v7()));
-    assert!(Position::load(&dir, "hyprland@h").unwrap().cursor.is_null());
-    Position {
-        cursor: json!({"segment": 3}),
-        carry: json!(null),
-        capture_failures: Vec::new(),
-    }
-    .save(&dir, "hyprland@h")
+fn deployed_state_samples_read_as_current() {
+    use crate::drivers::{append_file, live_stream};
+    use sinex_model::{Class, Timestamp};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let binding = "hyprland@h";
+    assert!(Position::load(root, binding).unwrap().cursor.is_null());
+    let id = "018f0000-0000-7000-8000-000000000001";
+    let range = json!({"path": [97, 255], "offset": 3, "length": 9, "blob": "synthetic"});
+    let position = json!({
+        "cursor": {
+            "segment": 3, "part_base": 4, "last_material": id,
+            "inner": {"offset": 12, "size": 20, "mtime_ns": 10, "ctime_ns": 11,
+                "inode": 23, "looked_ns": 30, "window": "prefix", "material": id,
+                "part_index": 1, "through": 9}
+        },
+        "carry": {"pending":{"class":"editor", "title":"example", "received_ns":"17"},
+                  "titles":{"aa":"example"}},
+        "capture_failures": [{"ranges": [range], "reason": "unreadable"}]
+    });
+    store_state(&root.join("hyprland_h.json"), &position).unwrap();
+    let saved = Position::load(root, binding).unwrap();
+    assert_eq!(serde_json::to_value(&saved).unwrap(), position);
+    saved.save(root, binding).unwrap();
+    assert_eq!(Position::load(root, binding).unwrap().cursor, saved.cursor);
+    let cursor: live_stream::Cursor = serde_json::from_value(saved.cursor).unwrap();
+    assert_eq!(serde_json::to_value(&cursor).unwrap(), position["cursor"]);
+    let inner: append_file::Cursor = serde_json::from_value(cursor.inner).unwrap();
+    assert_eq!((inner.offset, inner.through, inner.part_index), (12, 9, 1));
+    assert_eq!(inner.material.unwrap().0.to_string(), id);
+
+    let mut next = position.clone();
+    next["cursor"]["inner"]["offset"] = json!(20);
+    next["carry"] = json!({"titles":{"aa":"updated"}});
+    let pending = json!({
+        "frames": [{"kind":"events", "frame":"synthetic/events",
+            "source":{"name":"desktop.hyprland","version":5},
+            "events":[{"kind":{"name":"window.focused","version":2},
+                "payload":{"title":"example"}, "location":{"material":id,"record_offset":12},
+                "output_index":1, "parents":[], "reading_order":7, "class":"guarded"}]}],
+        "position":next, "sources":[range], "records":1,
+        "mismatch":{"fingerprint":"seen", "reason":"different bytes", "attempts":2},
+        "skip_position":position, "refusal":"bytes", "reporting_failure":true
+    });
+    store_state(&root.join("hyprland_h.unacknowledged.json"), &pending).unwrap();
+    let batch = UnacknowledgedFrames::load(root, binding).unwrap().unwrap();
+    assert_eq!(serde_json::to_value(&batch).unwrap(), pending);
+    let [Ingress::Events { events, .. }] = batch.frames.as_slice() else {
+        panic!("one saved event frame");
+    };
+    assert_eq!(events[0].class, Class::Guarded);
+    assert_eq!(events[0].location.unwrap().record_offset, 12);
+    assert_eq!(batch.refusal, Some(FrameRefusal::Bytes));
+    assert!(batch.reporting_failure);
+    assert_eq!(batch.mismatch.unwrap().attempts, 2);
+    assert_eq!(batch.position.cursor["inner"]["offset"], 20);
+    assert_eq!(batch.skip_position.unwrap().cursor["inner"]["offset"], 12);
+
+    std::fs::write(
+        root.join("unable.json"),
+        br#"{"since":"1970-01-01T00:00:02Z","outage":"disconnected","reason":"socket closed"}"#,
+    )
     .unwrap();
     assert_eq!(
-        Position::load(&dir, "hyprland@h").unwrap().cursor,
-        json!({"segment": 3})
+        live_stream::stored_unable(root).unwrap().unwrap(),
+        live_stream::Unable {
+            since: Timestamp::from_unix_secs(2).unwrap(),
+            outage: live_stream::Outage::Disconnected,
+            reason: "socket closed".into(),
+        }
     );
 }
 

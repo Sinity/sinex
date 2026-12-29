@@ -663,7 +663,9 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
                 };
                 // Only spaces and newlines: no record is there, so nothing is
                 // read and nothing fails.
+                let spool = crate::drivers::live_stream::is_spool(self.input.manifest);
                 if !P::READS_BLANK_RECORDS
+                    && !spool
                     && !crate::drivers::dir_snapshot::is_directory(self.input.manifest)
                     && is_blank(&raw)
                 {
@@ -672,16 +674,35 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
                 }
                 let size = raw.len();
                 // A spool's gap record is the stream's, not its parser's.
-                if crate::drivers::live_stream::is_spool(self.input.manifest)
+                let wrapped = spool && !self.input.manifest.details.contains_key("received_ns");
+                if wrapped
+                    && raw.ends_with(b"\n")
                     && let Some(gap) =
                         crate::drivers::live_stream::spooled_gap(&raw, self.input.source)
                 {
                     (self.gap_outcome(gap, start, 0, blake3::hash(&raw)), size)
                 } else {
                     let parsed = self.parse_one(start, || {
+                        if wrapped && !raw.ends_with(b"\n") {
+                            return Err(RecordError::new(
+                                "incomplete record in a closed spool segment",
+                            ));
+                        }
+                        let received = if spool {
+                            crate::drivers::live_stream::received_at(self.input.manifest, start)?
+                        } else {
+                            None
+                        };
+                        let hash = match received {
+                            Some(at) => blake3::Hasher::new()
+                                .update(&at.unix_ns().to_le_bytes())
+                                .update(&raw)
+                                .finalize(),
+                            None => blake3::hash(&raw),
+                        };
                         Ok((
-                            <P::Record<'_> as RecordShape>::decode(&raw)?,
-                            blake3::hash(&raw),
+                            <P::Record<'_> as RecordShape>::decode_in(&raw, received)?,
+                            hash,
                         ))
                     });
                     (self.finish_outcome(parsed, start), size)

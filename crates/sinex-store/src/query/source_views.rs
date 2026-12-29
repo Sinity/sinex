@@ -51,6 +51,54 @@ pub(super) async fn next_change(
     Ok(next.map(Timestamp))
 }
 
+/// A current rule and its authority. A deadline alone can change the
+/// result. Absence of a reading cannot authorize a derived delivery.
+#[derive(sqlx::FromRow)]
+pub struct SourceWatch {
+    pub name: String,
+    pub event: uuid::Uuid,
+    pub stalled: Option<time::OffsetDateTime>,
+    pub reason: Option<String>,
+    pub next_change: Option<time::OffsetDateTime>,
+    pub expiring: Option<time::OffsetDateTime>,
+    pub urgent: Option<time::OffsetDateTime>,
+}
+
+/// Cite the failed read, the successful poll or the last stream event. The
+/// source counter carries the millisecond of the UUIDv7, so the seek covers
+/// only that millisecond even when the source has been quiet for months.
+pub async fn source_watches(
+    conn: &mut sqlx::PgConnection,
+    at: Timestamp,
+) -> crate::Result<Vec<SourceWatch>> {
+    static WATCHES: LazyLock<String> = LazyLock::new(|| {
+        let health = CURRENT.replace("{now}", "$1").replace("{t}", "s");
+        format!(
+            r#"SELECT s.name, evidence.id AS event, s.reason,
+          CASE WHEN s.state = 'stalled' THEN s.state_since END AS stalled,
+          s.next_health_change AS next_change,
+          s.expires_at - 2 * coalesce(s.every, s.silent_after) AS expiring,
+          s.expires_at - coalesce(s.every, s.silent_after) AS urgent
+        FROM {health}
+        CROSS JOIN LATERAL (
+          SELECT lpad(to_hex(floor(extract(epoch FROM s.last_seen) * 1000)::bigint), 12, '0') AS prefix
+        ) ms
+        CROSS JOIN LATERAL (
+          SELECT s.coverage_id AS id WHERE s.coverage_id IS NOT NULL
+          UNION ALL
+          (SELECT e.id FROM core.visible_events e
+           WHERE s.coverage_id IS NULL AND e.source = s.name AND core.class_visible(e.class)
+             AND e.id BETWEEN (ms.prefix || repeat('0',20))::uuid AND (ms.prefix || repeat('f',20))::uuid
+             AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
+           ORDER BY e.id DESC LIMIT 1)
+        ) evidence
+        WHERE s.exclusion IS NULL AND (s.expectation IN ('continuous','cadence') OR s.state = 'stalled')
+        ORDER BY s.name"#
+        )
+    });
+    Ok(sqlx::query_as(&WATCHES).bind(at.0).fetch_all(conn).await?)
+}
+
 // Current health only seeks the newest boundary, missing reading and sighting
 // per visible class. A source with nothing taken in but a found history that
 // waits for acceptance is waiting, with the bytes that history holds. Policy and run metadata are available at the head.
@@ -66,6 +114,16 @@ const CURRENT_SQL: &str = r#"(
         WHEN f.recent THEN 'capturing'
         ELSE 'quiet'
       END AS state,
+      CASE
+        WHEN s.exclusion IS NOT NULL THEN NULL
+        WHEN c.missing THEN c.failed_at
+        WHEN f.silent OR f.overdue THEN least(b.silence, b.cadence) + interval '1 microsecond'
+        WHEN NOT f.absent AND f.recent IS FALSE THEN b.quiet + interval '1 microsecond'
+      END AS state_since,
+      contact.at + s.expires_after AS expires_at,
+      CASE WHEN c.missing THEN c.failed_id
+           WHEN s.expectation = 'cadence' OR contact.at > sc.last_seen OR sc.last_seen IS NULL
+           THEN c.boundary_id END AS coverage_id,
       CASE
         WHEN s.exclusion IS NOT NULL THEN s.exclusion
         WHEN c.missing THEN c.last_error
@@ -101,15 +159,18 @@ const CURRENT_SQL: &str = r#"(
       SELECT count(boundary.commit_seq) AS readings, count(failed.commit_seq) > 0 AS missing,
         (array_agg(boundary.ended_at ORDER BY boundary.commit_seq DESC NULLS LAST))[1] AS ended_at,
         max(sighting.seen_at) AS last_seen,
+        (array_agg(boundary.event_id ORDER BY boundary.commit_seq DESC NULLS LAST))[1] AS boundary_id,
+        (array_agg(failed.event_id ORDER BY failed.commit_seq DESC NULLS LAST))[1] AS failed_id,
+        (array_agg(failed.ended_at ORDER BY failed.commit_seq DESC NULLS LAST))[1] AS failed_at,
         (array_agg(failed.reason ORDER BY failed.commit_seq DESC NULLS LAST))[1] AS last_error
       FROM (VALUES ('open'), ('guarded'), ('sealed')) allowed(class)
       LEFT JOIN LATERAL (
-        SELECT commit_seq, ended_at FROM core.visible_coverage_readings
+        SELECT commit_seq, event_id, ended_at FROM core.visible_coverage_readings
         WHERE source = s.name AND kind_version = coverage_kind.version AND class = allowed.class AND live
         ORDER BY commit_seq DESC LIMIT 1
       ) boundary ON true
       LEFT JOIN LATERAL (
-        SELECT commit_seq, reason FROM core.visible_coverage_readings
+        SELECT commit_seq, event_id, ended_at, reason FROM core.visible_coverage_readings
         WHERE source = s.name AND kind_version = coverage_kind.version AND class = allowed.class AND live AND missing
           AND boundary.commit_seq IS NOT NULL
         ORDER BY commit_seq DESC LIMIT 1
@@ -129,8 +190,12 @@ const CURRENT_SQL: &str = r#"(
       WHERE wb.source = s.name
     ) w
     CROSS JOIN LATERAL (
+      SELECT greatest(sc.last_seen, CASE WHEN NOT c.missing
+        AND NOT (s.shapes && ARRAY['live-stream','media']) THEN c.ended_at END) AS at
+    ) contact
+    CROSS JOIN LATERAL (
       SELECT
-        CASE WHEN s.expectation = 'continuous' THEN sc.last_seen + s.silent_after END AS silence,
+        CASE WHEN s.expectation = 'continuous' THEN contact.at + s.silent_after END AS silence,
         CASE WHEN s.expectation = 'cadence' THEN c.ended_at + s.every END AS cadence,
         greatest(sc.last_seen, c.last_seen) + interval '1 hour' AS quiet
     ) b
@@ -152,6 +217,7 @@ pub(super) const HISTORICAL: &str = r#"(
       NULL::text AS purpose, NULL::text AS expectation, NULL::interval AS silent_after,
       NULL::interval AS every, NULL::interval AS expires_after, NULL::text AS exclusion,
       NULL::text AS state, NULL::text AS reason,
+      NULL::timestamptz AS state_since, NULL::timestamptz AS expires_at,
       NULL::bigint AS waiting_bytes,
       (array_agg(reason ORDER BY commit_seq DESC, id DESC) FILTER (WHERE missing))[1] AS last_error,
       NULL::timestamptz AS evaluated_at,

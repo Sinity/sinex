@@ -153,23 +153,19 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     let state = root.path().join("state");
     let spool = state.join("spool/hyprland");
     let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
-    for line in [
-        &b"activewindow>>kitty,synthetic"[..],
-        &b"activewindowv2>>55aa"[..],
-    ] {
-        writer.append(sinex_model::Timestamp::now(), line).unwrap();
+    let first = b"activewindow>>kitty,synthetic\n";
+    let second = b"activewindowv2>>55aa\n";
+    let times = [1_700_000_000_000_000_001_i64, 1_700_000_000_000_000_002];
+    for (time, line) in times.into_iter().zip([first.as_slice(), second.as_slice()]) {
+        writer
+            .append(Timestamp::from_unix_ns(i128::from(time)).unwrap(), line)
+            .unwrap();
     }
     writer.sync().unwrap();
     drop(writer);
-    let segment = spool.join("000000000000.ndjson");
+    let segment = spool.join("000000000000.stream");
     let captured = std::fs::read(&segment).unwrap();
-    let records: Vec<serde_json::Value> = captured
-        .split_inclusive(|byte| *byte == b'\n')
-        .map(|record| serde_json::from_slice(record).unwrap())
-        .collect();
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[0]["line"], "activewindow>>kitty,synthetic");
-    assert_eq!(records[1]["line"], "activewindowv2>>55aa");
+    assert_eq!(captured, [first.as_slice(), second.as_slice()].concat());
     let metadata = std::fs::metadata(&segment).unwrap();
     let changed = (i128::from(metadata.mtime()) * 1_000_000_000
         + i128::from(metadata.mtime_nsec()))
@@ -264,6 +260,14 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     assert_eq!(material.manifest.detail("host").as_str(), Some("h"));
     assert_eq!(material.manifest.detail("spool_segment").as_u64(), Some(0));
     assert_eq!(
+        material.manifest.detail("received_ns"),
+        &serde_json::json!(times)
+    );
+    assert_eq!(
+        material.manifest.records,
+        Some(vec![(0, first.len()), (first.len(), captured.len())])
+    );
+    assert_eq!(
         material.blob,
         format!("blake3:{}", blake3::hash(&captured).to_hex())
     );
@@ -315,7 +319,7 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     .read_to_end(&mut decoded)
     .unwrap();
     assert_eq!(decoded, captured, "receiver kept the captured spool bytes");
-    let second_record = captured.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    let second_record = first.len();
     let events: Vec<_> = offered
         .iter()
         .flat_map(|frame| match frame {
@@ -401,8 +405,8 @@ async fn drain_retries_pending_frames_then_requires_the_missing_spool() {
     let spool = spool_root.join("hyprland");
     let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
     for line in [
-        &b"activewindow>>kitty,synthetic retry"[..],
-        &b"activewindowv2>>55aa"[..],
+        &b"activewindow>>kitty,synthetic retry\n"[..],
+        &b"activewindowv2>>55aa\n"[..],
     ] {
         writer.append(sinex_model::Timestamp::now(), line).unwrap();
     }
@@ -536,7 +540,7 @@ async fn session_drain_declares_the_profile_and_retains_a_refused_mixed_spool() 
     };
     let root = tempfile::tempdir().unwrap();
     let spool = root.path().join("integrations");
-    let segment = spool.join("000000000000.ndjson");
+    let segment = spool.join("000000000000.stream");
     let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
     for line in [
         &br#"{"source":"neovim","event":"BufWritePost","path":"/fixture.rs"}"#[..],

@@ -1,53 +1,7 @@
 use super::*;
-use sinex_protocol::{Request, cli};
-
-fn words(line: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut quote = None;
-    let mut escaped = false;
-    let mut started = false;
-    for character in line.chars() {
-        if escaped {
-            word.push(character);
-            escaped = false;
-        } else if quote == Some('\'') {
-            if character == '\'' {
-                quote = None;
-            } else {
-                word.push(character);
-            }
-        } else if character == '\\' {
-            escaped = true;
-            started = true;
-        } else if let Some(delimiter) = quote {
-            if character == delimiter {
-                quote = None;
-            } else {
-                word.push(character);
-            }
-        } else if matches!(character, '\'' | '"') {
-            quote = Some(character);
-            started = true;
-        } else if character.is_whitespace() {
-            if started {
-                words.push(std::mem::take(&mut word));
-                started = false;
-            }
-        } else {
-            word.push(character);
-            started = true;
-        }
-    }
-    assert!(quote.is_none() && !escaped, "unfinished quoting: {line}");
-    if started {
-        words.push(word);
-    }
-    words
-}
 
 #[devkit::test]
-async fn help_examples_run_on_fixture(db: devkit::pg::TestDatabase) {
+async fn command_examples_run_on_fixture(db: devkit::pg::TestDatabase) {
     use age::secrecy::ExposeSecret;
     let directory = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(directory.path()).unwrap();
@@ -71,12 +25,7 @@ async fn help_examples_run_on_fixture(db: devkit::pg::TestDatabase) {
     let identity = sinex_sealing::Identity::generate();
     std::fs::write(&identity_file, identity.to_string().expose_secret()).unwrap();
     let world = world(db).await;
-    let (_, added) = call_unbounded(
-        &world,
-        Some(OPERATOR),
-        json!({"method":"library-add","path":image}),
-    )
-    .await;
+    let (_, added) = domain(&world, Some(OPERATOR), "library_add", json!({"path":image})).await;
     assert_eq!(added["outcome"], "ok", "{added}");
     let copies = sinex_library::reads::copies_at(
         &mut world.reads.acquire().await.unwrap(),
@@ -92,67 +41,124 @@ async fn help_examples_run_on_fixture(db: devkit::pg::TestDatabase) {
     .fetch_one(&world.reads)
     .await
     .unwrap();
+    let copy_id = copy_event.to_string();
+    let a = "sinex:ev/00000000-0000-7000-8000-000000000001";
+    let b = "sinex:ev/00000000-0000-7000-8000-000000000002";
+    let examples: &[&[&str]] = &[
+        &["status"],
+        &["brief", "--day", "2026-09-14", "--bytes", "4000"],
+        &["watch", "list"],
+        &[
+            "forecast-issue",
+            "The sample completes",
+            "0.7",
+            "The sample reports completion",
+            "2099-01-01T00:00:00Z",
+            "2026-09-14T00:00:00Z",
+        ],
+        &["forecast-resolve", a, "true", "--evidence", a],
+        &["forecast-report"],
+        &["replay", "--dry-run"],
+        &["recompute", "shell.sessions", "--compare"],
+        &["comparisons", "--page-size", "10"],
+        &["crawl", "--limit", "20"],
+        &["same", a, b],
+        &["distinct", a, b],
+        &["withdraw-decision", a, b],
+        &["tombstone", "--source", "terminal.atuin", "--dry-run"],
+        &["backup", "list"],
+        &["stage", history.to_str().unwrap(), "--follow"],
+        &["stage-list"],
+        &["stage-show", "00000000-0000-7000-8000-000000000001"],
+        &["resume", "00000000-0000-7000-8000-000000000001"],
+        &["privacy-rules"],
+        &[
+            "privacy-rule",
+            "sample-rule",
+            "--source",
+            "terminal.atuin",
+            "--kind",
+            "command.executed",
+            "--field",
+            "/command",
+            "--matcher",
+            "terms",
+            "--pattern",
+            "sample",
+            "--class",
+            "open",
+            "--action",
+            "mask",
+        ],
+        &["privacy-end", "sample-rule"],
+        &["privacy-class", "terminal.atuin", "open"],
+        &["privacy-verify"],
+        &["unlock", identity_file.to_str().unwrap()],
+        &["lock"],
+        &["analysis-catalog"],
+        &["analysis-run", "deviations", "2026-09-01", "2026-09-14"],
+        &[
+            "analysis-panel",
+            "2026-09-01",
+            "2026-09-14",
+            "--metric",
+            "shell.commands",
+        ],
+        &["analysis-why", "shell.commands", "2026-09-14"],
+        &["library-add", image.to_str().unwrap()],
+        &["library-release-copy", &copy_id, &copies[0].content],
+        &["library-item", &item],
+        &[
+            "library-curate",
+            "--writes",
+            "{\"act\":\"define_scale\",\"name\":\"stars\",\"question\":\"How much do you like it?\",\"range\":[0,5]}",
+        ],
+        &["library-collection"],
+        &["library-rank", "stars", "--next-size", "3"],
+        &["library-open", &item],
+        &["library-viewed", &item, "--seconds", "12.5"],
+        &["library-preview", &item],
+        &["library-import", sidecar.to_str().unwrap()],
+    ];
+    for description in sinex_commands::declarations().descriptions() {
+        if let [word] = description.spec.command.as_slice() {
+            assert!(
+                examples.iter().any(|example| example[0] == word.as_str()),
+                "missing example for {word}"
+            );
+        }
+    }
     let mut failures = Vec::new();
-    for command in sinex_protocol::COMMANDS {
-        for example in command.examples {
-            let mut words = words(example);
-            assert_eq!(words[0], "sinexctl", "{example}");
-            assert_eq!(words[1], command.name, "{example}");
-            for word in &mut words {
-                *word = match word.as_str() {
-                    "/synthetic/example.png" => image.display().to_string(),
-                    "/synthetic/history.zsh" => history.display().to_string(),
-                    "/synthetic/library-sidecar.json" => sidecar.display().to_string(),
-                    "/synthetic/identity.age" => identity_file.display().to_string(),
-                    "library:example" => item.clone(),
-                    "01910000-0000-7000-8000-000000000001"
-                        if command.name == "library-release-copy" =>
-                    {
-                        copy_event.to_string()
-                    }
-                    "blake3:0000000000000000000000000000000000000000000000000000000000000000"
-                        if command.name == "library-release-copy" =>
-                    {
-                        copies[0].content.clone()
-                    }
-                    _ => word.clone(),
-                };
+    for example in examples {
+        let words: Vec<_> = example.iter().map(|word| word.to_string()).collect();
+        let mut request = match sinex_commands::declarations()
+            .parse_cli(&words, sinex_model::OperationId::new().to_string())
+        {
+            Ok(parsed) => parsed.request,
+            Err(error) => {
+                failures.push(format!("{example:?}: {error}"));
+                continue;
             }
-            let matches = match cli::subcommand(command).try_get_matches_from(&words[1..]) {
-                Ok(matches) => matches,
-                Err(error) => {
-                    failures.push(format!("{example}: {error}"));
-                    continue;
-                }
-            };
-            let mut request =
-                match Request::from_args(command.name, cli::arguments(command, &matches)) {
-                    Ok(request) => request,
-                    Err(error) => {
-                        failures.push(format!("{example}: {error}"));
-                        continue;
-                    }
-                };
-            // The CLI reads the explicitly named identity file before sending the request.
-            if let Request::Unlock { identity, .. } = &mut request {
-                *identity = std::fs::read_to_string(&*identity).unwrap();
-            }
-            let (_, body) = call_unbounded(
-                &world,
-                Some(OPERATOR),
-                serde_json::to_value(request).unwrap(),
-            )
-            .await;
-            if command.name == "library-release-copy" {
-                assert_eq!(body["result"]["bytes_removed"], true, "{body}");
-            }
-            let reply: sinex_protocol::Reply = serde_json::from_value(body.clone()).unwrap();
-            if reply
-                .failure()
-                .is_some_and(|failure| failure.kind.http_status() == Some(400))
-            {
-                failures.push(format!("{example}: {body}"));
-            }
+        };
+        assert_eq!(
+            request.operation,
+            example[0].replace('-', "_"),
+            "{example:?}"
+        );
+        if request.operation == "unlock" {
+            // The CLI reads the named identity file before sending the request.
+            let file = request.arguments["identity"].as_str().unwrap();
+            let key = std::fs::read_to_string(file).unwrap();
+            request.arguments["identity"] = json!(key);
+        }
+        let (status, body) = declared(&world, Some(OPERATOR), request).await;
+        if example[0] == "library-release-copy" {
+            assert_eq!(body["value"]["bytes_removed"], true, "{body}");
+        }
+        // Some references are intentionally absent from the fixture.
+        // Every command must still decode and reach its handler.
+        if status == StatusCode::BAD_REQUEST || status.is_server_error() {
+            failures.push(format!("{example:?}: {body}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

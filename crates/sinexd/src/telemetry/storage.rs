@@ -12,6 +12,7 @@ pub(crate) struct Volume {
     filesystem: Option<u64>,
     components: Vec<String>,
     available_bytes: Option<u64>,
+    lowest_available_bytes: Option<u64>,
     first_sample: Option<Timestamp>,
     last_sample: Option<Timestamp>,
     consumed_bytes: Option<u64>,
@@ -56,8 +57,13 @@ impl Volume {
         )
     }
     pub(super) fn reading(&self) -> Option<sinex_store::telemetry::Reading> {
-        let mut measures =
-            BTreeMap::from([("available_bytes".into(), self.available_bytes? as f64)]);
+        let mut measures = BTreeMap::from([
+            ("available_bytes".into(), self.available_bytes? as f64),
+            (
+                "lowest_available_bytes".into(),
+                self.lowest_available_bytes? as f64,
+            ),
+        ]);
         if let Some(bytes) = self.consumed_bytes {
             measures.insert("consumed_bytes".into(), bytes as f64);
         }
@@ -84,19 +90,19 @@ pub(super) fn capacity(path: &Path) -> Result<(u64, u64), String> {
     Ok((fs.f_fsid, available))
 }
 
-/// The samples an estimate reads. A day holds the build trees and exports that
-/// take space and give it back.
-pub(crate) const WINDOW: Duration = Duration::from_secs(86400);
+/// Compare the latest day with the two preceding days so an overnight build
+/// and its cleanup can both contribute to the estimate.
+pub(crate) const WINDOW: Duration = Duration::from_secs(3 * 86400);
+const MIN_HISTORY: Duration = Duration::from_secs(6 * 3600);
 
 fn nanos(duration: Duration) -> i128 {
     i128::try_from(duration.as_nanos()).unwrap_or(i128::MAX)
 }
 
-/// How fast free space shrank between the earlier and the later half of a
-/// window. The halves are compared by their means, so space held for a short
-/// while weighs only as long as it was held, wherever in the window that was.
+/// Rate between the mean observations of two periods. A brief dip affects
+/// only a few samples even when it coincides with the edge of a period.
 struct Trend {
-    first: Timestamp,
+    consumed_bytes: u64,
     bytes_per_second: f64,
 }
 
@@ -108,37 +114,31 @@ impl Trend {
             f64::INFINITY
         }
     }
-
-    /// What the window took at this rate; zero when space was given back.
-    fn consumed(&self, at: Timestamp) -> u64 {
-        let seconds = (at.unix_ns() - self.first.unix_ns()) as f64 / 1e9;
-        (self.bytes_per_second * seconds).round().max(0.) as u64
-    }
 }
 
-/// The trend of `samples`, once they cover a quarter of the window.
+/// During warmup use the same proportions of the available history.
 fn trend(samples: &VecDeque<(Timestamp, u64)>, at: Timestamp) -> Option<Trend> {
     let age = |t: Timestamp| at.unix_ns() - t.unix_ns();
     let first = samples.front()?.0;
     let covered = age(first);
-    if covered < nanos(WINDOW) / 4 {
+    if covered < nanos(MIN_HISTORY) {
         return None;
     }
-    let middle = samples.partition_point(|(t, _)| age(*t) > covered / 2);
-    // Mean age in seconds and mean free bytes of a half.
-    let mean = |half: std::ops::Range<usize>| {
-        let n = half.len() as f64;
+    let split = samples.partition_point(|(t, _)| age(*t) > covered / 3);
+    let mean = |period: std::ops::Range<usize>| {
+        let n = period.len() as f64;
         let (ages, free) = samples
-            .range(half)
+            .range(period)
             .fold((0., 0.), |(ages, bytes), (t, free)| {
                 (ages + age(*t) as f64 / 1e9, bytes + *free as f64)
             });
         (ages / n, free / n)
     };
-    let (earlier, later) = (mean(0..middle), mean(middle..samples.len()));
+    let (earlier, later) = (mean(0..split), mean(split..samples.len()));
+    let bytes_per_second = (earlier.1 - later.1) / (earlier.0 - later.0);
     Some(Trend {
-        first,
-        bytes_per_second: (earlier.1 - later.1) / (earlier.0 - later.0),
+        consumed_bytes: (bytes_per_second * (covered as f64 / 1e9)).round().max(0.) as u64,
+        bytes_per_second,
     })
 }
 
@@ -177,23 +177,26 @@ impl History {
                 }
             }
         }
-        self.0.retain(|id, _| volumes.contains_key(id));
+        // A failed stat is a missing sample. Keep the recent observations
+        // so the next successful measurement can still use them.
+        self.0.retain(|_, samples| {
+            samples.retain(|(t, _)| *t < at && at.unix_ns() - t.unix_ns() <= nanos(WINDOW));
+            !samples.is_empty()
+        });
         for (id, mut volume) in volumes {
             let free = volume.available_bytes.expect("successful observation");
             let samples = self.0.entry(id).or_default();
-            // A clock set back leaves samples that are not before this one.
-            samples.retain(|(t, _)| *t < at && at.unix_ns() - t.unix_ns() <= nanos(WINDOW));
             samples.push_back((at, free));
+            volume.lowest_available_bytes = samples.iter().map(|(_, bytes)| *bytes).min();
             volume.first_sample = samples.front().map(|(t, _)| *t);
             volume.last_sample = Some(at);
             match trend(samples, at) {
                 _ if free == 0 => volume.seconds_left = Some(0),
                 None => volume.reason = Some("insufficient history".into()),
                 Some(trend) => {
-                    volume.first_sample = Some(trend.first);
-                    volume.consumed_bytes = Some(trend.consumed(at));
+                    volume.consumed_bytes = Some(trend.consumed_bytes);
                     let seconds = trend.seconds_left(free);
-                    if trend.consumed(at) == 0 {
+                    if trend.consumed_bytes == 0 {
                         volume.reason = Some("no observed growth".into());
                     } else if seconds < u64::MAX as f64 {
                         volume.seconds_left = Some(seconds as u64);

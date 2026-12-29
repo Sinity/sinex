@@ -21,7 +21,7 @@ use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{
     CaptureOption, CaptureStream, CaptureValue, CapturedBy, DiscoverySpec,
 };
-use sinex_source_core::drivers::media::{self, Media};
+use sinex_source_core::drivers::media::{self, Media, Recording};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordContext, RecordError};
 use sinex_source_core::{Stateless, StatelessParser};
@@ -123,7 +123,7 @@ const GAP: &str = "gap";
 /// Publish a gap segment: `missing` (`screen` or `audio`) could not be
 /// captured for `target` over the interval, for the reason `failure` holds.
 fn publish_gap(
-    spool: &Path,
+    recording: Recording<'_>,
     missing: &str,
     target: &str,
     (start, end): (Timestamp, Timestamp),
@@ -137,7 +137,7 @@ fn publish_gap(
         *reported = Some(report);
     }
     write_gap(
-        spool,
+        recording,
         missing,
         target,
         (start, end),
@@ -153,30 +153,33 @@ fn watching(
     target: &str,
 ) -> std::io::Result<sinex_source_core::drivers::live_stream::Watch> {
     media::watching(spool, |start, end, reason| {
-        write_gap(spool, missing, target, (start, end), reason, &json!({}))
+        write_gap(
+            Recording::begin(spool)?,
+            missing,
+            target,
+            (start, end),
+            reason,
+            &json!({}),
+        )
     })
 }
 
 fn write_gap(
-    spool: &Path,
+    recording: Recording<'_>,
     missing: &str,
     target: &str,
     (start, end): (Timestamp, Timestamp),
     reason: &str,
     failure: &Value,
 ) -> std::io::Result<()> {
-    let stem = stem(start, end, &format!("{missing}-{target}-gap"));
-    let partial = spool.join(format!("{stem}.gap.partial"));
+    let partial = recording.partial("gap");
     std::fs::write(
         &partial,
         serde_json::to_vec(failure).expect("JSON serializes"),
     )?;
-    media::publish_segment(
-        spool,
-        &partial,
-        &stem,
+    recording.publish(
         "gap",
-        &json!({
+        json!({
             "kind": GAP, "missing": missing, "target": target, "reason": reason,
             "started_ns": start.unix_ns().to_string(), "ended_ns": end.unix_ns().to_string(),
             "media_type": "application/json",
@@ -237,10 +240,6 @@ pub fn driver(spool: PathBuf, host: String, kind: &str) -> Media {
     }
 }
 
-fn stem(start: Timestamp, end: Timestamp, kind: &str) -> String {
-    format!("{:020}-{:020}.{kind}", start.unix_ns(), end.unix_ns())
-}
-
 /// Outputs (monitors) and their pixel sizes, from Hyprland.
 pub fn outputs() -> Vec<(String, u32, u32)> {
     outputs_until(&sinex_source_core::capture::CaptureStop::new(None))
@@ -286,11 +285,10 @@ pub(crate) fn capture_screen(
             targets.push((None, 0, 0));
         }
         for (output, width, height) in targets {
+            let recording = Recording::begin(spool)?;
             let at = Timestamp::now();
-            let kind = format!("screen-{}", output.as_deref().unwrap_or("all"));
-            let st = stem(at, at, &kind);
-            let partial = spool.join(format!("{st}.jpg.partial"));
-            let errors = spool.join(format!(".{st}.stderr.partial"));
+            let partial = recording.partial("jpg");
+            let errors = recording.partial("stderr");
             let mut grim = Command::new(programs.still);
             if let Some(o) = &output {
                 grim.args(["-o", o]);
@@ -315,7 +313,7 @@ pub(crate) fn capture_screen(
                     break;
                 }
                 publish_gap(
-                    spool,
+                    recording,
                     "screen",
                     output.as_deref().unwrap_or("all"),
                     (at, at),
@@ -325,12 +323,9 @@ pub(crate) fn capture_screen(
                 continue;
             }
             remove_temporary(&errors);
-            media::publish_segment(
-                spool,
-                &partial,
-                &st,
+            recording.publish(
                 "jpg",
-                &json!({
+                json!({
                     "kind": "screen", "started_ns": at.unix_ns().to_string(), "ended_ns": at.unix_ns().to_string(),
                     "mime": "image/jpeg", "target": output.as_deref().unwrap_or("all"),
                     "width": (width > 0).then_some(width), "height": (height > 0).then_some(height),
@@ -364,15 +359,16 @@ fn capture_audio(
     let mut n = 0;
     let mut reported = None;
     while !stop.stopped() {
+        let recording = Recording::begin(spool)?;
         let start = Timestamp::now();
-        let wav = spool.join(format!(".{}.wav.partial", start.unix_ns()));
+        let wav = recording.partial("wav");
         let mut command = Command::new("pw-record");
         command
             .args(["--rate", "16000", "--channels", "1", "--format", "s16"])
             .arg(&wav)
             .stdin(Stdio::null())
             .stdout(Stdio::null());
-        let errors = spool.join(format!(".{}.stderr.partial", start.unix_ns()));
+        let errors = recording.partial("stderr");
         command.stderr(std::fs::File::create(&errors)?);
         let ended = match stop.spawn(&mut command) {
             Ok(None) => {
@@ -397,7 +393,7 @@ fn capture_audio(
                 break;
             }
             publish_gap(
-                spool,
+                recording,
                 "audio",
                 "default",
                 (start, end),
@@ -407,9 +403,8 @@ fn capture_audio(
             continue;
         }
         remove_temporary(&errors);
-        let st = stem(start, end, "audio");
-        let (file, ext, mime) = if encode {
-            let ogg = spool.join(format!(".{}.ogg.partial", start.unix_ns()));
+        let (ext, mime) = if encode {
+            let ogg = recording.partial("ogg");
             let mut command = Command::new("ffmpeg");
             command
                 .args(["-loglevel", "error", "-y", "-i"])
@@ -425,19 +420,17 @@ fn capture_audio(
                 std::fs::File::open(&ogg)?.sync_all()?;
                 std::fs::File::open(spool)?.sync_all()?;
                 std::fs::remove_file(&wav)?;
-                (ogg, "ogg", "audio/ogg")
+                ("ogg", "audio/ogg")
             } else {
-                (wav, "wav", "audio/wav")
+                remove_temporary(&ogg);
+                ("wav", "audio/wav")
             }
         } else {
-            (wav, "wav", "audio/wav")
+            ("wav", "audio/wav")
         };
-        media::publish_segment(
-            spool,
-            &file,
-            &st,
+        recording.publish(
             ext,
-            &json!({
+            json!({
                 "kind": "audio", "started_ns": start.unix_ns().to_string(), "ended_ns": end.unix_ns().to_string(),
                 "mime": mime, "target": "default", "media_type": mime,
             }),

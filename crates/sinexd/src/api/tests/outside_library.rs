@@ -127,6 +127,23 @@ async fn copies_read_outside_equal_the_daemons(db: devkit::pg::TestDatabase) {
         Some(quoted.clone())
     );
 
+    // Losing the external bytes does not change the recorded evidence. Even
+    // a same-size replacement cannot be opened as the original.
+    std::fs::write(&quoted, b"else bytes").unwrap();
+    let unavailable = copies(&w, READ, "", &content).await;
+    assert_eq!(unavailable.as_of, read.as_of);
+    assert_eq!(json!(unavailable.copies), json!(read.copies));
+    assert_eq!(
+        sinex_media::verified_copy(&client, &content).await.unwrap(),
+        None
+    );
+    std::fs::remove_file(&quoted).unwrap();
+    assert_eq!(
+        sinex_media::verified_copy(&client, &content).await.unwrap(),
+        None
+    );
+    std::fs::write(&quoted, bytes).unwrap();
+
     // An archived copy is no longer one, except where it still was.
     let (status, archived) = surface::rows_as(
         &w,

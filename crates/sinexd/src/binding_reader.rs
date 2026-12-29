@@ -217,8 +217,15 @@ impl Results<'_> {
         if established(&result) {
             let mut observation = coverage::outcome(binding, self.started_at, &result);
             observation.observed_run = run;
-            self.coverage
-                .observe(observation, reader.source.spec().expect.every());
+            // An unchanged provider read proves contact. An empty spool
+            // only proves the reader can reach the spool, not its producer.
+            let spec = reader.source.spec();
+            use sinex_source_core::registry::Shape;
+            let refresh = match spec.intake.shape() {
+                Some(Shape::LiveStream | Shape::Media) => spec.expect.every(),
+                _ => spec.expect.every().or_else(|| spec.expect.silent_after()),
+            };
+            self.coverage.observe(observation, refresh);
         }
         self.list.push((binding.source.clone(), result));
     }

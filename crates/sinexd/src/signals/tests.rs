@@ -148,6 +148,57 @@ fn output(deliveries: Vec<::signals::Delivery>) -> ::signals::AdvanceOutput {
 }
 
 #[devkit::test]
+async fn checkpoint_without_deliveries_checks_both_inputs_and_revision(
+    db: devkit::pg::TestDatabase,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = crate::reader_context::ReaderContext::open_with_keys(
+        &db.url(None),
+        dir.path(),
+        crate::dirty_keys::Registered::new(
+            &[],
+            sinex_model::time_settings::TimeSettings::new("UTC", 4, 0).unwrap(),
+        ),
+        false,
+    )
+    .await
+    .unwrap();
+    let head = sinex_store::query::current_seq(&mut context.read_conn)
+        .await
+        .unwrap();
+    let commit = |observed_seq| {
+        Box::new(Commit {
+            host: "synthetic".into(),
+            class: Class::Guarded,
+            deliveries: None,
+            expected_revision: None,
+            observed_seq: Some(observed_seq),
+            checkpoint: state(),
+        })
+    };
+    let writer = &context.writer;
+    assert!(matches!(
+        writer.submit_signals(None, commit(head - 1), None).await,
+        Err(WriteError::Stale(_))
+    ));
+    writer
+        .submit_signals(None, commit(head), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        writer.submit_signals(None, commit(head), None).await,
+        Err(WriteError::Stale(_))
+    ));
+    let saved = sinex_store::signals::load(&mut context.read_conn, "synthetic")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.revision, 1);
+    assert_eq!(saved.checkpoint.observed_seq, head);
+    context.close().await.unwrap();
+}
+
+#[devkit::test]
 async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_either_deadline(
     db: devkit::pg::TestDatabase,
 ) {
@@ -234,52 +285,36 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
     // Creating an ordinary watch while temporarily unlocked must not
     // give the background evaluator access to sealed data or depend on it.
     use age::secrecy::ExposeSecret;
-    use sinex_protocol::{Access, Reply, Request};
-    let unlock = Request::Unlock {
-        identity: sinex_sealing::Identity::generate()
-            .to_string()
-            .expose_secret()
-            .to_owned(),
-        minutes: Some(5),
-    };
-    // These calls set the test up; the wall-clock read budget of a request
-    // is not what it checks, and a loaded machine can exhaust the default.
-    let unbounded = |request| sinex_protocol::Call {
-        request,
-        deadline: command_surface::Deadline::None,
-    };
-    assert!(matches!(
-        api.call(unbounded(unlock), Access::Operator).await,
-        Reply::Ok { .. }
-    ));
-    let reply = api
-        .call(
-            unbounded(Request::Watch {
-                action: "add".into(),
-                name: None,
-                rule: Some(
-                    json!({
-                        "name": "silence",
-                        "query": "sources where source = test.silence AND state = stalled | count",
-                        "fires": {"on_threshold": {"value": 0, "compare": ">"}},
-                    })
-                    .to_string(),
-                ),
-                page_size: None,
-                cursor: None,
-            }),
-            sinex_protocol::Access::Operator,
-        )
-        .await;
-    assert!(
-        matches!(reply, sinex_protocol::Reply::Ok { .. }),
-        "{reply:?}"
-    );
-
-    assert!(matches!(
-        api.call(unbounded(Request::Lock), Access::Operator).await,
-        Reply::Ok { .. }
-    ));
+    {
+        let table = crate::api::operation_table(api.clone());
+        let identity = sinex_sealing::Identity::generate().to_string();
+        let watch = json!({
+            "name": "capture-stalled-test.silence",
+            "query": "sources where source = test.silence AND state = stalled | count",
+            "fires": {"on_threshold": {"value": 0, "compare": ">"}},
+        });
+        for (operation, arguments) in [
+            (
+                "unlock",
+                json!({"identity": identity.expose_secret(), "minutes": 5}),
+            ),
+            ("watch", json!({"action": "add", "rule": watch.to_string()})),
+            ("lock", json!({})),
+        ] {
+            let mut request = command_surface::RunnableRequest::new(
+                operation,
+                arguments,
+                sinex_model::OperationId::new().to_string(),
+            );
+            request.deadline = command_surface::Deadline::None;
+            let answer = crate::admin::local_call(&api, &table, request).await;
+            assert!(
+                answer.value().is_some(),
+                "{operation}: {:?}",
+                answer.failure()
+            );
+        }
+    }
     let calendar = calendar();
     let host = Host {
         api: &api,
@@ -1124,7 +1159,6 @@ async fn slow_outlet_does_not_hold_the_writer_and_unknown_attempt_is_not_resent_
         },
     );
     {
-        let _serial: crate::writer::WatchTurn = context.writer.lock_watches().await;
         let mut conn = api.reads.acquire().await.unwrap();
         persist(
             &api,
@@ -1139,7 +1173,6 @@ async fn slow_outlet_does_not_hold_the_writer_and_unknown_attempt_is_not_resent_
                 checkpoint,
             },
             Timestamp::now(),
-            &_serial,
         )
         .await
         .unwrap();
@@ -1167,7 +1200,6 @@ async fn slow_outlet_does_not_hold_the_writer_and_unknown_attempt_is_not_resent_
         // A second writer can commit a checkpoint even though the HTTP
         // request has no response and its dispatch future is still alive.
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            let serial = context.writer.lock_watches().await;
             persist(
                 &api,
                 &mut observer,
@@ -1181,7 +1213,6 @@ async fn slow_outlet_does_not_hold_the_writer_and_unknown_attempt_is_not_resent_
                     checkpoint: saved.checkpoint,
                 },
                 Timestamp::now(),
-                &serial,
             )
             .await
             .unwrap();
@@ -1374,7 +1405,28 @@ fn storage_crossings_reach_the_host_once_and_rearm_on_recovery() {
     let mut state = state();
     let mut delivered = Vec::new();
     for (i, days) in [15, 14, 13, 12, 3, 2, 1, 16, 13].into_iter().enumerate() {
-        let at = (i as i64 + 1) * 60_000;
+        // After the interruption the last sample ages out. A fresh reading
+        // still below the threshold must not cause another interruption.
+        if i == 6 {
+            let open: Vec<_> = state.open.keys().cloned().collect();
+            assert!(!open.is_empty());
+            evaluate::withdraw_missing(&mut state, None, &BTreeSet::new(), &BTreeMap::new());
+            let gap = state
+                .evaluator
+                .advance(600_000, &calendar(), &mut state.host)
+                .unwrap();
+            assert!(gap.deliveries.is_empty());
+            record_output(
+                &config(true),
+                &mut state,
+                gap,
+                mark(),
+                timestamp(600_000).unwrap(),
+            )
+            .unwrap();
+            assert!(open.iter().all(|id| state.open.contains_key(id)));
+        }
+        let at = (i as i64 + 1) * 60_000 + if i >= 6 { 300_000 } else { 0 };
         let event = EventId::new();
         let sample = sinex_store::telemetry::Sample {
             component: "filesystem".into(),
@@ -1388,7 +1440,6 @@ fn storage_crossings_reach_the_host_once_and_rearm_on_recovery() {
             (event, &sample),
             at,
             mark(),
-            &mut BTreeSet::new(),
             &BTreeMap::new(),
         )
         .unwrap();
@@ -1417,4 +1468,122 @@ fn storage_crossings_reach_the_host_once_and_rearm_on_recovery() {
         }
     }
     assert_eq!(delivered, [(2, false), (5, true), (8, false)]);
+}
+
+fn source_watch() -> sinex_store::query::SourceWatch {
+    sinex_store::query::SourceWatch {
+        name: "test.input".into(),
+        event: EventId::new().0,
+        stalled: None,
+        reason: None,
+        next_change: None,
+        expiring: None,
+        urgent: None,
+    }
+}
+
+fn tick_source(
+    state: &mut Checkpoint,
+    watch: &sinex_store::query::SourceWatch,
+    at: i64,
+    authored: &BTreeMap<String, (EventId, sinex_model::event_types::signal::RuleWritten)>,
+) -> (Vec<::signals::Delivery>, BTreeMap<String, i64>) {
+    let mut wanted = BTreeSet::new();
+    let mut deadlines = BTreeMap::new();
+    evaluate::observe_source(
+        state,
+        &calendar(),
+        watch,
+        at,
+        mark(),
+        &mut evaluate::Selection {
+            subset: None,
+            authored,
+            wanted: &mut wanted,
+            deadlines: &mut deadlines,
+        },
+    )
+    .unwrap();
+    evaluate::withdraw_missing(state, None, &wanted, authored);
+    let output = state
+        .evaluator
+        .advance(at, &calendar(), &mut state.host)
+        .unwrap();
+    (output.deliveries, deadlines)
+}
+
+#[devkit::test]
+fn stall_notifies_once_and_again_after_recovery() {
+    let mut state = state();
+    let mut watch = source_watch();
+    let mut delivered = Vec::new();
+    for (at, start) in [
+        (1, None),
+        (2, Some(2)),
+        (3, Some(2)),
+        (4, None),
+        (5, Some(5)),
+    ] {
+        watch.stalled = start.map(|t| timestamp(t).unwrap().0);
+        let (output, _) = tick_source(&mut state, &watch, at, &BTreeMap::new());
+        for delivery in output {
+            assert_eq!(delivery.fired.rule_name, "capture-stalled-test.input");
+            assert_eq!(
+                delivery.fired.basis[0].reference,
+                format!("sinex:ev/{}", watch.event)
+            );
+            delivered.push((at, delivery.id().to_owned()));
+        }
+    }
+    assert_eq!(
+        delivered.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+        [2, 5]
+    );
+    assert_ne!(delivered[0].1, delivered[1].1);
+}
+
+#[devkit::test]
+fn the_expiry_notice_fires_before_the_provider_drops_data() {
+    let mut state = state();
+    let mut watch = source_watch();
+    watch.expiring = Some(timestamp(20).unwrap().0);
+    watch.urgent = Some(timestamp(30).unwrap().0);
+    let (first, deadlines) = tick_source(&mut state, &watch, 1, &BTreeMap::new());
+    assert!(first.is_empty());
+    assert_eq!(deadlines["source/source-expiring-test.input"], 20);
+    assert_eq!(deadlines["source/expiring-now-test.input"], 30);
+    let (warning, _) = tick_source(&mut state, &watch, 20, &BTreeMap::new());
+    assert_eq!(warning.len(), 1);
+    assert_eq!(warning[0].fired.channel, ::signals::Channel::Notice);
+    let (urgent, _) = tick_source(&mut state, &watch, 30, &BTreeMap::new());
+    assert_eq!(urgent.len(), 1);
+    assert_eq!(urgent[0].fired.channel, ::signals::Channel::Interrupt);
+}
+
+#[devkit::test]
+fn authored_rule_replaces_shipped_and_withdrawal_restores_it() {
+    let mut state = state();
+    let watch = source_watch();
+    let name = "capture-stalled-test.input";
+    let key = format!("source/{name}");
+    let authored = rule(name, "notice");
+    let active = BTreeMap::from([(
+        name.to_owned(),
+        (
+            authored.event,
+            sinex_model::event_types::signal::RuleWritten {
+                name: name.into(),
+                active: authored.active,
+                withdrawn: false,
+                grants: vec![],
+                written_at: timestamp(2).unwrap(),
+            },
+        ),
+    )]);
+    tick_source(&mut state, &watch, 1, &BTreeMap::new());
+    assert!(state.rules.contains_key(&key));
+    tick_source(&mut state, &watch, 2, &active);
+    assert!(!state.rules.contains_key(&key));
+    tick_source(&mut state, &watch, 3, &BTreeMap::new());
+    assert!(state.rules.contains_key(&key));
 }

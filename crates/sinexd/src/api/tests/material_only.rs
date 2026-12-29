@@ -62,12 +62,12 @@ async fn material_only_tombstone_removes_old_local_flow_readings(db: devkit::pg:
     .await
     .unwrap();
 
-    let request = json!({"method":"tombstone","source":"network.netflow","material_only":true});
+    let request = json!({"source":"network.netflow","material_only":true});
     let mut preview = request.clone();
     preview["dry_run"] = true.into();
-    let (_, before) = call_unbounded(&w, Some(OPERATOR), preview.clone()).await;
+    let (_, before) = domain(&w, Some(OPERATOR), "tombstone", preview.clone()).await;
     assert_eq!(before["outcome"], "ok", "{before}");
-    assert_eq!(before["result"]["matching_readings"], local_ids.len());
+    assert_eq!(before["value"]["matching_readings"], local_ids.len());
     let remote_before: (Value, Value, Value) = sqlx::query_as(
         "SELECT to_jsonb(e), to_jsonb(s), to_jsonb(l) FROM core.events e
          JOIN core.search_text s ON s.event_id = e.id
@@ -78,18 +78,15 @@ async fn material_only_tombstone_removes_old_local_flow_readings(db: devkit::pg:
     .await
     .unwrap();
 
-    let (_, removed) = call_unbounded(&w, Some(OPERATOR), request).await;
+    let (_, removed) = domain(&w, Some(OPERATOR), "tombstone", request).await;
     assert_eq!(removed["outcome"], "ok", "{removed}");
+    assert_eq!(removed["value"]["cascade"]["archived"]["lake.observed"], 32);
     assert_eq!(
-        removed["result"]["cascade"]["archived"]["lake.observed"],
-        32
-    );
-    assert_eq!(
-        removed["result"]["cascade"]["tombstoned"]["lake.observed"],
+        removed["value"]["cascade"]["tombstoned"]["lake.observed"],
         33
     );
-    assert_eq!(removed["result"]["cascade"]["materials"], 0);
-    assert!(removed["result"]["batches"].as_u64().unwrap() > 1);
+    assert_eq!(removed["value"]["cascade"]["materials"], 0);
+    assert!(removed["value"]["batches"].as_u64().unwrap() > 1);
     for (table, id) in [
         ("core.events", "id"),
         ("core.search_text", "event_id"),
@@ -114,7 +111,7 @@ async fn material_only_tombstone_removes_old_local_flow_readings(db: devkit::pg:
     .await
     .unwrap();
     assert_eq!(remote_before, remote_after);
-    let (_, after) = call_unbounded(&w, Some(OPERATOR), preview).await;
+    let (_, after) = domain(&w, Some(OPERATOR), "tombstone", preview).await;
     assert_eq!(after["outcome"], "ok", "{after}");
-    assert_eq!(after["result"]["matching_readings"], 0);
+    assert_eq!(after["value"]["matching_readings"], 0);
 }

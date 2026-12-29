@@ -743,7 +743,12 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
     let sink = Sink(context.blobs.clone());
     let (_stop, stop) = watch::channel(false);
     let append = |writer: &mut SpoolWriter, cursor: &str, message: &str| {
-        writer.append(sinex_model::Timestamp::now(),&serde_json::to_vec(&serde_json::json!({"__CURSOR":cursor,"__REALTIME_TIMESTAMP":"1000000","MESSAGE":message,"_HOSTNAME":"synthetic-host"})).unwrap()).unwrap();
+        let entry = format!(
+            "__CURSOR={cursor}\n__REALTIME_TIMESTAMP=1000000\nMESSAGE={message}\n_HOSTNAME=synthetic-host\n\n"
+        );
+        writer
+            .append(sinex_model::Timestamp::now(), entry.as_bytes())
+            .unwrap();
         writer.sync().unwrap();
     };
     let mut capture = SpoolWriter::open(&spool, Rotation::default()).unwrap();
@@ -772,6 +777,8 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
     .unwrap();
     assert_eq!(original_ids.len(), 1);
     append(&mut capture, "pending-cursor", "pending-before-hold");
+    let generation = ["000000000000.stream", "000000000000.times"];
+    let pending = generation.map(|name| std::fs::read(spool.join(name)).unwrap());
     // Keep a real binding round in acquisition while backup fixes its position.
     // Only the wrapper's first poll is stopped; the real spool driver,
     // admission, cursor and spool file removal paths stay in use.
@@ -900,10 +907,12 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
     {
         result.unwrap();
     }
-    assert!(
-        !spool.join("000000000000.ndjson").exists(),
-        "spool file removal must delete the older generation"
-    );
+    for name in generation {
+        assert!(
+            !spool.join(name).try_exists().unwrap(),
+            "spool removal left {name}"
+        );
+    }
     let current: i64 =
         sqlx::query_scalar("SELECT count(*) FROM core.events WHERE source='machine.journald'")
             .fetch_one(&mut context.read_conn)
@@ -924,6 +933,10 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
         &std::sync::atomic::AtomicBool::new(false),
     )
     .unwrap();
+    assert_eq!(
+        generation.map(|name| std::fs::read(spool.join(name)).unwrap()),
+        pending
+    );
     capture_tree(
         &artifact.join("main/segments"),
         &restored_store.join("segments"),

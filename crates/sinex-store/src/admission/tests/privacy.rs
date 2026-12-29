@@ -192,6 +192,7 @@ async fn guarded_values_leave_only_with_the_grant(db: devkit::pg::TestDatabase) 
         .unwrap();
     let e = imported("terminal.zsh-history", "ssh vault.example", record());
     let id = e.id;
+    let original = e.payload.clone();
     admit_one(&mut conn, &batch(RunId::new(), vec![e])).await;
     let open = imported("terminal.atuin", "ls -la", record());
     admit_one(&mut conn, &batch(RunId::new(), vec![open])).await;
@@ -232,7 +233,7 @@ async fn guarded_values_leave_only_with_the_grant(db: devkit::pg::TestDatabase) 
         "search does not match text the caller may not read"
     );
     let (p, _, _, found) = view("guarded")(&mut conn).await;
-    assert_eq!(p["command"], "ssh vault.example");
+    assert_eq!(p, original, "a class floor alone keeps every payload field");
     assert_eq!(found, 1);
 
     // Read-only SQL runs as sinex_reader, which reaches events only through

@@ -330,6 +330,9 @@ pub enum ArchiveRequest {
     Replay {
         scope: ReplayScope,
         operation: OperationId,
+        /// First byte to include in the first material and first byte to
+        /// exclude in the last. Interior materials are always read whole.
+        offsets: std::ops::Range<Option<i64>>,
         /// Records whose replay failed; their live readings stay.
         failed_records: Vec<RecordLocation>,
     },

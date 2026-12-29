@@ -73,6 +73,38 @@ fn rotation_preserves_capture_and_acknowledgment_releases_only_unpinned_predeces
     assert_eq!(segments(root).unwrap(), [1]);
 }
 
+/// A producer has already committed the previous segment and removed it.
+/// A saved cursor must still link the next segment of that same capture.
+#[devkit::test]
+fn deployed_state_samples_continue_a_binary_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let cursor = json!({
+        "segment": 4, "capture_uuid": "a", "part_index": 8, "through": 112,
+        "material": "018f0000-0000-7000-8000-000000000001",
+        "inner": {"offset": 112, "size": 112, "mtime_ns": 10, "ctime_ns": 11,
+            "inode": 23, "looked_ns": 30, "window": "prefix",
+            "material": "018f0000-0000-7000-8000-000000000001", "part_index": 0, "through": 112}
+    });
+    let bytes = [
+        header("a"),
+        pcapng::packet(0, 3, 5, b"example", "{}").unwrap(),
+    ]
+    .concat();
+    std::fs::write(dir.path().join("000000000005.pcapng"), &bytes).unwrap();
+    let material = reader(dir.path()).poll(&cursor).unwrap().material.unwrap();
+    assert_eq!(material.part_index, 9);
+    assert_eq!(json!(material.previous_part), cursor["material"]);
+    assert_eq!(material.manifest.previous_through, Some(112));
+    assert_eq!(body(&material), bytes);
+    assert!(
+        reader(dir.path())
+            .poll(&admitted(&material))
+            .unwrap()
+            .material
+            .is_none()
+    );
+}
+
 /// A backup restores a segment's bytes in a new file.
 #[devkit::test]
 fn a_restored_segment_is_read_on_from_the_cursor() {

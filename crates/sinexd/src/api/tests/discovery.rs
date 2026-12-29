@@ -2,6 +2,29 @@
 use super::*;
 
 #[devkit::test]
+async fn a_command_cannot_borrow_another_route_or_accept_unrecognized_fields(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    let (status, answer) = post_json(
+        &w,
+        "/v1/analysis-catalog",
+        Some(OPERATOR),
+        json!({"operation":"tombstone", "arguments":{"target":"x"}, "request_id":"mismatched-route"}),
+    ).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    assert_eq!(answer["error"]["kind"], "not_found");
+    for arguments in [
+        json!({"a":"sinex:ev/a"}),
+        json!({"a":"sinex:ev/a", "b":"sinex:ev/b", "actor":"operator"}),
+    ] {
+        let (status, answer) = domain(&w, Some(OPERATOR), "same", arguments).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer["error"]["kind"], "bad_request", "{answer}");
+    }
+}
+
+#[devkit::test]
 async fn discovery_lists_implemented_commands_and_decisions_require_write_access(
     db: devkit::pg::TestDatabase,
 ) {
@@ -18,29 +41,43 @@ async fn discovery_lists_implemented_commands_and_decisions_require_write_access
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let listed: Value = serde_json::from_slice(&bytes).unwrap();
-    let names: Vec<_> = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|command| command["name"].as_str().unwrap())
-        .collect();
-    assert!(!names.contains(&"recall"));
-    for built in ["stage", "same", "distinct", "withdraw-decision"] {
-        assert!(names.contains(&built), "{built}");
-    }
-    for value in [
-        json!({"method":"same", "a":"sinex:ev/a", "b":"sinex:ev/b"}),
-        json!({"method":"distinct", "a":"sinex:ev/a", "b":"sinex:ev/b"}),
+    let catalog: Vec<command_surface::OperationDescription> =
+        serde_json::from_slice(&bytes).unwrap();
+    for (name, route, access) in [
+        ("stage", "/v1/stage", command_surface::Access::Write),
+        ("same", "/v1/same", command_surface::Access::Write),
+        ("distinct", "/v1/distinct", command_surface::Access::Write),
+        (
+            "withdraw_decision",
+            "/v1/withdraw-decision",
+            command_surface::Access::Write,
+        ),
+        (
+            "analysis_catalog",
+            "/v1/analysis-catalog",
+            command_surface::Access::Read,
+        ),
+        (
+            "tombstone",
+            "/v1/tombstone",
+            command_surface::Access::Permanent,
+        ),
     ] {
-        let (status, _) = call_unbounded(&w, Some(READ), value.clone()).await;
+        let entry = catalog.iter().find(|row| row.spec.name == name).unwrap();
+        assert_eq!(entry.spec.http_route.as_deref(), Some(route));
+        assert_eq!(entry.spec.access, access);
+        assert_eq!(entry.spec.command, [name.replace('_', "-")]);
+    }
+    for operation in ["same", "distinct", "withdraw_decision"] {
+        let value = json!({"a":"sinex:ev/a", "b":"sinex:ev/b"});
+        let (status, _) = domain(&w, Some(READ), operation, value.clone()).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        let (status, body) = call_unbounded(&w, Some(AGENT), value).await;
+        let (status, body) = domain(&w, Some(AGENT), operation, value).await;
         // Decisions cite guarded records, which this agent token is not granted.
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert_eq!(body["outcome"], "failed");
-        assert_eq!(body["failure"]["kind"], "refused", "{body}");
-        assert!(!body["failure"]["message"].as_str().unwrap().is_empty());
+        assert_eq!(body["outcome"], "error");
+        assert_eq!(body["error"]["kind"], "refused", "{body}");
+        assert!(!body["error"]["message"].as_str().unwrap().is_empty());
     }
     let events: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events")
         .fetch_one(&w.reads)

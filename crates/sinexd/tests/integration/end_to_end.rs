@@ -842,14 +842,15 @@ async fn visible_a3(c: &mut PgConnection, path: &Path) -> i64 {
 fn clipboard_spool(dir: &Dir, name: &str, texts: &[&str]) -> PathBuf {
     use sinex_source_core::drivers::live_stream;
     use sinex_sources::sources::clipboard;
-    let mut bytes = Vec::new();
+    let spool = dir.path().join(name);
+    let mut writer = live_stream::SpoolWriter::open(&spool, Default::default()).unwrap();
     for (i, text) in texts.iter().enumerate() {
         let line = clipboard::frame("clipboard", &["text/plain".into()], text.as_bytes());
         let received = sinex_model::Timestamp::from_unix_secs(1_600_000_000 + i as i64).unwrap();
-        bytes.extend(live_stream::frame(received, &line));
+        writer.append(received, &line).unwrap();
     }
-    let segment = dir.file(&format!("{name}/000000000000.ndjson"), &bytes);
-    segment.parent().unwrap().to_path_buf()
+    writer.sync().unwrap();
+    spool
 }
 
 /// Comparisons change nothing and name the cascade the operation then moves,
@@ -1367,7 +1368,9 @@ async fn telemetry_samples_use_admission_replay_and_the_event_queries() {
     let t = Target::new(dir.path());
     let zsh = dir.file("zsh", small_zsh().as_bytes());
     t.stage(Some(&zsh), None);
-    let mut spooled = Vec::new();
+    let spool = dir.path().join("telemetry");
+    let mut writer = live_stream::SpoolWriter::open(&spool, Default::default()).unwrap();
+    let mut samples = Vec::new();
     let sampled_start = sinex_model::Timestamp::now().unix_ns() - 3_000_000_000;
     for (i, component) in ["writer", "publisher", "search index"].iter().enumerate() {
         let name = if *component == "publisher" {
@@ -1378,13 +1381,13 @@ async fn telemetry_samples_use_admission_replay_and_the_event_queries() {
         let line = serde_json::json!({"component": component, "name": name, "measures": {"behind": i, "position": i}});
         let at = sinex_model::Timestamp::from_unix_ns(sampled_start + i as i128 * 1_000_000_000)
             .unwrap();
-        spooled.extend(live_stream::frame(at, line.to_string().as_bytes()));
+        samples.push((at, line.to_string()));
     }
     // The same sample can be sent twice in one part, with two locations.
-    let first_line = spooled[..spooled.iter().position(|b| *b == b'\n').unwrap() + 1].to_vec();
-    spooled.extend(first_line);
-    let spool = dir.file("telemetry/000000000000.ndjson", &spooled);
-    let spool = spool.parent().unwrap().to_path_buf();
+    for (at, line) in samples.iter().chain(samples.first()) {
+        writer.append(*at, line.as_bytes()).unwrap();
+    }
+    writer.sync().unwrap();
     let read = |t: &Target| {
         finish(
             t.sinexd(&[

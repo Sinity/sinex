@@ -918,3 +918,31 @@ fn machine_sampling_requires_an_explicit_choice_on_a_capture_node() {
                 && input.reason.as_deref() == Some("operator choice"))
     );
 }
+
+#[cfg(feature = "full")]
+#[devkit::test]
+fn an_undeclared_root_is_distinct_from_a_missing_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = context(dir.path());
+    let notes = |ctx: &DiscoveryContext| {
+        status(ctx)
+            .unwrap()
+            .into_iter()
+            .find(|input| input.format == "notes")
+            .unwrap()
+    };
+    let undeclared = notes(&context);
+    assert_eq!(
+        undeclared.availability,
+        Availability::Unavailable(Cause::UndeclaredRoot)
+    );
+    assert!(undeclared.reason.unwrap().contains("notes"));
+    assert!(undeclared.bindings.is_empty());
+    context
+        .input_roots
+        .insert("notes".into(), vec![dir.path().join("missing")]);
+    assert_eq!(
+        notes(&context).availability,
+        Availability::Unavailable(Cause::NotPresent)
+    );
+}

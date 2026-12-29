@@ -361,6 +361,7 @@ async fn scoped_replay_compares_against_surviving_confirmations_and_refreshes_se
                 host: None,
             },
             archive: vec![ArchiveRequest::Replay {
+                offsets: None..None,
                 failed_records: vec![],
                 scope: sinex_model::ReplayScope {
                     materials: vec![material],

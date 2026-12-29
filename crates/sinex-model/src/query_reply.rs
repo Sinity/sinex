@@ -68,6 +68,14 @@ pub struct QueryPage {
     pub coverage: Option<CoverageFacet>,
 }
 
+/// Recorded counts that differ between two explicitly selected sources.
+/// A missing count means no reading was observed, not proof of an empty hour.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
+pub struct HourDifference {
+    pub hour: String,
+    pub readings: std::collections::BTreeMap<String, Option<i64>>,
+}
+
 /// The coverage of a timed answer, hour by UTC hour of event time. Each hour
 /// of a source is `captured` (Sinex holds a reading of the answer's kinds
 /// from it), else a recorded `gap`, else `empty` (the source was live through

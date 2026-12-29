@@ -7,8 +7,8 @@ use sinex_sources::sources::journald;
 use sqlx::Executor;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn line(n: usize) -> Vec<u8> {
-    serde_json::to_vec(&json!({"__CURSOR":format!("synthetic-{n}"),"__REALTIME_TIMESTAMP":"1700000000000000","MESSAGE":format!("synthetic message {n}")})).unwrap()
+fn journal_entry(n: usize) -> Vec<u8> {
+    format!("__CURSOR=synthetic-{n}\n__REALTIME_TIMESTAMP=1700000000000000\nMESSAGE=synthetic message {n}\n\n").into_bytes()
 }
 fn capture(path: &std::path::Path, count: usize) -> SpoolWriter {
     let mut writer = SpoolWriter::open(
@@ -21,7 +21,7 @@ fn capture(path: &std::path::Path, count: usize) -> SpoolWriter {
     .unwrap();
     for i in 0..count {
         writer
-            .append(sinex_model::Timestamp::now(), &line(i))
+            .append(sinex_model::Timestamp::now(), &journal_entry(i))
             .unwrap();
     }
     writer.sync().unwrap();
@@ -69,7 +69,7 @@ impl Reader for Growing {
         let acquired = self.inner.poll(cursor)?;
         assert!(acquired.material.is_some());
         self.capture
-            .append(sinex_model::Timestamp::now(), &line(poll))
+            .append(sinex_model::Timestamp::now(), &journal_entry(poll))
             .unwrap();
         self.capture.sync().unwrap();
         Ok(acquired)
@@ -124,8 +124,8 @@ async fn normal_turn_visits_second_binding_while_first_always_has_more(
     let second = dir.path().join("second");
     let growing = capture(&first, 1);
     let _second: SpoolWriter = capture(&second, 1);
-    let original_first = std::fs::read(first.join("000000000000.ndjson")).unwrap();
-    let original_second = std::fs::read(second.join("000000000000.ndjson")).unwrap();
+    let original_first = std::fs::read(first.join("000000000000.stream")).unwrap();
+    let original_second = std::fs::read(second.join("000000000000.stream")).unwrap();
     let first_binding = binding(&first);
     let second_binding = binding(&second);
     let polls = Arc::new(AtomicUsize::new(0));
@@ -212,7 +212,8 @@ async fn normal_turn_retry_and_restart_keep_originals_and_committed_cursor(
     let dir = tempfile::tempdir().unwrap();
     let spool = dir.path().join("spool");
     let _capture: SpoolWriter = capture(&spool, 2);
-    let original = std::fs::read(spool.join("000000000000.ndjson")).unwrap();
+    let original = std::fs::read(spool.join("000000000000.stream")).unwrap();
+    let times = std::fs::read(spool.join("000000000000.times")).unwrap();
     let b = binding(&spool);
     let store = dir.path().join("store");
     let mut ctx = ReaderContext::open(
@@ -235,8 +236,12 @@ async fn normal_turn_retry_and_restart_keep_originals_and_committed_cursor(
             .is_none()
     );
     assert_eq!(
-        std::fs::read(spool.join("000000000000.ndjson")).unwrap(),
+        std::fs::read(spool.join("000000000000.stream")).unwrap(),
         original
+    );
+    assert_eq!(
+        std::fs::read(spool.join("000000000000.times")).unwrap(),
+        times
     );
     ctx.read_conn
         .execute(
@@ -491,7 +496,7 @@ async fn closed_segment_turn_cancellation_keeps_next_original_unacknowledged(
     let dir = tempfile::tempdir().unwrap();
     let spool = dir.path().join("spool");
     let _capture: SpoolWriter = capture(&spool, 2);
-    let retained = std::fs::read(spool.join("000000000001.ndjson")).unwrap();
+    let retained = std::fs::read(spool.join("000000000001.stream")).unwrap();
     let binding = binding(&spool);
     let (stop, cancelled) = watch::channel(false);
     let polls = Arc::new(AtomicUsize::new(0));
@@ -549,7 +554,7 @@ async fn closed_segment_turn_cancellation_keeps_next_original_unacknowledged(
         .0;
     assert_eq!(cursor["segment"], json!(0));
     assert_eq!(
-        std::fs::read(spool.join("000000000001.ndjson")).unwrap(),
+        std::fs::read(spool.join("000000000001.stream")).unwrap(),
         retained
     );
     for (_, result) in round(&mut ctx, &mut readers, &mut rounds, mode).await {
@@ -558,6 +563,75 @@ async fn closed_segment_turn_cancellation_keeps_next_original_unacknowledged(
     let saved = originals(&mut ctx, &binding.name).await;
     assert_eq!(saved.len(), 2);
     assert_eq!(saved[1].1, retained);
+    rounds.end(&mut ctx.read_conn).await.unwrap();
+    ctx.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn a_closed_stream_retains_its_failed_tail_and_waits_at_an_unreadable_segment(
+    db: devkit::pg::TestDatabase,
+) {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path().join("journal");
+    drop(capture(&spool, 3));
+    let first = spool.join("000000000000.stream");
+    let second = spool.join("000000000001.stream");
+    let held = dir.path().join("second");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&first)
+        .unwrap()
+        .write_all(b"MESSAGE=torn")
+        .unwrap();
+    let expected = std::fs::read(&first).unwrap();
+    std::fs::rename(&second, &held).unwrap();
+    std::os::unix::fs::symlink("missing", &second).unwrap();
+    let binding = binding(&spool);
+    let mut readers = vec![BindingReader::new(&journald::FORMAT, binding.clone()).unwrap()];
+    let mut ctx = ReaderContext::open(
+        &db.url(None),
+        &dir.path().join("store"),
+        sinex_model::time_settings::TimeSettings::new("UTC", 4, 0).unwrap(),
+    )
+    .await
+    .unwrap();
+    let mut rounds = Rounds::default();
+    let mode = crate::stage::ReadMode::ToEnd;
+    let failed = round(&mut ctx, &mut readers, &mut rounds, mode).await;
+    assert!(failed.iter().any(|(_, result)| result.is_err()));
+    let parts = originals(&mut ctx, &binding.name).await;
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].1, expected);
+    let offsets: Vec<i64> =
+        sqlx::query_scalar("SELECT record_offset FROM raw.failures WHERE material_id=$1")
+            .bind(parts[0].0)
+            .fetch_all(&mut ctx.read_conn)
+            .await
+            .unwrap();
+    assert_eq!(offsets, [journal_entry(0).len() as i64]);
+    let cursor = sinex_store::positions::load(&mut ctx.read_conn, &binding.name)
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!(cursor["segment"], 0);
+    assert_eq!(cursor["inner"]["offset"], expected.len());
+    assert!(first.exists() && second.with_extension("times").exists());
+    std::fs::rename(&held, &second).unwrap();
+    for (_, result) in round(&mut ctx, &mut readers, &mut rounds, mode).await {
+        result.unwrap();
+    }
+    let parts = originals(&mut ctx, &binding.name).await;
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[1].1, journal_entry(1));
+    assert_eq!(parts[2].1, journal_entry(2));
+    let readings: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.events WHERE event_type='journal.entry'")
+            .fetch_one(&mut ctx.read_conn)
+            .await
+            .unwrap();
+    assert_eq!(readings, 3);
     rounds.end(&mut ctx.read_conn).await.unwrap();
     ctx.close().await.unwrap();
 }

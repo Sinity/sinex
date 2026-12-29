@@ -155,11 +155,11 @@ async fn typed_lifecycle_moves_material_status_and_uses_hidden_run_identities(
     let history = directory.path().join("history.zsh");
     let original = ": 1600000000:0;synthetic material lifecycle\n";
     std::fs::write(&history, original).unwrap();
-    let (_, staged) = call_unbounded(
+    let (_, staged) = domain(
         &w,
         Some(OPERATOR),
-        json!({
-            "method":"stage","path":[history],"parser":["zsh"],"follow":true,
+        "stage",
+        json!({"path":[history],"parser":["zsh"],"follow":true,
         }),
     )
     .await;
@@ -442,16 +442,9 @@ async fn typed_lifecycle_key_line_keeps_its_reading_and_rechecks_current_grants(
         .execute(&w.reads)
         .await
         .unwrap();
-    let (_, denied_resume) = call_unbounded(
-        &w,
-        Some(AGENT),
-        json!({"method":"resume", "operation":operation}),
-    )
-    .await;
-    assert_eq!(
-        denied_resume["failure"]["kind"], "refused",
-        "{denied_resume}"
-    );
+    let (_, denied_resume) =
+        domain(&w, Some(AGENT), "resume", json!({"operation":operation})).await;
+    assert_eq!(denied_resume["error"]["kind"], "refused", "{denied_resume}");
     let (_, denied_restore) = rows_as(
         &w,
         AGENT,
@@ -661,4 +654,29 @@ async fn restore_checks_grants_for_a_competing_reading_and_retained_refusal(
         );
     }
     assert_eq!(live_count(&w).await, 1);
+}
+
+/// Block the actual archive write past the read budget. The HTTP answer and
+/// a retry must both report the one committed operation.
+#[devkit::test]
+async fn an_archive_owned_by_the_writer_outlives_the_read_deadline(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    admit(&w, &["owned archive"], 0).await;
+    let mut lock = w.reads.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit.archive_changes IN SHARE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let mut request = move_request("owned-archive", "events", "archive", false, true);
+    request["deadline"] = json!(1000);
+    let ((_, answer), ()) = tokio::join!(rows_as(&w, AGENT, request.clone()), async {
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        lock.rollback().await.unwrap();
+    });
+    let applied = receipt(&answer);
+    assert_eq!(applied["cascade"]["archived"]["command.executed"], 1);
+    request["deadline"] = Value::Null;
+    let (_, retry) = rows_as(&w, AGENT, request).await;
+    assert_eq!(receipt(&retry), applied);
+    assert_eq!(live_count(&w).await, 0);
 }

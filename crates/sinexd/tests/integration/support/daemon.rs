@@ -89,9 +89,12 @@ pub(crate) fn run(database: &str, store: &Path, args: &[&str]) -> Command {
     command.args(args.get(..2).unwrap_or(args));
     if args.first() == Some(&"admin")
         && !args.contains(&"--deadline")
-        && args
-            .get(1)
-            .is_some_and(|name| sinex_protocol::command(name).is_some())
+        && args.get(1).is_some_and(|name| {
+            sinex_commands::declarations()
+                .descriptions()
+                .iter()
+                .any(|d| d.spec.command.len() == 1 && d.spec.command[0] == *name)
+        })
     {
         command.args(["--deadline", "none"]);
     }
@@ -487,35 +490,29 @@ impl Daemon {
         started.process.stop().await;
     }
 
-    /// One request to the daemon's API socket as the bearer of `token`: its
-    /// result, or a panic naming the failure.
+    /// One operation through the public HTTP route, refusing partial success.
     #[track_caller]
-    pub(crate) fn call(&self, token: &str, request: Value) -> Value {
-        let (status, body) = self.reply(Some(token), request);
-        assert_eq!(status, 200, "{body}");
-        let reply: sinex_protocol::Reply = serde_json::from_value(body).unwrap();
-        match reply {
-            sinex_protocol::Reply::Ok { result } => result,
-            sinex_protocol::Reply::Failed { failure }
-            | sinex_protocol::Reply::StoppedEarly { failure, .. } => {
-                panic!("{failure:?}")
-            }
-        }
+    pub(crate) fn call(&self, token: &str, operation: &str, arguments: Value) -> Value {
+        let (status, mut answer) = self.reply(token, operation, arguments);
+        assert_eq!(status, 200, "{operation}: {answer}");
+        assert!(
+            matches!(answer["outcome"].as_str(), Some("ok" | "empty")),
+            "{operation}: {answer}"
+        );
+        answer["value"].take()
     }
 
     /// The HTTP status and reply of one request, refusals included.
-    pub(crate) fn reply(&self, token: Option<&str>, mut request: Value) -> (u16, Value) {
-        // These scenarios assert delivered facts unless they set an explicit budget.
-        request
-            .as_object_mut()
-            .unwrap()
-            .entry("deadline")
-            .or_insert(Value::Null);
+    pub(crate) fn reply(&self, token: &str, operation: &str, arguments: Value) -> (u16, Value) {
+        let route = sinex_commands::declarations()
+            .spec_named(operation)
+            .and_then(|spec| spec.http_route.as_deref())
+            .expect("public HTTP operation");
         exchange(
             &self.socket(),
-            token,
-            "/v1",
-            &serde_json::to_vec(&request).unwrap(),
+            Some(token),
+            route,
+            typed(operation, arguments).as_bytes(),
         )
     }
 
@@ -527,18 +524,12 @@ impl Daemon {
     /// The population a typed rows read of `selection` selects through the
     /// daemon's API socket, in pages of `page_size`.
     pub(crate) fn rows_page(&self, token: &str, selection: &str, page_size: u64) -> Value {
-        let request = typed(
+        self.call(
+            token,
             "rows",
             serde_json::json!({"selection": selection, "page_size": page_size}),
-        );
-        let (status, answer) =
-            exchange(&self.socket(), Some(token), "/v1/rows", request.as_bytes());
-        assert_eq!(status, 200, "{selection}: {answer}");
-        assert!(
-            matches!(answer["outcome"].as_str(), Some("ok" | "empty")),
-            "{selection}: {answer}"
-        );
-        answer["value"]["population"].clone()
+        )["population"]
+            .take()
     }
 
     /// A selection line, including its continuation and any refusal.

@@ -1,7 +1,7 @@
 use super::*;
 use sinex_model::{
-    ArchiveRequest, Class, Event, MaterialId, OperationId, Origin, ReadingOrder, RecordLocation,
-    ReplayScope, TsOrig, event_types::telemetry::HardwareState,
+    Class, Event, MaterialId, OperationId, Origin, ReadingOrder, RecordLocation, ReplayScope,
+    TsOrig, event_types::telemetry::HardwareState,
 };
 
 #[test]
@@ -43,7 +43,7 @@ fn preparation_preserves_valid_deep_payloads_and_unknown_source_time() {
     let batch = ReadBatch {
         source: None,
         host: None,
-        records: records.clone(),
+        records,
         removals: Vec::new(),
     };
     let encoded = serde_json::to_vec(&batch).unwrap();
@@ -52,36 +52,17 @@ fn preparation_preserves_valid_deep_payloads_and_unknown_source_time() {
         "the default preparation decoder rejects this otherwise valid payload"
     );
     let mut preparation = Builder::new(directory.path()).unwrap();
-    let archive = Batch {
-        run: RunId(operation.0),
-        kind: BatchKind::Replay {
-            operation,
-            source: None,
-            host: None,
-        },
-        records: vec![],
-        archive: vec![ArchiveRequest::Replay {
-            operation,
-            failed_records: vec![],
-            scope: ReplayScope {
-                materials: vec![material],
-                ..ReplayScope::default()
-            },
-        }],
+    let scope = ReplayScope {
+        materials: vec![material],
+        ..ReplayScope::default()
     };
-    preparation
-        .push(Batch {
-            run: RunId(operation.0),
-            kind: BatchKind::Replay {
-                operation,
-                source: None,
-                host: None,
-            },
-            records,
-            archive: vec![],
-        })
+    preparation.push(batch, location, 1).unwrap();
+    let mut prepared = preparation
+        .finish(operation, scope, Vec::new())
+        .unwrap()
+        .next(1)
+        .unwrap()
         .unwrap();
-    let mut prepared = preparation.finish(archive).unwrap();
     prepared.next().unwrap().unwrap();
     let recovered = prepared.next().unwrap().unwrap();
     let RecordOutcome::Events { events, .. } = &recovered.records[0] else {
@@ -89,4 +70,82 @@ fn preparation_preserves_valid_deep_payloads_and_unknown_source_time() {
     };
     assert_eq!(events, &[event]);
     assert!(prepared.next().is_none());
+}
+
+#[test]
+fn moved_key_repeated_offer_and_withdrawal_form_one_indivisible_range() {
+    let directory = tempfile::tempdir().unwrap();
+    let material = MaterialId::new();
+    let at = |record_offset| RecordLocation {
+        material,
+        record_offset,
+    };
+    let mut builder = Builder::new(directory.path()).unwrap();
+    let mut moved = None;
+    // The first offer used to be at 20. The second is offered again at
+    // 30 and withdrawn at 40. Only the record at 50 is independent.
+    for (offset, row) in [(0, 1), (10, 2), (20, 3), (30, 2), (40, 4), (50, 5)] {
+        let location = at(offset);
+        let event = Event::build(
+            &HardwareState {
+                row_id: row,
+                captured_at: None,
+                host: Some("example".into()),
+                boot_id: None,
+                state: serde_json::json!({}),
+                values: Default::default(),
+            },
+            "example",
+            Origin::Record {
+                location,
+                output_index: 0,
+            },
+            ReadingOrder(1),
+            [1; 32],
+            Class::Open,
+        )
+        .unwrap();
+        if offset == 0 {
+            moved = event.equivalence_key.clone();
+        }
+        builder
+            .push(
+                ReadBatch {
+                    source: None,
+                    host: None,
+                    records: vec![RecordOutcome::Events {
+                        location: Some(location),
+                        events: vec![event],
+                    }],
+                    removals: if offset == 40 {
+                        vec![at(30)]
+                    } else {
+                        Vec::new()
+                    },
+                },
+                location,
+                10,
+            )
+            .unwrap();
+    }
+    let mut plan = builder
+        .finish(
+            OperationId::new(),
+            ReplayScope {
+                materials: vec![material],
+                ..ReplayScope::default()
+            },
+            Vec::new(),
+        )
+        .unwrap();
+    plan.cuts
+        .old_key(at(20), "example", "hardware.state", &moved.unwrap().0);
+    let first = plan.next(1).unwrap().unwrap();
+    assert_eq!(first.range(), None..Some(at(50)));
+    assert_eq!(first.bytes(), 50);
+    assert_eq!(first.counts(), (5, 0));
+    let last = plan.next(1).unwrap().unwrap();
+    assert_eq!(last.range(), Some(at(50))..None);
+    assert_eq!(last.counts(), (1, 0));
+    assert!(plan.next(1).unwrap().is_none());
 }

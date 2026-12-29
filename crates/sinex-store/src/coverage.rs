@@ -23,15 +23,6 @@ const HOUR: i64 = 3_600_000_000;
 /// Half-open `[start, end)` spans in microseconds.
 type Spans = Vec<(i64, i64)>;
 
-/// Every source that has events, by name.
-pub async fn sources(conn: &mut PgConnection) -> Result<Vec<String>> {
-    Ok(
-        sqlx::query_scalar!("SELECT source FROM core.source_counts ORDER BY source")
-            .fetch_all(&mut *conn)
-            .await?,
-    )
-}
-
 /// Count the readings at positions `(after, up_to]` into their hours, inside
 /// the caller's transaction. A recorded gap is a reading of what was not
 /// captured, so it never makes its own hour captured. One statement reads each position's event or,
@@ -88,6 +79,35 @@ fn merged(mut spans: Spans) -> Spans {
     out
 }
 
+/// Compare recorded counts at the same hour grain as the coverage facet.
+/// An hour with no readings on either side cannot witness a difference.
+pub async fn compare_hours(
+    conn: &mut PgConnection,
+    scope: &CoverageScope,
+    left: &str,
+    right: &str,
+) -> Result<Vec<sinex_model::query_reply::HourDifference>> {
+    let rows = sqlx::query!(
+        r#"SELECT hour AS "hour!", a AS "a?", b AS "b?" FROM (
+             SELECT hour,
+               (sum(readings) FILTER (WHERE source = $1))::bigint AS a,
+               (sum(readings) FILTER (WHERE source = $2))::bigint AS b
+             FROM core.visible_coverage_hours
+             WHERE source IN ($1, $2) AND hour >= date_bin('1 hour', $3::timestamptz, TIMESTAMPTZ 'epoch')
+               AND hour < $4
+             GROUP BY hour
+           ) counts WHERE a IS DISTINCT FROM b ORDER BY hour"#,
+        left, right, instant(scope.from.as_microsecond()), instant(scope.to.as_microsecond()),
+    ).fetch_all(conn).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| sinex_model::query_reply::HourDifference {
+            hour: text(micros(row.hour)),
+            readings: BTreeMap::from([(left.into(), row.a), (right.into(), row.b)]),
+        })
+        .collect())
+}
+
 /// The coverage facet of an answer read at commit position `seq` over
 /// `scope`, under the caller's grants. Every caller sees every hour's
 /// readings, as it sees every reading's time; a gap whose payload it may not
@@ -96,6 +116,7 @@ pub async fn facet(
     conn: &mut PgConnection,
     scope: &CoverageScope,
     seq: i64,
+    now: jiff::Timestamp,
 ) -> Result<CoverageFacet> {
     let as_micros = |t: jiff::Timestamp| t.as_microsecond();
     let (from, to) = (as_micros(scope.from), as_micros(scope.to));
@@ -187,6 +208,29 @@ pub async fn facet(
             reason: gap.reason.clone(),
         });
         gap_spans.entry(&gap.source).or_default().push(span);
+    }
+    let stalled = stalls(
+        conn,
+        &names,
+        instant(from),
+        instant(to),
+        instant(as_micros(now)),
+        seq,
+    )
+    .await?;
+    for (source, start, end) in &stalled {
+        let Some(span) = clip(
+            Some(*start),
+            Some(end.unwrap_or_else(|| instant(as_micros(now)))),
+        ) else {
+            continue;
+        };
+        listed.entry(source).or_default().push(RecordedGap {
+            from: Some(text(micros(*start))),
+            to: end.map(micros).map(text),
+            reason: "stalled".into(),
+        });
+        gap_spans.entry(source).or_default().push(span);
     }
     let mut covered: BTreeMap<&str, Spans> = BTreeMap::new();
     for (source, start, end) in &live {
@@ -377,6 +421,73 @@ async fn liveness(
             .filter_map(|row| Some((row.source, row.started?, row.ended?))),
     );
     Ok(out)
+}
+
+/// A missing read ends at the next success of that binding on that host.
+/// A producer's silence starts at its declared deadline, never before its
+/// first delivery. Include the predecessor of the window so a long outage
+/// remains visible to a query made entirely inside it.
+async fn stalls(
+    conn: &mut PgConnection,
+    sources: &[String],
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+    now: OffsetDateTime,
+    seq: i64,
+) -> Result<Vec<(String, OffsetDateTime, Option<OffsetDateTime>)>> {
+    if from >= now {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query!(
+        r#"WITH streams AS (
+             SELECT name, silent_after FROM registry.sources
+             WHERE name = ANY($1) AND expectation = 'continuous' AND exclusion IS NULL
+           ), deliveries AS (
+             SELECT s.name, s.silent_after, d.received_at
+             FROM streams s CROSS JOIN LATERAL (
+                (SELECT received_at FROM core.ingress_frames
+                 WHERE source_name = s.name AND refusal IS NULL AND received_at < $2
+                 ORDER BY received_at DESC LIMIT 1)
+                UNION ALL
+                SELECT received_at FROM core.ingress_frames
+                WHERE source_name = s.name AND refusal IS NULL AND received_at >= $2 AND received_at < $3
+                UNION ALL
+                (SELECT received_at FROM core.ingress_frames
+                 WHERE source_name = s.name AND refusal IS NULL AND received_at >= $3 AND received_at <= $4
+                 ORDER BY received_at LIMIT 1)
+             ) d
+           ), silent AS (
+             SELECT name AS source, received_at + silent_after + interval '1 microsecond' AS started,
+                    lead(received_at) OVER (PARTITION BY name ORDER BY received_at) AS ended
+             FROM deliveries
+           ), failures AS (
+             SELECT c.source, c.ended_at AS started, e.payload->>'binding' AS binding,
+                    e.payload->>'host' AS host, c.commit_seq
+             FROM core.visible_coverage_readings c JOIN core.visible_events e ON e.id = c.event_id
+             WHERE c.source = ANY($1) AND c.missing AND c.commit_seq <= $5
+               AND c.ended_at < $3 AND e.payload ? 'binding' AND e.payload ? 'host'
+           ), missing AS (
+             SELECT f.source, f.started, (
+               SELECT c.ended_at FROM core.visible_coverage_readings c
+               JOIN core.visible_events e ON e.id = c.event_id
+               WHERE c.source = f.source AND c.commit_seq > f.commit_seq AND c.commit_seq <= $5
+                 AND NOT c.missing AND c.ended_at <= $4
+                 AND e.payload->>'binding' = f.binding AND e.payload->>'host' = f.host
+               ORDER BY c.commit_seq LIMIT 1
+             ) AS ended FROM failures f
+           )
+           SELECT source AS "source!", min(started) AS "started!", ended AS "ended?"
+           FROM (SELECT * FROM silent UNION ALL SELECT * FROM missing) intervals
+           WHERE started < $3 AND coalesce(ended,$4) > greatest(started,$2)
+           GROUP BY source, ended ORDER BY source, min(started)"#,
+        sources, from, to.min(now), now, seq,
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.source, r.started, r.ended))
+        .collect())
 }
 
 #[cfg(test)]

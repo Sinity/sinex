@@ -24,7 +24,7 @@ use sinex_source_core::{Stateless, StatelessParser};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "machine.udev",
@@ -104,17 +104,17 @@ fn device(received_at: Timestamp, block: &str) -> Result<Option<DeviceChanged>, 
 }
 
 impl StatelessParser for UdevParser {
-    type Record<'a> = Map<String, Value>;
+    type Record<'a> = live_stream::Captured;
     type Payload = DeviceChanged;
 
     fn parse(
         &self,
-        record: &Map<String, Value>,
+        record: &live_stream::Captured,
 
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<DeviceChanged>, RecordError> {
-        let (received_at, bytes) = live_stream::received(record).map_err(RecordError::new)?;
-        let block = std::str::from_utf8(&bytes).record("udev block is not UTF-8")?;
+        let received_at = record.received;
+        let block = std::str::from_utf8(&record.bytes).record("udev block is not UTF-8")?;
         Ok(device(received_at, block)?.into_iter().collect())
     }
 }
@@ -138,33 +138,27 @@ fn spool_blocks(
     writer: &mut SpoolWriter,
     sync_every: Duration,
 ) -> std::io::Result<u64> {
-    let mut block = Vec::new();
-    let mut line = Vec::new();
-    let mut count = 0;
-    let mut last_sync = Instant::now();
-    loop {
-        line.clear();
-        let ended = reader.read_until(b'\n', &mut line)? == 0;
-        let blank = line.iter().all(u8::is_ascii_whitespace);
-        if !blank {
-            block.extend_from_slice(&line);
-        }
-        if (blank || ended) && !block.is_empty() {
-            let body = block.strip_suffix(b"\n").unwrap_or(&block);
-            writer.append(Timestamp::now(), body)?;
-            count += 1;
-            block.clear();
-        }
-        if ended {
-            break;
-        }
-        if last_sync.elapsed() >= sync_every {
-            writer.sync()?;
-            last_sync = Instant::now();
-        }
-    }
-    writer.sync()?;
-    Ok(count)
+    live_stream::capture_records(
+        writer,
+        sync_every,
+        |block| {
+            let mut content = false;
+            loop {
+                let start = block.len();
+                if reader.read_until(b'\n', block)? == 0 {
+                    return Ok(!block.is_empty());
+                }
+                if block[start..].iter().all(u8::is_ascii_whitespace) {
+                    if content {
+                        return Ok(true);
+                    }
+                } else {
+                    content = true;
+                }
+            }
+        },
+        |_| Ok(()),
+    )
 }
 
 /// Capture into the spool until the monitor ends or capture stops. Returns

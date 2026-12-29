@@ -9,6 +9,7 @@
 //! readings, no reading twice, every event live or archived, the commit log
 //! dense, every material that is not tombstoned has its bytes present.
 
+mod admission;
 mod private_history;
 mod progress;
 
@@ -70,8 +71,8 @@ impl Inputs {
         inputs
     }
 
-    // Two zsh batches inside one replay transaction; the Atuin rows stay
-    // small. Stage and replay commit 200 readings per batch.
+    // Two zsh transactions in one replay sequence. Its receipt belongs
+    // to the second transaction, so locking the receipt leaves a prefix.
     fn zsh_batches() -> Self {
         let mut inputs = Self::new(350, 127);
         inputs.batch_events = Some(200);
@@ -846,20 +847,43 @@ async fn replay_survives(lock_sql: &str) {
     .await;
     note("target operation finished");
     consistent(&target).await;
-    assert_eq!(
-        state(&mut target.connect().await).await,
-        before,
-        "a killed sequence changed nothing"
-    );
-    finish(&mut target.replay(&inputs, &["--binding", &inputs.zsh_binding()]));
+    if lock_sql == lock("core.replayed_sequences") {
+        let mut c = target.connect().await;
+        let interrupted = state(&mut c).await;
+        assert_eq!(interrupted.live, before.live);
+        assert_eq!(interrupted.events, before.events + 200);
+        let operation: uuid::Uuid = sqlx::query_scalar(
+            "SELECT id FROM core.operations WHERE kind='replay' AND progress <> '{}'::jsonb",
+        )
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+        assert_eq!(
+            scalar(&mut c, "SELECT count(*) FROM core.replayed_sequences").await,
+            0
+        );
+        let out = finish(&mut target.lifecycle("resume", &[&operation.to_string()]));
+        assert!(out.contains("admitted 150"), "{out}");
+        assert_eq!(
+            scalar(&mut c, "SELECT count(*) FROM core.replayed_sequences").await,
+            1
+        );
+    } else {
+        assert_eq!(
+            state(&mut target.connect().await).await,
+            before,
+            "a kill before the first checkpoint changed the store"
+        );
+        finish(&mut target.replay(&inputs, &["--binding", &inputs.zsh_binding()]));
+    }
     note("retried replay complete");
     note("target operation finished");
     consistent(&target).await;
     assert_eq!(state(&mut target.connect().await).await, expected);
     assert_eq!(
         support::marker_count(&mut target.connect().await).await,
-        1,
-        "the retried replay archives its sequence once"
+        2,
+        "the retried replay archives each of the two record ranges once"
     );
 }
 
@@ -883,19 +907,42 @@ replay_steps! {
 /// second only.
 #[devkit::test]
 async fn an_interrupted_replay_resumes_where_it_stopped() {
-    let inputs = Inputs::multiple_batches();
+    let inputs = Inputs::first_transaction();
     let target = Target::new(inputs.dir.path());
     finish(&mut target.stage_inputs(&inputs));
     // Two sequences: the zsh history and the Atuin rows.
     let scope = ["--kind", "command.imported", "--kind", "command.executed"];
     let before = state(&mut target.connect().await).await;
+    // Block the second receipt before it commits. There is no interval
+    // between observing the first commit and taking the lock to race.
+    sqlx::raw_sql(
+        "CREATE FUNCTION core.pause_second_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+             IF EXISTS (SELECT FROM core.replayed_sequences) THEN
+               PERFORM pg_advisory_xact_lock(hashtextextended('sinex.test.second_receipt',0));
+             END IF;
+             RETURN NEW;
+           END $$;
+         CREATE TRIGGER pause_second_receipt BEFORE INSERT ON core.replayed_sequences
+           FOR EACH ROW EXECUTE FUNCTION core.pause_second_receipt();",
+    )
+    .execute(&mut target.connect().await)
+    .await
+    .unwrap();
     kill_at(
         &target,
         &mut target.replay(&inputs, &scope),
-        Some("SELECT EXISTS (SELECT 1 FROM core.replayed_sequences)"),
-        &lock("core.replayed_sequences"),
+        None,
+        "SELECT pg_advisory_xact_lock(hashtextextended('sinex.test.second_receipt',0))",
     )
     .await;
+    sqlx::raw_sql(
+        "DROP TRIGGER pause_second_receipt ON core.replayed_sequences;
+         DROP FUNCTION core.pause_second_receipt()",
+    )
+    .execute(&mut target.connect().await)
+    .await
+    .unwrap();
     consistent(&target).await;
     assert_eq!(support::marker_count(&mut target.connect().await).await, 1);
     let mut c = target.connect().await;
@@ -923,18 +970,24 @@ fn clipboard_spool(dir: &Path, copies: usize) -> PathBuf {
     use sinex_sources::sources::clipboard;
     let spool = dir.join("clipboard");
     std::fs::create_dir_all(&spool).unwrap();
-    let copy = |i: usize| {
+    let copy = |writer: &mut live_stream::SpoolWriter, i: usize| {
         let line = clipboard::frame(
             "clipboard",
             &["text/plain".into()],
             format!("copy {i}").as_bytes(),
         );
         let received = sinex_model::Timestamp::from_unix_secs(1_600_000_000 + i as i64).unwrap();
-        live_stream::frame(received, &line)
+        writer.append(received, &line).unwrap();
     };
-    std::fs::write(spool.join("000000000000.ndjson"), copy(42)).unwrap();
-    let others: Vec<u8> = (0..copies).filter(|i| *i != 42).flat_map(copy).collect();
-    std::fs::write(spool.join("000000000001.ndjson"), others).unwrap();
+    let mut first = live_stream::SpoolWriter::open(&spool, Default::default()).unwrap();
+    copy(&mut first, 42);
+    first.sync().unwrap();
+    drop(first);
+    let mut rest = live_stream::SpoolWriter::open(&spool, Default::default()).unwrap();
+    for i in (0..copies).filter(|i| *i != 42) {
+        copy(&mut rest, i);
+    }
+    rest.sync().unwrap();
     spool
 }
 

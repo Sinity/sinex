@@ -3,12 +3,11 @@ use serde_json::json;
 use sinex_source_core::Reader;
 use std::io::{Read, Write};
 
-fn rec(line: &str) -> Map<String, Value> {
-    serde_json::from_slice(&live_stream::frame(
-        Timestamp::from_unix_ns(1).unwrap(),
-        line.as_bytes(),
-    ))
-    .unwrap()
+fn rec(line: &str) -> live_stream::Captured {
+    live_stream::Captured {
+        received: Timestamp::from_unix_ns(1).unwrap(),
+        bytes: line.as_bytes().to_vec(),
+    }
 }
 
 fn parse(line: &str) -> Result<Produced, RecordError> {
@@ -335,18 +334,13 @@ fn shutdown_drains_sent_records_and_a_partial_line_with_idle_clients_open() {
     let lines: Vec<Vec<u8>> = material
         .records
         .iter()
-        .map(|(start, end)| {
-            let record =
-                serde_json::from_slice(&crate::test_support::body(&material)[*start..*end])
-                    .unwrap();
-            live_stream::received(&record).unwrap().1
-        })
+        .map(|(start, end)| crate::test_support::body(&material)[*start..*end].to_vec())
         .collect();
     assert_eq!(
         lines,
         [
-            b"first".to_vec(),
-            b"second".to_vec(),
+            b"first\n".to_vec(),
+            b"second\n".to_vec(),
             b"last without newline".to_vec()
         ]
     );
@@ -441,10 +435,7 @@ fn continuously_writing_peer_cannot_extend_shutdown() {
         .records
         .iter()
         .map(|(start, end)| {
-            let record =
-                serde_json::from_slice(&crate::test_support::body(&material)[*start..*end])
-                    .unwrap();
-            let bytes = live_stream::received(&record).unwrap().1;
+            let bytes = &crate::test_support::body(&material)[*start..*end];
             assert!(bytes.iter().all(|b| *b == b'x'));
             bytes.len()
         })
@@ -683,7 +674,10 @@ fn command_reported_while_listener_down_arrives_after_start() {
         .unwrap();
     assert_eq!(material.records.len(), 1);
     let (start, end) = material.records[0];
-    let record = serde_json::from_slice(&crate::test_support::body(&material)[start..end]).unwrap();
+    let record = live_stream::Captured {
+        received: Timestamp::now(),
+        bytes: crate::test_support::body(&material)[start..end].to_vec(),
+    };
     let events = SessionSocketParser
         .parse(&record, &sinex_source_core::RecordContext::none())
         .unwrap();
@@ -717,9 +711,12 @@ fn queue_keeps_a_complete_large_output_report() {
         .unwrap();
     assert_eq!(material.records.len(), 1);
     let (start, end) = material.records[0];
-    let record = serde_json::from_slice(&crate::test_support::body(&material)[start..end]).unwrap();
+    let record = live_stream::Captured {
+        received: Timestamp::now(),
+        bytes: crate::test_support::body(&material)[start..end].to_vec(),
+    };
     assert_eq!(
-        serde_json::from_slice::<Value>(&live_stream::received(&record).unwrap().1).unwrap(),
+        serde_json::from_slice::<Value>(&record.bytes).unwrap(),
         line
     );
     assert_eq!(drain_reports(&pending, &writer).unwrap(), 0);

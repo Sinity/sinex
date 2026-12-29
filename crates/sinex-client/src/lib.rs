@@ -11,7 +11,6 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Request as HttpRequest, StatusCode};
 use hyper_util::rt::TokioIo;
-use sinex_protocol::{Reply, Request};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
@@ -134,17 +133,6 @@ struct Connection {
     sender: Sender,
     driver: tokio::task::JoinHandle<Result<(), hyper::Error>>,
 }
-impl std::ops::Deref for Connection {
-    type Target = Sender;
-    fn deref(&self) -> &Sender {
-        &self.sender
-    }
-}
-impl std::ops::DerefMut for Connection {
-    fn deref_mut(&mut self) -> &mut Sender {
-        &mut self.sender
-    }
-}
 impl Drop for Connection {
     fn drop(&mut self) {
         self.driver.abort();
@@ -217,28 +205,6 @@ impl Client {
         }
     }
 
-    /// Send one request and return the daemon's reply.
-    pub async fn call(&self, request: &Request) -> Result<(StatusCode, Reply), ClientError> {
-        let default = sinex_protocol::command(request.method())
-            .expect("declared command")
-            .default_deadline();
-        let body = serde_json::to_vec(&sinex_protocol::Call {
-            request: request.clone(),
-            deadline: self.deadline,
-        })
-        .map_err(|e| ClientError::Protocol(e.to_string()))?;
-        let (status, bytes) = self
-            .exchange("/v1", body, self.deadline.connection_timeout(Some(default)))
-            .await?;
-        let reply: Reply = serde_json::from_slice(&bytes).map_err(|e| {
-            ClientError::Protocol(format!(
-                "{status}: {e}: {}",
-                String::from_utf8_lossy(&bytes)
-            ))
-        })?;
-        Ok((status, reply))
-    }
-
     /// A typed declared request keeps its operation, options and ready calls
     /// intact across the HTTP boundary.
     pub async fn surface<T: serde::de::DeserializeOwned>(
@@ -254,9 +220,20 @@ impl Client {
         })?;
         let body = serde_json::to_vec(request)
             .map_err(|error| ClientError::Protocol(error.to_string()))?;
-        let (status, bytes) = self
-            .exchange(route, body, declarations.connection_timeout(request))
+        let (_connection, response) = self
+            .exchange(
+                HttpRequest::post(route).header("content-type", "application/json"),
+                Bytes::from(body),
+                declarations.connection_timeout(request),
+            )
             .await?;
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .map_err(|error| ClientError::Protocol(error.to_string()))?
+            .to_bytes();
         serde_json::from_slice(&bytes).map_err(|error| {
             ClientError::Protocol(format!(
                 "{status}: {error}: {}",
@@ -265,16 +242,15 @@ impl Client {
         })
     }
 
+    /// The caller holds the connection until it has consumed the body.
     async fn exchange(
         &self,
-        route: &str,
-        body: Vec<u8>,
+        request: hyper::http::request::Builder,
+        body: Bytes,
         connection_timeout: Option<std::time::Duration>,
-    ) -> Result<(StatusCode, Bytes), ClientError> {
-        let mut sender = self.connect_before(connection_timeout).await?;
-        let request = HttpRequest::post(route)
+    ) -> Result<(Connection, hyper::Response<hyper::body::Incoming>), ClientError> {
+        let request = request
             .header("host", self.endpoint.host())
-            .header("content-type", "application/json")
             .header("authorization", format!("Bearer {}", self.token))
             .header(
                 sinex_commands::PROTOCOL_HEADER,
@@ -284,20 +260,36 @@ impl Client {
                 sinex_commands::BUILD_HEADER,
                 sinex_commands::build().unwrap_or("not recorded"),
             )
-            .body(Full::new(Bytes::from(body)))
+            .body(Full::new(body))
             .map_err(|error| ClientError::Protocol(error.to_string()))?;
-        let response = sender
+        let mut connection = self.connect_before(connection_timeout).await?;
+        let response = connection
+            .sender
             .send_request(request)
             .await
             .map_err(|error| self.unreachable(error))?;
+        Ok((connection, response))
+    }
+
+    async fn open_stream(
+        &self,
+        request: hyper::http::request::Builder,
+        latency: command_surface::LatencyClass,
+    ) -> Result<(Connection, hyper::body::Incoming), ClientError> {
+        let default = sinex_protocol::default_deadline(latency);
+        let (connection, response) = self
+            .exchange(
+                request,
+                Bytes::new(),
+                self.deadline.connection_timeout(Some(default)),
+            )
+            .await?;
         let status = response.status();
-        let bytes = response
-            .into_body()
-            .collect()
-            .await
-            .map_err(|error| ClientError::Protocol(error.to_string()))?
-            .to_bytes();
-        Ok((status, bytes))
+        let body = response.into_body();
+        if !status.is_success() {
+            return Err(refusal(status, body).await);
+        }
+        Ok((connection, body))
     }
 
     /// Deliver the visible row and its commit position. Only an explicit
@@ -308,10 +300,6 @@ impl Client {
         options: FollowOptions,
         mut on_row: impl FnMut(&str, i64, serde_json::Value),
     ) -> Result<(), ClientError> {
-        let default = sinex_protocol::default_deadline(command_surface::LatencyClass::Read);
-        let mut sender = self
-            .connect_before(self.deadline.connection_timeout(Some(default)))
-            .await?;
         let deadline = match self.deadline {
             command_surface::Deadline::Default => String::new(),
             command_surface::Deadline::None => "&deadline=none".into(),
@@ -326,28 +314,9 @@ impl Client {
         if let Some(after) = options.after {
             req = req.header("Last-Event-ID", after.to_string());
         }
-        let req = req
-            .header("host", self.endpoint.host())
-            .header("authorization", format!("Bearer {}", self.token))
-            .header(
-                sinex_commands::PROTOCOL_HEADER,
-                sinex_commands::protocol_identity(),
-            )
-            .header(
-                sinex_commands::BUILD_HEADER,
-                sinex_commands::build().unwrap_or("not recorded"),
-            )
-            .body(Full::new(Bytes::new()))
-            .map_err(|e| ClientError::Protocol(e.to_string()))?;
-        let resp = sender
-            .send_request(req)
-            .await
-            .map_err(|error| self.unreachable(error))?;
-        let status = resp.status();
-        let mut body = resp.into_body();
-        if !status.is_success() {
-            return Err(refusal(status, body).await);
-        }
+        let (_connection, mut body) = self
+            .open_stream(req, command_surface::LatencyClass::Read)
+            .await?;
         let mut events = EventStream::default();
         while let Some((event, data)) = events.next(&mut body).await? {
             match event.as_str() {
@@ -398,34 +367,13 @@ impl Client {
     /// starts, returned as its JSON. The daemon keeps the job's snapshot open
     /// while the returned stream is alive; dropping it closes the snapshot.
     pub async fn backup_start(&self, output: &str) -> Result<(String, BackupStream), ClientError> {
-        let default = sinex_protocol::command("backup")
-            .expect("backup command")
-            .default_deadline();
-        let mut connection = self
-            .connect_before(self.deadline.connection_timeout(Some(default)))
-            .await?;
-        let req = HttpRequest::get(format!("/v1/backup/prepare?to={}", percent_encode(output)))
-            .header("host", self.endpoint.host())
-            .header("authorization", format!("Bearer {}", self.token))
-            .header(
-                sinex_commands::PROTOCOL_HEADER,
-                sinex_commands::protocol_identity(),
-            )
-            .header(
-                sinex_commands::BUILD_HEADER,
-                sinex_commands::build().unwrap_or("not recorded"),
-            )
-            .body(Full::new(Bytes::new()))
-            .map_err(|e| ClientError::Protocol(e.to_string()))?;
-        let resp = connection
-            .send_request(req)
-            .await
-            .map_err(|error| self.unreachable(error))?;
-        let status = resp.status();
-        let mut body = resp.into_body();
-        if !status.is_success() {
-            return Err(refusal(status, body).await);
-        }
+        use sinex_protocol::domain::{Backup, DomainRequest};
+        let latency = sinex_commands::declarations()
+            .spec_named(Backup::OPERATION)
+            .expect("backup is declared")
+            .latency;
+        let req = HttpRequest::get(format!("/v1/backup/prepare?to={}", percent_encode(output)));
+        let (connection, mut body) = self.open_stream(req, latency).await?;
         let mut events = EventStream::default();
         match events.next(&mut body).await? {
             Some((event, data)) if event == "snapshot" => Ok((
@@ -481,11 +429,12 @@ async fn refusal(status: StatusCode, body: hyper::body::Incoming) -> ClientError
         Ok(collected) => collected.to_bytes(),
         Err(e) => return ClientError::Protocol(e.to_string()),
     };
-    match serde_json::from_slice::<Reply>(&bytes) {
-        Ok(Reply::Failed { failure } | Reply::StoppedEarly { failure, .. }) => {
-            ClientError::Failed(failure)
-        }
-        Ok(Reply::Ok { .. }) => ClientError::Protocol(status.to_string()),
+    match serde_json::from_slice::<command_surface::Answer<serde_json::Value>>(&bytes) {
+        Ok(answer) => answer
+            .failure()
+            .cloned()
+            .map(ClientError::Failed)
+            .unwrap_or_else(|| ClientError::Protocol(status.to_string())),
         Err(e) => ClientError::Protocol(format!("{status}: {e}")),
     }
 }

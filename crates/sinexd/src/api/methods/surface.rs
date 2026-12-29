@@ -6,6 +6,7 @@ use sinex_commands::Status;
 use sqlx::Connection;
 use std::sync::Arc;
 
+mod commands;
 pub(crate) mod events;
 mod lifecycle;
 mod plan;
@@ -14,8 +15,15 @@ mod replay;
 mod wait;
 
 pub(crate) fn table(api: Api) -> command_surface::OperationTable {
-    let mut table =
-        command_surface::OperationTable::new(Arc::clone(sinex_commands::declarations()));
+    table_with(api, Arc::clone(sinex_commands::declarations()))
+}
+
+pub(crate) fn table_with(
+    api: Api,
+    declarations: Arc<command_surface::OperationDeclarations>,
+) -> command_surface::OperationTable {
+    let mut table = command_surface::OperationTable::new(declarations);
+    commands::bind(&mut table, &api);
     table
         .bind("replay_scope", replay::ReplayScope)
         .expect("replay scope binds a material selection");
@@ -95,10 +103,7 @@ impl Operation for SqlOperation {
             };
             let api = self.0.clone();
             let cursor = context.request().cursor.clone();
-            let remaining = context
-                .read_deadline()
-                .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
-            let result = crate::request_deadline::run("sql", remaining, async move {
+            let result = crate::request_deadline::run("sql", &context, async move {
                 api.sql(&caller, request.sql, request.page_size, cursor)
                     .await
             })
@@ -151,9 +156,6 @@ impl Operation for StatusOperation {
             };
             let api = self.0.clone();
             let caller = caller.clone();
-            let remaining = context
-                .read_deadline()
-                .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
             // Database acquisition and statement cancellation use the same
             // accepted deadline as the common operation context.
             // Each part read is reported, so a timeout names the parts
@@ -164,7 +166,7 @@ impl Operation for StatusOperation {
                 // refreshes the diagnostic that the deadline will return.
                 progress.progress(stage, parts, None).ok();
             };
-            let status = crate::request_deadline::run("status", remaining, async move {
+            let status = crate::request_deadline::run("status", &context, async move {
                 api.status(&caller, request.brief, &report).await
             })
             .await;
@@ -202,10 +204,7 @@ impl Operation for RowsOperation {
             };
             let api = self.0.clone();
             let metadata = context.clone();
-            let remaining = context
-                .read_deadline()
-                .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
-            match crate::request_deadline::run("rows", remaining, async move {
+            match crate::request_deadline::run("rows", &context, async move {
                 api.rows(request, &caller, &metadata).await
             })
             .await
@@ -557,14 +556,10 @@ impl Api {
                                 caller,
                                 operation,
                                 index,
-                                metadata,
                             )
                             .await
                         }
-                        Step::Note(note) => {
-                            self.note_moment(note, caller, operation, index, metadata)
-                                .await
-                        }
+                        Step::Note(note) => self.note_moment(note, caller, operation, index).await,
                         Step::Read(_)
                         | Step::Recall(_)
                         | Step::Archive(_)

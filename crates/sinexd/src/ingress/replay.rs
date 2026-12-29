@@ -559,6 +559,7 @@ impl Ingest {
                 },
                 records: vec![],
                 archive: vec![ArchiveRequest::Replay {
+                    offsets: None..None,
                     operation: s.operation,
                     failed_records,
                     scope: ReplayScope {

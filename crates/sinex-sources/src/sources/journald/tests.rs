@@ -1,12 +1,11 @@
 use super::*;
 use serde_json::json;
 
-fn rec(entry: Value) -> Map<String, Value> {
-    serde_json::from_slice(&live_stream::frame(
-        Timestamp::now(),
-        entry.to_string().as_bytes(),
-    ))
-    .unwrap()
+fn rec(entry: Value) -> live_stream::Captured {
+    live_stream::Captured {
+        received: Timestamp::now(),
+        bytes: serde_json::to_vec(&entry).unwrap(),
+    }
 }
 
 fn read(entry: Value) -> Vec<JournalReading> {
@@ -86,16 +85,147 @@ fn an_entry_without_a_cursor_is_a_failure_not_a_guess() {
 
 #[devkit::test]
 fn capture_resumes_after_the_last_spooled_cursor() {
-    let spool = std::env::temp_dir().join(format!("sinex-jd-{}", uuid::Uuid::now_v7()));
-    assert_eq!(last_spooled_cursor(&std::env::temp_dir()).unwrap(), None);
-    let mut w = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let spool = tempfile::tempdir().unwrap();
+    let mut w = SpoolWriter::open(spool.path(), Rotation::default()).unwrap();
     for i in 0..3 {
-        let line = json!({"__CURSOR": format!("c{i}"), "MESSAGE": "x".repeat(70_000)});
-        w.append(Timestamp::now(), line.to_string().as_bytes())
-            .unwrap();
+        let record = format!("__CURSOR=c{i}\nMESSAGE={}\n\n", "x".repeat(70_000));
+        w.append(Timestamp::now(), record.as_bytes()).unwrap();
     }
     w.sync().unwrap();
-    assert_eq!(last_spooled_cursor(&spool).unwrap().as_deref(), Some("c2"));
+    assert_eq!(
+        last_spooled_cursor(spool.path()).unwrap().as_deref(),
+        Some("c2")
+    );
+}
+
+#[devkit::test]
+fn legacy_journal_cursor_skips_an_unfinished_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = json!({"received_ns":"1000","line":json!({"__CURSOR":"old","MESSAGE":"x".repeat(70_000)}).to_string()});
+    std::fs::write(
+        dir.path().join("000000000001.ndjson"),
+        format!("{record}\n{{"),
+    )
+    .unwrap();
+    assert_eq!(resume_cursor(dir.path()).unwrap().as_deref(), Some("old"));
+}
+
+fn drain_payloads(
+    source: &dyn sinex_source_core::Source,
+    material: &sinex_source_core::drivers::NewMaterial,
+) -> Vec<Value> {
+    use sinex_model::RecordOutcome;
+    let mut payloads = Vec::new();
+    for batch in source
+        .drain(sinex_source_core::DrainInput {
+            source: source.spec().name,
+            class: Class::Guarded,
+            material: material.id,
+            bytes: material.record_bytes(),
+            records: &material.records,
+            carry: Value::Null,
+            reading_order: &|_| sinex_model::ReadingOrder(0),
+            limits: Default::default(),
+            manifest: &material.manifest,
+        })
+        .unwrap()
+    {
+        for outcome in batch.outcomes {
+            match outcome {
+                RecordOutcome::Events { events, .. } => {
+                    payloads.extend(events.into_iter().map(|e| e.payload))
+                }
+                RecordOutcome::Failure { reason, .. } => panic!("{reason}"),
+            }
+        }
+    }
+    payloads
+}
+
+#[devkit::test]
+fn journal_export_entries_keep_binary_and_repeated_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path();
+    // Includes a false entry boundary and a non-UTF-8 byte in the second MESSAGE.
+    let first = b"__CURSOR=first\nMESSAGE=first line\nMESSAGE\n\x04\0\0\0\0\0\0\0\n\n\xff\0\nMESSAGE=last line\nPRIORITY=6\nPRIORITY=2\nCUSTOM\n\x02\0\0\0\0\0\0\0\0\x01\n\n";
+    let second = b"__CURSOR=second\nMESSAGE=next\n\n";
+    let data = [first.as_slice(), second.as_slice()].concat();
+    let mut writer = SpoolWriter::open(spool, Rotation::default()).unwrap();
+    assert_eq!(
+        spool_entries(
+            BufReader::with_capacity(2, data.as_slice()),
+            &mut writer,
+            spool,
+            Duration::from_secs(60)
+        )
+        .unwrap(),
+        2
+    );
+    let segments = live_stream::segments(spool).unwrap();
+    assert_eq!(segments.len(), 1);
+    let index = segments[0];
+    assert_eq!(
+        std::fs::read(spool.join(format!("{index:012}.stream"))).unwrap(),
+        data
+    );
+    use sinex_source_core::Reader;
+    let (format, binding) = crate::live::binding("journald", spool, "host", Value::Null).unwrap();
+    let source = (format.source)(&binding).unwrap();
+    let material = driver(spool.to_owned(), "host".into(), None)
+        .poll(&Value::Null)
+        .unwrap()
+        .material
+        .unwrap();
+    assert_eq!(
+        sinex_source_core::test_support::body(&material),
+        data.as_slice()
+    );
+    assert_eq!(
+        material.records,
+        [(0, first.len()), (first.len(), data.len())]
+    );
+    let entries = drain_payloads(source.as_ref(), &material);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["message"], "first line");
+    assert_eq!(entries[0]["priority"], 6);
+    let fields = &entries[0]["fields"];
+    assert_eq!(
+        fields["MESSAGE"],
+        json!(["first line", [10, 10, 255, 0], "last line"])
+    );
+    assert_eq!(fields["PRIORITY"], json!(["6", "2"]));
+    assert_eq!(fields["CUSTOM"], json!([0, 1]));
+    assert_eq!(entries[1]["cursor"], "second");
+    assert_eq!(resume_cursor(spool).unwrap().as_deref(), Some("second"));
+    assert_eq!(
+        std::fs::read_to_string(spool.join(RESUME_FILE)).unwrap(),
+        "second"
+    );
+}
+
+#[devkit::test]
+fn a_truncated_binary_journal_entry_never_advances_its_cursor() {
+    let record = b"__CURSOR=incomplete\nMESSAGE\n\xff\xff\xff\xff\xff\xff\xff\xffpartial";
+    assert!(export_fields(record).is_err());
+    assert!(entry_cursor(record).is_err());
+}
+
+#[cfg(feature = "full")]
+#[devkit::test]
+fn live_and_staged_journal_entries_project_the_same_values() {
+    let raw = b"__CURSOR=c\n_COMM=systemd\nMESSAGE_ID=39f53479d3a045ac8e11786248231fbf\nUNIT=x.service\nMESSAGE=one\nMESSAGE\n\x02\0\0\0\0\0\0\0\xff\0\n\n";
+    let json = json!({"__CURSOR":"c","_COMM":"systemd","MESSAGE_ID":"39f53479d3a045ac8e11786248231fbf","UNIT":"x.service","MESSAGE":["one",[255,0]]});
+    let staged = JournalExportParser
+        .parse(
+            &serde_json::to_vec(&json).unwrap().as_slice(),
+            &sinex_source_core::RecordContext::none(),
+        )
+        .unwrap();
+    assert_eq!(entry(&staged).fields["MESSAGE"], json!(["one", [255, 0]]));
+    assert_eq!(entry(&staged).message.as_deref(), Some("one"));
+    assert!(matches!(&staged[1], JournalReading::UnitStarted(event) if event.unit == "x.service"));
+    assert_eq!(staged, read_entry(export_fields(raw).unwrap()).unwrap());
+    assert_eq!(staged, read(json));
 }
 
 /// An entry systemd's manager writes about a unit.
@@ -369,8 +499,14 @@ fn temporary_spool() -> std::path::PathBuf {
 #[devkit::test]
 fn capture_resumes_from_the_resume_file_once_the_segments_are_gone() {
     let spool = temporary_spool();
+    std::fs::create_dir(&spool).unwrap();
+    std::fs::write(spool.join("resume-cursor"), b"s=before;i=9").unwrap();
+    assert_eq!(
+        resume_cursor(&spool).unwrap().as_deref(),
+        Some("s=before;i=9")
+    );
     let lines: Vec<u8> = (0..3)
-        .flat_map(|i| format!("{}\n", json!({"__CURSOR": format!("c{i}")})).into_bytes())
+        .flat_map(|i| format!("__CURSOR=c{i}\n\n").into_bytes())
         .collect();
     let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
     let count = spool_entries(&lines[..], &mut writer, &spool, Duration::from_secs(3600)).unwrap();
@@ -381,18 +517,15 @@ fn capture_resumes_from_the_resume_file_once_the_segments_are_gone() {
     );
     // The reader stored and removed the segment; a restart opened an empty one.
     for index in live_stream::segments(&spool).unwrap() {
-        std::fs::remove_file(spool.join(format!("{index:012}.ndjson"))).unwrap();
+        for extension in ["stream", "times"] {
+            std::fs::remove_file(spool.join(format!("{index:012}.{extension}"))).unwrap();
+        }
     }
     SpoolWriter::open(&spool, Rotation::default()).unwrap();
     assert_eq!(resume_cursor(&spool).unwrap().as_deref(), Some("c2"));
     // A segment holding a newer entry wins over the resume file.
     let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
-    writer
-        .append(
-            Timestamp::now(),
-            json!({"__CURSOR": "c3"}).to_string().as_bytes(),
-        )
-        .unwrap();
+    writer.append(Timestamp::now(), b"__CURSOR=c3\n\n").unwrap();
     writer.sync().unwrap();
     assert_eq!(resume_cursor(&spool).unwrap().as_deref(), Some("c3"));
     std::fs::remove_dir_all(&spool).unwrap();
@@ -443,7 +576,6 @@ fn raw_journal_exports_keep_live_readings_and_unknown_vendor_fields() {
 #[cfg(feature = "full")]
 #[devkit::test]
 fn registered_journal_export_reads_exact_bytes_and_final_unterminated_record() {
-    use sinex_model::RecordOutcome;
     use sinex_source_core::MaterialSink;
     #[derive(Default)]
     struct Sink(std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>);
@@ -494,29 +626,7 @@ fn registered_journal_export_reads_exact_bytes_and_final_unterminated_record() {
         &sink,
         &mut |_, acquired| {
             if let Some(material) = acquired?.material {
-                for batch in source
-                    .drain(sinex_source_core::DrainInput {
-                        source: source.spec().name,
-                        class: Class::Guarded,
-                        material: material.id,
-                        bytes: material.record_bytes(),
-                        records: &material.records,
-                        carry: Value::Null,
-                        reading_order: &|_| sinex_model::ReadingOrder(0),
-                        limits: Default::default(),
-                        manifest: &material.manifest,
-                    })
-                    .unwrap()
-                {
-                    for outcome in batch.outcomes {
-                        match outcome {
-                            RecordOutcome::Events { events, .. } => {
-                                payloads.extend(events.into_iter().map(|e| e.payload))
-                            }
-                            RecordOutcome::Failure { reason, .. } => panic!("{reason}"),
-                        }
-                    }
-                }
+                payloads.extend(drain_payloads(source.as_ref(), &material));
             }
             Ok(true)
         },

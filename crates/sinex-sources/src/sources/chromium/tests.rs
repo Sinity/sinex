@@ -135,17 +135,43 @@ fn an_unreadable_profile_roster_is_an_error_instead_of_empty_coverage() {
 
 #[devkit::test]
 fn an_explicit_history_copy_needs_no_special_filename() {
+    use sinex_model::EventPayload;
     let path = history();
     let copied = path.with_file_name("copied-history.sqlite");
     std::fs::copy(&path, &copied).unwrap();
     assert_eq!(profiles(&copied, &InputAccess::Local).unwrap()[0].1, copied);
-    let (_, original) = rows(&visits_driver(path, "fixture-host".into()));
+    let (live, original) = rows(&visits_driver(path, "fixture-host".into()));
     let (captured, copy) = rows(&visits_driver(copied, "fixture-host".into()));
     assert_eq!(captured.len(), 2);
     assert_ne!(
         original.detail("database_generation"),
         copy.detail("database_generation")
     );
+    // Equal native visits can overlap across captures. Reconciliation must
+    // compare the native fields without merging independent generations.
+    let key = |visit: &BrowserVisit| {
+        visit
+            .evaluate(Class::Guarded)
+            .unwrap()
+            .equivalence_key
+            .unwrap()
+    };
+    assert_eq!(live.len(), captured.len());
+    for (row, copied_row) in live.iter().zip(&captured) {
+        let visit = VisitParser
+            .parse(row, &context(&original))
+            .unwrap()
+            .remove(0);
+        let mut restored = VisitParser
+            .parse(copied_row, &context(&copy))
+            .unwrap()
+            .remove(0);
+        assert_ne!(key(&visit), key(&restored));
+        restored
+            .database_generation
+            .clone_from(&visit.database_generation);
+        assert_eq!(visit, restored);
+    }
 }
 
 #[devkit::test]
@@ -161,6 +187,7 @@ fn old_material_without_an_observed_database_generation_is_explicitly_unknown() 
 
 #[devkit::test]
 fn committed_wal_visits_survive_restart_and_in_place_duration_updates() {
+    use sinex_model::EventPayload;
     use std::os::unix::fs::FileExt;
     let path = history();
     let writer = Connection::open(&path).unwrap();
@@ -215,6 +242,17 @@ fn committed_wal_visits_survive_restart_and_in_place_duration_updates() {
     let updated = VisitParser.parse(&row, &context(&next.manifest)).unwrap();
     assert_eq!(updated[0].duration_us, Some(2_500_000));
     assert_eq!(updated[0].database_generation, visit[0].database_generation);
+    let key = visit[0]
+        .evaluate(Class::Guarded)
+        .unwrap()
+        .equivalence_key
+        .unwrap();
+    assert_eq!(
+        updated[0].evaluate(Class::Guarded).unwrap().equivalence_key,
+        Some(key)
+    );
+    let after = (next.cursor_at)(bytes.len()).unwrap();
+    assert!(d.poll(&after, &mut restored).unwrap().material.is_none());
 }
 
 /// A database another connection holds exclusively is unavailable for that

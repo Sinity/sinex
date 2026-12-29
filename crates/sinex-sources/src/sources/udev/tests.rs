@@ -1,11 +1,10 @@
 use super::*;
 
-fn rec(block: &str) -> Map<String, Value> {
-    serde_json::from_slice(&live_stream::frame(
-        Timestamp::from_unix_secs(1_700_000_000).unwrap(),
-        block.as_bytes(),
-    ))
-    .unwrap()
+fn rec(block: &str) -> live_stream::Captured {
+    live_stream::Captured {
+        received: Timestamp::from_unix_secs(1_700_000_000).unwrap(),
+        bytes: block.as_bytes().to_vec(),
+    }
 }
 
 fn read(block: &str) -> Result<Vec<DeviceChanged>, RecordError> {
@@ -89,12 +88,15 @@ fn capture_spools_one_record_per_block() {
     let count = spool_blocks(stream.as_bytes(), &mut writer, Duration::from_secs(60)).unwrap();
     assert_eq!(count, 3, "the last block ends with the stream");
     let segment = live_stream::segments(&spool).unwrap()[0];
-    let text = std::fs::read_to_string(spool.join(format!("{segment:012}.ndjson"))).unwrap();
-    let blocks: Vec<String> = text
-        .lines()
-        .map(|line| {
-            let record: Map<String, Value> = serde_json::from_str(line).unwrap();
-            String::from_utf8(live_stream::received(&record).unwrap().1).unwrap()
+    let text = std::fs::read_to_string(spool.join(format!("{segment:012}.stream"))).unwrap();
+    assert_eq!(text, stream);
+    let blocks: Vec<String> = live_stream::segment_records(&spool, segment)
+        .unwrap()
+        .map(|record| {
+            String::from_utf8(record.unwrap().bytes)
+                .unwrap()
+                .trim_matches('\n')
+                .to_owned()
         })
         .collect();
     assert_eq!(blocks[1], MONITOR_ADD);

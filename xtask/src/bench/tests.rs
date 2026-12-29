@@ -146,6 +146,27 @@ fn stage_percentiles_compare_equal_batch_sizes_and_count_suppressed_batches() {
 }
 
 #[devkit::test]
+fn live_p99_pairs_queue_and_service_across_batch_sizes() {
+    let mut batches =
+        vec![json!({"live_capture":true, "events":1, "timings_ms":{"queue":1,"service":2}}); 98];
+    batches.extend([
+        json!({"live_capture":true, "events":0, "timings_ms":{"queue":1,"service":50}}),
+        json!({"live_capture":true, "events":12, "timings_ms":{"queue":60,"service":2}}),
+        json!({"live_capture":false, "events":1, "timings_ms":{"queue":800,"service":900}}),
+    ]);
+    assert_eq!(
+        measurements::summarize_batches(&batches)["live_capture"],
+        json!({"batches":100, "submission_to_commit_p99_ms":51.0})
+    );
+    batches[0]["timings_ms"]["queue"] = Value::Null;
+    assert!(
+        measurements::summarize_batches(&batches)["live_capture"]["submission_to_commit_p99_ms"]
+            .is_null()
+    );
+    assert!(measurements::summarize_batches(&[])["live_capture"].is_null());
+}
+
+#[devkit::test]
 fn socket_paths_remain_one_connection_parameter() {
     assert_eq!(
         measurements::socket_url(Path::new("/realm/bench one/pg&user=other")),

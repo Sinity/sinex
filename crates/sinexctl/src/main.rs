@@ -1,13 +1,12 @@
-//! `sinexctl`: the CLI and MCP server, using the existing command table and
-//! typed selection-step declarations to call the daemon's API. A small offline
+//! `sinexctl`: the CLI and MCP server, using typed operation and step
+//! declarations to call the daemon's API. A small offline
 //! mode diagnoses a stopped daemon without writing anything.
 //!
 //! Exit codes come from the shared failure table in `command-surface`: 0
 //! done, 1 a read that matched nothing, and for a failure its kind's code (2
 //! a request to fix, 3 refused, 4 not found, a conflict or a broken part, 5
 //! stopped early, 6 the daemon or a part it needs not running, 7 timed out).
-//! With `--json`, existing commands print `{"error": …}` for a failure.
-//! Selection lines retain the shared typed answer envelope. Both use stdout.
+//! With `--json`, declared operations print the typed answer envelope on stdout.
 mod execution;
 mod execution_feed;
 mod line;
@@ -20,9 +19,9 @@ mod diagnostics;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use command_surface::{Failure, FailureKind};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sinex_client::{self as client, Client, Endpoint};
-use sinex_protocol::{COMMANDS, Reply, Request};
+use sinex_protocol::domain::{Backup, DomainRequest, LibraryItem, LibraryOpen, LibraryViewed};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -72,14 +71,14 @@ fn version() -> &'static str {
     &VERSION
 }
 
-/// The CLI, generated from the command table, plus the local commands.
+/// Local commands and the generated help for the daemon operations.
 fn cli() -> Command {
-    let mut app =
+    let app =
         Command::new("sinexctl")
             .about("Query and operate Sinex")
             .version(version())
             .after_help(format!(
-                "Selection form: sinexctl 'SELECTION' [OPTIONS] [VERBS...]\nUnits include events, commands, shell-sessions, materials, runs, sources, archive and failures; `sinexctl help query` explains the query language with examples.\nCurrent selection verbs: {}.\n`sinexctl REF read` shows one event; `sinexctl 'QUERY' read --follow [--after POSITION] [--until-idle]` streams matching changes. `sinexctl yesterday recall`, `sinexctl latest recall --cwd DIR` and `sinexctl 'last 2h' recall` build recall packs.\nDeclared reads:\n{}Use --request JSON|- to execute an exact typed read continuation.\nUse --json for the complete typed answer, including committed results and next requests.",
+                "Selection form: sinexctl 'SELECTION' [OPTIONS] [VERBS...]\nUnits include events, commands, shell-sessions, materials, runs, sources, archive and failures; `sinexctl help query` explains the query language with examples.\nCurrent selection verbs: {}.\n`sinexctl REF read` shows one event; `sinexctl 'QUERY' read --follow [--after POSITION] [--until-idle]` streams matching changes. `sinexctl yesterday recall`, `sinexctl latest recall --cwd DIR` and `sinexctl 'last 2h' recall` build recall packs.\nDeclared operations:\n{}Use --request JSON|- to execute an exact typed continuation.\nUse --json for the complete typed answer, including committed results and next requests.",
                 sinex_commands::verbs_help(),
                 sinex_commands::declarations().help().replace("sinex ", "  sinexctl "),
             ))
@@ -98,21 +97,11 @@ fn cli() -> Command {
                     .global(true)
                     .action(ArgAction::SetTrue)
                     .help("print results as JSON"),
-            )
-            .arg(
-                Arg::new("all")
-                    .long("all")
-                    .global(true)
-                    .action(ArgAction::SetTrue)
-                    .help("page through the whole answer"),
             );
-    app = app
+    let app = app
         .subcommand(status_command())
         .subcommand(execution::command())
         .subcommand(execution_feed::command());
-    for c in COMMANDS {
-        app = app.subcommand(sinex_protocol::cli::subcommand(c));
-    }
     app.subcommand(
         Command::new("dev")
             .about("Read-only developer operations")
@@ -185,11 +174,6 @@ fn status_command() -> Command {
                 .default_value("/etc/sinex/sources.json")
                 .help("the daemon's sources configuration, for --offline: which derivations are turned off (read when it exists)"),
         )
-}
-
-/// A command's arguments as the JSON object its request is built from.
-fn arguments(spec: &sinex_protocol::Command, m: &ArgMatches) -> Map<String, Value> {
-    sinex_protocol::cli::arguments(spec, m)
 }
 
 fn client(m: &ArgMatches) -> Result<Client, Failure> {
@@ -290,25 +274,13 @@ async fn file_to_open(
     item: &str,
     rendition: Option<&str>,
 ) -> Result<(String, &'static str), Failure> {
-    async fn ask(client: &Client, name: &str, request: Request) -> Result<Value, Failure> {
-        match client.call(&request).await {
-            Ok((_, Reply::Ok { result })) => Ok(result),
-            Ok((_, Reply::Failed { failure } | Reply::StoppedEarly { failure, .. })) => {
-                Err(failure)
-            }
-            Err(e) => Err(e.failure(name)),
-        }
-    }
     fn field<'a>(answer: &'a Value, operation: &str, name: &str) -> Result<&'a str, Failure> {
         answer[name].as_str().ok_or_else(|| {
             client::protocol_mismatch(operation, format!("the answer named no {name}"))
         })
     }
     if rendition.is_none() {
-        let request = Request::LibraryItem {
-            item: item.to_owned(),
-        };
-        let view = ask(client, "library-item", request).await?;
+        let view = domain(client, LibraryItem { item: item.into() }).await?;
         let content = field(&view, "library-item", "content")?;
         if let Some(path) = sinex_media::verified_copy(client, content).await? {
             let media_type = field(&view, "library-item", "media_type")?;
@@ -318,11 +290,14 @@ async fn file_to_open(
             ));
         }
     }
-    let request = Request::LibraryOpen {
-        item: item.to_owned(),
-        rendition: rendition.map(str::to_owned),
-    };
-    let target = ask(client, "library-open", request).await?;
+    let target = domain(
+        client,
+        LibraryOpen {
+            item: item.into(),
+            rendition: rendition.map(str::to_owned),
+        },
+    )
+    .await?;
     let media_type = field(&target, "library-open", "media_type")?;
     Ok((
         field(&target, "library-open", "path")?.to_owned(),
@@ -365,15 +340,14 @@ async fn open_and_record(client: &Client, item: &str, rendition: Option<&str>) -
     // `xdg-open` returns at once; only a player that ran in the foreground
     // tells how long the item was open.
     let seconds = (player != "xdg-open").then_some(seconds);
-    let viewed = Request::LibraryViewed {
-        item: item.to_owned(),
+    let viewed = LibraryViewed {
+        item: item.into(),
         seconds: seconds.map(|s| (s * 10.0).round() / 10.0),
-        player: Some(player.to_owned()),
+        player: Some(player.into()),
     };
-    let mut failure = match client.call(&viewed).await {
-        Ok((_, Reply::Ok { .. })) => return ExitCode::SUCCESS,
-        Ok((_, Reply::Failed { failure } | Reply::StoppedEarly { failure, .. })) => failure,
-        Err(e) => e.failure("library-viewed"),
+    let mut failure = match domain(client, viewed).await {
+        Ok(_) => return ExitCode::SUCCESS,
+        Err(failure) => failure,
     };
     failure.message = format!("opened, but the view was not recorded: {}", failure.message);
     fail(&failure, false)
@@ -384,53 +358,6 @@ fn print_json(v: &Value) {
         "{}\n",
         serde_json::to_string_pretty(v).expect("JSON prints")
     ));
-}
-
-/// The text an answer was rendered as (`text`: the brief, a panel,
-/// `analysis-why`), printed instead of the JSON document unless `--json` is
-/// given.
-fn rendered_text(result: &Value) -> Option<&str> {
-    result["text"].as_str()
-}
-
-/// The same list command with its filters, ready for the next page's cursor.
-fn next_page_command(spec: &sinex_protocol::Command, request: &Request) -> String {
-    let values = serde_json::to_value(request).expect("requests serialize");
-    let quote = |value: &Value| {
-        let text = value
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| value.to_string());
-        format!("'{}'", text.replace('\'', "'\\''"))
-    };
-    let mut words = vec!["sinexctl".to_owned(), spec.name.to_owned()];
-    for argument in spec
-        .args
-        .iter()
-        .filter(|argument| argument.name != "cursor")
-    {
-        let value = &values[argument.name];
-        if value.is_null() {
-            continue;
-        }
-        if argument.kind == sinex_protocol::ArgKind::Bool {
-            if value.as_bool() == Some(true) {
-                words.push(format!("--{}", argument.flag()));
-            }
-            continue;
-        }
-        let items = value
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(std::slice::from_ref(value));
-        for item in items {
-            if !argument.positional {
-                words.push(format!("--{}", argument.flag()));
-            }
-            words.push(quote(item));
-        }
-    }
-    words.join(" ")
 }
 
 /// `sinexctl status` and bare `sinexctl`: the status value of the typed
@@ -471,7 +398,14 @@ async fn status(matches: &ArgMatches, sub: &ArgMatches) -> ExitCode {
         match client(matches) {
             Ok(client) => {
                 let brief = sub.try_get_one::<bool>("brief").ok().flatten();
-                typed_status(&client, brief.copied().unwrap_or(false)).await
+                invoke(
+                    &client,
+                    "status",
+                    json!(sinex_commands::Status {
+                        brief: brief.copied().unwrap_or(false)
+                    }),
+                )
+                .await
             }
             Err(failure) => Err(failure),
         }
@@ -486,17 +420,21 @@ async fn status(matches: &ArgMatches, sub: &ArgMatches) -> ExitCode {
     }
 }
 
-async fn typed_status(client: &Client, brief: bool) -> Result<Value, Failure> {
+async fn domain<T: DomainRequest>(client: &Client, arguments: T) -> Result<Value, Failure> {
+    invoke(client, T::OPERATION, json!(arguments)).await
+}
+
+async fn invoke(client: &Client, operation: &str, arguments: Value) -> Result<Value, Failure> {
     let mut request = command_surface::RunnableRequest::new(
-        "status",
-        json!(sinex_commands::Status { brief }),
+        operation,
+        arguments,
         sinex_model::OperationId::new().to_string(),
     );
     request.deadline = client.deadline;
     let answer = client
         .surface::<Value>(&request)
         .await
-        .map_err(|error| error.failure("status"))?;
+        .map_err(|error| error.failure(operation))?;
     match answer.outcome {
         command_surface::Outcome::Ok(status)
         | command_surface::Outcome::Empty(status)
@@ -560,13 +498,11 @@ async fn main() -> ExitCode {
     }
     let matches = cli().get_matches();
     let json = matches.get_flag("json");
-    let (name, sub) = match matches.subcommand() {
-        Some((name, sub)) => (name.to_string(), sub.clone()),
-        // Bare `sinexctl`: the status view until the Today view is built.
-        None => return status(&matches, &matches).await,
+    let Some((name, sub)) = matches.subcommand() else {
+        return status(&matches, &matches).await;
     };
-    match name.as_str() {
-        "status" => return status(&matches, &sub).await,
+    match name {
+        "status" => status(&matches, sub).await,
         "doctor" => {
             let database = sub.get_one::<String>("database").expect("required");
             let store = sub.get_one::<PathBuf>("store").expect("required");
@@ -590,7 +526,7 @@ async fn main() -> ExitCode {
                     ));
                 }
             }
-            return report_exit(&report);
+            report_exit(&report)
         }
         "store" => {
             let Some(("verify", v)) = sub.subcommand() else {
@@ -601,198 +537,54 @@ async fn main() -> ExitCode {
             };
             let database = v.get_one::<String>("database").expect("required");
             let store = v.get_one::<PathBuf>("store").expect("required");
-            return match diagnostics::run("verify-store", database, Some(store)).await {
+            match diagnostics::run("verify-store", database, Some(store)).await {
                 Ok(report) => {
                     print_json(&report);
                     report_exit(&report)
                 }
                 Err(failure) => fail(&failure, json),
-            };
+            }
         }
-        _ => {}
-    }
-    if name == "execution-feed" {
-        return match execution_feed::run(&sub).await {
+        "dev" => {
+            output::emit(&line::sql_help());
+            ExitCode::SUCCESS
+        }
+        "execution-feed" => match execution_feed::run(sub).await {
             Ok(reply) => {
                 print_json(&reply);
                 ExitCode::SUCCESS
             }
             Err(error) => fail(&error, true),
-        };
-    }
-    if name == "execution" {
-        let request = match execution::request(&sub) {
-            Ok(request) => request,
-            Err(error) => return fail(&error, true),
-        };
-        let result = if sub.get_one::<String>("nats").is_some() {
-            execution_feed::lookup(&sub, request).await
-        } else {
-            match client(&matches) {
-                Ok(client) => execution::read(&client, request).await,
+        },
+        "execution" => {
+            let request = match execution::request(sub) {
+                Ok(request) => request,
                 Err(error) => return fail(&error, true),
-            }
-        };
-        return match result {
-            Ok(value) => {
-                print_json(&value);
-                ExitCode::SUCCESS
-            }
-            Err(failure) => fail(&failure, true),
-        };
-    }
-    let client = match client(&matches) {
-        Ok(c) => c,
-        Err(failure) => return fail(&failure, json),
-    };
-    if name == "mcp" {
-        return match mcp::serve(client).await {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => fail(&local(FailureKind::Io, e), false),
-        };
-    }
-    let spec = sinex_protocol::command(&name).expect("subcommands come from the table");
-    let mut args = arguments(spec, &sub);
-    // `unlock` names the identity file; its key goes to the daemon over the
-    // socket only its user can open, and is held in memory for the session only.
-    if name == "unlock"
-        && let Some(Value::String(path)) = args.get("identity").cloned()
-    {
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                args.insert("identity".into(), Value::String(text));
-            }
-            Err(e) => {
-                let kind = match e.kind() {
-                    std::io::ErrorKind::NotFound => FailureKind::NotFound,
-                    std::io::ErrorKind::PermissionDenied => FailureKind::Refused,
-                    _ => FailureKind::Io,
-                };
-                return fail(&local(kind, format!("{path}: {e}")), json);
-            }
-        }
-    }
-    // The daemon reads staged paths as given, so they go as absolute paths.
-    if name == "stage"
-        && let Some(Value::Array(paths)) = args.get_mut("path")
-    {
-        for given in paths.iter_mut() {
-            if let Value::String(text) = given {
-                match std::path::absolute(&*text) {
-                    Ok(path) => *text = path.display().to_string(),
-                    Err(e) => {
-                        return fail(&local(FailureKind::BadValue, format!("{text}: {e}")), json);
-                    }
-                }
-            }
-        }
-    }
-    if name == "backup" && args.get("action").and_then(Value::as_str) == Some("prepare") {
-        return backup_prepare(&client, &args, json).await;
-    }
-    let request = match Request::from_args(&name, args.clone()) {
-        Ok(r) => r,
-        Err(failure) => return fail(&failure, json),
-    };
-    if let Request::LibraryOpen { item, rendition } = &request
-        && !json
-    {
-        return open_and_record(&client, item, rendition.as_deref()).await;
-    }
-    let all = matches.get_flag("all");
-    let mut request = request;
-    let mut collected: Vec<Value> = Vec::new();
-    loop {
-        let reply = match client.call(&request).await {
-            Ok((_, reply)) => reply,
-            Err(e) => return fail(&e.failure(&name), json),
-        };
-        let result = match reply {
-            Reply::Ok { result } => result,
-            Reply::Failed { failure } => return fail(&failure, json),
-            Reply::StoppedEarly { failure, result } => {
-                if json {
-                    print_json(&json!({ "error": failure, "result": result }));
-                    return ExitCode::from(failure.kind.exit_code());
-                }
-                if name == "stage" {
-                    let report = match serde_json::from_value(result) {
-                        Ok(report) => report,
-                        Err(e) => return fail(&client::protocol_mismatch(&name, e), json),
-                    };
-                    output::emit(&sinex_protocol::stage_report::render(&report));
-                } else {
-                    print_json(&result);
-                }
-                return fail(&failure, json);
-            }
-        };
-        let paged = result["page"].is_object() && result["rows"].is_array();
-        if !paged {
-            if json {
-                print_json(&result);
-            } else if matches!(name.as_str(), "stage" | "stage-show") {
-                let report = match serde_json::from_value(result) {
-                    Ok(report) => report,
-                    Err(e) => return fail(&client::protocol_mismatch(&name, e), json),
-                };
-                output::emit(&sinex_protocol::stage_report::render(&report));
-            } else if name == "stage-list" {
-                let reports: sinex_protocol::stage_report::Reports =
-                    match serde_json::from_value(result) {
-                        Ok(reports) => reports,
-                        Err(e) => return fail(&client::protocol_mismatch(&name, e), json),
-                    };
-                for report in &reports.stages {
-                    output::emit(&sinex_protocol::stage_report::render(report));
-                }
-            } else if let Some(text) = rendered_text(&result) {
-                output::emit(text);
-                if !text.ends_with('\n') {
-                    output::emit("\n");
-                }
+            };
+            let result = if sub.get_one::<String>("nats").is_some() {
+                execution_feed::lookup(sub, request).await
             } else {
-                print_json(&result);
+                match client(&matches) {
+                    Ok(client) => execution::read(&client, request).await,
+                    Err(error) => return fail(&error, true),
+                }
+            };
+            match result {
+                Ok(value) => {
+                    print_json(&value);
+                    ExitCode::SUCCESS
+                }
+                Err(failure) => fail(&failure, true),
             }
-            return ExitCode::SUCCESS;
         }
-        let cursor = result["page"]["cursor"].as_str().map(str::to_string);
-        if all {
-            collected.extend(result["rows"].as_array().cloned().unwrap_or_default());
-            if let Some(c) = cursor {
-                let mut arguments = serde_json::to_value(&request)
-                    .expect("requests serialize")
-                    .as_object()
-                    .expect("request is an object")
-                    .clone();
-                arguments.remove("method");
-                arguments.insert("cursor".into(), Value::String(c));
-                request = match Request::from_args(&name, arguments) {
-                    Ok(request) => request,
-                    Err(error) => return fail(&error, json),
-                };
-                continue;
-            }
-            let empty = collected.is_empty();
-            let mut whole = result.clone();
-            whole["rows"] = Value::Array(collected);
-            if json {
-                print_json(&whole);
-            } else {
-                let local = output::Local::new(whole["resolved"]["zone"].as_str());
-                output::emit(&output::answer(&whole, &local, None));
-            }
-            return answered(empty);
-        }
-        if json {
-            print_json(&result);
-        } else {
-            let local = output::Local::new(result["resolved"]["zone"].as_str());
-            let hint = next_page_command(spec, &request);
-            output::emit(&output::answer(&result, &local, Some(&hint)));
-        }
-        let empty = cursor.is_none() && result["rows"].as_array().is_some_and(Vec::is_empty);
-        return answered(empty);
+        "mcp" => match client(&matches) {
+            Ok(client) => match mcp::serve(client).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(&local(FailureKind::Io, e), false),
+            },
+            Err(failure) => fail(&failure, json),
+        },
+        _ => unreachable!("all local commands are handled"),
     }
 }
 
@@ -810,11 +602,7 @@ fn answered(empty: bool) -> ExitCode {
 /// producer state) and keeps its snapshot open while this process copies the
 /// dumps and segments through the sibling `sinexd`, so the bulk reads are this
 /// process's and stop with it. A failed copy releases its hold.
-async fn backup_prepare(
-    client: &client::Client,
-    args: &serde_json::Map<String, Value>,
-    json: bool,
-) -> ExitCode {
+async fn backup_prepare(client: &client::Client, args: &Value, json: bool) -> ExitCode {
     let Some(output) = args.get("to").and_then(Value::as_str) else {
         return fail(
             &local(FailureKind::BadRequest, "backup prepare needs --to PATH"),
@@ -839,18 +627,14 @@ async fn backup_prepare(
                 .ok()
                 .and_then(|job| job["boundary"]["id"].as_str().map(str::to_owned));
             if let Some(hold) = hold {
-                let release = Request::Backup {
+                let release = Backup {
                     action: "release".into(),
                     hold: Some(hold.clone()),
                     to: None,
                     page_size: None,
-                    cursor: None,
                 };
-                let note = match client.call(&release).await {
-                    Ok((_, Reply::Ok { .. })) => format!("backup hold {hold} released"),
-                    Ok((_, Reply::Failed { failure } | Reply::StoppedEarly { failure, .. })) => {
-                        format!("backup hold {hold} remains open; releasing it failed: {failure}")
-                    }
+                let note = match domain(client, release).await {
+                    Ok(_) => format!("backup hold {hold} released"),
                     Err(e) => format!("backup hold {hold} remains open; releasing it failed: {e}"),
                 };
                 failure.message =

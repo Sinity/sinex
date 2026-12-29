@@ -1,5 +1,5 @@
 //! Backup requests use the existing writer; a snapshot and a hold are distinct lifetimes.
-use super::{Api, Caller, Reply, json};
+use super::{Answer, Api, Caller, Value, domain, json};
 use crate::daemon::wait_for_stop;
 use crate::{Error, Result};
 use futures::StreamExt;
@@ -26,17 +26,18 @@ async fn release_producers(paused: &[(usize, sinex_transport::backup::PausedProd
 }
 
 impl Api {
-    pub(super) async fn backup(&self, caller: &Caller, request: super::Request) -> Result<Reply> {
-        let super::Request::Backup {
+    pub(super) async fn backup(
+        &self,
+        caller: &Caller,
+        request: domain::Backup,
+        cursor: Option<String>,
+    ) -> Result<Answer<Value>> {
+        let domain::Backup {
             action,
             hold,
             to,
             page_size,
-            cursor,
-        } = request
-        else {
-            unreachable!("backup request");
-        };
+        } = request;
         let id = |text: &str| -> Result<OperationId> {
             text.parse::<uuid::Uuid>()
                 .map(OperationId)
@@ -60,9 +61,7 @@ impl Api {
             } else {
                 None
             };
-            return Ok(Reply::Ok {
-                result: json!({"holds":holds,"page":{"cursor":next}}),
-            });
+            return Ok(Answer::ok(json!({"holds":holds,"page":{"cursor":next}})));
         }
         if page_size.is_some() || cursor.is_some() {
             return Err(Error::bad_request(
@@ -73,18 +72,14 @@ impl Api {
         match action.as_str() {
             "hold" if hold.is_none() && to.is_none() => {
                 let hold = writer.backup_hold(caller.actor).await?;
-                Ok(Reply::Ok {
-                    result: json!({"hold":hold}),
-                })
+                Ok(Answer::ok(json!({"hold":hold})))
             }
             "release" if to.is_none() => {
                 let hold = id(hold
                     .as_deref()
                     .ok_or_else(|| Error::bad_request("backup release needs HOLD"))?)?;
                 let hold = writer.backup_release(hold, caller.actor).await?;
-                Ok(Reply::Ok {
-                    result: json!({"hold":hold}),
-                })
+                Ok(Answer::ok(json!({"hold":hold})))
             }
             "prepare" => Err(Error::bad_request(
                 "backup prepare streams its snapshot to the client that copies the backup; run sinexctl backup prepare --to PATH",

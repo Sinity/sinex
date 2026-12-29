@@ -34,10 +34,11 @@ async fn a_public_cursor_does_not_transfer_the_operators_guarded_visibility(
     db: devkit::pg::TestDatabase,
 ) {
     let w = world(db).await;
-    let (_, set) = call_unbounded(
+    let (_, set) = domain(
         &w,
         Some(AGENT),
-        json!({"method":"privacy-class", "source":"terminal.atuin", "class":"guarded"}),
+        "privacy_class",
+        json!({"source":"terminal.atuin", "class":"guarded"}),
     )
     .await;
     assert_eq!(set["outcome"], "ok");
@@ -115,10 +116,11 @@ async fn public_continuation_refuses_permanent_removal_instead_of_skipping_the_n
             )
             .await
         } else {
-            call_unbounded(
+            domain(
                 &w,
                 Some(OPERATOR),
-                json!({"method":method, "target":removed_id.to_string()}),
+                method,
+                json!({"target":removed_id.to_string()}),
             )
             .await
         };

@@ -33,28 +33,15 @@ pub(super) async fn status_call_within(
     arguments: Value,
     deadline: Value,
 ) -> (StatusCode, Value) {
-    let mut request = HttpRequest::post("/v1/status").header("content-type", "application/json");
-    if let Some(token) = token {
-        request = request.header("authorization", format!("Bearer {token}"));
-    }
-    let response = w
-        .app
-        .clone()
-        .oneshot(
-            request
-                .body(Body::from(
-                    json!({
-                        "operation":"status", "arguments":arguments, "deadline":deadline,
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    post_json(
+        w,
+        "/v1/status",
+        token,
+        json!({
+            "operation":"status", "arguments":arguments, "deadline":deadline,
+        }),
+    )
+    .await
 }
 
 #[devkit::test]
@@ -99,21 +86,7 @@ pub(super) async fn request_as(
     token: &str,
     body: Value,
 ) -> (StatusCode, Value) {
-    let response = w
-        .app
-        .clone()
-        .oneshot(
-            HttpRequest::post(route)
-                .header("content-type", "application/json")
-                .header("authorization", format!("Bearer {token}"))
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    post_json(w, route, Some(token), body).await
 }
 
 #[devkit::test]

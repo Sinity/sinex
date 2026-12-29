@@ -21,7 +21,8 @@ fn watch(daemon: &Daemon, name: &str, query: &str) -> String {
     notice["query"] = json!(query);
     let added = daemon.call(
         OPERATOR,
-        json!({"method":"watch","action":"add","rule":notice.to_string()}),
+        "watch",
+        json!({"action":"add","rule":notice.to_string()}),
     );
     added["event"].as_str().unwrap().to_owned()
 }
@@ -175,10 +176,7 @@ async fn pairs_and_temporal_matches_keep_their_inputs_and_survive_replay() {
 
     // Replay replaces reading IDs and archives their descendants. Count all
     // deliveries, including archived ones, after the evaluator sees the replacements.
-    let replay = daemon.call(
-        OPERATOR,
-        json!({"method":"replay","kind":["command.imported"]}),
-    );
+    let replay = daemon.call(OPERATOR, "replay", json!({"kind":["command.imported"]}));
     assert_eq!(replay["unchanged"], 3, "{replay}");
     assert_eq!(replay["admitted"], 3, "{replay}");
     let evaluator = after_history(&mut conn).await.evaluator;

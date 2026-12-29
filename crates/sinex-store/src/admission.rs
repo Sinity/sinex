@@ -310,13 +310,15 @@ pub(crate) async fn admit(
     let started = std::time::Instant::now();
     for request in &batch.archive {
         if let ArchiveRequest::Replay {
+            offsets,
             scope,
             operation,
             failed_records,
         } = request
         {
             let (archived, dirty) =
-                archive::replay_scope(conn, scope, failed_records, *operation, keys).await?;
+                archive::replay_scope(conn, scope, offsets, failed_records, *operation, keys)
+                    .await?;
             outcome.replay_archived += archived;
             outcome.dirty_keys += dirty;
         }
@@ -591,7 +593,7 @@ async fn apply_privacy(
     }
     let rules = cache.load(conn).await?;
     for event in events.iter_mut() {
-        rules.apply(event)?;
+        rules.protect_for_storage(event)?;
     }
     keep_removed_class(conn, events).await?;
     sqlx::query!(

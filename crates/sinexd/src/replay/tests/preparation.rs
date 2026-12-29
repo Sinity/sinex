@@ -168,6 +168,109 @@ async fn admit_live(context: &mut ReaderContext, directory: &Path, command: &str
 }
 
 #[devkit::test]
+async fn live_admission_between_replay_ranges_survives_restart(db: devkit::pg::TestDatabase) {
+    let (directory, mut context) = context(&db).await;
+    let original = live_ids(&mut context.read_conn).await;
+    let (reader, scope) = reader(&mut context).await;
+    let operation = reader.operation;
+    let root = reader.sequence[0].id;
+    let (mut plan, _) = reader.prepare(&mut context.read_conn).await.unwrap();
+    let batches = plan.next(1).unwrap().unwrap();
+    let next = batches.range().end.unwrap();
+    assert_eq!(next.material.0, root);
+    assert_eq!(next.record_offset, b": 1:0;original-1\n".len() as u64);
+    let (results, diff) = context
+        .writer
+        .replay(ReplaySequence {
+            operation,
+            root,
+            scope,
+            actor: "t".into(),
+            batches,
+            mode: crate::writer::ReplayMode::Apply,
+            check: std::sync::Arc::new(|| Ok(())),
+        })
+        .await
+        .unwrap();
+    drop(plan);
+    assert_eq!(diff.unchanged, 1);
+    let first = results
+        .iter()
+        .find_map(|o| o.admitted_ids.first())
+        .unwrap()
+        .0;
+    assert_eq!(
+        replay::next_record(&mut context.read_conn, operation, root)
+            .await
+            .unwrap(),
+        Some(next)
+    );
+    assert!(
+        replay::sequences_done(&mut context.read_conn, operation)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let prefix = live_ids(&mut context.read_conn).await;
+    assert_eq!(prefix.len(), 10);
+    assert_eq!(prefix.iter().filter(|id| original.contains(id)).count(), 9);
+    assert!(prefix.contains(&first));
+    admit_live(&mut context, directory.path(), "between-ranges").await;
+    context.close().await.unwrap();
+
+    let mut context = ReaderContext::open(
+        &db.url(None),
+        &directory.path().join("store"),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    )
+    .await
+    .unwrap();
+    let request = || Options {
+        resume: Some(operation),
+        ..options(whole_binding(), false)
+    };
+    let mut second = <PgConnection as sqlx::Connection>::connect(&db.url(None))
+        .await
+        .unwrap();
+    let (a, b) = tokio::try_join!(
+        run(
+            &mut context.read_conn,
+            &context.blobs,
+            &context.writer,
+            request()
+        ),
+        run(&mut second, &context.blobs, &context.writer, request()),
+    )
+    .unwrap();
+    assert_eq!(a.events_read + b.events_read, 9);
+    assert_eq!(a.archived + b.archived, 9);
+    assert_eq!(a.admitted + b.admitted, 9);
+    assert_eq!(a.diff.unchanged + b.diff.unchanged, 9);
+    assert_eq!(
+        replay::next_record(&mut context.read_conn, operation, root)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        replay::sequences_done(&mut context.read_conn, operation)
+            .await
+            .unwrap(),
+        [root]
+    );
+    let after = live_ids(&mut context.read_conn).await;
+    assert_eq!(after.len(), 11);
+    assert!(after.contains(&first));
+    assert!(original.iter().all(|id| !after.contains(id)));
+    assert!(
+        live_commands(&mut context.read_conn)
+            .await
+            .contains(&"between-ranges".to_owned())
+    );
+    context.close().await.unwrap();
+}
+
+#[devkit::test]
 async fn live_admission_commits_while_replay_parser_is_paused_then_replay_resumes_after_restart(
     db: devkit::pg::TestDatabase,
 ) {
@@ -177,8 +280,14 @@ async fn live_admission_commits_while_replay_parser_is_paused_then_replay_resume
     let operation = reader.operation;
     let (reached, release, _) = pause(&mut reader);
     let writer = context.writer.clone();
-    let replaying =
-        tokio::spawn(async move { reader.replace(&writer, "test".into(), scope, false).await });
+    let mut reading = <PgConnection as sqlx::Connection>::connect(&db.url(None))
+        .await
+        .unwrap();
+    let replaying = tokio::spawn(async move {
+        reader
+            .replace(&mut reading, &writer, "test".into(), scope, false)
+            .await
+    });
     reached.await.unwrap();
     admit_live(&mut context, directory.path(), "live-during-replay").await;
     let during = live_ids(&mut context.read_conn).await;
@@ -194,7 +303,7 @@ async fn live_admission_commits_while_replay_parser_is_paused_then_replay_resume
         "preparation cannot expose a partial replacement"
     );
     release.send(()).unwrap();
-    let (read, _, _) = replaying.await.unwrap().unwrap();
+    let read = replaying.await.unwrap().unwrap();
     assert_eq!(read.events_read, 10);
     let after = live_ids(&mut context.read_conn).await;
     assert_eq!(after.len(), 11);
@@ -236,8 +345,14 @@ async fn cancelled_replay_preparation_keeps_all_old_readings_and_can_retry(
     let (mut reader, scope) = reader(&mut context).await;
     let (reached, release, dropped) = pause(&mut reader);
     let writer = context.writer.clone();
-    let replaying =
-        tokio::spawn(async move { reader.replace(&writer, "test".into(), scope, false).await });
+    let mut reading = <PgConnection as sqlx::Connection>::connect(&db.url(None))
+        .await
+        .unwrap();
+    let replaying = tokio::spawn(async move {
+        reader
+            .replace(&mut reading, &writer, "test".into(), scope, false)
+            .await
+    });
     reached.await.unwrap();
     replaying.abort();
     assert!(replaying.await.unwrap_err().is_cancelled());
@@ -278,8 +393,14 @@ async fn archiving_a_material_during_preparation_refuses_the_late_replacement(
     let operation = reader.operation;
     let (reached, release, _) = pause(&mut reader);
     let writer = context.writer.clone();
-    let replaying =
-        tokio::spawn(async move { reader.replace(&writer, "test".into(), scope, false).await });
+    let mut reading = <PgConnection as sqlx::Connection>::connect(&db.url(None))
+        .await
+        .unwrap();
+    let replaying = tokio::spawn(async move {
+        reader
+            .replace(&mut reading, &writer, "test".into(), scope, false)
+            .await
+    });
     reached.await.unwrap();
     let archived = crate::lifecycle::run(
         &mut context.read_conn,
@@ -465,17 +586,17 @@ async fn replay_during_material_archive_preserves_its_committed_prefix_and_grant
     source.spec.class = Class::Guarded;
     reader.parsers[0].source = Box::new(source);
     let replay_operation = reader.operation;
-    let (_, outcomes, _) = reader
-        .replace(&context.writer, "test".into(), saved_scope, false)
+    let read = reader
+        .replace(
+            &mut context.read_conn,
+            &context.writer,
+            "test".into(),
+            saved_scope,
+            false,
+        )
         .await
         .unwrap();
-    assert_eq!(
-        outcomes
-            .iter()
-            .map(|outcome| outcome.admitted)
-            .sum::<usize>(),
-        1
-    );
+    assert_eq!(read.admitted, 1);
     let replacement: Uuid =
         sqlx::query_scalar("SELECT id FROM core.events WHERE run_id=$1 AND class='guarded'")
             .bind(replay_operation.0)

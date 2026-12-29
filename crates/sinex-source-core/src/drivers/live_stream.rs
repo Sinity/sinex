@@ -7,10 +7,8 @@
 //!
 //! Acquisition reads the spool like any growing file: each poll stores the
 //! complete records appended since the cursor as a new part, linked to the
-//! previous one across segments. A record is one JSON line,
-//! `{"received_ns": "<ns>", "line": "<text>"}`, or `"line_hex"` when the
-//! captured bytes are not UTF-8, so the stored material keeps exactly what
-//! arrived.
+//! previous one across segments. Each .stream holds the exact input bytes.
+//! Its .times file records the end and receive time of each complete record.
 //!
 //! While a capture watches, its spool holds a mark that is renewed every few
 //! seconds ([`Watch`]), so the end of watching is known after a clean stop
@@ -31,7 +29,7 @@ use super::{Acquired, DriverError};
 use crate::binding::Reader;
 use crate::input::InputAccess;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sinex_model::event_types::capture::Gap;
 use sinex_model::json::JsonExt;
 use sinex_model::{InputRef, MaterialId, RevisionChange, Timestamp};
@@ -40,6 +38,10 @@ use std::io::{BufRead, Write};
 use std::os::unix::{ffi::OsStrExt, fs::FileExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+mod records;
+pub use records::{Captured, backup_prefixes, segment_records};
+pub(crate) use records::{Index, received_at};
 
 /// Why a stream could not run, as its gap names it ([sources](../../../../docs/sources.md#gaps)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,6 +303,7 @@ pub struct SpoolWriter {
     rotation: Rotation,
     index: u64,
     file: File,
+    times: File,
     written: u64,
     opened: Instant,
     unsynced: usize,
@@ -325,7 +328,50 @@ fn segment_path(dir: &Path, index: u64) -> PathBuf {
 
 /// Segment indexes present in `dir`, ascending.
 pub fn segments(dir: &Path) -> std::io::Result<Vec<u64>> {
-    indexes(dir, SEGMENT_SUFFIX, &InputAccess::Local)
+    Ok(list(dir, &InputAccess::Local)?.into_keys().collect())
+}
+
+/// A single listing keeps a concurrent rotation from hiding an intervening
+/// gap. The value distinguishes a native stream from a wrapped segment.
+pub(super) fn list(
+    dir: &Path,
+    access: &InputAccess,
+) -> std::io::Result<std::collections::BTreeMap<u64, bool>> {
+    let mut out = std::collections::BTreeMap::new();
+    for entry in access.entries(dir)? {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        if let Some((stem, ext @ ("stream" | "ndjson"))) = name.rsplit_once('.')
+            && let Ok(index) = stem.parse::<u64>()
+            && out.insert(index, ext == "stream").is_some()
+        {
+            return Err(std::io::Error::other("duplicate spool segment"));
+        }
+    }
+    Ok(out)
+}
+
+fn create_pair(dir: &Path, index: u64) -> std::io::Result<(File, File)> {
+    // A crash before publishing the data file can leave an empty index.
+    // Reuse only an empty, unaliased file. Exclusive creation of the
+    // data file still decides which writer owns the pair.
+    use rustix::fs::{Mode, OFlags, open};
+    use std::os::unix::fs::MetadataExt;
+    let times = File::from(open(
+        dir.join(format!("{index:012}.times")),
+        OFlags::CREATE | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o666),
+    )?);
+    let metadata = times.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() != 0 {
+        return Err(std::io::Error::other("unexpected existing spool index"));
+    }
+    let file = OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(dir.join(format!("{index:012}.stream")))?;
+    File::open(dir)?.sync_all()?;
+    Ok((file, times))
 }
 
 pub(super) fn indexes(dir: &Path, suffix: &str, access: &InputAccess) -> std::io::Result<Vec<u64>> {
@@ -341,25 +387,6 @@ pub(super) fn indexes(dir: &Path, suffix: &str, access: &InputAccess) -> std::io
     }
     out.sort_unstable();
     Ok(out)
-}
-
-/// One captured record as stored in the spool.
-pub fn frame(received: Timestamp, line: &[u8]) -> Vec<u8> {
-    let mut object = Map::new();
-    object.insert(
-        "received_ns".into(),
-        Value::String(received.unix_ns().to_string()),
-    );
-    match std::str::from_utf8(line) {
-        Ok(text) => object.insert("line".into(), Value::String(text.to_owned())),
-        Err(_) => object.insert(
-            "line_hex".into(),
-            Value::String(line.iter().map(|b| format!("{b:02x}")).collect()),
-        ),
-    };
-    let mut bytes = serde_json::to_vec(&Value::Object(object)).expect("JSON object serializes");
-    bytes.push(b'\n');
-    bytes
 }
 
 /// The interval a gap record covers. The stream is the spool's source, so
@@ -435,16 +462,14 @@ impl SpoolWriter {
                 .entry(dir.clone())
                 .or_insert(stored);
         }
-        let file = OpenOptions::new()
-            .create_new(true)
-            .append(true)
-            .open(segment_path(&dir, index))?;
+        let (file, times) = create_pair(&dir, index)?;
         Ok(Self {
             health: super::spool_health::counter(&dir),
             dir,
             rotation,
             index,
             file,
+            times,
             written: 0,
             opened: Instant::now(),
             unsynced: 0,
@@ -483,21 +508,51 @@ impl SpoolWriter {
         let Some(unable) = held_unable(&self.dir) else {
             return Ok(false);
         };
-        self.write(&gap_frame(
+        // A gap is a control record, never part of a source's byte stream.
+        self.sync()?;
+        let gap = gap_frame(
             received,
             &SpooledGap {
                 start: Some(unable.since),
                 end: Some(end.max(unable.since)),
                 reason: unable.outage.as_str().into(),
             },
-        ))?;
-        self.sync()?;
+        );
+        let index = self.index + 1;
+        let mut file = File::create_new(segment_path(&self.dir, index))?;
+        self.index = index;
+        self.torn = true;
+        file.write_all(&gap)?;
+        file.sync_all()?;
+        if let Some(counter) = &self.health {
+            counter
+                .lock()
+                .unwrap()
+                .captured_line(index, gap.len() as u64);
+        }
+        self.rotate()?;
         Ok(true)
     }
 
-    /// Append one received line (without its terminator).
+    /// Sources that produce JSON lines supply the value before serialization.
+    pub fn append_json(
+        &mut self,
+        received: Timestamp,
+        record: &impl Serialize,
+    ) -> std::io::Result<()> {
+        let mut line = serde_json::to_vec(record)?;
+        line.push(b'\n');
+        self.append(received, &line)
+    }
+
+    /// Append one complete native record, including its terminator, if any.
     pub fn append(&mut self, received: Timestamp, line: &[u8]) -> std::io::Result<()> {
-        if self.written >= self.rotation.max_bytes || self.opened.elapsed() >= self.rotation.max_age
+        if line.is_empty() {
+            return Err(std::io::Error::other("a stream record needs bytes"));
+        }
+        if self.torn
+            || self.written >= self.rotation.max_bytes
+            || self.opened.elapsed() >= self.rotation.max_age
         {
             self.rotate()?;
         }
@@ -507,22 +562,17 @@ impl SpoolWriter {
         if self.lines_prove && self.close_gap(received, self.began)? {
             clear_unable(&self.dir)?;
         }
-        self.write(&frame(received, line))
-    }
-
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        if self.torn {
-            self.rotate()?;
-        }
+        let next = self.written + line.len() as u64;
+        let entry = records::entry(next, received)?;
         let mut health = self.health.as_ref().map(|counter| counter.lock().unwrap());
-        if let Err(error) = self.file.write_all(bytes) {
-            self.torn = true;
-            return Err(error);
-        }
+        self.torn = true;
+        self.file.write_all(line)?;
+        self.times.write_all(&entry)?;
+        self.torn = false;
         if let Some(health) = &mut health {
-            health.captured_line(self.index, bytes.len() as u64);
+            health.captured_line(self.index, line.len() as u64);
         }
-        self.written += bytes.len() as u64;
+        self.written = next;
         self.unsynced += 1;
         Ok(())
     }
@@ -531,6 +581,7 @@ impl SpoolWriter {
     pub fn sync(&mut self) -> std::io::Result<()> {
         if self.unsynced > 0 {
             self.file.sync_data()?;
+            self.times.sync_data()?;
             self.unsynced = 0;
             self.syncs += 1;
         }
@@ -541,14 +592,14 @@ impl SpoolWriter {
     /// must not block its thread on the sync; `None` when nothing is unsynced.
     /// The appends count as synced once the handle is taken: the caller
     /// reports a failed `sync_data` on it.
-    pub fn sync_later(&mut self) -> std::io::Result<Option<std::fs::File>> {
+    pub fn sync_later(&mut self) -> std::io::Result<Option<(File, File)>> {
         if self.unsynced == 0 {
             return Ok(None);
         }
-        let file = self.file.try_clone()?;
+        let files = (self.file.try_clone()?, self.times.try_clone()?);
         self.unsynced = 0;
         self.syncs += 1;
-        Ok(Some(file))
+        Ok(Some(files))
     }
 
     /// How many data syncs this writer has made.
@@ -558,11 +609,8 @@ impl SpoolWriter {
 
     fn rotate(&mut self) -> std::io::Result<()> {
         self.sync()?;
+        (self.file, self.times) = create_pair(&self.dir, self.index + 1)?;
         self.index += 1;
-        self.file = OpenOptions::new()
-            .create_new(true)
-            .append(true)
-            .open(segment_path(&self.dir, self.index))?;
         self.torn = false;
         self.written = 0;
         self.opened = Instant::now();
@@ -582,44 +630,89 @@ pub fn capture_lines(
     spool: &mut SpoolWriter,
     sync_every: Duration,
 ) -> std::io::Result<u64> {
-    let mut line = Vec::new();
-    let mut count = 0;
-    let mut last_sync = Instant::now();
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
-            break;
-        }
-        let received = Timestamp::now();
-        let body = line.strip_suffix(b"\n").unwrap_or(&line);
-        spool.append(received, body)?;
-        count += 1;
-        if last_sync.elapsed() >= sync_every {
-            spool.sync()?;
-            last_sync = Instant::now();
-        }
-    }
-    spool.sync()?;
-    Ok(count)
+    capture_records(
+        spool,
+        sync_every,
+        |line| Ok(reader.read_until(b'\n', line)? > 0),
+        |_| Ok(()),
+    )
 }
 
-/// Decode a spooled record: when it arrived and the bytes that arrived.
-pub fn received(record: &Map<String, Value>) -> Result<(Timestamp, Vec<u8>), String> {
-    let ns: i128 = record
-        .str("received_ns")
-        .and_then(|s| s.parse().ok())
-        .ok_or("spooled record has no received_ns")?;
-    let at = Timestamp::from_unix_ns(ns).map_err(|e| format!("received_ns out of range: {e}"))?;
-    let bytes = match (record.get("line"), record.get("line_hex")) {
-        (Some(Value::String(text)), _) => text.as_bytes().to_vec(),
-        (_, Some(Value::String(hex))) => (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(hex.get(i..i + 2).unwrap_or("zz"), 16))
-            .collect::<Result<_, _>>()
-            .map_err(|e| format!("line_hex is not hex: {e}"))?,
-        _ => return Err("spooled record has no line".into()),
-    };
-    Ok((at, bytes))
+/// While a blocking read waits, a timer can sync the latest completed record.
+/// The callback records progress (such as a journal cursor) only after both
+/// files are durable. A final sync also runs on EOF or a failed read.
+pub fn capture_records(
+    writer: &mut SpoolWriter,
+    every: Duration,
+    mut read: impl FnMut(&mut Vec<u8>) -> std::io::Result<bool>,
+    mut synced: impl FnMut(&[u8]) -> std::io::Result<()> + Send,
+) -> std::io::Result<u64> {
+    use std::sync::{Mutex, mpsc};
+    if every.is_zero() {
+        let mut record = Vec::new();
+        let mut count = 0;
+        while read(&mut record)? {
+            writer.append(Timestamp::now(), &record)?;
+            writer.sync()?;
+            synced(&record)?;
+            count += 1;
+            record.clear();
+        }
+        return Ok(count);
+    }
+    let pending = Mutex::new((writer, Vec::<u8>::new()));
+    let (done, ended) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let state = &pending;
+        let timer = scope.spawn(move || {
+            loop {
+                let stop = matches!(
+                    ended.recv_timeout(every),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                );
+                let mut guard = state.lock().unwrap();
+                let (writer, last) = &mut *guard;
+                if !last.is_empty() {
+                    writer.sync()?;
+                    synced(last)?;
+                    last.clear();
+                }
+                if stop {
+                    return Ok::<_, std::io::Error>(());
+                }
+            }
+        });
+        let result = (|| {
+            let mut count = 0;
+            let mut record = Vec::new();
+            while read(&mut record)? {
+                let received = Timestamp::now();
+                if timer.is_finished() {
+                    break;
+                }
+                let mut guard = pending.lock().unwrap();
+                let (writer, last) = &mut *guard;
+                writer.append(received, &record)?;
+                std::mem::swap(last, &mut record);
+                record.clear();
+                count += 1;
+            }
+            Ok(count)
+        })();
+        drop(done);
+        timer
+            .join()
+            .map_err(|_| std::io::Error::other("capture sync panicked"))??;
+        result
+    })
+}
+
+fn closed_lines(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
+    let (mut records, end) = lines(bytes);
+    if end < bytes.len() {
+        records.push((end, bytes.len()));
+    }
+    (records, bytes.len())
 }
 
 /// The acquisition side.
@@ -675,11 +768,11 @@ impl Reader for LiveStream {
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
         let access = self.staged.as_ref().unwrap_or(&InputAccess::Local);
-        let present = match indexes(&self.spool, SEGMENT_SUFFIX, access) {
+        let present = match list(&self.spool, access) {
             Ok(present) => present,
             // Capture has not created its spool yet.
             Err(e) if self.staged.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
-                Vec::new()
+                Default::default()
             }
             Err(e) => {
                 return Err(DriverError::Read(format!(
@@ -688,7 +781,7 @@ impl Reader for LiveStream {
                 )));
             }
         };
-        let Some(first) = present.first() else {
+        let Some(first) = present.keys().next() else {
             // Capture has not written anything yet: an unchanged look.
             return Ok(Acquired {
                 memory: None,
@@ -707,15 +800,59 @@ impl Reader for LiveStream {
             state.segment = *first;
         }
         loop {
+            let segment = state.segment;
+            let native = present
+                .get(&segment)
+                .copied()
+                .ok_or_else(|| DriverError::Read(format!("spool segment {segment} is missing")))?;
+            let later = present
+                .keys()
+                .next_back()
+                .is_some_and(|last| *last > segment);
+            let closed = later || self.staged.is_some();
+            let path = segment_path(&self.spool, segment);
+            let mut index = if native {
+                Some(Index {
+                    file: access.open(&path.with_extension("times"))?,
+                    times: Vec::new(),
+                    closed,
+                })
+            } else {
+                None
+            };
             let file = AppendFile {
-                path: segment_path(&self.spool, state.segment),
+                path: if native {
+                    path.with_extension("stream")
+                } else {
+                    path
+                },
                 host: self.input.host.clone(),
                 framer: crate::Framer::incremental(lines),
             };
+            // The index can grow without another data write. Closing also
+            // changes an incomplete suffix into a final failed record.
+            if (native || closed) && state.inner.u64("offset") < state.inner.u64("size") {
+                state.inner["size"] = json!(0);
+            }
+            let eof = if closed {
+                crate::Framer::incremental(closed_lines)
+            } else {
+                file.framer
+            };
             let mut acquired =
-                file.acquire_spooled(&state.inner, &mut self.read, access, file.framer)?;
+                file.acquire_spooled(&state.inner, &mut self.read, access, eof, index.as_mut())?;
             acquired.input = self.input.clone();
             if let Some(material) = &mut acquired.material {
+                if let Some(index) = index {
+                    material.manifest.records = Some(material.records.clone());
+                    material
+                        .manifest
+                        .details
+                        .insert("received_ns".into(), json!(index.times));
+                } else if closed {
+                    // Replay must also visit the unterminated final record.
+                    material.manifest.records = Some(material.records.clone());
+                }
                 let inner_part = material.part_index;
                 material.part_index = state.part_base + inner_part;
                 if inner_part == 0 {
@@ -748,18 +885,23 @@ impl Reader for LiveStream {
                 // would be a bug in capture, not a source revision.
                 acquired.revision = RevisionChange::Appended;
                 acquired.cursor_without_material = Value::Null;
-                self.more = present.last().is_some_and(|last| *last > state.segment);
+                self.more = later
+                    || closed
+                        && acquired.observation.size.is_some_and(|size| {
+                            offset + material.records.last().map_or(0, |r| r.1 as u64) < size
+                        });
+                super::note_previous_through(&cursor["inner"], &mut acquired);
                 return Ok(acquired);
             }
-            // An inaccessible staged segment is not an exhausted one. Keep
+            // An inaccessible segment is not an exhausted one. Keep
             // its position even when another segment follows it.
-            if self.staged.is_some() && acquired.observation.unavailable.is_some() {
+            if acquired.observation.unavailable.is_some() {
                 acquired.cursor_without_material = cursor.clone();
                 return Ok(acquired);
             }
             // Nothing new here. If capture has moved on to a later segment,
             // this one is closed: continue with the next.
-            let Some(next) = present.iter().copied().find(|s| *s > state.segment) else {
+            let Some(next) = present.keys().copied().find(|s| *s > state.segment) else {
                 let inner = acquired.cursor_without_material.clone();
                 acquired.input = self.input.clone();
                 acquired.cursor_without_material =
@@ -794,8 +936,11 @@ impl Reader for LiveStream {
                 return Ok(0);
             };
             let mut removed = 0;
-            for index in segments(&self.spool)? {
-                let path = segment_path(&self.spool, index);
+            for (index, native) in list(&self.spool, &InputAccess::Local)? {
+                let mut path = segment_path(&self.spool, index);
+                if native {
+                    path.set_extension("stream");
+                }
                 let keep = committed.array("keep_files").is_some_and(|paths| {
                     paths.iter().any(|p| {
                         serde_json::from_value::<Vec<u8>>(p.clone())
@@ -803,7 +948,10 @@ impl Reader for LiveStream {
                     })
                 });
                 if index < state.segment && !keep {
-                    std::fs::remove_file(segment_path(&self.spool, index))?;
+                    std::fs::remove_file(&path)?;
+                    if native {
+                        std::fs::remove_file(path.with_extension("times"))?;
+                    }
                     removed += 1;
                 }
             }

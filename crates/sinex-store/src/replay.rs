@@ -1,16 +1,9 @@
-//! Replay's statements. A replay re-reads stored materials with the current
-//! parsers and rules: the readings it re-reads are archived and the new ones
-//! admitted, one transaction per part sequence, so a failure changes nothing
-//! and a crash leaves every sequence either replayed or untouched. Finished sequences
-//! are journaled; a resumed replay skips them.
-//!
-//! A comparison is the same transaction rolled back: the writer runs
-//! the whole replay, reads the [`Diff`] between the archived and the new live
-//! readings, and discards it, so a parser, rule or derivation change is seen
-//! exactly as applying it would make it, without replacing anything.
+//! Replay checkpoints and comparisons. A checkpoint names the next record
+//! of an unfinished sequence. Its final transaction replaces the checkpoint
+//! with a sequence receipt. Comparisons roll back the same replacements.
 use crate::Result;
 use serde_json::Value;
-use sinex_model::OperationId;
+use sinex_model::{MaterialId, OperationId, RecordLocation};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
@@ -43,6 +36,81 @@ pub async fn begin(
         ));
     }
     Ok(())
+}
+
+/// A changed parser can move the same key between records. Find both ends
+/// before choosing writer transactions. Include archived readings because
+/// a restore can make them live between turns. Stream only coordinates and keys,
+/// never payloads, and keep this scan off the admission connection.
+pub async fn visit_keys(
+    conn: &mut PgConnection,
+    materials: &[Uuid],
+    mut visit: impl FnMut(RecordLocation, &str, &str, &str),
+) -> Result<()> {
+    use futures::TryStreamExt;
+    let mut rows = sqlx::query!(
+        r#"SELECT e.material_id AS "material!", e.record_offset AS "offset!",
+                  e.source, e.event_type, e.equivalence_key AS "key!"
+           FROM core.events e
+           WHERE e.material_id = ANY($1) AND e.equivalence_key IS NOT NULL"#,
+        materials,
+    )
+    .fetch(conn);
+    while let Some(row) = rows.try_next().await? {
+        let location = RecordLocation {
+            material: MaterialId(row.material),
+            record_offset: u64::try_from(row.offset)
+                .map_err(|_| crate::Error::Invalid("negative replay record offset".into()))?,
+        };
+        visit(location, &row.source, &row.event_type, &row.key);
+    }
+    Ok(())
+}
+
+pub async fn next_record(
+    conn: &mut PgConnection,
+    operation: OperationId,
+    root: Uuid,
+) -> Result<Option<RecordLocation>> {
+    let saved = sqlx::query_scalar!(
+        r#"SELECT progress -> $2::text AS "next?" FROM core.operations WHERE id=$1"#,
+        operation.0,
+        root.to_string(),
+    )
+    .fetch_optional(conn)
+    .await?
+    .flatten();
+    saved
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| crate::Error::Invalid(format!("stored replay position: {e}")))
+}
+
+/// Check the expected start inside the sole writer, even for the first
+/// range: two continuations may have read the same incomplete position.
+pub async fn advance(
+    conn: &mut PgConnection,
+    operation: OperationId,
+    root: Uuid,
+    range: std::ops::Range<Option<RecordLocation>>,
+) -> Result<bool> {
+    let key = root.to_string();
+    let start = range.start.map(|location| serde_json::json!(location));
+    let end = range.end.map(|location| serde_json::json!(location));
+    let moved = sqlx::query!(
+        "UPDATE core.operations SET progress = CASE WHEN $4::jsonb IS NULL
+           THEN progress - $2::text ELSE jsonb_set(progress, ARRAY[$2::text], $4) END
+         WHERE id=$1 AND (progress -> $2::text) IS NOT DISTINCT FROM $3::jsonb
+           AND NOT EXISTS (SELECT FROM core.replayed_sequences WHERE operation_id=$1 AND first_part=$5)",
+        operation.0, key, start, end, root,
+    ).execute(&mut *conn).await?.rows_affected();
+    if moved == 0 {
+        return Ok(false);
+    }
+    if range.end.is_none() {
+        return claim_sequence(conn, operation, root).await;
+    }
+    Ok(true)
 }
 
 /// Claim a sequence for this operation, in the transaction that replaces its
@@ -98,6 +166,7 @@ pub async fn scope_of(conn: &mut PgConnection, operation: OperationId) -> Result
 /// One record whose live reading a replay would change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
+    pub archived_id: Option<Uuid>,
     pub event_type: String,
     /// The equivalence key, or `material:record_offset:output_index` for keyless types.
     pub record: String,
@@ -129,7 +198,7 @@ pub async fn diff(
 ) -> Result<Diff> {
     let rows = sqlx::query_as!(Change,
         r#"WITH old AS (
-             SELECT e.source, e.event_type,
+             SELECT e.id, e.source, e.event_type,
                coalesce(e.equivalence_key, e.material_id::text || ':' || e.record_offset || ':' || e.output_index) AS record,
                e.payload
              FROM audit.archived a JOIN core.events e ON e.id = a.event_id
@@ -142,12 +211,12 @@ pub async fn diff(
              WHERE e.id = ANY($2)
                AND (EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
                  OR EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)))
-           SELECT coalesce(o.event_type, n.event_type) AS "event_type!",
+           SELECT o.id AS "archived_id?", coalesce(o.event_type, n.event_type) AS "event_type!",
                   coalesce(o.record, n.record) AS "record!",
                   o.payload AS "before?", n.payload AS "after?"
            FROM old o FULL JOIN new n
              ON o.source = n.source AND o.event_type = n.event_type AND o.record = n.record
-           ORDER BY 1, 2"#,
+           ORDER BY 2, 3"#,
         operation.0,
         admitted,
         after,

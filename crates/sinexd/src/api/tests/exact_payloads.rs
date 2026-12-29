@@ -111,26 +111,28 @@ async fn no_rules_preserve_credential_shaped_request_errors(db: devkit::pg::Test
     for quote in ['"', '\''] {
         let text =
             format!("--secret={quote}unfinished --token={quote}synthetic-error-value{quote} tail");
-        let (status, body) = call_unbounded(
+        let (status, body) = domain(
             &w,
             Some(OPERATOR),
-            json!({"method":"recompute","derivation":"synthetic","since":text}),
+            "recompute",
+            json!({"derivation":"synthetic","since":text}),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(body["outcome"], "failed", "{body}");
-        let reason = body["failure"]["message"].as_str().unwrap();
+        assert_eq!(body["outcome"], "error", "{body}");
+        let reason = body["error"]["message"].as_str().unwrap();
         assert!(reason.contains(&text), "{body}");
         assert!(reason.contains("not a time"), "{body}");
         // Every command reads its time arguments like `context --since`.
         for since in ["2h", "yesterday", "2026-09-14", "2026-09-14T10:00:00Z"] {
-            let (_, body) = call_unbounded(
+            let (_, body) = domain(
                 &w,
                 Some(OPERATOR),
-                json!({"method":"recompute","derivation":"synthetic","since":since}),
+                "recompute",
+                json!({"derivation":"synthetic","since":since}),
             )
             .await;
-            let reason = body["failure"]["message"].as_str().unwrap_or_default();
+            let reason = body["error"]["message"].as_str().unwrap_or_default();
             assert!(!reason.contains("not a time"), "{since}: {body}");
         }
         let query = format!("events where {text}");
@@ -143,7 +145,7 @@ async fn no_rules_preserve_credential_shaped_request_errors(db: devkit::pg::Test
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["outcome"], "failed", "{body}");
+        assert_eq!(body["outcome"], "error", "{body}");
         // The query refusal shows the submitted line, unmasked, under its caret.
         // A double quote opens a string left unterminated; a single quote is
         // not a string delimiter, so that line parses and names a field
@@ -153,9 +155,9 @@ async fn no_rules_preserve_credential_shaped_request_errors(db: devkit::pg::Test
         } else {
             "unknown_field"
         };
-        assert_eq!(body["failure"]["kind"], kind, "{body}");
+        assert_eq!(body["error"]["kind"], kind, "{body}");
         assert!(
-            body["failure"]["caret"].as_str().unwrap().contains(&text),
+            body["error"]["caret"].as_str().unwrap().contains(&text),
             "{body}"
         );
     }

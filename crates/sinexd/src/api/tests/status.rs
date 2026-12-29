@@ -988,7 +988,8 @@ async fn storage_status_reports_the_last_measurement_without_committed_samples(
                         [
                             ("database".into(), Ok((7, free))),
                             ("broker".into(), Ok((7, free))),
-                            ("store".into(), Err("unreadable".into())),
+                            ("store".into(), Ok((8, 24 * 86400 + seconds as u64))),
+                            ("offline".into(), Err("unreadable".into())),
                         ],
                     );
                 }
@@ -998,9 +999,13 @@ async fn storage_status_reports_the_last_measurement_without_committed_samples(
     .await;
     let result = status(&world).await;
     let disks = result["storage"]["filesystems"].as_array().unwrap();
-    assert_eq!(disks.len(), 2);
+    assert_eq!(disks.len(), 3);
+    let separate = disks.iter().find(|d| d["filesystem"] == 8).unwrap();
+    assert_eq!(separate["seconds_left"], 24 * 86400);
+    assert!(separate["warning"].is_null());
     let shared = disks.iter().find(|d| d["filesystem"] == 7).unwrap();
     assert_eq!(shared["available_bytes"], 86400);
+    assert_eq!(shared["lowest_available_bytes"], 86400);
     assert_eq!(shared["seconds_left"], 86400);
     assert_eq!(shared["warning"], "interrupt");
     assert_eq!(result["verdict"]["state"], "degraded");

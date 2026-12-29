@@ -22,7 +22,6 @@
 //! still wakes a blocked read.
 use super::titles::without_progress;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 use sinex_model::event_types::desktop::{
     DesktopOther, MonitorFocused, WindowClosed, WindowFocused, WindowMoved, WindowOpened,
     WindowTitleChanged, WorkspaceSwitched,
@@ -165,19 +164,20 @@ fn nonempty(s: &str) -> Option<String> {
 }
 
 impl Parser for HyprlandParser {
-    type Record<'a> = Map<String, Value>;
+    type Record<'a> = live_stream::Captured;
     type Carry = Carry;
     type Payload = Desktop;
 
     fn parse(
         &self,
-        record: &Map<String, Value>,
+        record: &live_stream::Captured,
         carry: &Carry,
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<(Vec<Desktop>, Carry), RecordError> {
         let pending = &carry.pending;
-        let (received_at, bytes) = live_stream::received(record).map_err(RecordError::new)?;
-        let line = String::from_utf8(bytes).record("Hyprland event is not UTF-8")?;
+        let received_at = record.received;
+        let line = std::str::from_utf8(&record.bytes).record("Hyprland event is not UTF-8")?;
+        let line = line.strip_suffix('\n').unwrap_or(line);
         let mut out = Vec::new();
         // Anything but the second half of a focus change ends a waiting first
         // half: keep what it said rather than drop it.
@@ -192,7 +192,7 @@ impl Parser for HyprlandParser {
                 out.push(Desktop::Other(DesktopOther {
                     received_at,
                     name: String::new(),
-                    data: line,
+                    data: line.to_owned(),
                 }));
             }
             return Ok(carry.next(out, None));

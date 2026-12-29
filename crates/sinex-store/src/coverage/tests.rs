@@ -324,3 +324,93 @@ async fn a_failed_read_breaks_the_live_stretch(db: devkit::pg::TestDatabase) {
     // Live only 08:10-09:50: no whole hour.
     assert_eq!((atuin.empty_hours, atuin.unknown_hours), (0, 5));
 }
+
+#[devkit::test]
+async fn a_producer_stall_covers_a_window_with_no_delivery(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    live_atuin(&mut conn).await;
+    let text = "events where source = terminal.atuin AND when >= 2026-09-14 14:00 AND when < 2026-09-14 15:00";
+    let (_, before) = facet_of(&mut conn, text).await;
+    let first = &before.sources[0];
+    assert_eq!((first.gap_hours, first.unknown_hours), (1, 0));
+    assert_eq!(
+        first.gaps,
+        [RecordedGap {
+            from: Some("2026-09-14T13:40:00.000001Z".into()),
+            to: None,
+            reason: "stalled".into(),
+        }]
+    );
+    sqlx::query(
+        "INSERT INTO core.ingress_frames (producer,frame,outcome,received_at,source_name)
+        VALUES ('fixture','recovery','{}','2026-09-14T16:30:00Z','terminal.atuin')",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let (_, after) = facet_of(&mut conn, text).await;
+    assert_eq!(
+        after.sources[0].gaps[0].to.as_deref(),
+        Some("2026-09-14T16:30:00Z")
+    );
+}
+
+#[devkit::test]
+async fn the_grid_fill_recall_and_comparison_use_the_same_hours(db: devkit::pg::TestDatabase) {
+    let mut admit = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    admit_commands(&mut admit, &[("one", "/")]).await;
+    catch_up(&mut conn).await;
+    let ctx = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
+    let scope = CoverageScope {
+        from: "2026-09-14T08:00:00Z".parse().unwrap(),
+        to: "2026-09-14T10:00:00Z".parse().unwrap(),
+        kinds: None,
+        sources: None,
+    };
+    let rows = crate::query::source_rows(&mut conn, &ctx, false)
+        .await
+        .unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r["source"] == "terminal.atuin")
+        .unwrap();
+    let newest: jiff::Timestamp = row["last_captured_hour"].as_str().unwrap().parse().unwrap();
+    assert_eq!(newest, scope.from);
+    for text in [
+        "events where source = terminal.atuin AND when >= 2026-09-14 08:00 AND when < 2026-09-14 10:00",
+        "events where source = terminal.atuin AND when >= 2026-09-14 08:00 AND when < 2026-09-14 10:00 | group by hour(when) | count | fill",
+        "recall sinex:window/2026-09-14T08:00:00Z/2026-09-14T10:00:00Z",
+    ] {
+        let (_, facet) = facet_of(&mut conn, text).await;
+        let row = facet
+            .sources
+            .iter()
+            .find(|r| r.source == "terminal.atuin")
+            .unwrap();
+        assert_eq!(row.captured_hours, 1, "{text}");
+    }
+    let right = "derive.shell-fusion";
+    assert!(
+        compare_hours(&mut conn, &scope, "terminal.atuin", right)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sqlx::query(
+        "INSERT INTO core.coverage_hours (source,hour,event_type,class,readings)
+        VALUES ('terminal.atuin','2026-09-14T09:00:00Z','command.executed','open',4)",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let changed = compare_hours(&mut conn, &scope, "terminal.atuin", right)
+        .await
+        .unwrap();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].hour, "2026-09-14T09:00:00Z");
+    assert_eq!(changed[0].readings["terminal.atuin"], Some(4));
+    assert_eq!(changed[0].readings[right], None);
+}

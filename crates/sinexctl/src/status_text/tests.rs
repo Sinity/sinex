@@ -11,7 +11,7 @@ fn summary_names_the_verdict_unmeasured_consumers_and_counts() {
              "estimate_seconds": 300.0, "last_advanced": "2026-01-01T00:00:00Z"},
             {"name": "derivation synthetic.keyed", "state": "unknown", "behind": null}
         ],
-        "source_states": {"capturing": 3, "excluded": 1},
+        "source_states": {"capturing": 3, "excluded": 1, "stalled": 2},
         "commit_seq": 42, "schema_version": 7, "writer": true, "failures_24h": 0,
         "producer_versions": [{"name": "synthetic.keyed", "state": "pending_history_switch"}],
     });
@@ -21,7 +21,7 @@ fn summary_names_the_verdict_unmeasured_consumers_and_counts() {
         "verdict: unknown: 1 of 2 consumers have unmeasured progress: derivation synthetic.keyed\n\
          consumers:\n  search index: catching_up, 300 behind, reducing 1.0/s, about 300s to catch up, last advanced 2026-01-01T00:00:00Z\n\
          \x20 derivation synthetic.keyed: unknown\n\
-         sources: 3 capturing, 1 excluded\n\
+         sources: 2 stalled, 3 capturing, 1 excluded\n\
          commit position 42, schema 7, writer running, 0 failures in 24h\n\
          derivations awaiting a version switch: synthetic.keyed\n\
          (--json prints the complete report)\n"
@@ -76,10 +76,11 @@ fn summary_lists_problems_beside_a_healthy_verdict_and_turned_off_derivations() 
 #[test]
 fn storage_names_shared_paths_and_unmeasured_estimates() {
     let output = render(&json!({"storage":{"filesystems":[
-        {"components":["broker","store"],"available_bytes":8640,"seconds_left":259200},
+        {"components":["broker","store"],"available_bytes":8640,"lowest_available_bytes":4096,"seconds_left":259200},
         {"components":["database"],"reason":"permission denied"}
     ]}}));
     assert_eq!(output.matches("8640 bytes available").count(), 1);
+    assert!(output.contains("window low 4096 bytes"));
     assert!(output.contains("broker, store") && output.contains("3.00 days to full"));
     assert!(
         output.contains("database") && output.contains("time to full unknown (permission denied)")

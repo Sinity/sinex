@@ -53,6 +53,9 @@ pub struct CoverageReply {
     pub coverage: sinex_model::query_reply::CoverageFacet,
     pub day_setting: String,
     pub gaps: Vec<Gap>,
+    /// Present for a comparison of two distinct requested sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub differences: Option<Vec<sinex_model::query_reply::HourDifference>>,
 }
 
 /// A recorded gap retains unknown bounds. Inferred stretches without

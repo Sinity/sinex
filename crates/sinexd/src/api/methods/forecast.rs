@@ -66,16 +66,25 @@ async fn available_evidence(conn: &mut PgConnection, refs: &[String]) -> Result<
     Ok(true)
 }
 
+pub(super) enum Forecast {
+    Issue(domain::ForecastIssue),
+    Resolve(domain::ForecastResolve),
+}
+
 impl Api {
-    pub(super) async fn forecast(&self, request: Request, caller: &Caller) -> Result<Value> {
+    pub(super) async fn forecast_report(&self, caller: &Caller) -> Result<Value> {
         let mut conn = self.acquire(caller).await?;
         let mut tx = conn.begin().await?;
         sinex_store::query::read_one_snapshot(&mut tx).await?;
-        if matches!(request, Request::ForecastReport) {
-            let answer = report(&mut tx).await?;
-            tx.commit().await?;
-            return Ok(answer);
-        }
+        let answer = report(&mut tx).await?;
+        tx.commit().await?;
+        Ok(answer)
+    }
+
+    pub(super) async fn forecast(&self, request: Forecast, caller: &Caller) -> Result<Value> {
+        let mut conn = self.acquire(caller).await?;
+        let mut tx = conn.begin().await?;
+        sinex_store::query::read_one_snapshot(&mut tx).await?;
         if !caller.grants.split(',').any(|g| g == "guarded") {
             return Err(Error::bad_request(
                 "forecast authoring requires the guarded grant",
@@ -83,14 +92,14 @@ impl Api {
         }
         let now = Timestamp::now();
         let (record, forecast) = match request {
-            Request::ForecastIssue {
+            Forecast::Issue(domain::ForecastIssue {
                 target,
                 probability,
                 criteria,
                 horizon,
                 cutoff,
                 information,
-            } => {
+            }) => {
                 let p = probability;
                 if !p.is_finite() || !(0.0..=1.0).contains(&p) {
                     return Err(Error::bad_request(
@@ -127,12 +136,12 @@ impl Api {
                     id,
                 )
             }
-            Request::ForecastResolve {
+            Forecast::Resolve(domain::ForecastResolve {
                 forecast,
                 outcome,
                 at,
                 evidence,
-            } => {
+            }) => {
                 let event = visible(&mut tx, &forecast).await?;
                 if event["event_type"] != "forecast.issued" {
                     return Err(Error::bad_request(
@@ -186,7 +195,6 @@ impl Api {
                     id,
                 )
             }
-            _ => unreachable!("forecast commands only"),
         };
         tx.commit().await?;
         let writer = self
@@ -208,6 +216,7 @@ impl Api {
             &binding,
             &self.host,
             acquired,
+            crate::submit::Admission::Plain(None),
         )
         .await?;
         if done.outcome.admitted != 1 || done.outcome.failures != 0 {

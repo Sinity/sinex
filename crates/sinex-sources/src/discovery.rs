@@ -385,10 +385,35 @@ pub fn discover_format(format: &InputFormat, context: &DiscoveryContext) -> Vec<
             );
         }
         if out.iter().all(|input| input.source != spec.name) {
+            let roots: Vec<_> = format
+                .discovery
+                .locations
+                .iter()
+                .filter_map(|location| {
+                    let root = match location.root {
+                        "declared" => location.path,
+                        "projects" => "projects",
+                        _ => return None,
+                    };
+                    context
+                        .input_roots
+                        .get(root)
+                        .is_none_or(Vec::is_empty)
+                        .then_some(root)
+                })
+                .collect();
+            let (cause, reason) = if roots.is_empty() {
+                (Cause::NotPresent, "no declared input is present".into())
+            } else {
+                (
+                    Cause::UndeclaredRoot,
+                    format!("no input root declared for {}", roots.join(", ")),
+                )
+            };
             out.push(make(
                 None,
-                Availability::Unavailable(Cause::NotPresent),
-                Some("no declared input is present".into()),
+                Availability::Unavailable(cause),
+                Some(reason),
                 vec![],
             ));
         }

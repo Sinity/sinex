@@ -19,16 +19,16 @@ fn counters_follow_capture_and_acknowledgments_without_reading_the_spool() {
 
     let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
     writer
-        .append(sinex_model::Timestamp::now(), b"workspacev2>>1,a")
+        .append(sinex_model::Timestamp::now(), b"workspacev2>>1,a\n")
         .unwrap();
-    let first_bytes = std::fs::metadata(spool.join("000000000000.ndjson"))
+    let first_bytes = std::fs::metadata(spool.join("000000000000.stream"))
         .unwrap()
         .len();
     writer
-        .append(sinex_model::Timestamp::now(), b"workspacev2>>2,b")
+        .append(sinex_model::Timestamp::now(), b"workspacev2>>2,b\n")
         .unwrap();
     writer.sync().unwrap();
-    let total_bytes = std::fs::metadata(spool.join("000000000000.ndjson"))
+    let total_bytes = std::fs::metadata(spool.join("000000000000.stream"))
         .unwrap()
         .len();
     let cursor = json!({"segment":0,"inner":{"offset":first_bytes}});
@@ -53,27 +53,22 @@ fn media_counters_include_empty_files_and_sidecars_and_exclude_acknowledged_segm
     let (_, binding) =
         super::super::binding("media", &spool, "synthetic", json!({"kind":"screen"})).unwrap();
     let counter = initialize_binding(&dir.path().join("positions"), &binding).unwrap();
-    for stem in ["1-2.screen", "3-4.screen"] {
-        let partial = spool.join("capture.partial");
-        let bytes: &[u8] = if stem == "1-2.screen" {
-            b""
-        } else {
-            b"synthetic image"
-        };
-        std::fs::write(&partial, bytes).unwrap();
-        sinex_source_core::drivers::media::publish_segment(
-            &spool,
-            &partial,
-            stem,
-            "png",
-            &json!({}),
-        )
-        .unwrap();
+    for bytes in [b"".as_slice(), b"synthetic image"] {
+        let recording = sinex_source_core::drivers::media::Recording::begin(&spool).unwrap();
+        std::fs::write(recording.partial("png"), bytes).unwrap();
+        recording.publish("png", json!({})).unwrap();
     }
-    let cursor = json!({"last":"1-2.screen"});
+    let pairs = sinex_source_core::drivers::media::complete(&spool).unwrap();
+    let cursor = json!({"last":pairs[0].0});
     let mut counter = counter.lock().unwrap();
+    let side = |i: usize| {
+        std::fs::metadata(spool.join(format!("{}.json", pairs[i].0)))
+            .unwrap()
+            .len()
+    };
+    assert_eq!(counter.bytes, side(0) + side(1) + 15);
     counter.acknowledged(&cursor);
-    assert_eq!(counter.bytes, 17);
+    assert_eq!(counter.bytes, side(1) + 15);
 }
 
 #[devkit::test]
@@ -268,7 +263,7 @@ fn streams_that_cannot_run_are_reported_with_their_reason() {
     // The stream delivers a line: it runs.
     let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
     writer
-        .append(sinex_model::Timestamp::now(), b"workspacev2>>1,a")
+        .append(sinex_model::Timestamp::now(), b"workspacev2>>1,a\n")
         .unwrap();
     let second = report();
     assert_eq!(second["spools"][0]["state"], "capturing");

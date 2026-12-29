@@ -250,7 +250,7 @@ fn change_of(kind: &EventKind) -> Option<(&'static str, Option<bool>)> {
 }
 
 fn spool_line(spool: &mut SpoolWriter, line: &Value) -> std::io::Result<()> {
-    spool.append(Timestamp::now(), line.to_string().as_bytes())
+    spool.append_json(Timestamp::now(), line)
 }
 
 /// SQLite's transient WAL index has two native-endian version fields and
@@ -511,18 +511,18 @@ fn split_path(value: Option<&Value>) -> (Option<String>, Option<String>) {
 }
 
 impl StatelessParser for FileWatchParser {
-    type Record<'a> = Map<String, Value>;
+    type Record<'a> = live_stream::Captured;
     type Payload = FileWatchEvent;
 
     fn parse(
         &self,
-        record: &Map<String, Value>,
+        record: &live_stream::Captured,
 
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<FileWatchEvent>, RecordError> {
-        let (received_at, line) = live_stream::received(record).map_err(RecordError::new)?;
+        let received_at = record.received;
         let change: Map<String, Value> =
-            serde_json::from_slice(&line).record("watch record is not JSON")?;
+            serde_json::from_slice(&record.bytes).record("watch record is not JSON")?;
         let kind = change
             .str("kind")
             .record("watch record has no kind")?

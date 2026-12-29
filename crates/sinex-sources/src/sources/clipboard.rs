@@ -136,18 +136,18 @@ pub fn capture(
 pub struct ClipboardParser;
 
 impl StatelessParser for ClipboardParser {
-    type Record<'a> = Map<String, Value>;
+    type Record<'a> = live_stream::Captured;
     type Payload = ClipboardCopied;
 
     fn parse(
         &self,
-        record: &Map<String, Value>,
+        record: &live_stream::Captured,
 
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<ClipboardCopied>, RecordError> {
-        let (received_at, bytes) = live_stream::received(record).map_err(RecordError::new)?;
+        let received_at = record.received;
         let f: Map<String, Value> =
-            serde_json::from_slice(&bytes).record("not a clipboard frame")?;
+            serde_json::from_slice(&record.bytes).record("not a clipboard frame")?;
         let secret = f.bool("secret").unwrap_or(false);
         let content: Option<Vec<u8>> = match (f.get("text"), f.get("content_b64")) {
             (Some(Value::String(t)), _) => Some(t.as_bytes().to_vec()),

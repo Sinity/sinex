@@ -31,7 +31,7 @@ fn footer_zone_matches_row_conversion() {
             "rows":[{"when":"2026-09-14T08:00:00Z"}],
             "columns":["when"], "total":1, "resolved":{"zone":zone}
         });
-        let rendered = answer(&result, &Local::new(zone), None);
+        let rendered = answer(&result, &Local::new(zone));
         assert!(rendered.contains("2026-09-14 08:00:00+00:00"), "{rendered}");
         assert!(
             rendered.ends_with("1 of 1 rows; times in UTC\n"),
@@ -71,7 +71,7 @@ fn coverage_follows_the_footer() {
             ]
         }
     });
-    let rendered = answer(&result, &Local::new(Some("UTC")), None);
+    let rendered = answer(&result, &Local::new(Some("UTC")));
     assert_eq!(
         rendered.lines().skip(1).collect::<Vec<_>>(),
         [

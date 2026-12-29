@@ -28,6 +28,7 @@ async fn replay(w: &World, event: &Event) -> Event {
                     events: vec![again.clone()],
                 }],
                 archive: vec![ArchiveRequest::Replay {
+                    offsets: None..None,
                     scope: sinex_model::ReplayScope {
                         materials: vec![location.material],
                         ..Default::default()

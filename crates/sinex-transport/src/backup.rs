@@ -285,6 +285,52 @@ fn copy_prefix(
     .map_err(|error| error.to_string())
 }
 
+/// Capture a regular file, optionally up to a boundary already selected
+/// with its companion files while the writer continues appending.
+pub fn capture_file(
+    source: &Path,
+    output: &Path,
+    base: &Path,
+    length: Option<u64>,
+    flag: &AtomicBool,
+) -> Result<File, String> {
+    cancelled(flag)?;
+    let mut input = std::fs::File::open(source).map_err(|e| e.to_string())?;
+    let bytes = match length {
+        Some(bytes) => bytes,
+        None => input.metadata().map_err(|e| e.to_string())?.len(),
+    };
+    let mut output_file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(output)
+        .map_err(|e| e.to_string())?;
+    let hash = match copy_prefix(&mut input, Some(&mut output_file), bytes, flag) {
+        Ok(hash) => hash,
+        Err(error) => {
+            drop(output_file);
+            if let Err(cleanup) = std::fs::remove_file(output) {
+                return Err(format!(
+                    "{error}; incomplete captured file cleanup: {cleanup}"
+                ));
+            }
+            return Err(error);
+        }
+    };
+    output_file.sync_all().map_err(|e| e.to_string())?;
+    let path = output
+        .strip_prefix(base)
+        .map_err(|e| e.to_string())?
+        .to_str()
+        .ok_or("backup file path is not UTF-8")?
+        .to_owned();
+    Ok(File {
+        path,
+        bytes,
+        blake3: hash,
+    })
+}
+
 /// Copy each open file's bounded prefix; appending acquisition may continue.
 /// The caller prevents replacement, deletion and checkpoint advance until this returns.
 /// Run on a blocking worker so cancellation and protocol flow keep progressing.
@@ -310,37 +356,7 @@ pub fn capture_tree(
             if kind.is_dir() {
                 copy(&entry.path(), &output, base, files, flag)?;
             } else if kind.is_file() {
-                let mut input = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
-                let bytes = input.metadata().map_err(|e| e.to_string())?.len();
-                let mut output_file = std::fs::OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .open(&output)
-                    .map_err(|e| e.to_string())?;
-                let hash = match copy_prefix(&mut input, Some(&mut output_file), bytes, flag) {
-                    Ok(hash) => hash,
-                    Err(error) => {
-                        drop(output_file);
-                        if let Err(cleanup) = std::fs::remove_file(&output) {
-                            return Err(format!(
-                                "{error}; incomplete captured file cleanup: {cleanup}"
-                            ));
-                        }
-                        return Err(error);
-                    }
-                };
-                output_file.sync_all().map_err(|e| e.to_string())?;
-                let path = output
-                    .strip_prefix(base)
-                    .map_err(|e| e.to_string())?
-                    .to_str()
-                    .ok_or("backup file path is not UTF-8")?
-                    .to_owned();
-                files.push(File {
-                    path,
-                    bytes,
-                    blake3: hash,
-                });
+                files.push(capture_file(&entry.path(), &output, base, None, flag)?);
             } else {
                 return Err("producer state contains a non-regular file".into());
             }

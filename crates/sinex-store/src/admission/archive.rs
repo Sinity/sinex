@@ -14,11 +14,24 @@ pub(crate) use history::{archive_at, position, restore_at};
 pub(super) async fn replay_scope(
     conn: &mut PgConnection,
     scope: &ReplayScope,
+    offsets: &std::ops::Range<Option<i64>>,
     failed_records: &[sinex_model::RecordLocation],
     operation: OperationId,
     keys: &dyn DirtyKeys,
 ) -> Result<(usize, usize)> {
     let materials: Vec<Uuid> = scope.materials.iter().map(|m| m.0).collect();
+    // Give the record-location index both offset bounds, including under
+    // a generic plan. Failure replacement uses exactly the same intervals.
+    let mut first = vec![0_i64; materials.len()];
+    let mut last = vec![i64::MAX; materials.len()];
+    if let Some(lower) = first.first_mut() {
+        *lower = offsets.start.unwrap_or(0);
+    }
+    if let (Some(upper), Some(end)) = (last.last_mut(), offsets.end) {
+        *upper = end
+            .checked_sub(1)
+            .ok_or_else(|| crate::Error::Invalid("invalid replay end".into()))?;
+    }
     let failed_materials: Vec<Uuid> = failed_records
         .iter()
         .map(|record| record.material.0)
@@ -34,9 +47,10 @@ pub(super) async fn replay_scope(
     let types: Option<Vec<String>> = scope.event_types.clone();
     let chain = sqlx::query!(
         r#"WITH RECURSIVE read_here AS (
-             SELECT e.id FROM core.events e
-             WHERE e.material_id = ANY($1)
-               AND ($2::text[] IS NULL OR e.event_type = ANY($2))
+             SELECT e.id
+             FROM unnest($1::uuid[], $7::bigint[], $8::bigint[]) AS r(material, lo, hi)
+             JOIN core.events e ON e.material_id = r.material AND e.record_offset BETWEEN r.lo AND r.hi
+             WHERE ($2::text[] IS NULL OR e.event_type = ANY($2))
                AND ($3::timestamptz IS NULL OR e.ts_orig >= $3)
                AND ($4::timestamptz IS NULL OR e.ts_orig < $4)
                AND ($3::timestamptz IS NULL AND $4::timestamptz IS NULL OR e.ts_orig IS NOT NULL)
@@ -59,6 +73,8 @@ pub(super) async fn replay_scope(
         scope.until.map(|t| t.0),
         &failed_materials,
         &failed_offsets,
+        &first,
+        &last,
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -82,8 +98,12 @@ pub(super) async fn replay_scope(
     remove_live(conn, &live).await?;
     if scope.event_types.is_none() && scope.from.is_none() && scope.until.is_none() {
         sqlx::query!(
-            "DELETE FROM raw.failures WHERE material_id = ANY($1)",
-            &materials
+            "DELETE FROM raw.failures f
+             USING unnest($1::uuid[], $2::bigint[], $3::bigint[]) AS r(material, lo, hi)
+             WHERE f.material_id = r.material AND f.record_offset BETWEEN r.lo AND r.hi",
+            &materials,
+            &first,
+            &last
         )
         .execute(&mut *conn)
         .await?;

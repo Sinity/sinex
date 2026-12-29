@@ -302,81 +302,75 @@ impl RuleSet {
         )
     }
 
-    /// Apply the minimum class and every matching rule to `event`.
-    pub fn apply(&self, event: &mut Event) -> Result<Applied> {
-        let mut applied = Applied::default();
+    /// Apply storage policy to a reading, never to its original material.
+    /// Sealing happens before admission. Rules cannot inspect ciphertext
+    /// and raising a plaintext reading to sealed must fail closed.
+    pub(crate) fn protect_for_storage(&self, event: &mut Event) -> Result<Applied> {
+        if sinex_sealing::is_sealed(&event.payload) {
+            event.class = Class::Sealed;
+            return Ok(Applied::default());
+        }
         if let Some(&minimum) = self.minimum_classes.get(&event.source) {
             event.class = event.class.max(minimum);
         }
-        // A sealed payload is unreadable here by design: rules ran where it
-        // was sealed, or never could. An event whose class is sealed must
-        // arrive sealed; anything else fails closed.
-        if sinex_sealing::is_sealed(&event.payload) {
-            event.class = Class::Sealed;
-            return Ok(applied);
-        }
-        if event.class == Class::Sealed {
-            return Err(Error::Unsealed(format!(
-                "{} event from {}",
-                event.event_type, event.source
-            )));
-        }
-        let source = event.source.clone();
-        let event_type = event.event_type.clone();
-        for rule in self.rules.iter().filter(|r| {
-            r.source == source && r.event_type.as_deref().is_none_or(|t| t == event_type)
-        }) {
-            if self.apply_rule(rule, event) {
-                applied.matched += 1;
-                event.class = event.class.max(rule.class);
-                applied.changed |= rule.action != Action::Classify;
+        if event.class != Class::Sealed {
+            let applied = self.transform_reading(event);
+            if event.class != Class::Sealed {
+                return Ok(applied);
             }
         }
-        // The equivalence key is built from payload values; once a rule changed
-        // the payload it becomes a keyed hash, so equal values still match and
-        // the key column never holds what the payload no longer shows.
+        Err(Error::Unsealed(format!(
+            "{} event from {}",
+            event.event_type, event.source
+        )))
+    }
+
+    /// Each rule sees the preceding rule's result. Hash the original
+    /// equivalence key only once, even if several fields changed.
+    fn transform_reading(&self, event: &mut Event) -> Applied {
+        let mut applied = Applied::default();
+        for rule in &self.rules {
+            if rule.source == event.source
+                && rule
+                    .event_type
+                    .as_ref()
+                    .is_none_or(|t| t == &event.event_type)
+                && self.apply_rule(rule, &mut event.payload)
+            {
+                applied.matched += 1;
+                event.class = event.class.max(rule.class);
+                applied.changed |= rule.action.transforms();
+            }
+        }
         if applied.changed
-            && let Some(key) = &event.equivalence_key
+            && let Some(key) = &mut event.equivalence_key
         {
-            event.equivalence_key = Some(EquivalenceKey(self.keyed(&key.0)));
+            *key = EquivalenceKey(self.keyed(&key.0));
         }
-        if event.class == Class::Sealed {
-            return Err(Error::Unsealed(format!(
-                "{} event from {}",
-                event.event_type, event.source
-            )));
-        }
-        Ok(applied)
+        applied
     }
 
     /// Whether `rule` matched; applies its action.
-    fn apply_rule(&self, rule: &Rule, event: &mut Event) -> bool {
-        if rule.field.is_none()
-            && matches!(rule.matcher, Matcher::All)
-            && rule.action == Action::Classify
-        {
+    fn apply_rule(&self, rule: &Rule, payload: &mut Value) -> bool {
+        let Some(pointer) = &rule.field else {
+            return (matches!(rule.matcher, Matcher::All) && rule.action == Action::Classify)
+                || self.rewrite(rule, payload);
+        };
+        let Some(target) = payload.pointer_mut(pointer) else {
+            return false;
+        };
+        if rule.action == Action::DropField && Self::matches_value(rule, target) {
+            remove_pointer(payload, pointer);
             return true;
         }
-        match &rule.field {
-            Some(pointer) => {
-                let Some(target) = event.payload.pointer_mut(pointer) else {
-                    return false;
-                };
-                if rule.action == Action::DropField && self.matches_value(rule, target) {
-                    remove_pointer(&mut event.payload, pointer);
-                    return true;
-                }
-                self.rewrite(rule, target)
-            }
-            None => self.rewrite(rule, &mut event.payload),
-        }
+        self.rewrite(rule, target)
     }
 
-    fn matches_value(&self, rule: &Rule, value: &Value) -> bool {
+    fn matches_value(rule: &Rule, value: &Value) -> bool {
         match value {
             Value::String(s) => !rule.matcher.spans(s).is_empty(),
-            Value::Array(items) => items.iter().any(|v| self.matches_value(rule, v)),
-            Value::Object(map) => map.values().any(|v| self.matches_value(rule, v)),
+            Value::Array(items) => items.iter().any(|v| Self::matches_value(rule, v)),
+            Value::Object(map) => map.values().any(|v| Self::matches_value(rule, v)),
             Value::Null => false,
             other => {
                 matches!(rule.matcher, Matcher::All)

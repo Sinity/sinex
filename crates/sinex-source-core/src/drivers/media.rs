@@ -1,6 +1,6 @@
 //! `Media`: screen and audio capture, which produce whole files rather than
 //! lines. Capture writes each finished segment into the spool directory as
-//! `<started_ns>-<ended_ns>.<kind>.<ext>` with a JSON sidecar of the same stem
+//! `m<sequence>.<ext>` with a JSON sidecar of the same stem
 //! (`<stem>.json`: kind, times, MIME type, target, dimensions), the data file
 //! renamed into place last, so a segment is complete exactly when both exist.
 //!
@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sinex_model::json::JsonExt;
 use sinex_model::{InputRef, MaterialId, ObservationFacts, RevisionChange, Timestamp};
-use std::io::Read;
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -52,14 +53,14 @@ fn complete_in(dir: &Path, inputs: &InputAccess) -> std::io::Result<Vec<(String,
         if name.ends_with(".json") || name.ends_with(".partial") || name.starts_with('.') {
             continue;
         }
-        // `<started>-<ended>.<kind>.<ext>`: the stem is everything before the extension.
+        // Timestamp names from earlier recordings sort before every numbered segment.
         let Some((stem, _ext)) = name.rsplit_once('.') else {
             continue;
         };
         match inputs.metadata(&dir.join(format!("{stem}.json"))) {
             Ok(_) => out.push((stem.to_owned(), path)),
-            // A producer publishes both files before a segment is complete.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // Numbered data appears last. Do not pass an incomplete pair.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !numbered(stem) => continue,
             Err(e) => return Err(e),
         }
     }
@@ -86,10 +87,33 @@ impl Reader for Media {
         };
         let io = |e: std::io::Error| DriverError::file(&self.spool, e);
         let inputs = self.staged.as_ref().unwrap_or(&InputAccess::Local);
+        // A directory scan may see the next recording without seeing a rename
+        // earlier in the same scan. Only the reservation at the start of the
+        // scan can still be in flight, since its owner holds the directory lock.
+        let through = if self.staged.is_none() {
+            let end = reserved(&self.spool).map_err(io)?;
+            if previous
+                .last
+                .as_ref()
+                .is_some_and(|last| numbered(last) && last > &end)
+            {
+                return Err(DriverError::Cursor(
+                    "media sequence behind committed recording".into(),
+                ));
+            }
+            Some(end)
+        } else {
+            None
+        };
         let next = complete_in(&self.spool, inputs)
             .map_err(io)?
             .into_iter()
-            .find(|(stem, _)| previous.last.as_ref().is_none_or(|last| stem > last));
+            .find(|(stem, _)| {
+                previous.last.as_ref().is_none_or(|last| stem > last)
+                    && through
+                        .as_ref()
+                        .is_none_or(|end| !numbered(stem) || stem <= end)
+            });
         let now = Timestamp::now();
         let Some((stem, path)) = next else {
             return Ok(Acquired {
@@ -116,6 +140,9 @@ impl Reader for Media {
                 .map_err(io)?,
         ))
         .map_err(|e| DriverError::Cursor(format!("segment sidecar {stem}.json: {e}")))?;
+        if numbered(&stem) && sidecar.str("media_segment") != Some(stem.as_str()) {
+            return Err(DriverError::Cursor(format!("wrong segment in {stem}.json")));
+        }
         let mut manifest: sinex_model::Manifest = serde_json::from_value(sidecar)
             .map_err(|e| DriverError::Cursor(format!("segment sidecar {stem}.json: {e}")))?;
         manifest.details.insert(
@@ -169,8 +196,8 @@ impl Reader for Media {
         })
     }
 
-    /// Delete segments up to the committed cursor: their bytes are in the
-    /// content store.
+    /// Numbered recordings publish in reservation order. An earlier timestamp
+    /// alone never proves that an old-format recording was admitted.
     fn committed(&mut self, committed: &Value) -> Result<usize, DriverError> {
         // A staged read never owns the producer's spool.
         if self.staged.is_some() {
@@ -178,7 +205,9 @@ impl Reader for Media {
         }
         (|| -> std::io::Result<usize> {
             let Ok(Cursor {
-                last: Some(last), ..
+                last: Some(last),
+                material: Some(_),
+                ..
             }) = serde_json::from_value::<Cursor>(committed.clone())
             else {
                 return Ok(0);
@@ -191,7 +220,7 @@ impl Reader for Media {
                             .is_ok_and(|keep| path.as_os_str().as_bytes() == keep.as_slice())
                     })
                 });
-                if stem <= last && !keep {
+                if !keep && (stem == last || (numbered(&stem) && numbered(&last) && stem < last)) {
                     std::fs::remove_file(&path)?;
                     // A segment may have no sidecar. Other cleanup errors belong to the caller.
                     if let Err(e) = std::fs::remove_file(self.spool.join(format!("{stem}.json")))
@@ -222,30 +251,103 @@ pub fn watching(
     super::live_stream::Watch::begin(dir, now)
 }
 
-/// Write a finished segment: the sidecar first, the data renamed into place
-/// last. `data` is a file capture already wrote in `dir` (with `.partial`).
-/// Each file is synced before it gets its final name, so after a host crash a
-/// published name never holds short data.
-pub fn publish_segment(
-    dir: &Path,
-    partial: &Path,
-    stem: &str,
-    ext: &str,
-    sidecar: &Value,
-) -> std::io::Result<PathBuf> {
-    let side = dir.join(format!("{stem}.json"));
-    let tmp = dir.join(format!(".{stem}.json.tmp"));
-    std::fs::write(&tmp, serde_json::to_vec(sidecar).expect("JSON serializes"))?;
-    sinex_transport::durable::place(&tmp, &side)?;
-    let data = dir.join(format!("{stem}.{ext}"));
-    let counter = super::spool_health::counter(dir);
-    let mut health = counter.as_ref().map(|counter| counter.lock().unwrap());
-    let length = std::fs::metadata(partial)?.len() + std::fs::metadata(&side)?.len();
-    sinex_transport::durable::place(partial, &data)?;
-    if let Some(health) = &mut health {
-        health.captured_media(stem.to_owned(), length);
+/// The latest reservation survives removal of every acknowledged pair.
+pub const SEQUENCE: &str = ".media-sequence";
+
+fn numbered(stem: &str) -> bool {
+    stem.len() == 21 && stem.starts_with('m') && stem[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
+fn reserved(dir: &Path) -> io::Result<String> {
+    match std::fs::read_to_string(dir.join(SEQUENCE)) {
+        Ok(stem) if numbered(&stem) => Ok(stem),
+        Ok(_) => Err(io::Error::other("invalid media sequence")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok("m00000000000000000000".into()),
+        Err(e) => Err(e),
     }
-    Ok(data)
+}
+
+/// One recording, including encoding or reporting a capture failure. Holding
+/// the directory lock through the final rename prevents out-of-order publication.
+pub struct Recording<'a> {
+    dir: &'a Path,
+    stem: String,
+    _owner: File,
+}
+
+impl<'a> Recording<'a> {
+    pub fn begin(dir: &'a Path) -> io::Result<Self> {
+        let owner = File::open(dir)?;
+        owner.lock()?;
+        let last = reserved(dir)?;
+        if last == "m00000000000000000000" {
+            // A partial restore must not reuse a number that still names data.
+            for entry in std::fs::read_dir(dir)? {
+                let name = entry?.file_name();
+                if name
+                    .to_str()
+                    .and_then(|n| n.split_once('.'))
+                    .is_some_and(|(stem, _)| numbered(stem))
+                {
+                    return Err(io::Error::other(
+                        "media sequence missing from a numbered spool",
+                    ));
+                }
+            }
+        }
+        let next = last[1..]
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| io::Error::other("media sequence exhausted"))?;
+        let stem = format!("m{next:020}");
+        sinex_transport::durable::write_replacing(&dir.join(SEQUENCE), 0o600, |file| {
+            file.write_all(stem.as_bytes())
+        })
+        .map_err(|(_, e)| e)?;
+        Ok(Self {
+            dir,
+            stem,
+            _owner: owner,
+        })
+    }
+
+    pub fn partial(&self, ext: &str) -> PathBuf {
+        self.dir.join(format!("{}.{ext}.partial", self.stem))
+    }
+
+    /// Sync each file before publishing its name. The data rename makes
+    /// the pair visible to readers.
+    pub fn publish(self, ext: &str, mut sidecar: Value) -> io::Result<PathBuf> {
+        let partial = self.partial(ext);
+        let Self { dir, stem, _owner } = self;
+        sidecar["media_segment"] = json!(stem);
+        let side = dir.join(format!("{stem}.json"));
+        sinex_transport::durable::write_replacing(&side, 0o600, |file| {
+            serde_json::to_writer(file, &sidecar).map_err(io::Error::other)
+        })
+        .map_err(|(_, e)| e)?;
+        let data = dir.join(format!("{stem}.{ext}"));
+        let counter = super::spool_health::counter(dir);
+        let mut health = counter.as_ref().map(|counter| counter.lock().unwrap());
+        let length = std::fs::metadata(&partial)?.len() + std::fs::metadata(&side)?.len();
+        sinex_transport::durable::place(&partial, &data)?;
+        if let Some(health) = &mut health {
+            health.captured_media(stem, length);
+        }
+        Ok(data)
+    }
+}
+
+/// Check the active reservation before looking for a completed pair. Once
+/// the owner releases the lock, that recording can no longer publish.
+pub fn active(dir: &Path) -> io::Result<Option<String>> {
+    let directory = File::open(dir)?;
+    match directory.try_lock_shared() {
+        Ok(()) => Ok(None),
+        Err(std::fs::TryLockError::WouldBlock) => reserved(dir).map(Some),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
 }
 
 #[cfg(test)]

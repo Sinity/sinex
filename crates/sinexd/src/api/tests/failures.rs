@@ -124,15 +124,16 @@ async fn writer_down_and_sealed_replay_messages_name_the_command(db: devkit::pg:
         body["error"]["message"],
         "this daemon has no writer; start it with `sinexd run`"
     );
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &world,
         Some(OPERATOR),
-        json!({"method":"replay","sealed":true,"binding":"synthetic"}),
+        "replay",
+        json!({"sealed":true,"binding":"synthetic"}),
     )
     .await;
-    assert_eq!(body["failure"]["kind"], "refused", "{body}");
+    assert_eq!(body["error"]["kind"], "refused", "{body}");
     assert!(
-        body["failure"]["message"]
+        body["error"]["message"]
             .as_str()
             .unwrap()
             .contains("sinexctl unlock IDENTITY_FILE"),
@@ -158,15 +159,16 @@ async fn resuming_a_sealed_replay_needs_the_unlock_again(db: devkit::pg::TestDat
     .execute(&world.reads)
     .await
     .unwrap();
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &world,
         Some(OPERATOR),
-        json!({"method": "resume", "operation": operation.to_string()}),
+        "resume",
+        json!({"operation": operation.to_string()}),
     )
     .await;
-    assert_eq!(body["failure"]["kind"], "refused", "{body}");
+    assert_eq!(body["error"]["kind"], "refused", "{body}");
     assert!(
-        body["failure"]["message"]
+        body["error"]["message"]
             .as_str()
             .unwrap()
             .contains("unlock"),

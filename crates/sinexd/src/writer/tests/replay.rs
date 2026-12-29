@@ -54,7 +54,9 @@ async fn disconnected_queued_replay_never_admits_its_prepared_events(db: devkit:
 }
 
 #[devkit::test]
-async fn a_later_prepared_batch_refusal_rolls_back_the_entire_replay(db: devkit::pg::TestDatabase) {
+async fn a_later_prepared_batch_refusal_rolls_back_the_entire_replay_range(
+    db: devkit::pg::TestDatabase,
+) {
     let url = db.url(None);
     let mut connection = <PgConnection as Connection>::connect(&url).await.unwrap();
     let [early, mut refused, live] = batches(

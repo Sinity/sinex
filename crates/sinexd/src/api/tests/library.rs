@@ -12,10 +12,11 @@ async fn library_open_finds_verified_reference_and_released_copies(db: devkit::p
     for (root, reference) in [(&referenced, true), (&released, false)] {
         std::fs::create_dir(root).unwrap();
         std::fs::write(root.join("file.txt"), b"same bytes").unwrap();
-        let (_, added) = call_unbounded(
+        let (_, added) = domain(
             &w,
             Some(OPERATOR),
-            json!({"method":"library-add", "path":root, "reference":reference}),
+            "library_add",
+            json!({"path":root, "reference":reference}),
         )
         .await;
         assert_eq!(added["outcome"], "ok", "{added}");
@@ -28,12 +29,12 @@ async fn library_open_finds_verified_reference_and_released_copies(db: devkit::p
     .fetch_one(&w.reads)
     .await
     .unwrap();
-    let release = json!({"method":"library-release-copy", "event":event, "content":content});
-    let (status, _) = call_unbounded(&w, Some(READ), release.clone()).await;
+    let release = json!({"event":event, "content":content});
+    let (status, _) = domain(&w, Some(READ), "library_release_copy", release.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (_, retired) = call_unbounded(&w, Some(OPERATOR), release).await;
+    let (_, retired) = domain(&w, Some(OPERATOR), "library_release_copy", release).await;
     assert_eq!(retired["outcome"], "ok", "{retired}");
-    assert_eq!(retired["result"]["bytes_removed"], true);
+    assert_eq!(retired["value"]["bytes_removed"], true);
     assert!(
         !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM core.blob_extents WHERE hash=$1)"
@@ -45,21 +46,21 @@ async fn library_open_finds_verified_reference_and_released_copies(db: devkit::p
     );
 
     let item = item_id(&item_key("h", released.to_str().unwrap(), "file.txt"));
-    let request = json!({"method":"library-open", "item":item});
-    let (status, _) = call_unbounded(&w, None, request.clone()).await;
+    let request = json!({"item":item});
+    let (status, _) = domain(&w, None, "library_open", request.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (_, opened) = call_unbounded(&w, Some(READ), request.clone()).await;
+    let (_, opened) = domain(&w, Some(READ), "library_open", request.clone()).await;
     assert_eq!(opened["outcome"], "ok", "{opened}");
-    assert_eq!(opened["result"]["verified_copy_on_disk"], true);
-    assert_eq!(opened["result"]["path"], json!(referenced.join("file.txt")));
-    assert_eq!(opened["result"]["content"], content);
+    assert_eq!(opened["value"]["verified_copy_on_disk"], true);
+    assert_eq!(opened["value"]["path"], json!(referenced.join("file.txt")));
+    assert_eq!(opened["value"]["content"], content);
 
     // The old reading is still in the database. The bytes at its path no
     // longer match, even though its length does, so use the released copy.
     std::fs::write(referenced.join("file.txt"), b"bad! bytes").unwrap();
-    let (_, opened) = call_unbounded(&w, Some(READ), request).await;
+    let (_, opened) = domain(&w, Some(READ), "library_open", request).await;
     assert_eq!(opened["outcome"], "ok", "{opened}");
-    assert_eq!(opened["result"]["verified_copy_on_disk"], true);
-    assert_eq!(opened["result"]["path"], json!(released.join("file.txt")));
-    assert_eq!(opened["result"]["content"], content);
+    assert_eq!(opened["value"]["verified_copy_on_disk"], true);
+    assert_eq!(opened["value"]["path"], json!(released.join("file.txt")));
+    assert_eq!(opened["value"]["content"], content);
 }

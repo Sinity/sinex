@@ -144,15 +144,16 @@ pub struct Resources {
     host: String,
 }
 impl StatelessParser for Resources {
-    type Record<'a> = Map<String, Value>;
+    type Record<'a> = live_stream::Captured;
     type Payload = ResourceCounter;
     fn parse(
         &self,
-        record: &Map<String, Value>,
+        record: &live_stream::Captured,
         _: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<ResourceCounter>, RecordError> {
-        let (received, bytes) = live_stream::received(record).map_err(RecordError::new)?;
-        let sample: Sample = serde_json::from_slice(&bytes).record("invalid resource sample")?;
+        let received = record.received;
+        let sample: Sample =
+            serde_json::from_slice(&record.bytes).record("invalid resource sample")?;
         Ok(vec![ResourceCounter {
             values: sample.values()?,
             path: sample.path,
@@ -204,8 +205,7 @@ impl Collector<'_> {
             inode,
             data,
         };
-        self.writer
-            .append(received, &serde_json::to_vec(&sample)?)?;
+        self.writer.append_json(received, &sample)?;
         self.count += 1;
         Ok(())
     }

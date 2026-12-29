@@ -94,21 +94,12 @@ async fn spooled_publisher_position_belongs_to_the_current_confirmed_stream(
         written
     );
     drop(writer);
-    let mut lines = Vec::new();
-    for entry in std::fs::read_dir(dir.path()).unwrap() {
-        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-        lines.extend(text.lines().map(str::to_owned));
-    }
-    assert_eq!(lines.len(), 3 * written);
-    let samples: Vec<Sample> = lines
-        .iter()
-        .map(|l| {
-            let record: serde_json::Map<String, serde_json::Value> =
-                serde_json::from_str(l).unwrap();
-            let (_, bytes) = sinex_source_core::drivers::live_stream::received(&record).unwrap();
-            serde_json::from_slice(&bytes).unwrap()
-        })
-        .collect();
+    let samples: Vec<Sample> =
+        sinex_source_core::drivers::live_stream::segment_records(dir.path(), 0)
+            .unwrap()
+            .map(|record| serde_json::from_slice(&record.unwrap().bytes).unwrap())
+            .collect();
+    assert_eq!(samples.len(), 3 * written);
     for round in samples.chunks(written) {
         let parts: Vec<_> = round.iter().map(|s| s.component.as_str()).collect();
         assert_eq!(parts, ["writer", "publisher", "search index"]);

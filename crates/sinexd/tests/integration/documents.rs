@@ -183,7 +183,7 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
     }
     daemon.args.extend(["--day-start".into(), "04:00".into()]);
     daemon.start().await;
-    daemon.call(OPERATOR, json!({"method":"library-add","path":library}));
+    daemon.call(OPERATOR, "library_add", json!({"path":library}));
     let mut committed = daemon.inspect().await;
     let mut originals = Vec::new();
     let mut materials = std::collections::BTreeSet::new();
@@ -206,7 +206,8 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
     std::fs::remove_dir_all(&library).unwrap();
     daemon.call(
         OPERATOR,
-        json!({"method":"replay","material":materials.into_iter().collect::<Vec<_>>() }),
+        "replay",
+        json!({"material":materials.into_iter().collect::<Vec<_>>() }),
     );
     for (name, part, word, old) in &originals {
         let fixture = fixtures
@@ -231,7 +232,7 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
     std::fs::create_dir(&library).unwrap();
     let revised = markdown("# Neutral notes\n\ngoldennotes second revision\n");
     std::fs::write(library.join(revised.name), &revised.bytes).unwrap();
-    daemon.call(OPERATOR, json!({"method":"library-add","path":library}));
+    daemon.call(OPERATOR, "library_add", json!({"path":library}));
     let rows = wait_rows(&daemon, "goldennotes", 1).await;
     assert_provenance(
         &daemon,

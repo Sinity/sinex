@@ -1,8 +1,6 @@
 //! One path from an acquisition to the writer, for bindings and API requests.
 use crate::stage::Totals;
-use crate::writer::{
-    AdmissionCheck, Precondition, Priority, StageCheckpoint, WatchTurn, WriterHandle,
-};
+use crate::writer::{AdmissionCheck, Precondition, Priority, StageCheckpoint, WriterHandle};
 use crate::{Error, Result};
 use serde_json::Value;
 use sinex_model::{Class, MaterialId, RecordOutcome, RunId};
@@ -54,59 +52,6 @@ impl Submitter<'_> {
             };
             result.map(|outcome| (outcome, None)).map_err(Error::from)
         })
-        .await
-    }
-
-    pub(crate) async fn submit_checkpoint(
-        &self,
-        acquired: drivers::Acquired,
-        checkpoint: sinex_store::signals::Commit,
-        turn: &WatchTurn,
-    ) -> Result<Submission> {
-        let mut checkpoint = Some(checkpoint);
-        self.submit_using(
-            acquired,
-            Value::Null,
-            &mut Totals::default(),
-            |batch, check, _| {
-                let checkpoint = checkpoint.take();
-                async move {
-                    let checkpoint = checkpoint.ok_or_else(|| {
-                        Error::internal("signal transition spans multiple admission batches")
-                    })?;
-                    Ok(self
-                        .writer
-                        .submit_signals(turn, Some(batch), checkpoint, Some(check))
-                        .await?)
-                    .map(|outcome| (outcome, None))
-                }
-            },
-        )
-        .await
-    }
-
-    async fn submit_request(
-        &self,
-        acquired: drivers::Acquired,
-        step: crate::writer::RequestStep,
-        precondition: Option<Precondition>,
-    ) -> Result<Submission> {
-        self.submit_using(
-            acquired,
-            Value::Null,
-            &mut Totals::default(),
-            |batch, check, _| {
-                let step = step.clone();
-                let precondition = precondition.clone();
-                async move {
-                    let admitted = self
-                        .writer
-                        .submit_request(self.priority, Some(batch), step, check, precondition)
-                        .await?;
-                    Ok((admitted.outcome, admitted.reply))
-                }
-            },
-        )
         .await
     }
 
@@ -234,7 +179,18 @@ impl Submitter<'_> {
     }
 }
 
-/// Record an authenticated API acquisition, then submit it as a binding's would be.
+/// What must hold and what commits with an authored acquisition.
+pub(crate) enum Admission {
+    Plain(Option<Precondition>),
+    Signals(Box<sinex_store::signals::Commit>),
+    Step(crate::writer::RequestStep, Option<Precondition>),
+}
+
+/// Record an authenticated API acquisition, then submit it as one batch.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The admission rules travel with the source acquisition"
+)]
 pub(crate) async fn request(
     conn: &mut PgConnection,
     writer: &WriterHandle,
@@ -243,105 +199,10 @@ pub(crate) async fn request(
     binding: &str,
     host: &str,
     acquired: drivers::Acquired,
-) -> Result<Submission> {
-    request_inner(
-        conn,
-        writer,
-        blobs,
-        source,
-        binding,
-        host,
-        acquired,
-        Admission::Plain,
-    )
-    .await
-}
-
-/// A request's authored records and its response commit together, while
-/// `precondition` holds.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "A request step pairs a source acquisition with the writer’s durable request identity"
-)]
-pub(crate) async fn request_step(
-    conn: &mut PgConnection,
-    writer: &WriterHandle,
-    blobs: &Blobs,
-    source: Arc<dyn Source>,
-    binding: &str,
-    host: &str,
-    acquired: drivers::Acquired,
-    step: crate::writer::RequestStep,
-    precondition: Option<Precondition>,
-) -> Result<Submission> {
-    request_inner(
-        conn,
-        writer,
-        blobs,
-        source,
-        binding,
-        host,
-        acquired,
-        Admission::Request(step, precondition),
-    )
-    .await
-}
-
-/// What a request's admission must also hold.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "avoid an extra allocation for the owned message"
-)]
-enum Admission<'a> {
-    Plain,
-    Signals(&'a WatchTurn, sinex_store::signals::Commit),
-    Request(crate::writer::RequestStep, Option<Precondition>),
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The signal checkpoint and its watch turn must travel with the acquisition until the writer accepts it"
-)]
-pub(crate) async fn request_checkpoint(
-    conn: &mut PgConnection,
-    writer: &WriterHandle,
-    blobs: &Blobs,
-    source: Arc<dyn Source>,
-    binding: &str,
-    host: &str,
-    acquired: drivers::Acquired,
-    checkpoint: sinex_store::signals::Commit,
-    turn: &WatchTurn,
-) -> Result<Submission> {
-    request_inner(
-        conn,
-        writer,
-        blobs,
-        source,
-        binding,
-        host,
-        acquired,
-        Admission::Signals(turn, checkpoint),
-    )
-    .await
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "All submission modes share the same read connection, writer and source inputs but carry distinct admission rules"
-)]
-async fn request_inner(
-    conn: &mut PgConnection,
-    writer: &WriterHandle,
-    blobs: &Blobs,
-    source: Arc<dyn Source>,
-    binding: &str,
-    host: &str,
-    acquired: drivers::Acquired,
-    admission: Admission<'_>,
+    admission: Admission,
 ) -> Result<Submission> {
     crate::request_deadline::finish_read(conn).await?;
-    let durable = matches!(&admission, Admission::Request(..));
+    let durable = matches!(&admission, Admission::Step(..));
     let spec = source.spec();
     let version = spec.parser_version.to_string();
     let run = sinex_store::runs::start(
@@ -378,7 +239,7 @@ async fn request_inner(
         let class = request_class(conn, source.as_ref())
             .await?
             .max(match &admission {
-                Admission::Signals(_, commit) => commit.class,
+                Admission::Signals(commit) => commit.class,
                 _ => Class::Open,
             });
         let material = crate::material_access::MaterialAccess::new(
@@ -402,19 +263,47 @@ async fn request_inner(
             batch_events: None,
             registered: None,
         };
-        match admission {
-            Admission::Signals(turn, checkpoint) => {
-                submitter
-                    .submit_checkpoint(acquired, checkpoint, turn)
-                    .await
-            }
-            Admission::Request(step, precondition) => {
-                submitter.submit_request(acquired, step, precondition).await
-            }
-            Admission::Plain => Ok(submitter
-                .submit(acquired, Value::Null, &mut Totals::default())
-                .await?),
-        }
+        let mut plan = Some(admission);
+        submitter
+            .submit_using(
+                acquired,
+                Value::Null,
+                &mut Totals::default(),
+                |batch, check, _| {
+                    let plan = plan.take();
+                    async move {
+                        match plan.ok_or_else(|| {
+                            Error::internal("an atomic request spans multiple batches")
+                        })? {
+                            Admission::Signals(checkpoint) => {
+                                let outcome = writer
+                                    .submit_signals(Some(batch), checkpoint, Some(check))
+                                    .await?;
+                                Ok((outcome, None))
+                            }
+                            Admission::Step(step, precondition) => {
+                                let done = writer
+                                    .submit_request(
+                                        Priority::Live,
+                                        Some(batch),
+                                        step,
+                                        check,
+                                        precondition,
+                                    )
+                                    .await?;
+                                Ok((done.outcome, done.reply))
+                            }
+                            Admission::Plain(precondition) => {
+                                let outcome = writer
+                                    .submit_checked(Priority::Live, batch, check, precondition)
+                                    .await?;
+                                Ok((outcome, None))
+                            }
+                        }
+                    }
+                },
+            )
+            .await
     }
     .await;
     if durable && result.is_ok() {

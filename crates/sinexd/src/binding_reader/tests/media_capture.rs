@@ -1,6 +1,7 @@
 //! Raw capture through the real media spool reader and writer: screen and
 //! audio bytes are stored exactly and survive a restart.
 use super::*;
+use sinex_source_core::drivers::media;
 use sinex_sources::sources::media_capture;
 
 fn wav() -> Vec<u8> {
@@ -33,110 +34,102 @@ async fn media_capture_keeps_exact_screen_and_audio_materials_after_restart(
     let audio = wav();
     let settings = sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
         .expect("fixture day setting");
-    let mut bindings = Vec::new();
-    for (kind, extension, mime, bytes, end) in [
-        (
-            "screen",
-            "ppm",
-            "image/x-portable-pixmap",
-            &frame,
-            100_000_000_000i64,
-        ),
-        ("audio", "wav", "audio/wav", &audio, 101_000_000_000i64),
-    ] {
-        let spool = dir.join(kind);
-        std::fs::create_dir_all(&spool).unwrap();
-        let partial = spool.join("capture.partial");
-        std::fs::write(&partial, bytes).unwrap();
-        sinex_source_core::drivers::media::publish_segment(&spool,&partial,&format!("100000000000-{end}.{kind}"),extension,
-          &json!({"kind":kind,"started_ns":"100000000000","ended_ns":end.to_string(),"mime":mime,"media_type":mime,"width":if kind=="screen"{Some(1)}else{None},"height":if kind=="screen"{Some(1)}else{None},"accessibility_text":if kind=="screen"{Some("synthetic widget")}else{None}})).unwrap();
-        let mut settings = Settings::new("synthetic-media-host");
-        settings.options = json!({"kind":kind});
-        let binding = Binding::of(&media_capture::SPEC, &spool, settings).named(kind);
-        bindings.push(BindingReader::new(&media_capture::FORMAT, binding).unwrap());
-    }
-    let mut ctx = ReaderContext::open(&url, &store, settings.clone())
-        .await
-        .unwrap();
-    let sink = Sink(ctx.blobs.clone());
-    let (_stop, stop) = watch::channel(false);
-    let results = read(
-        &mut ctx.read_conn,
-        &ctx.blobs,
-        &ctx.writer,
-        &sink,
-        &mut bindings,
-        &mut crate::binding_reader::Rounds::default(),
-        stop,
-        Access::default(),
-        crate::stage::ReadMode::ToEnd,
-        &mut |_, _| {},
-    )
-    .await;
-    for (name, result) in &results {
-        if let Err(reason) = result {
-            panic!("{name}: {reason}")
+    let mut early = wav();
+    early[44] = 1;
+    // The recorder and reader both restart after the clock steps back.
+    // The third pass verifies that reopening does not read either pair again.
+    for pass in 0..3 {
+        let mut bindings = Vec::new();
+        for (kind, extension, mime, bytes, start, end) in [
+            ("screen", "ppm", "image/x-portable-pixmap", &frame, 100, 100),
+            (
+                "audio",
+                "wav",
+                "audio/wav",
+                if pass == 0 { &audio } else { &early },
+                if pass == 0 { 100 } else { 40 },
+                if pass == 0 { 101 } else { 41 },
+            ),
+        ] {
+            let spool = dir.join(kind);
+            std::fs::create_dir_all(&spool).unwrap();
+            assert!(media::complete(&spool).unwrap().is_empty());
+            if pass == 0 || (pass == 1 && kind == "audio") {
+                let recording = media::Recording::begin(&spool).unwrap();
+                std::fs::write(recording.partial(extension), bytes).unwrap();
+                recording.publish(extension, json!({
+                    "kind":kind,"started_ns":format!("{start}000000000"),
+                    "ended_ns":format!("{end}000000000"), "mime":mime,"media_type":mime,
+                    "width":(kind=="screen").then_some(1),"height":(kind=="screen").then_some(1),
+                    "accessibility_text":(kind=="screen").then_some("synthetic widget")
+                })).unwrap();
+                assert_eq!(media::complete(&spool).unwrap().len(), 1);
+            }
+            let mut options = Settings::new("synthetic-media-host");
+            options.options = json!({"kind":kind});
+            let binding = Binding::of(&media_capture::SPEC, &spool, options).named(kind);
+            bindings.push(BindingReader::new(&media_capture::FORMAT, binding).unwrap());
         }
-    }
-    assert_eq!(
-        results.len(),
-        2,
-        "one successful result for each media binding"
-    );
-    let rows=sqlx::query!(r#"SELECT e.id,e.payload,e.material_id,e.record_offset,e.output_index,m.blob,m.length
-      FROM core.events e JOIN raw.materials m ON m.id=e.material_id JOIN core.live_locations l ON l.event_id=e.id
-      WHERE e.event_type='media.segment' ORDER BY e.payload->>'kind'"#).fetch_all(&mut ctx.read_conn).await.unwrap();
-    assert_eq!(rows.len(), 2);
-    let mut stored = Vec::new();
-    for row in rows {
-        let kind = row.payload["kind"].as_str().unwrap();
-        let original = if kind == "screen" { &frame } else { &audio };
-        assert!(row.material_id.is_some());
-        assert_eq!(row.record_offset, Some(0));
-        assert_eq!(row.output_index, 0);
-        assert_eq!(row.length as usize, original.len());
-        assert_eq!(
-            ctx.blobs
-                .read(
-                    &ctx.blobs
-                        .locate(&mut ctx.read_conn, &row.blob)
-                        .await
-                        .unwrap()
-                )
-                .unwrap(),
-            *original
-        );
-        assert_eq!(row.payload["bytes"], original.len() as u64);
-        stored.push((row.id, row.blob, original.clone()));
-    }
-    ctx.close().await.unwrap();
-    drop(sink);
-    let mut fresh = ReaderContext::open(&url, &store, settings).await.unwrap();
-    for (id, blob, bytes) in stored {
-        assert_eq!(
-            fresh
-                .blobs
-                .read(
-                    &fresh
-                        .blobs
-                        .locate(&mut fresh.read_conn, &blob)
-                        .await
-                        .unwrap()
-                )
-                .unwrap(),
-            bytes
-        );
-        assert_eq!(
-            sqlx::query_scalar!(
-                "SELECT material_id IS NOT NULL FROM core.events WHERE id=$1",
-                id
-            )
-            .fetch_one(&mut fresh.read_conn)
+        let mut ctx = ReaderContext::open(&url, &store, settings.clone())
             .await
-            .unwrap(),
-            Some(true)
+            .unwrap();
+        let sink = Sink(ctx.blobs.clone());
+        let (_stop, stop) = watch::channel(false);
+        let results = read(
+            &mut ctx.read_conn,
+            &ctx.blobs,
+            &ctx.writer,
+            &sink,
+            &mut bindings,
+            &mut crate::binding_reader::Rounds::default(),
+            stop,
+            Access::default(),
+            crate::stage::ReadMode::ToEnd,
+            &mut |_, _| {},
+        )
+        .await;
+        for (name, result) in &results {
+            if let Err(reason) = result {
+                panic!("{name}: {reason}")
+            }
+        }
+        assert_eq!(
+            results.len(),
+            2,
+            "one successful result for each media binding"
         );
+        let rows=sqlx::query!(r#"SELECT e.payload,e.material_id,e.record_offset,e.output_index,m.blob,m.length,m.manifest
+      FROM core.events e JOIN raw.materials m ON m.id=e.material_id JOIN core.live_locations l ON l.event_id=e.id
+      WHERE e.event_type='media.segment' ORDER BY e.payload->>'kind', e.commit_seq"#).fetch_all(&mut ctx.read_conn).await.unwrap();
+        let mut expected = vec![("audio", &audio, "100000000000", "m00000000000000000001")];
+        if pass > 0 {
+            expected.push(("audio", &early, "40000000000", "m00000000000000000002"));
+        }
+        expected.push(("screen", &frame, "100000000000", "m00000000000000000001"));
+        assert_eq!(rows.len(), expected.len());
+        for (row, (kind, original, start, id)) in rows.into_iter().zip(expected) {
+            assert_eq!(row.payload["kind"], kind);
+            assert_eq!(row.manifest["media_segment"], id);
+            assert_eq!(row.manifest["started_ns"], start);
+            assert!(row.material_id.is_some());
+            assert_eq!(row.record_offset, Some(0));
+            assert_eq!(row.output_index, 0);
+            assert_eq!(row.length as usize, original.len());
+            assert_eq!(
+                ctx.blobs
+                    .read(
+                        &ctx.blobs
+                            .locate(&mut ctx.read_conn, &row.blob)
+                            .await
+                            .unwrap()
+                    )
+                    .unwrap(),
+                *original
+            );
+            assert_eq!(row.payload["bytes"], original.len() as u64);
+        }
+        ctx.close().await.unwrap();
+        drop(sink);
     }
-    fresh.close().await.unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }

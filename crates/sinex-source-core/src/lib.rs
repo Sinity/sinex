@@ -76,6 +76,14 @@ pub trait RecordShape<'a>: Sized {
     }
     fn decode(raw: &'a [u8]) -> Result<Self, RecordError>;
 
+    /// A native capture stores its receipt time alongside the record bytes.
+    fn decode_in(
+        raw: &'a [u8],
+        _received: Option<sinex_model::Timestamp>,
+    ) -> Result<Self, RecordError> {
+        Self::decode(raw)
+    }
+
     /// Consume the decoded record after parsing, so the format can exclude
     /// volatile fields without copying them or changing the parser's input.
     fn revision(self, bytes: blake3::Hash, _volatile: &[&str]) -> blake3::Hash {

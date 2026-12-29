@@ -16,10 +16,17 @@ fn deployed_reads_require_the_upgraded_writer_and_real_metrics() {
     assert!(validate_read("status", &status, 43).is_err());
     assert!(validate_read("status", &json!({"schema_version":42,"writer":false}), 42).is_err());
     assert!(validate_read("status", &json!({"daemon":{"timed_out":"busy"}}), 42).is_err());
-    assert!(validate_read("analysis-catalog", &json!({"metrics":[]}), 42).is_err());
+    assert!(
+        validate_read(
+            "analysis-catalog",
+            &json!({"outcome":"ok","value":{"metrics":[]}}),
+            42
+        )
+        .is_err()
+    );
     validate_read(
         "analysis-catalog",
-        &json!({"metrics":[{"id":"sample"}]}),
+        &json!({"outcome":"ok","value":{"metrics":[{"id":"sample"}]}}),
         42,
     )
     .unwrap();

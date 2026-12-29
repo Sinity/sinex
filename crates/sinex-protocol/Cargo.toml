@@ -1,13 +1,10 @@
 [package]
 name = "sinex-protocol"
-description = "Wire types: the command table for CLI, API and MCP, and the producer protocol."
+description = "Typed operation arguments and the producer protocol."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-
-[features]
-cli = ["dep:clap"]
 
 [dependencies]
 uuid.workspace = true
@@ -20,7 +17,6 @@ serde.workspace = true
 blake3.workspace = true
 canonical-json.workspace = true
 serde_json.workspace = true
-clap = { workspace = true, optional = true }
 
 [dev-dependencies]
 devkit.workspace = true

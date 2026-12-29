@@ -3,9 +3,10 @@
 //! admission stays the only way anything is stored.
 use crate::writer::WriterHandle;
 use crate::{Error, Result};
+use command_surface::Answer;
 use serde_json::{Value, json};
 use sinex_model::{EventPayload, OperationId, RunId};
-use sinex_protocol::{Access, DATA_NOTICE, Reply, Request};
+use sinex_protocol::{Access, DATA_NOTICE, domain};
 use sinex_query::{self as query, Context};
 use sinex_store::query::Page;
 use sqlx::PgPool;
@@ -148,12 +149,8 @@ fn stored(name: &str, text: &str, at: jiff::Timestamp) -> Result<sinex_model::Ti
 }
 
 /// A result carrying captured text, with the data notice first.
-fn data(result: Value) -> Reply {
-    let mut out = json!({ "notice": DATA_NOTICE });
-    if let (Some(o), Value::Object(r)) = (out.as_object_mut(), result) {
-        o.extend(r);
-    }
-    Reply::Ok { result: out }
+fn data(result: Value) -> Answer<Value> {
+    Answer::ok(result).with_note(DATA_NOTICE)
 }
 
 impl Api {
@@ -213,41 +210,6 @@ impl Api {
         Context::new(jiff::Timestamp::now(), self.zone.clone(), self.day_start)
     }
 
-    pub(crate) async fn call(
-        &self,
-        call: impl Into<sinex_protocol::Call>,
-        access: Access,
-    ) -> Reply {
-        let call = call.into();
-        let command = sinex_protocol::command(call.request.method()).expect("declared command");
-        let default = command.default_deadline();
-        let duration = call.deadline.duration(Some(default));
-        let api = self.clone();
-        match crate::request_deadline::run(command.name, duration, async move {
-            let caller = api.caller(access).await;
-            api.answer(call.request, &caller).await
-        })
-        .await
-        {
-            Ok(reply) => reply,
-            Err(error) => Reply::failed(error),
-        }
-    }
-
-    async fn answer(&self, request: Request, caller: &Caller) -> Result<Reply> {
-        let reply = self.dispatch(request, caller).await?;
-        // Sealed values are unsealed only for a caller holding the class.
-        match reply {
-            Reply::Ok { mut result } => {
-                if caller.grants.split(',').any(|g| g == "sealed") {
-                    self.unseal(&mut result).await?;
-                }
-                Ok(Reply::Ok { result })
-            }
-            other => Ok(other),
-        }
-    }
-
     /// Replace every sealed payload in `value` with its plaintext, unwrapping
     /// each data key once per session.
     async fn unseal(&self, value: &mut Value) -> Result<()> {
@@ -286,83 +248,6 @@ impl Api {
             crate::material_access::sealing::unseal_in(value, &s.keys)?;
         }
         Ok(())
-    }
-
-    async fn dispatch(&self, request: Request, caller: &Caller) -> Result<Reply> {
-        match request {
-            request @ Request::Watch { .. } => self.watch_request(caller, request).await,
-            request @ Request::Backup { .. } => self.backup(caller, request).await,
-            request @ Request::Tombstone { .. } => self.tombstone_request(caller, request).await,
-            Request::Resume { operation } => self.resume(caller, &operation).await,
-            request @ Request::Replay { .. } => self.replay_request(caller, request).await,
-            request @ Request::Recompute { .. } => self.recompute_request(caller, request).await,
-            request @ Request::Comparisons { .. } => self.comparisons(caller, request).await,
-            Request::Crawl { url, limit, pause } => {
-                self.crawl(caller, url, limit, pause.unwrap_or(2)).await
-            }
-            request @ (Request::ForecastIssue { .. }
-            | Request::ForecastResolve { .. }
-            | Request::ForecastReport) => self.forecast(request, caller).await.map(data),
-            request @ (Request::AnalysisCatalog
-            | Request::AnalysisRun { .. }
-            | Request::AnalysisPanel { .. }
-            | Request::AnalysisWhy { .. }
-            | Request::Brief { .. }) => self.analysis(caller, request).await,
-            request @ Request::Stage { .. } => self.stage_request(caller, request).await,
-            Request::StageList { active } => self.stage_list(caller, active.unwrap_or(false)).await,
-            Request::StageShow { operation } => self.stage_show(caller, &operation).await,
-            request @ (Request::Same { .. }
-            | Request::Distinct { .. }
-            | Request::WithdrawDecision { .. }) => {
-                self.decide_pair(request, caller).await.map(data)
-            }
-            request @ (Request::PrivacyRules { .. }
-            | Request::PrivacyRule { .. }
-            | Request::PrivacyEnd { .. }
-            | Request::PrivacyClass { .. }
-            | Request::Unlock { .. }
-            | Request::Lock
-            | Request::PrivacyVerify) => self.privacy(request, caller).await,
-            request @ (Request::LibraryAdd { .. }
-            | Request::LibraryReleaseCopy { .. }
-            | Request::LibraryItem { .. }
-            | Request::LibraryCurate { .. }
-            | Request::LibraryCollection { .. }
-            | Request::LibraryRank { .. }
-            | Request::LibraryOpen { .. }
-            | Request::LibraryViewed { .. }
-            | Request::LibraryPreview { .. }
-            | Request::LibraryImport { .. }) => self.library(request, caller).await.map(data),
-        }
-    }
-
-    /// The media library's commands (`crate::library`). Reads see only what
-    /// the caller may, through the same visibility as every other read.
-    async fn library(&self, request: Request, caller: &Caller) -> Result<Value> {
-        if caller.actor != "operator"
-            && let Request::LibraryAdd { path, .. } | Request::LibraryImport { path } = &request
-        {
-            let path = std::path::PathBuf::from(path);
-            let config = self.source_config.clone();
-            let host = self.host.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::stage::within_roots([path.as_path()], &config.agent_stage_roots(&host)?)
-            })
-            .await??;
-        }
-        let mut conn = self.acquire(caller).await?;
-        crate::library::dispatch(
-            &mut conn,
-            self.writer.as_ref(),
-            &self.blobs,
-            &self.host,
-            &self.library_roots,
-            &self.library_cache,
-            sinex_model::time_settings::TimeSettings::from_parts(self.zone.clone(), self.day_start),
-            request,
-            caller.actor,
-        )
-        .await
     }
 
     /// Return the last discovery plan or inspect input metadata again.

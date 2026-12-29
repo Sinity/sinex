@@ -302,8 +302,8 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         LIVE_EQUIVALENCE_EVENT.into(),
         "CREATE INDEX live_locations_event ON core.live_locations (event_id)".into(),
         TOMBSTONES.into(),
-        // Replay runs one transaction per part sequence; a finished sequence is
-        // recorded here, so a resumed replay skips it.
+        // A sequence's final replay transaction records its receipt here.
+        // Unfinished ranges use the operation's progress.
         "CREATE TABLE core.replayed_sequences (
   operation_id uuid NOT NULL,
   first_part uuid NOT NULL,

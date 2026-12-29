@@ -77,6 +77,7 @@ async fn request_refuses_all_records_when_one_does_not_parse(db: devkit::pg::Tes
         "synthetic-request",
         "synthetic",
         acquired,
+        crate::submit::Admission::Plain(None),
     )
     .await
     .err()
@@ -122,6 +123,7 @@ async fn request_commits_its_records_together_with_the_source_class(db: devkit::
         "synthetic-request",
         "synthetic",
         acquired,
+        crate::submit::Admission::Plain(None),
     )
     .await
     .unwrap();
@@ -674,6 +676,7 @@ async fn an_unavailable_request_finalizes_its_observed_source_run(db: devkit::pg
         "synthetic-request",
         "synthetic",
         acquired,
+        crate::submit::Admission::Plain(None),
     )
     .await
     .err()

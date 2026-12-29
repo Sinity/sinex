@@ -16,11 +16,11 @@ async fn an_agent_stages_a_source_and_readers_see_the_committed_reading() {
     let history = inputs.join("history");
     let bytes = b": 1600000000:0;synthetic staged command\n";
     std::fs::write(&history, bytes).unwrap();
-    let staged = json!({"method": "stage", "path": [history], "follow": true});
+    let staged = json!({"path": [history], "follow": true});
 
-    let (status, _) = daemon.reply(Some(READ), staged.clone());
+    let (status, _) = daemon.reply(READ, "stage", staged.clone());
     assert_eq!(status, 403, "a reader cannot stage");
-    let result = daemon.call(AGENT, staged);
+    let result = daemon.call(AGENT, "stage", staged);
     assert_eq!(result["result"], "ok", "{result}");
     let file = &result["inventory"]["files"][0];
     assert_eq!(file["reading"], json!({"as": "parsed", "formats": ["zsh"]}));
@@ -45,23 +45,17 @@ async fn an_agent_stages_a_source_and_readers_see_the_committed_reading() {
         "the material is the staged file's bytes"
     );
 
-    let shown = daemon.call(
-        READ,
-        json!({"method": "stage-show", "operation": operation}),
-    );
+    let shown = daemon.call(READ, "stage_show", json!({"operation": operation}));
     assert_eq!(shown["actor"], "agent");
     assert_eq!(shown["result"], "ok");
     assert_eq!(shown["inventory"], result["inventory"]);
-    let listed = daemon.call(READ, json!({"method": "stage-list"}));
+    let listed = daemon.call(READ, "stage_list", json!({}));
     assert_eq!(listed["stages"][0]["operation"], operation);
-    let unfinished = daemon.call(READ, json!({"method": "stage-list", "active": true}));
+    let unfinished = daemon.call(READ, "stage_list", json!({"active": true}));
     assert_eq!(unfinished["stages"], json!([]));
     // An ended stage does not resume.
-    let (_, resumed) = daemon.reply(
-        Some(AGENT),
-        json!({"method": "resume", "operation": operation}),
-    );
-    assert_eq!(resumed["outcome"], "failed", "{resumed}");
+    let (_, resumed) = daemon.reply(AGENT, "resume", json!({"operation": operation}));
+    assert_eq!(resumed["outcome"], "error", "{resumed}");
     daemon.stop().await;
 }
 
@@ -158,7 +152,7 @@ async fn inspection_cannot_write_while_the_daemon_admits() {
     let history = inputs.join("history");
     std::fs::write(&history, b": 1600000000:0;synthetic admitted command\n").unwrap();
     let mut confirmed = daemon.confirmed().await;
-    let staged = daemon.call(AGENT, json!({"method": "stage", "path": [history]}));
+    let staged = daemon.call(AGENT, "stage", json!({"path": [history]}));
     assert!(staged["operation"].is_string(), "{staged}");
     let committed = confirmed.event("command.imported").await;
     let stored: i64 = sqlx::query_scalar("SELECT commit_seq FROM core.events WHERE id = $1")

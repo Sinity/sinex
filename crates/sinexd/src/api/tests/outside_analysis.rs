@@ -86,10 +86,11 @@ fn observed(from: i64, to: i64) -> Event {
 /// The daemon's stored answer and the outside one at its position.
 async fn both(w: &World, token: &str, last: i64) -> (Value, Value, Answer) {
     let (first, last) = (day(0).to_string(), day(last).to_string());
-    let (status, run) = call_unbounded(
+    let (status, run) = domain(
         w,
         Some(token),
-        json!({"method": "analysis-run", "recipe": "deviations", "first": first, "last": last}),
+        "analysis_run",
+        json!({"recipe": "deviations", "first": first, "last": last}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{run}");
@@ -97,10 +98,11 @@ async fn both(w: &World, token: &str, last: i64) -> (Value, Value, Answer) {
         .iter()
         .map(|m| m.name)
         .collect();
-    let (status, panel) = call_unbounded(
+    let (status, panel) = domain(
         w,
         Some(token),
-        json!({"method": "analysis-panel", "first": first, "last": last, "metric": tracked}),
+        "analysis_panel",
+        json!({"first": first, "last": last, "metric": tracked}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{panel}");
@@ -112,12 +114,12 @@ async fn both(w: &World, token: &str, last: i64) -> (Value, Value, Answer) {
             from: first.parse().unwrap(),
             to: last.parse().unwrap(),
             min_observed_fraction: None,
-            at: Some(run["result"]["as_of"].as_i64().unwrap()),
+            at: Some(run["value"]["as_of"].as_i64().unwrap()),
         },
     )
     .await
     .unwrap();
-    (run["result"].clone(), panel["result"].clone(), outside)
+    (run["value"].clone(), panel["value"].clone(), outside)
 }
 
 /// Cells by metric and day, whatever order the metrics were asked in.

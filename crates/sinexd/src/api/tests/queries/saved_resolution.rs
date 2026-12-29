@@ -223,14 +223,15 @@ async fn watch_authoring_resolves_named_relations_within_an_inline_query(
     save_question(&w, "target", EVENTS, &[]).await.unwrap();
     let text = format!("{EVENTS} | where near (query:target) within 0s");
     let rule = json!({"name":"synthetic-watch", "query":text, "enabled":false});
-    let (_, added) = call_unbounded(
+    let (_, added) = domain(
         &w,
         Some(OPERATOR),
-        json!({"method":"watch", "action":"add", "rule":rule.to_string()}),
+        "watch",
+        json!({"action":"add", "rule":rule.to_string()}),
     )
     .await;
     assert_eq!(added["outcome"], "ok", "{added}");
-    let (_, shown) = read_event(&w, OPERATOR, added["result"]["citation"].as_str().unwrap()).await;
+    let (_, shown) = read_event(&w, OPERATOR, added["value"]["citation"].as_str().unwrap()).await;
     assert_eq!(shown["outcome"], "ok", "{shown}");
     assert_eq!(event(&shown)["payload"]["active"]["rule"]["query"], text);
 }

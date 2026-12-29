@@ -57,7 +57,7 @@ static SYNTHETIC: InputFormat = InputFormat {
             writer
                 .append(
                     sinex_model::Timestamp::now(),
-                    format!("workspacev2>>{count},synthetic").as_bytes(),
+                    format!("workspacev2>>{count},synthetic\n").as_bytes(),
                 )
                 .map_err(|e| e.to_string())?;
             writer.sync().map_err(|e| e.to_string())?;
@@ -551,7 +551,7 @@ async fn acknowledgment_timeout_keeps_capture_writing_and_recovery_drains_withou
         )
         .await
     }));
-    let segment = spool.join("000000000000.ndjson");
+    let segment = spool.join("000000000000.stream");
     wait_for(&mut running, || {
         std::fs::metadata(&segment).is_ok_and(|file| file.len() > 0)
     })
@@ -639,7 +639,7 @@ async fn unavailable_connection_does_not_delay_capture_start() {
     .await
     .unwrap();
     assert!(
-        std::fs::read_to_string(spool.join("000000000000.ndjson"))
+        std::fs::read_to_string(spool.join("000000000000.stream"))
             .unwrap()
             .lines()
             .count()
@@ -700,13 +700,15 @@ async fn a_source_failure_restarts_capture_while_the_bus_is_unavailable() {
     )
     .await
     .unwrap();
-    assert!(
-        std::fs::read_to_string(spool.join("000000000000.ndjson"))
-            .unwrap()
-            .lines()
-            .count()
-            >= 5
-    );
+    use sinex_source_core::drivers::live_stream::{segment_records, segments};
+    let captured = segments(&spool)
+        .unwrap()
+        .into_iter()
+        .flat_map(|index| segment_records(&spool, index).unwrap())
+        .map(|record| record.unwrap())
+        .collect::<Vec<_>>();
+    assert!(captured.len() >= 5);
+    assert_eq!(spooled_gaps(&spool).len(), 1);
 }
 
 static BROKEN_SPOOL: InputFormat = InputFormat {
@@ -775,7 +777,7 @@ async fn backlogged_bindings_publish_materials_in_alternating_order() {
             writer
                 .append(
                     sinex_model::Timestamp::now(),
-                    format!("workspacev2>>{count},synthetic").as_bytes(),
+                    format!("workspacev2>>{count},synthetic\n").as_bytes(),
                 )
                 .unwrap();
         }
@@ -959,7 +961,7 @@ async fn capture_recovers_when_nats_returns(initially_unavailable: bool) {
         )
         .await
     }));
-    let segment = spool.join("000000000000.ndjson");
+    let segment = spool.join("000000000000.stream");
     let mut saved_acks = Vec::new();
     let mut interrupted = None;
     let mut held_recipient = None;
@@ -1038,10 +1040,7 @@ async fn capture_recovers_when_nats_returns(initially_unavailable: bool) {
     let captured: std::collections::HashSet<_> = std::fs::read_to_string(&segment)
         .unwrap()
         .lines()
-        .map(|line| {
-            let frame: Value = serde_json::from_str(line).unwrap();
-            frame["line"].as_str().unwrap().to_owned()
-        })
+        .map(str::to_owned)
         .collect();
     let report = dir.path().join("health.json");
     let backlogged = || {
@@ -1222,7 +1221,7 @@ async fn a_connect_refusal_is_reported_once_while_capture_continues() {
             .is_some_and(|health| {
                 health["spools"][0]["state"] == "error: producer bytes cannot be stored sealed"
             })
-            && std::fs::read_to_string(spool.join("000000000000.ndjson"))
+            && std::fs::read_to_string(spool.join("000000000000.stream"))
                 .is_ok_and(|contents| contents.lines().count() >= 10)
     })
     .await;
@@ -1231,7 +1230,7 @@ async fn a_connect_refusal_is_reported_once_while_capture_continues() {
         spool.join("paused").exists()
     })
     .await;
-    let segment = spool.join("000000000000.ndjson");
+    let segment = spool.join("000000000000.stream");
     let captured = std::fs::read_to_string(&segment).unwrap().lines().count() as u64;
     let bytes = std::fs::metadata(&segment).unwrap().len();
     assert!(captured >= 10);
@@ -1329,7 +1328,7 @@ async fn a_configuration_refusal_reconnects_and_recovers_the_saved_batch() {
     .await;
     std::fs::write(spool.join("finished"), b"").unwrap();
     wait_for_daemon(&mut running, &mut ingress, || spool.join("paused").exists()).await;
-    let segment = spool.join("000000000000.ndjson");
+    let segment = spool.join("000000000000.stream");
     let captured = std::fs::read_to_string(&segment).unwrap().lines().count();
     let captured_bytes = std::fs::metadata(&segment).unwrap().len();
     assert!(captured > 0);
@@ -1605,11 +1604,8 @@ fn consecutive_finite_captures_do_not_report_an_outage() {
     let indices = segments(spool.path()).unwrap();
     assert_eq!(indices.len(), 2);
     for index in indices {
-        let content =
-            std::fs::read_to_string(spool.path().join(format!("{index:012}.ndjson"))).unwrap();
-        assert_eq!(content.lines().count(), 1);
-        let record: serde_json::Value = serde_json::from_str(&content).unwrap();
-        assert_eq!(record["line"], "finite");
+        let content = std::fs::read(spool.path().join(format!("{index:012}.stream"))).unwrap();
+        assert_eq!(content, b"finite");
     }
 }
 
@@ -1621,8 +1617,10 @@ fn spooled_gaps(
     segments(spool)
         .unwrap()
         .into_iter()
-        .flat_map(|index| {
-            let text = std::fs::read(spool.join(format!("{index:012}.ndjson"))).unwrap();
+        .map(|index| spool.join(format!("{index:012}.ndjson")))
+        .filter(|path| path.try_exists().unwrap())
+        .flat_map(|path| {
+            let text = std::fs::read(path).unwrap();
             text.split(|b| *b == b'\n')
                 .filter_map(|line| spooled_gap(line, "example.stream"))
                 .map(|gap| {

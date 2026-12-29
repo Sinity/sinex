@@ -71,7 +71,8 @@ async fn an_unanswered_notification_stays_unknown_and_never_holds_admission() {
     rule["interrupt"] = json!(true);
     daemon.call(
         OPERATOR,
-        json!({"method":"watch","action":"add","name":"desktop-guard","rule":rule.to_string()}),
+        "watch",
+        json!({"action":"add","name":"desktop-guard","rule":rule.to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
     moment_note(&daemon, "synthetic controlled desktop delivery");
@@ -168,7 +169,8 @@ async fn a_missing_server_is_retried_once_when_it_appears() {
     );
     daemon.call(
         OPERATOR,
-        json!({"method":"watch","action":"add","name":"held-group","rule":watched.to_string()}),
+        "watch",
+        json!({"action":"add","name":"held-group","rule":watched.to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
     let original = moment_note(&daemon, "synthetic watched input");

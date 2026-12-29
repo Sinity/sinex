@@ -89,7 +89,7 @@ fn selection_and_runner_options_reach_nextest_unchanged_and_in_order() {
             "--features",
             "sinex-sources/full",
             "-F",
-            "sinex-protocol/cli",
+            "sinex-store/test-faults",
         ],
         vec!["-E", "package(sinex-protocol)", "--partition", "hash:1/2"],
         vec!["--base=HEAD^1"],

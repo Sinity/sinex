@@ -13,36 +13,51 @@ fn media_binding(spool: &Path) -> Binding {
 #[devkit::test]
 fn latched_media_seals_its_original_generation_while_new_capture_continues() {
     let spool = tempfile::tempdir().unwrap();
-    let original = spool.path().join(".100.wav.partial");
+    let recording = media::Recording::begin(spool.path()).unwrap();
+    let original = recording.partial("wav");
     std::fs::write(&original, b"original captured audio generation").unwrap();
     let binding = media_binding(spool.path());
-    let (_watcher, receive, latched) = latch_media(&[binding]).unwrap();
-    assert_eq!(latched.values().next().unwrap(), &["100"]);
-    // A later acquisition starts before backup finishes. It is outside the
-    // latched generation and must not extend this backup's wait.
-    std::fs::write(spool.path().join(".200.wav.partial"), b"new live capture").unwrap();
-    media::publish_segment(
-        spool.path(),
-        &original,
-        "100-150.audio",
-        "wav",
-        &json!({"started_ns":"100","ended_ns":"150","kind":"audio"}),
-    )
-    .unwrap();
+    let (_watcher, receive, latched) = latch_media(std::slice::from_ref(&binding)).unwrap();
+    let id = &latched[spool.path()][0];
+    assert_eq!(id, "m00000000000000000001");
+    assert_eq!(media::active(spool.path()).unwrap().as_ref(), Some(id));
+    assert!(media::complete(spool.path()).unwrap().is_empty());
+
+    // Rename between observing no ready pair and checking the partial.
+    let metadata = json!({"started_ns":"1798546512000000000",
+                          "ended_ns":"1798546513000000000","kind":"audio"});
+    let audio = recording.publish("wav", metadata.clone()).unwrap();
+    assert!(!original.exists());
+    let next = media::Recording::begin(spool.path()).unwrap();
+    std::fs::write(next.partial("wav"), b"new live capture").unwrap();
     wait_media(&latched, &receive, &AtomicBool::new(false)).unwrap();
-    assert!(spool.path().join(".200.wav.partial").is_file());
-    let ready = media::complete(spool.path()).unwrap();
-    assert_eq!(ready.len(), 1);
+    assert!(next.partial("wav").exists());
+    next.publish("wav", metadata.clone()).unwrap();
+
+    let captured = capture(None, &[binding], &AtomicBool::new(false)).unwrap();
+    let restored = captured.directory.path().join("spool/0");
     assert_eq!(
-        std::fs::read(&ready[0].1).unwrap(),
+        std::fs::read(restored.join(audio.file_name().unwrap())).unwrap(),
         b"original captured audio generation"
+    );
+    let sidecar: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(restored.join(format!("{id}.json"))).unwrap())
+            .unwrap();
+    assert_eq!(&sidecar["media_segment"], id.as_str());
+    assert_eq!(sidecar["started_ns"], metadata["started_ns"]);
+    let resumed = media::Recording::begin(&restored).unwrap();
+    assert!(
+        resumed
+            .partial("wav")
+            .ends_with("m00000000000000000003.wav.partial")
     );
 }
 
 #[devkit::test]
 fn failed_or_cancelled_latched_media_remains_unavailable() {
     let spool = tempfile::tempdir().unwrap();
-    let original = spool.path().join(".100.wav.partial");
+    let recording = media::Recording::begin(spool.path()).unwrap();
+    let original = recording.partial("wav");
     std::fs::write(&original, b"unsealed capture").unwrap();
     let (_watcher, receive, latched) = latch_media(&[media_binding(spool.path())]).unwrap();
     assert!(
@@ -50,12 +65,15 @@ fn failed_or_cancelled_latched_media_remains_unavailable() {
             .unwrap_err()
             .contains("cancelled")
     );
-    std::fs::remove_file(original).unwrap();
+    // The writer died without removing its partial. A stray file is not
+    // evidence of an active recorder, nor can a later recording cover it.
+    drop(recording);
     assert!(
         wait_media(&latched, &receive, &AtomicBool::new(false))
             .unwrap_err()
-            .contains("disappeared")
+            .contains("abandoned")
     );
+    assert_eq!(std::fs::read(original).unwrap(), b"unsealed capture");
 }
 
 #[devkit::test]
@@ -112,4 +130,45 @@ fn backup_copy_restores_position_carry_and_original_spool_bytes() {
         .unwrap(),
         b"original complete record\n"
     );
+}
+
+#[devkit::test]
+fn backup_keeps_closed_torn_bytes_and_the_indexed_prefix_of_an_open_stream() {
+    use sinex_source_core::drivers::live_stream::{SpoolWriter, segment_records};
+    use std::io::Write;
+    let spool = tempfile::tempdir().unwrap();
+    let at = sinex_model::Timestamp::from_unix_secs(123).unwrap();
+    for i in 0..2 {
+        let mut writer = SpoolWriter::open(spool.path(), Default::default()).unwrap();
+        writer.append(at, b"record\n").unwrap();
+        writer.sync().unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(spool.path().join(format!("{i:012}.stream")))
+            .unwrap()
+            .write_all(b"pending")
+            .unwrap();
+    }
+    let binding = Binding::of(
+        &crate::sources::hyprland::SPEC,
+        spool.path(),
+        Settings::new("synthetic-host"),
+    );
+    let cut = capture(None, &[binding], &AtomicBool::new(false)).unwrap();
+    let restored = cut.directory.path().join("spool/0");
+    assert_eq!(
+        std::fs::read(restored.join("000000000000.stream")).unwrap(),
+        b"record\npending"
+    );
+    assert_eq!(
+        std::fs::read(restored.join("000000000001.stream")).unwrap(),
+        b"record\n"
+    );
+    for i in 0..2 {
+        let mut records = segment_records(&restored, i).unwrap();
+        let first = records.next().unwrap().unwrap();
+        assert_eq!(first.received, at);
+        assert_eq!(first.bytes, b"record\n");
+        assert!(records.next().is_none());
+    }
 }

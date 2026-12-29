@@ -61,12 +61,18 @@ impl Spool {
             }
         } else {
             let segment = cursor.u64("segment").unwrap_or(0);
-            let (segments, extension) = if self == Self::Pcapng {
-                (super::segments::segments(spool)?, "pcapng")
+            let segments: Vec<_> = if self == Self::Pcapng {
+                super::segments::segments(spool)?
+                    .into_iter()
+                    .map(|i| (i, "pcapng"))
+                    .collect()
             } else {
-                (super::live_stream::segments(spool)?, "ndjson")
+                super::live_stream::list(spool, &crate::input::InputAccess::Local)?
+                    .into_iter()
+                    .map(|(i, native)| (i, if native { "stream" } else { "ndjson" }))
+                    .collect()
             };
-            for index in segments {
+            for (index, extension) in segments {
                 if index < segment {
                     continue;
                 }

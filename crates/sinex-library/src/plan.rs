@@ -137,22 +137,10 @@ pub struct Planned {
     pub records: Vec<Curation>,
     /// Where each draft went, in order.
     pub placed: Vec<Placed>,
-    /// What authored records were planned on: they are admitted only while
-    /// none of the records the plan read changed. Imported and proposed
-    /// records fork by design and have none.
-    pub planned_read: Option<PlannedRead>,
-}
-
-/// What these records were planned on, planned from `snapshot` at `position`.
-fn planned_read_of(
-    records: &[Curation],
-    snapshot: &Snapshot,
-    position: i64,
-) -> Option<PlannedRead> {
-    records
-        .iter()
-        .any(|record| record.origin == ValueOrigin::Authored)
-        .then(|| snapshot.planned_read(position))
+    /// An authored request depends on its reads even when every act
+    /// resolved to an existing statement. Imports permit forks and check
+    /// only the digest matches that selected their targets.
+    pub planned_read: PlannedRead,
 }
 
 pub enum Outcome {
@@ -261,7 +249,7 @@ pub async fn plan(
     let (records, placed) = place(&mut snapshot, &id, &digest, drafts, arrival, at)?;
     check_implications(conn, &mut snapshot, &records).await?;
     Ok(Outcome::Written(Planned {
-        planned_read: planned_read_of(&records, &snapshot, position),
+        planned_read: snapshot.planned_read(position),
         request: id,
         digest,
         records,
@@ -324,7 +312,7 @@ pub async fn plan_import(
         .collect::<Option<Vec<_>>>()
         .expect("one placement per draft");
     Ok(Planned {
-        planned_read: Some(targets.clone()),
+        planned_read: targets.clone(),
         request: id,
         digest,
         records,

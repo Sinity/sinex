@@ -54,22 +54,56 @@ fn lifecycle_flags_belong_to_the_selected_step() {
 }
 
 #[devkit::test]
-fn existing_commands_keep_precedence_and_their_original_options() {
-    for command in sinex_protocol::COMMANDS {
+fn local_commands_keep_precedence_and_their_original_options() {
+    for command in [
+        "status",
+        "doctor",
+        "store",
+        "execution",
+        "execution-feed",
+        "mcp",
+    ] {
         for prefix in [
             vec![],
             vec!["--json"],
-            vec!["--all"],
             vec!["--endpoint=http://127.0.0.1:7171"],
             vec!["--deadline", "none"],
         ] {
             let mut args = prefix;
-            args.push(command.name);
-            assert!(parse(&words(&args)).unwrap().is_none(), "{}", command.name);
+            args.push(command);
+            assert!(parse(&words(&args)).unwrap().is_none(), "{command}");
         }
     }
     assert!(parse(&words(&["--help"])).unwrap().is_none());
     assert!(parse(&words(&["--json"])).unwrap().is_none());
+}
+
+#[devkit::test]
+fn command_options_and_selection_flags_keep_separate_owners() {
+    let line = rows(&["--all", "--json", "replay", "--every-change", "--dry-run"]);
+    assert!(line.options.all);
+    assert_eq!(
+        line.request.arguments,
+        serde_json::json!({"every_change": true, "dry_run":true})
+    );
+    let line = rows(&[
+        "comparisons",
+        "shell.sessions",
+        "--page-size",
+        "3",
+        "--cursor",
+        "previous",
+        "--all",
+    ]);
+    assert!(line.options.all);
+    assert_eq!(line.request.cursor.as_deref(), Some("previous"));
+    assert_eq!(
+        line.request.arguments,
+        serde_json::json!({"derivation":"shell.sessions","page_size":3})
+    );
+    let ready = serde_json::to_string(&line.request).unwrap();
+    let line = rows(&["--request", &ready]);
+    assert!(!line.options.direct && !line.options.all);
 }
 
 #[devkit::test]
@@ -427,4 +461,47 @@ fn raw_read_accepts_only_one_material_without_effects() {
     ] {
         assert!(parse(&words(&args)).is_err());
     }
+}
+
+#[devkit::test]
+fn command_paths_and_deadlines_use_the_declared_types() {
+    let stage = rows(&[
+        "stage",
+        "/synthetic/a.zip",
+        "/synthetic/b.zip",
+        "--parser",
+        "takeout",
+        "--account",
+        "account@example.test",
+        "--export-date",
+        "2030-01-01",
+        "--follow",
+    ]);
+    assert_eq!(stage.request.operation, "stage");
+    assert_eq!(
+        stage.request.arguments,
+        serde_json::json!({
+            "path":["/synthetic/a.zip","/synthetic/b.zip"], "parser":["takeout"], "account":"account@example.test", "export_date":"2030-01-01", "follow":true
+        })
+    );
+    assert_eq!(
+        sinex_commands::declarations().request_access(&stage.request),
+        Some(command_surface::Access::Write)
+    );
+    assert!(parse(&words(&["stage"])).is_err());
+    for (args, deadline) in [
+        (
+            ["--deadline", "200", "watch", "list"],
+            command_surface::Deadline::Milliseconds(200),
+        ),
+        (
+            ["watch", "--deadline", "none", "list"],
+            command_surface::Deadline::None,
+        ),
+    ] {
+        let request = rows(&args).request;
+        assert_eq!(request.deadline, deadline);
+        assert_eq!(request.arguments["action"], "list");
+    }
+    assert!(parse(&words(&["--deadline", "-1", "watch", "list"])).is_err());
 }

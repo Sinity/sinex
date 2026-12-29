@@ -212,6 +212,10 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
         FieldId::Source(field) => {
             return Some(match field {
                 SourceField::State => "{t}.state".to_string(),
+                SourceField::StateSince => "{t}.state_since".to_string(),
+                SourceField::ExpiryMargin => "floor(extract(epoch FROM {t}.expires_at - {t}.evaluated_at))::bigint".to_string(),
+                SourceField::LastCapturedHour => "(CASE WHEN {t}.evaluated_at IS NOT NULL THEN (SELECT max(h.hour) FROM core.visible_coverage_hours h WHERE h.source = {t}.name) END)".to_string(),
+                SourceField::ExportAge => "(CASE WHEN {t}.expectation = 'export' THEN floor(extract(epoch FROM {t}.evaluated_at - {t}.last_seen))::bigint END)".to_string(),
                 SourceField::Reason => "{t}.reason".to_string(),
                 SourceField::LastError => "{t}.last_error".to_string(),
                 SourceField::WaitingBytes => "{t}.waiting_bytes".to_string(),
@@ -275,6 +279,10 @@ fn payload_bool(path: &str) -> String {
 pub(crate) fn alias_field(alias: &str, name: &str) -> Option<String> {
     Some(match (alias, name) {
         ("telemetry", "component" | "name") => payload_text(name),
+        ("telemetry", measure) => {
+            let field = sinex_query::Alias::from_name(alias)?.field(measure)?;
+            payload_number(&format!("measures,{}", field.name))
+        }
         ("shell-sessions", "host" | "session" | "day") => payload_text(name),
         ("shell-sessions", "commands" | "failed") => payload_number(name),
         ("shell-sessions", "start") => payload_time("started_at"),

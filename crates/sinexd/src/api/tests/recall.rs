@@ -1062,30 +1062,28 @@ async fn a_stored_work_resume_card_is_shared_by_brief_and_machine_without_recomp
     .unwrap();
     let citation = format!("sinex:ev/{}", pack.id);
     admit_events(&w, vec![pack]).await;
-    let (_, first) = call_unbounded(&w, Some(READ), json!({"method":"brief","day":citation})).await;
+    let (_, first) = domain(&w, Some(READ), "brief", json!({"day":citation})).await;
     assert_eq!(first["outcome"], "ok", "{first}");
-    assert_eq!(first["result"]["context_pack"], citation);
+    assert_eq!(first["value"]["context_pack"], citation);
     assert_eq!(
-        first["result"]["presentation"]["context"]["citation"],
+        first["value"]["presentation"]["context"]["citation"],
         citation
     );
-    assert_eq!(
-        first["result"]["presentation"]["context"]["as_of"],
-        position
-    );
+    assert_eq!(first["value"]["presentation"]["context"]["as_of"], position);
     assert!(
-        first["result"]["text"]
+        first["value"]["text"]
             .as_str()
             .unwrap()
             .contains("Unresolved recorded check failure")
     );
-    let (_, second) = call_unbounded(
+    let (_, second) = domain(
         &w,
         Some(READ),
-        json!({"method":"brief","day":citation,"bytes":10000}),
+        "brief",
+        json!({"day":citation,"bytes":10000}),
     )
     .await;
-    assert_eq!(second["result"]["context_pack"], citation);
+    assert_eq!(second["value"]["context_pack"], citation);
     let mut conn = w.reads.acquire().await.unwrap();
     assert_eq!(
         sinex_store::live::of_types(&mut conn, &["context.pack".into()])

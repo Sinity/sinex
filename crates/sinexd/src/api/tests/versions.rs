@@ -18,39 +18,36 @@ async fn public_document_comparison_reports_unreadable_pdfs_and_continues(
     ] {
         let path = files.path().join(name);
         std::fs::write(&path, bytes).unwrap();
-        let (_, body) = call_unbounded(
-            &w,
-            Some(OPERATOR),
-            json!({"method":"library-add","path":path}),
-        )
-        .await;
+        let (_, body) = domain(&w, Some(OPERATOR), "library_add", json!({"path":path})).await;
         assert_eq!(body["outcome"], "ok", "{body}");
-        assert_eq!(body["result"]["copies_admitted"], 1, "{body}");
+        assert_eq!(body["value"]["copies_admitted"], 1, "{body}");
     }
     drop(files);
 
-    let (status, body) = call_unbounded(
+    let (status, body) = domain(
         &w,
         Some(AGENT),
-        json!({"method":"recompute","derivation":"document.text","compare":true,"examples":0}),
+        "recompute",
+        json!({"derivation":"document.text","compare":true,"examples":0}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["outcome"], "ok", "{body}");
-    let id = body["result"]["comparison"].as_i64().unwrap();
-    let summary = body["result"]["summary"].as_str().unwrap();
+    let id = body["value"]["comparison"].as_i64().unwrap();
+    let summary = body["value"]["summary"].as_str().unwrap();
     assert!(summary.contains("refused 2"), "{summary}");
     assert!(summary.contains("input_unreadable"), "{summary}");
     assert!(!summary.contains(".pdf"), "{summary}");
 
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(READ),
-        json!({"method":"comparisons","derivation":"document.text"}),
+        "comparisons",
+        json!({"derivation":"document.text"}),
     )
     .await;
     assert_eq!(body["outcome"], "ok", "{body}");
-    let row = &body["result"]["rows"][0];
+    let row = &body["value"]["rows"][0];
     assert_eq!(row["id"], id);
     assert_eq!(row["keys"], 3);
     assert_eq!(row["added"], 1);
@@ -86,10 +83,10 @@ async fn public_compare_and_switch_record_actor_refuse_reuse_and_accept_later_in
     )
     .await;
     admit(&w, &["pwd"], 0).await;
-    let compare = || json!({"method":"recompute","derivation":"tag.applier","compare":true});
-    let (status, body) = call_unbounded(&w, Some(AGENT), compare()).await;
+    let compare = || json!({"derivation":"tag.applier","compare":true});
+    let (status, body) = domain(&w, Some(AGENT), "recompute", compare()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let comparison = body["result"]["comparison"]
+    let comparison = body["value"]["comparison"]
         .as_i64()
         .unwrap_or_else(|| panic!("{body}"));
     let mut conn = w.reads.acquire().await.unwrap();
@@ -103,8 +100,8 @@ async fn public_compare_and_switch_record_actor_refuse_reuse_and_accept_later_in
         "comparison must not select or archive producer history"
     );
     drop(conn);
-    let switch = |id| json!({"method":"recompute","derivation":"tag.applier","switch":id});
-    let (_, body) = call_unbounded(&w, Some(AGENT), switch(comparison)).await;
+    let switch = |id| json!({"derivation":"tag.applier","switch":id});
+    let (_, body) = domain(&w, Some(AGENT), "recompute", switch(comparison)).await;
     assert_eq!(body["outcome"], "ok", "{body}");
     let (actor, scope): (String, Value) =
         sqlx::query_as("SELECT actor,scope FROM core.operations WHERE kind='producer_switch'")
@@ -114,22 +111,22 @@ async fn public_compare_and_switch_record_actor_refuse_reuse_and_accept_later_in
     assert_eq!(actor, "agent");
     assert_eq!(scope["comparison"], comparison);
     assert!(scope["settings"].is_string());
-    let (_, body) = call_unbounded(&w, Some(AGENT), switch(comparison)).await;
-    assert_eq!(body["outcome"], "failed", "{body}");
+    let (_, body) = domain(&w, Some(AGENT), "recompute", switch(comparison)).await;
+    assert_eq!(body["outcome"], "error", "{body}");
     assert!(
-        body["failure"]["message"]
+        body["error"]["message"]
             .as_str()
             .unwrap()
             .contains("already selected"),
         "{body}"
     );
     // An input committed after a comparison does not refuse its switch.
-    let (_, body) = call_unbounded(&w, Some(AGENT), compare()).await;
-    let earlier = body["result"]["comparison"]
+    let (_, body) = domain(&w, Some(AGENT), "recompute", compare()).await;
+    let earlier = body["value"]["comparison"]
         .as_i64()
         .unwrap_or_else(|| panic!("{body}"));
     admit(&w, &["ls"], 1).await;
-    let (_, body) = call_unbounded(&w, Some(AGENT), switch(earlier)).await;
+    let (_, body) = domain(&w, Some(AGENT), "recompute", switch(earlier)).await;
     assert_eq!(body["outcome"], "ok", "{body}");
     let switches: i64 =
         sqlx::query_scalar("SELECT count(*) FROM core.operations WHERE kind='producer_switch'")
@@ -177,15 +174,16 @@ async fn status_shows_a_pending_switch_only_for_another_version(db: devkit::pg::
     let pending = shell_sessions(&w).await;
     assert_eq!(pending["state"], "pending_history_switch", "{pending}");
     // The pending version is refused a recompute until it is switched.
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(AGENT),
-        json!({"method":"recompute","derivation":"shell.sessions"}),
+        "recompute",
+        json!({"derivation":"shell.sessions"}),
     )
     .await;
-    assert_eq!(body["outcome"], "failed", "{body}");
+    assert_eq!(body["outcome"], "error", "{body}");
     assert!(
-        body["failure"]["message"]
+        body["error"]["message"]
             .as_str()
             .unwrap()
             .contains("compare it and switch"),
@@ -204,17 +202,18 @@ async fn public_recompute_marks_the_keys_of_a_time_range(db: devkit::pg::TestDat
     admit(&w, &["ls"], 60).await;
     admit(&w, &["pwd"], -3 * 24 * 60).await;
     admit(&w, &["git status", "git diff"], 0).await;
-    let recompute = |since: &str, until: &str| json!({"method":"recompute","derivation":"shell.sessions","since":since,"until":until});
-    let (status, body) = call_unbounded(
+    let recompute = |since: &str, until: &str| json!({"derivation":"shell.sessions","since":since,"until":until});
+    let (status, body) = domain(
         &w,
         Some(AGENT),
+        "recompute",
         recompute("2026-09-14T08:00:00Z", "2026-09-14T09:00:00Z"),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["outcome"], "ok", "{body}");
-    assert_eq!(body["result"]["inputs_read"], 2, "{body}");
-    let marked = body["result"]["keys_marked"].as_u64().unwrap();
+    assert_eq!(body["value"]["inputs_read"], 2, "{body}");
+    let marked = body["value"]["keys_marked"].as_u64().unwrap();
     assert!(marked >= 1, "{body}");
     let dirty: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM derivation.dirty WHERE derivation = 'shell.sessions'",
@@ -223,13 +222,14 @@ async fn public_recompute_marks_the_keys_of_a_time_range(db: devkit::pg::TestDat
     .await
     .unwrap();
     assert_eq!(u64::try_from(dirty).unwrap(), marked);
-    let (_, body) = call_unbounded(
+    let (_, body) = domain(
         &w,
         Some(AGENT),
+        "recompute",
         recompute("2026-09-10T00:00:00Z", "2026-09-11T00:00:00Z"),
     )
     .await;
     assert_eq!(body["outcome"], "ok", "{body}");
-    assert_eq!(body["result"]["keys_marked"], 0, "{body}");
-    assert_eq!(body["result"]["inputs_read"], 0, "{body}");
+    assert_eq!(body["value"]["keys_marked"], 0, "{body}");
+    assert_eq!(body["value"]["inputs_read"], 0, "{body}");
 }

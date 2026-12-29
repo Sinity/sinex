@@ -2,6 +2,19 @@
 
 Privacy in Sinex is an optional output feature the operator configures: field hints on kinds, detectors and their hits, rules that map them to classes and actions, grants that lift them, one output transform with the same effect on every surface, and sealing of chosen values. This page owns all of it. Capture scope and recorded exclusions are in [sources](sources.md); the confirmed stream's wire format is in [producers](producers.md#the-confirmed-stream); tombstoning is in [the lifecycle](lifecycle.md); the read-model mechanism that detector hits share with search is in [admission](admission.md).
 
+## Current storage policy
+
+The writer applies source floors and privacy rules to each reading at admission,
+including replay. A floor alone leaves the payload intact. Mask, hash and
+drop-field rules change the stored reading in rule order and replace its
+equivalence key with a keyed hash. They leave the source material unchanged.
+Derived readings inherit their parents’ highest class. Sealed payloads bypass
+rewriting, and admission refuses plaintext that would need sealing.
+
+The output policy below describes the intended design. Storing intact readings
+instead requires an explicit policy decision and an upgrade that preserves
+effective access for existing data and every caller.
+
 ## Stance
 
 - **Capture scope and output policy are separate.** A recorded source or input

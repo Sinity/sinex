@@ -898,3 +898,28 @@ pub(crate) async fn local(
     ctx.close().await?;
     outcome
 }
+
+#[devkit::test]
+async fn one_record_can_emit_two_readings_and_another_none(db: devkit::pg::TestDatabase) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.json");
+    let start = json!({
+        "__CURSOR": "synthetic-entry", "__REALTIME_TIMESTAMP":"1700000000000000",
+        "_COMM":"systemd", "UNIT":"example.service",
+        "MESSAGE_ID":"39f53479d3a045ac8e11786248231fbf"
+    });
+    // The journal parser accounts for a whitespace-only line without
+    // emitting an event. The service start yields both the entry and a change.
+    std::fs::write(&path, format!("{start}\n   \n")).unwrap();
+    let report = stage(
+        &db,
+        &dir.path().join("store"),
+        vec![named(&path, "journal-json")],
+    )
+    .await;
+    let product = accounting(&files(&report)[0], "machine.journald-export");
+    assert_eq!((product.framed, product.read, product.headers), (2, 1, 1));
+    assert_eq!((product.readings, product.new, product.failures), (2, 2, 0));
+    assert_eq!(report.counts.as_ref().unwrap().accounting, product);
+    product.balanced().unwrap();
+}

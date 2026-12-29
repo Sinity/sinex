@@ -442,7 +442,7 @@ impl Bindings {
             let unavailable = matches!(
                 input.availability,
                 Availability::Unavailable(cause)
-                    if !matches!(cause, Cause::NotPresent | Cause::NotApplicable)
+                    if !matches!(cause, Cause::NotPresent | Cause::UndeclaredRoot | Cause::NotApplicable)
             );
             if unavailable || coverage.has_reading(&key, host) {
                 use sinex_model::event_types::coverage::{

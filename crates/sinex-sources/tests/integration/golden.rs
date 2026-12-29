@@ -48,7 +48,7 @@ fn manifest_of(dir: &Path) -> sinex_model::Manifest {
     }
 }
 
-fn run_case(parser: &str, dir: &Path) -> Value {
+fn run_case(parser: &str, dir: &Path) -> (Value, sinex_model::Accounting) {
     let binding = sinex_sources::sources::binding_for_parser(parser, HOST)
         .unwrap_or_else(|| panic!("no source reads with parser {parser}"));
     let source = sinex_sources::sources::source_for(&binding).expect("source");
@@ -87,11 +87,22 @@ fn run_case(parser: &str, dir: &Path) -> Value {
             manifest: &manifest,
         })
         .expect("drain");
-    Value::Array(
-        chunks
-            .iter()
-            .flat_map(|c| c.outcomes.iter().map(render))
-            .collect(),
+    let mut totals = sinex_model::Accounting {
+        framed: records.len() as u64,
+        ..Default::default()
+    };
+    for chunk in &chunks {
+        totals.records(&chunk.outcomes);
+        totals.readings += chunk.events as u64;
+    }
+    (
+        Value::Array(
+            chunks
+                .iter()
+                .flat_map(|c| c.outcomes.iter().map(render))
+                .collect(),
+        ),
+        totals,
     )
 }
 
@@ -118,7 +129,7 @@ fn golden_cases() {
                     ));
                 }
             }
-            let got = run_case(&name, &dir);
+            let (got, totals) = run_case(&name, &dir);
             let expected_path = dir.join("expected.json");
             if bless {
                 let text = serde_json::to_string_pretty(&got).unwrap() + "\n";
@@ -130,6 +141,32 @@ fn golden_cases() {
                     .unwrap_or_else(|_| panic!("{} has no expected.json", dir.display())),
             )
             .unwrap();
+            // The authored ledger distinguishes a record making two
+            // readings from two records, and a header from a failed read.
+            let records = expected.as_array().unwrap();
+            let counts = records
+                .iter()
+                .filter_map(|row| row["events"].as_array().map(Vec::len));
+            let read = counts.clone().filter(|n| *n > 0).count();
+            let headers = counts.clone().filter(|n| *n == 0).count();
+            assert_eq!(
+                (
+                    totals.framed,
+                    totals.read,
+                    totals.headers,
+                    totals.failures,
+                    totals.readings
+                ),
+                (
+                    records.len() as u64,
+                    read as u64,
+                    headers as u64,
+                    (records.len() - read - headers) as u64,
+                    counts.sum::<usize>() as u64
+                ),
+                "accounting: {}",
+                dir.display()
+            );
             if failure_kinds(&got, &expected) != expected {
                 failures.push(format!(
                     "{name}/{}: expected\n{}\ngot\n{}",

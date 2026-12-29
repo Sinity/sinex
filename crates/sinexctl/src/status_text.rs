@@ -2,6 +2,7 @@
 //! report. It reads only fields the report may omit (offline status and an
 //! unreachable daemon carry fewer), so every line is optional.
 use serde_json::Value;
+use sinex_model::{DbCheck, SourceState};
 use std::fmt::Write;
 
 pub(crate) fn render(status: &Value) -> String {
@@ -50,7 +51,11 @@ pub(crate) fn render(status: &Value) -> String {
             },
             |seconds| format!("{:.2} days to full", seconds as f64 / 86400.),
         );
-        out.push_str(&format!("storage ({components}): {free}, {estimate}\n"));
+        let low = disk["lowest_available_bytes"]
+            .as_u64()
+            .map_or_else(String::new, |bytes| format!(", window low {bytes} bytes"));
+        writeln!(out, "storage ({components}): {free}{low}, {estimate}")
+            .expect("writing to a String");
     }
     let reasons: Vec<_> = status["reasons"]
         .as_array()
@@ -111,8 +116,10 @@ pub(crate) fn render(status: &Value) -> String {
         .as_object()
         .filter(|s| !s.is_empty())
     {
-        let counts: Vec<_> = states
-            .iter()
+        let mut ordered: Vec<_> = states.iter().collect();
+        ordered.sort_by_key(|(name, _)| SourceState::from_db(name));
+        let counts: Vec<_> = ordered
+            .into_iter()
             .map(|(state, count)| format!("{count} {state}"))
             .collect();
         writeln!(out, "sources: {}", counts.join(", ")).expect("writing to a String");

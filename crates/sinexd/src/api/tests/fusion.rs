@@ -81,21 +81,11 @@ async fn duplicate_decisions_are_authored_records_citing_both_records(
     historical_pair.sort();
     admit_events(&w, events).await;
     let (row, line) = ids(&w).await;
-    let (status, _) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method":"distinct","a":row,"b":line}),
-    )
-    .await;
+    let (status, _) = domain(&w, Some(READ), "distinct", json!({"a":row,"b":line})).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (_, first) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"distinct","a":line,"b":row}),
-    )
-    .await;
+    let (_, first) = domain(&w, Some(OPERATOR), "distinct", json!({"a":line,"b":row})).await;
     assert_eq!(first["outcome"], "ok", "{first}");
-    let first = &first["result"];
+    let first = &first["value"];
     assert_eq!(first["family"], "command");
     assert_eq!(first["decision"], "distinct");
     assert_eq!(first["author"], "operator");
@@ -107,14 +97,9 @@ async fn duplicate_decisions_are_authored_records_citing_both_records(
     assert_eq!(first["pair"], json!(historical_pair));
 
     // The author's next decision on the pair revises the first.
-    let (_, second) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"same","a":row,"b":line}),
-    )
-    .await;
+    let (_, second) = domain(&w, Some(OPERATOR), "same", json!({"a":row,"b":line})).await;
     assert_eq!(second["outcome"], "ok", "{second}");
-    let second = &second["result"];
+    let second = &second["value"];
     assert_eq!(second["root"], first["root"]);
     assert_ne!(second["rev"], first["rev"]);
     assert_eq!(
@@ -127,15 +112,16 @@ async fn duplicate_decisions_are_authored_records_citing_both_records(
     );
 
     // Withdrawing writes a record of its own that withdraws the decision.
-    let (_, withdrawn) = call_unbounded(
+    let (_, withdrawn) = domain(
         &w,
         Some(OPERATOR),
-        json!({"method":"withdraw-decision","a":row,"b":line}),
+        "withdraw_decision",
+        json!({"a":row,"b":line}),
     )
     .await;
     assert_eq!(withdrawn["outcome"], "ok", "{withdrawn}");
-    assert_eq!(withdrawn["result"]["decision"], Value::Null);
-    assert_eq!(withdrawn["result"]["withdraws"], json!([first["root"]]));
+    assert_eq!(withdrawn["value"]["decision"], Value::Null);
+    assert_eq!(withdrawn["value"]["withdraws"], json!([first["root"]]));
     let stored: Vec<Value> = sqlx::query_scalar(
         "SELECT payload FROM core.events WHERE event_type = 'curation.duplicate' ORDER BY commit_seq",
     )
@@ -149,13 +135,14 @@ async fn duplicate_decisions_are_authored_records_citing_both_records(
             .all(|p| p["author"] == "operator" && p["via"] == "api")
     );
     // With nothing current, a second withdrawal has nothing to withdraw.
-    let (_, again) = call_unbounded(
+    let (_, again) = domain(
         &w,
         Some(OPERATOR),
-        json!({"method":"withdraw-decision","a":row,"b":line}),
+        "withdraw_decision",
+        json!({"a":row,"b":line}),
     )
     .await;
-    assert_eq!(again["outcome"], "failed", "{again}");
+    assert_eq!(again["outcome"], "error", "{again}");
 
     let (_, archive) = super::surface::rows_as(
         &w,
@@ -164,14 +151,9 @@ async fn duplicate_decisions_are_authored_records_citing_both_records(
     )
     .await;
     super::surface::lifecycle_receipt(&archive);
-    let (_, rejected) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"distinct","a":row,"b":line}),
-    )
-    .await;
+    let (_, rejected) = domain(&w, Some(OPERATOR), "distinct", json!({"a":row,"b":line})).await;
     assert!(
-        rejected["failure"]["message"]
+        rejected["error"]["message"]
             .as_str()
             .is_some_and(|message| message.contains("not a live, readable record")),
         "{rejected}"
@@ -187,11 +169,10 @@ async fn decisions_outside_a_family_or_across_scopes_are_refused(db: devkit::pg:
         ("same", &row, &row, "two different records"),
         ("same", &row, &line, "scopes"),
     ] {
-        let (_, answer) =
-            call_unbounded(&w, Some(OPERATOR), json!({"method":method,"a":a,"b":b})).await;
-        assert_eq!(answer["outcome"], "failed", "{answer}");
+        let (_, answer) = domain(&w, Some(OPERATOR), method, json!({"a":a,"b":b})).await;
+        assert_eq!(answer["outcome"], "error", "{answer}");
         assert!(
-            answer["failure"]["message"]
+            answer["error"]["message"]
                 .as_str()
                 .unwrap()
                 .contains(reason),
@@ -199,12 +180,7 @@ async fn decisions_outside_a_family_or_across_scopes_are_refused(db: devkit::pg:
         );
     }
     // Different hosts may still be decided distinct.
-    let (_, answer) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"distinct","a":row,"b":line}),
-    )
-    .await;
+    let (_, answer) = domain(&w, Some(OPERATOR), "distinct", json!({"a":row,"b":line})).await;
     assert_eq!(answer["outcome"], "ok", "{answer}");
     admit_events(&w, vec![command("not a family member", 5)]).await;
     let other: uuid::Uuid =
@@ -212,15 +188,16 @@ async fn decisions_outside_a_family_or_across_scopes_are_refused(db: devkit::pg:
             .fetch_one(&w.reads)
             .await
             .unwrap();
-    let (_, answer) = call_unbounded(
+    let (_, answer) = domain(
         &w,
         Some(OPERATOR),
-        json!({"method":"same","a":row,"b":format!("sinex:ev/{other}")}),
+        "same",
+        json!({"a":row,"b":format!("sinex:ev/{other}")}),
     )
     .await;
-    assert_eq!(answer["outcome"], "failed", "{answer}");
+    assert_eq!(answer["outcome"], "error", "{answer}");
     assert!(
-        answer["failure"]["message"]
+        answer["error"]["message"]
             .as_str()
             .unwrap()
             .contains("no fusion family"),
@@ -258,15 +235,16 @@ async fn library_items_share_duplicate_decisions_without_becoming_one_item(
     let references = [format!("sinex:ev/{}", a.id), format!("sinex:ev/{}", b.id)];
     admit_events(&w, vec![a, b]).await;
     let mut first_root = Value::Null;
-    for method in ["same", "distinct", "withdraw-decision"] {
-        let (_, answer) = call_unbounded(
+    for method in ["same", "distinct", "withdraw_decision"] {
+        let (_, answer) = domain(
             &w,
             Some(OPERATOR),
-            json!({"method":method,"a":references[0],"b":references[1]}),
+            method,
+            json!({"a":references[0],"b":references[1]}),
         )
         .await;
         assert_eq!(answer["outcome"], "ok", "{answer}");
-        let decision = &answer["result"];
+        let decision = &answer["value"];
         assert_eq!(decision["family"], Value::Null);
         assert_eq!(decision["family_key"], Value::Null);
         if method == "same" {
@@ -275,7 +253,7 @@ async fn library_items_share_duplicate_decisions_without_becoming_one_item(
         if method == "distinct" {
             assert_eq!(decision["root"], first_root);
         }
-        if method == "withdraw-decision" {
+        if method == "withdraw_decision" {
             assert_eq!(decision["withdraws"], json!([first_root]));
         }
     }

@@ -8,13 +8,16 @@ async fn parts(conn: &mut PgConnection) -> (i64, i64, String) {
         crate::diagnostics::fusion_ambiguity(conn, &[("command".into(), "command.fused".into())])
             .await
             .unwrap();
-    let source =
-        crate::query::source_rows(conn, &sinex_query::Context::utc(jiff::Timestamp::now()))
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|row| row["binding"] == "fixture.inputs")
-            .unwrap();
+    let source = crate::query::source_rows(
+        conn,
+        &sinex_query::Context::utc(jiff::Timestamp::now()),
+        true,
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .find(|row| row["binding"] == "fixture.inputs")
+    .unwrap();
     (
         fusion[0].undecided,
         fusion[0].decided,

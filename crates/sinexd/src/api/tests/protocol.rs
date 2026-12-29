@@ -28,7 +28,7 @@ async fn another_protocol_is_refused_before_its_request_is_read(db: devkit::pg::
     let rows = json!({"operation": "rows", "arguments": {"selection": "events"}, "request_id": "r-1", "deadline": null});
     // A body no build would decode: the refusal comes before decoding.
     let undecodable = json!({"not": "a request"});
-    for body in [rows.clone(), undecodable.clone()] {
+    for body in [rows.clone(), undecodable] {
         let (status, answer) = post(&w, "/v1/rows", Some("0000000000000000"), body).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
         assert_eq!(answer["outcome"], "error", "{answer}");
@@ -39,13 +39,25 @@ async fn another_protocol_is_refused_before_its_request_is_read(db: devkit::pg::
         let message = answer["error"]["message"].as_str().unwrap();
         assert!(message.contains("synthetic-old-build"), "{message}");
     }
-    // The older command endpoint refuses in its own reply shape.
-    let (status, reply) = post(&w, "/v1", Some("0000000000000000"), undecodable).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{reply}");
-    assert_eq!(reply["outcome"], "failed", "{reply}");
+    // A streaming client must be able to decode the same refusal before
+    // opening the event stream, even if its query is invalid.
+    let response = w
+        .app
+        .clone()
+        .oneshot(
+            HttpRequest::get("/v1/follow")
+                .header(sinex_commands::PROTOCOL_HEADER, "0000000000000000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let answer: command_surface::Answer<Value> = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
-        reply["failure"]["code"], "daemon_protocol_mismatch",
-        "{reply}"
+        answer.failure().unwrap().code.as_deref(),
+        Some("daemon_protocol_mismatch")
     );
     // This daemon's protocol, or none named, is served.
     for protocol in [Some(sinex_commands::protocol_identity()), None] {

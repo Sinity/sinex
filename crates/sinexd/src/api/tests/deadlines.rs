@@ -379,11 +379,13 @@ async fn a_first_sql_page_timeout_does_not_publish_an_unread_cursor(db: devkit::
     use age::secrecy::ExposeSecret;
     let w = world(db).await;
     let identity = sinex_sealing::Identity::generate();
-    let (_, unlocked) = call(
+    let (_, unlocked) = domain(
         &w,
         Some(OPERATOR),
-        json!({"method":"unlock", "identity":identity.to_string().expose_secret(), "minutes":5, "deadline":null}),
-    ).await;
+        "unlock",
+        json!({"identity":identity.to_string().expose_secret(), "minutes":5}),
+    )
+    .await;
     assert_eq!(unlocked["outcome"], "ok", "{unlocked}");
     let mut event = command("synthetic sealed page", 0);
     sinex_sealing::seal_event(&mut event, &sinex_sealing::new_key().unwrap()).unwrap();

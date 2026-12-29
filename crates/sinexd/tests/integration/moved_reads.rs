@@ -64,7 +64,8 @@ impl World {
         std::fs::write(&history, text).unwrap();
         let staged = self.daemon.call(
             OPERATOR,
-            json!({"method":"stage","path":[history],"parser":["zsh"],"follow":true}),
+            "stage",
+            json!({"path":[history],"parser":["zsh"],"follow":true}),
         );
         assert_eq!(staged["result"], "ok", "{staged}");
     }
@@ -150,10 +151,15 @@ impl World {
 /// the value and each ready request are read back from that text.
 fn answer(tool: &str, reply: &Value) -> Value {
     let result = &reply["result"];
-    assert_eq!(result["isError"], false, "{tool}: {reply}");
     if let Some(answer) = result.get("structuredContent") {
+        assert_eq!(
+            result["isError"],
+            answer["outcome"] == "error",
+            "{tool}: {reply}"
+        );
         return answer.clone();
     }
+    assert_eq!(result["isError"], false, "{tool}: {reply}");
     let text = result["content"][0]["text"].as_str().unwrap();
     let value = serde_json::Deserializer::from_str(text)
         .into_iter::<Value>()
@@ -319,27 +325,15 @@ async fn every_moved_read_command_has_a_line() {
         assert_eq!(gap["state"], "unknown");
     }
 
-    // The tool list offers none of the removed tools.
-    let tools: Vec<_> = answers[9]
+    // No command has an independent tool or a second schema.
+    let mut tools: Vec<_> = answers[9]
         .as_array()
         .unwrap()
         .iter()
-        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    for moved in [
-        "recall",
-        "context",
-        "show",
-        "follow",
-        "kinds",
-        "fields",
-        "query-list",
-        "query-complete",
-        "sources-discover",
-        "gaps",
-    ] {
-        assert!(!tools.contains(&format!("sinex_{moved}")), "{tools:?}");
-    }
+    tools.sort_unstable();
+    assert_eq!(tools, ["sinex_act", "sinex_read", "sinex_write"]);
 
     // `follow` is `read --follow`: a later matching row arrives once.
     let mut follow = devkit::daemon::Daemon::spawn(
@@ -393,6 +387,66 @@ async fn every_moved_read_command_has_a_line() {
     assert!(row["row"]["payload"].get("command").is_none(), "{row}");
     let when: jiff::Timestamp = row["row"]["when"].as_str().unwrap().parse().unwrap();
     assert_eq!(when.as_second(), FIRST + 180, "{row}");
+}
+
+/// Compare the application data. The two calls can have distinct request
+/// identities, clocks and commit positions while background derivations run.
+#[devkit::test]
+async fn command_families_share_answers_and_refusals_across_cli_and_mcp() {
+    let world = World::start().await;
+    let commands = [
+        ("sinex_read", "analysis-catalog", json!({}), "metrics"),
+        ("sinex_read", "forecast-report", json!({}), "report"),
+        ("sinex_read", "library-collection", json!({}), "collections"),
+        ("sinex_read", "comparisons", json!({}), "rows"),
+        ("sinex_read", "stage-list", json!({}), "stages"),
+        (
+            "sinex_write",
+            "watch list",
+            json!({"action":"list"}),
+            "rows",
+        ),
+        (
+            "sinex_write",
+            "privacy-rules --history",
+            json!({"history":true}),
+            "rules",
+        ),
+    ];
+    let mut calls: Vec<_> = commands.iter().map(|(tool, line, arguments, _)| {
+        let operation = line.split_whitespace().next().unwrap().replace('-', "_");
+        (*tool, json!({"operation":operation,"arguments":arguments,"format":"json","deadline":null}))
+    }).collect();
+    let page = world.line(OPERATOR, &["events where event_type = command.imported"]);
+    let reference = format!("sinex:ev/{}", rows(&page)[0]["id"].as_str().unwrap());
+    calls.push(("sinex_write", json!({"operation":"same","arguments":{"a":reference,"b":reference},"format":"json","deadline":null})));
+    let answers = world.mcp(OPERATOR, &calls);
+    for ((_, args, _, field), mcp) in commands.iter().zip(&answers) {
+        let line = world.line(OPERATOR, &args.split_whitespace().collect::<Vec<_>>());
+        assert_eq!(line["outcome"], "ok", "{args:?}: {line}");
+        assert_eq!(mcp["outcome"], "ok", "{args:?}: {mcp}");
+        assert!(!line["value"][*field].is_null(), "{args:?}: {line}");
+        assert_eq!(line["value"][*field], mcp["value"][*field], "{args:?}");
+    }
+    let refused = world
+        .cli(OPERATOR)
+        .args(["--json", "same", &reference, &reference])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let line: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let mcp = &answers[commands.len()];
+    assert_eq!(line["outcome"], "error", "{line}");
+    assert_eq!(mcp["outcome"], "error", "{mcp}");
+    assert!(
+        line["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("two different records"),
+        "{line}"
+    );
+    assert_eq!(line["error"]["kind"], mcp["error"]["kind"]);
+    assert_eq!(line["error"]["message"], mcp["error"]["message"]);
 }
 
 #[devkit::test]

@@ -343,9 +343,12 @@ fn protocol_refusal(reply: &Value) -> bool {
 fn validate_read(verb: &str, value: &Value, version: u64) -> Result {
     let complete = match verb {
         "status" => value["schema_version"] == version && value["writer"] == true,
-        "analysis-catalog" => value["metrics"]
-            .as_array()
-            .is_some_and(|rows| !rows.is_empty()),
+        "analysis-catalog" => {
+            value["outcome"] == "ok"
+                && value["value"]["metrics"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty())
+        }
         _ => false,
     };
     if !complete || value.get("error").is_some() || value["daemon"].get("error").is_some() {

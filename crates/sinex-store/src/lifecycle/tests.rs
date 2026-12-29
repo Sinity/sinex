@@ -1209,6 +1209,7 @@ async fn replay(
             events: readings.to_vec(),
         }],
         archive: vec![ArchiveRequest::Replay {
+            offsets: None..None,
             failed_records: vec![],
             scope: ReplayScope {
                 materials: vec![material],

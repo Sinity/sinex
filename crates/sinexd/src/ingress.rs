@@ -302,8 +302,10 @@ impl Ingest {
             && let BatchKind::Ingress(frame) = &batch.kind
             && frame.refusal.is_none()
         {
-            let unchanged =
-                crate::writer::unchanged_since(remainder, Some(self.readable_classes(producer)));
+            let unchanged = crate::writer::unchanged_since(
+                remainder,
+                crate::writer::ReadScope::Visible(self.readable_classes(producer)),
+            );
             Some(match &frame.replace {
                 Some(replace) => self.replacement_check(producer, replace.clone(), unchanged),
                 None => unchanged,
@@ -311,9 +313,15 @@ impl Ingest {
         } else {
             None
         };
-        let mut admit = crate::writer::Admit::plain(batch.into());
-        admit.precondition = precondition;
-        let submitted = self.writer.admit(Priority::Live, admit).await;
+        let submitted = self
+            .writer
+            .submit_checked(
+                Priority::Live,
+                batch,
+                std::sync::Arc::new(|| Ok(())),
+                precondition,
+            )
+            .await;
         if let Err(error) = submitted {
             let check = match error {
                 WriteError::Stale(reason)

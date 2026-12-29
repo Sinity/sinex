@@ -24,35 +24,31 @@ async fn a_stage_answers_with_its_inventory_before_it_reads(db: devkit::pg::Test
     let w = staging_from(db, dir.path()).await;
     let unknown = dir.path().join("unknown.bin");
     std::fs::write(&unknown, b"synthetic bytes no parser declares").unwrap();
-    let (_, body) = call_unbounded(
-        &w,
-        Some(AGENT),
-        json!({"method": "stage", "path": [unknown]}),
-    )
-    .await;
+    let (_, body) = domain(&w, Some(AGENT), "stage", json!({"path": [unknown]})).await;
     assert_eq!(body["outcome"], "ok", "{body}");
-    assert_eq!(body["result"]["result"], Value::Null);
-    let file = &body["result"]["inventory"]["files"][0];
+    assert_eq!(body["value"]["result"], Value::Null);
+    let file = &body["value"]["inventory"]["files"][0];
     assert_eq!(file["reading"], json!({"as": "unparsed", "candidates": []}));
     assert_eq!(file["members"][0]["disposition"], "stored_not_interpreted");
     assert_eq!(file["material"], Value::Null, "answered before storing");
     // The stage reads on after the answer, to its end.
-    let operation = body["result"]["operation"].clone();
+    let operation = body["value"]["operation"].clone();
     let mut shown = Value::Null;
     for _ in 0..600 {
-        (_, shown) = call_unbounded(
+        (_, shown) = domain(
             &w,
             Some(READ),
-            json!({"method": "stage-show", "operation": operation}),
+            "stage_show",
+            json!({"operation": operation}),
         )
         .await;
-        if !shown["result"]["result"].is_null() {
+        if !shown["value"]["result"].is_null() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert_eq!(shown["result"]["result"], "ok", "{shown}");
-    let material = &shown["result"]["inventory"]["files"][0]["material"];
+    assert_eq!(shown["value"]["result"], "ok", "{shown}");
+    let material = &shown["value"]["inventory"]["files"][0]["material"];
     assert!(material.is_string(), "{shown}");
     let parser: Option<String> =
         sqlx::query_scalar("SELECT parser FROM raw.materials WHERE id = $1::uuid")
@@ -103,35 +99,35 @@ async fn background_stage_writer_failure_ends_stopped_early(db: devkit::pg::Test
         .unwrap();
         let input = dir.path().join(format!("{name}.bin"));
         std::fs::write(&input, b"synthetic bytes with no parser").unwrap();
-        let (_, started) =
-            call_unbounded(&w, Some(AGENT), json!({"method": "stage", "path": [input]})).await;
+        let (_, started) = domain(&w, Some(AGENT), "stage", json!({"path": [input]})).await;
         assert_eq!(started["outcome"], "ok", "{started}");
-        let operation = started["result"]["operation"].as_str().unwrap();
+        let operation = started["value"]["operation"].as_str().unwrap();
         let notification =
             tokio::time::timeout(std::time::Duration::from_secs(10), completed.recv())
                 .await
                 .expect("background stage records its terminal failure")
                 .unwrap();
         assert_eq!(notification.payload(), operation);
-        let (_, shown) = call_unbounded(
+        let (_, shown) = domain(
             &w,
             Some(READ),
-            json!({"method": "stage-show", "operation": operation}),
+            "stage_show",
+            json!({"operation": operation}),
         )
         .await;
-        assert_eq!(shown["result"]["result"], "stopped_early", "{shown}");
-        let failures = shown["result"]["failures"].as_array().unwrap();
+        assert_eq!(shown["value"]["result"], "stopped_early", "{shown}");
+        let failures = shown["value"]["failures"].as_array().unwrap();
         assert_eq!(
             failures,
             &vec![json!("database operation failed (P0001)")],
             "{shown}"
         );
         assert_eq!(
-            shown["result"]["counts"]["stored_without_parser"],
+            shown["value"]["counts"]["stored_without_parser"],
             expected_materials,
         );
         assert_eq!(
-            shown["result"]["inventory"]["files"][0]["material"].is_string(),
+            shown["value"]["inventory"]["files"][0]["material"].is_string(),
             expected_materials != 0,
         );
         let material_rows: i64 = sqlx::query_scalar(

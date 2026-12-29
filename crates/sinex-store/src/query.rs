@@ -22,6 +22,7 @@ pub use products::{
 pub use saved::{saved_records, validate_saved};
 pub use selected::{RecallRead, read_recall};
 mod source_views;
+pub use source_views::{SourceWatch, source_watches};
 pub(crate) mod sql;
 mod walk;
 
@@ -177,8 +178,22 @@ pub async fn read_one_snapshot(conn: &mut PgConnection) -> Result<()> {
 
 /// Every current source row through the query compiler's source relation.
 /// Status needs these rows, without calendar scratch or authenticated pages.
-pub async fn source_rows(conn: &mut PgConnection, ctx: &Context) -> Result<Vec<Json>> {
-    let query = Plan::sources();
+pub async fn source_rows(conn: &mut PgConnection, ctx: &Context, brief: bool) -> Result<Vec<Json>> {
+    let mut query = Plan::sources();
+    if brief {
+        // Project before compilation. Gap, drift and failure counts each read
+        // other relations and contribute neither to the verdict nor its causes.
+        query.stages.push(Stage::Fields(
+            ["binding", "state", "reason", "last_event"]
+                .into_iter()
+                .map(|name| {
+                    Operand::Field(FieldRef::Field(
+                        Table::Sources.field(name).expect("source status field"),
+                    ))
+                })
+                .collect(),
+        ));
+    }
     let mut tx = conn.begin().await?;
     read_one_snapshot(&mut tx).await?;
     sqlx::query!("SET LOCAL TimeZone = 'UTC'")
@@ -926,10 +941,11 @@ async fn run_in_snapshot(
                 compiled = compiled.accepted_population(operation, executed);
             }
             let seq = read.seq;
+            let now = read.ctx.now;
             let (mut answer, event_ids) =
                 page_of(tx, compiled, table, text, query, read, None).await?;
             if let Some(scope) = query.coverage_scope() {
-                answer.coverage = Some(crate::coverage::facet(tx, &scope, seq).await?);
+                answer.coverage = Some(crate::coverage::facet(tx, &scope, seq, now).await?);
             }
             (answer, event_ids)
         }
@@ -1002,7 +1018,7 @@ async fn run_in_snapshot(
                     sources: None,
                     kinds: None,
                 };
-                let mut coverage = crate::coverage::facet(tx, &scope, seq).await?;
+                let mut coverage = crate::coverage::facet(tx, &scope, seq, ctx.now).await?;
                 recall::explain_absences(tx, &present, &mut coverage, seq, &ctx, &scope).await?;
                 answer.coverage = Some(coverage);
             }

@@ -5,17 +5,18 @@ use sinex_model::event_types::signal::{RuleWritten, SignalRecord};
 use sinex_model::{Class, Timestamp};
 
 impl Api {
-    pub(super) async fn watch_request(&self, caller: &Caller, request: Request) -> Result<Reply> {
-        let Request::Watch {
+    pub(super) async fn watch_request(
+        &self,
+        caller: &Caller,
+        request: domain::Watch,
+        cursor: Option<String>,
+    ) -> Result<Answer<Value>> {
+        let domain::Watch {
             action,
             name,
             rule,
             page_size,
-            cursor,
-        } = request
-        else {
-            unreachable!("watch request");
-        };
+        } = request;
         let action = action.as_str();
         let page = Page {
             total: false,
@@ -45,7 +46,6 @@ impl Api {
             .as_ref()
             .ok_or_else(|| Error::not_configured("watches are not configured"))?;
         let writer = self.writer.as_ref().ok_or_else(Error::no_writer)?;
-        let _serial: crate::writer::WatchTurn = writer.lock_watches().await;
         // A temporary unlock cannot authorize an unattended query. Resolve
         // its references under the same durable grants the rule records.
         let guarded = caller.grants.split(',').any(|grant| grant == "guarded");
@@ -71,6 +71,15 @@ impl Api {
         let name = name
             .or_else(|| submitted.as_ref().map(|rule| rule.name.clone()))
             .ok_or_else(|| Error::bad_request("a watch change requires a name"))?;
+        let mut read = sinex_model::planned_read::PlannedRead::new(
+            sinex_store::query::current_seq(&mut conn).await?,
+        );
+        read.read(
+            "signal.rule",
+            &["name"],
+            std::slice::from_ref(&name),
+            sinex_model::planned_read::Test::Equals,
+        );
         let prior = sinex_store::query::live_payload(&mut conn, "signal.rule", "name", &name)
             .await?
             .map(|(_, payload)| serde_json::from_value::<RuleWritten>(payload).map_err(Error::from))
@@ -162,6 +171,12 @@ impl Api {
                 &self.host,
                 now,
             ),
+            crate::submit::Admission::Plain(Some(crate::writer::unchanged_since(
+                read,
+                crate::writer::ReadScope::All {
+                    conflict: "the watch changed while planning its revision",
+                },
+            ))),
         )
         .await?;
         if done.outcome.admitted != 1 || done.outcome.failures != 0 {

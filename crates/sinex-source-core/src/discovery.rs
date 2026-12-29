@@ -136,6 +136,8 @@ pub struct DiscoveryContext {
 pub enum Cause {
     /// The input does not exist on this host.
     NotPresent,
+    /// The host has not configured the root that locates the input.
+    UndeclaredRoot,
     /// The input exists and this account may not read it.
     PermissionDenied,
     /// The input needs a credential the host does not have.

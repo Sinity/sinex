@@ -30,7 +30,11 @@ impl Source {
         let spool = self.spool();
         let mut gaps = Gaps::new();
         for index in segments(&spool).unwrap_or_default() {
-            let bytes = std::fs::read(spool.join(format!("{index:012}.ndjson"))).unwrap();
+            let path = spool.join(format!("{index:012}.ndjson"));
+            if !path.exists() {
+                continue;
+            }
+            let bytes = std::fs::read(path).unwrap();
             for line in bytes.split(|byte| *byte == b'\n') {
                 if let Some(Ok(gap)) = spooled_gap(line, "example.stream") {
                     gaps.push((gap.start.unwrap(), gap.end.unwrap(), gap.reason));

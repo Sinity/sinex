@@ -1,51 +1,85 @@
 use super::*;
+use serde_json::json;
 
 #[devkit::test]
-fn tool_examples_follow_the_table() {
+fn only_the_three_shared_tools_offer_commands() {
     let tools = tools();
-    eprintln!(
-        "MCP tool-schema bytes: {}",
-        serde_json::to_vec(&tools).unwrap().len()
-    );
-    for command in COMMANDS.iter().filter(|command| command.mcp) {
-        let tool = tools
-            .iter()
-            .find(|tool| tool.name == format!("sinex_{}", command.name))
-            .unwrap();
-        let description = tool.description.as_deref().unwrap();
-        for example in command.examples {
-            assert!(description.contains(example), "{example}: {description}");
-        }
-    }
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
-    assert!(names.contains(&"sinex_read"));
-    assert!(names.contains(&"sinex_write"));
-    for name in ["sinex_same", "sinex_distinct"] {
-        assert!(names.contains(&name), "agents decide duplicates: {name}");
-    }
-    for name in ["sinex_stage", "sinex_stage-list", "sinex_stage-show"] {
-        assert!(
-            names.contains(&name),
-            "agents stage and read stages: {name}"
-        );
-    }
-    let stage = tools.iter().find(|t| t.name == "sinex_stage").unwrap();
-    assert_eq!(stage.input_schema["required"], json!(["path"]));
-    assert_eq!(stage.input_schema["properties"]["path"]["type"], "array");
-    assert_eq!(stage.input_schema["properties"]["parser"]["type"], "array");
-    assert!(names.contains(&"sinex_act"));
-
-    assert_eq!(
-        sinex_protocol::command("tombstone").unwrap().access,
-        sinex_protocol::Access::Operator
+    assert_eq!(names, ["sinex_read", "sinex_write", "sinex_act"]);
+    let card = instructions();
+    assert!(
+        card.len() <= 800 && names.iter().all(|name| card.contains(*name)),
+        "{card}"
     );
-    assert!(names.contains(&"sinex_resume"));
-    let read = tools.iter().find(|t| t.name == "sinex_read").unwrap();
+    let offered = |tool: &str, operation: &str| {
+        tools.iter().find(|t| t.name == tool).unwrap().input_schema["properties"]["operation"]["enum"]
+            .as_array().unwrap().iter().any(|name| name == operation)
+    };
+    for name in [
+        "rows",
+        "status",
+        "sql",
+        "kinds",
+        "fields",
+        "saved",
+        "complete",
+        "coverage",
+        "discover",
+        "stage_list",
+        "stage_show",
+        "analysis_catalog",
+        "forecast_report",
+        "library_collection",
+    ] {
+        assert!(offered("sinex_read", name), "{name}");
+    }
+    for name in [
+        "stage",
+        "same",
+        "distinct",
+        "resume",
+        "privacy_rules",
+        "privacy_rule",
+        "forecast_issue",
+        "library_curate",
+    ] {
+        assert!(!offered("sinex_read", name), "{name}");
+        assert!(offered("sinex_write", name), "{name}");
+    }
+    for name in [
+        "tombstone",
+        "backup",
+        "lock",
+        "unlock",
+        "replay",
+        "library_open",
+        "library_add",
+    ] {
+        assert!(!offered("sinex_act", name), "{name}");
+    }
+    let table = sinex_commands::declarations();
+    assert!(
+        table
+            .parse_mcp_call("sinex_stage", json!({"path":["/synthetic"]}))
+            .is_err()
+    );
+    assert!(
+        table
+            .parse_mcp_call(
+                "sinex_read",
+                json!({"operation":"stage","arguments":{"path":["/synthetic"]}})
+            )
+            .is_err()
+    );
+    let stage = table
+        .parse_mcp_call(
+            "sinex_write",
+            json!({"operation":"stage","arguments":{"path":["/synthetic"],"parser":["takeout"]}}),
+        )
+        .unwrap();
     assert_eq!(
-        read.input_schema["properties"]["operation"]["enum"],
-        json!([
-            "rows", "status", "sql", "kinds", "fields", "saved", "complete", "coverage", "discover"
-        ])
+        stage.arguments,
+        json!({"path":["/synthetic"],"parser":["takeout"]})
     );
     let request = sinex_commands::declarations().parse_mcp_call("sinex_read", json!({
         "arguments":{"selection":"events", "page_size":3}, "cursor":"saved", "deadline":null,
@@ -90,53 +124,36 @@ fn declaration_discovery_exposes_the_same_paginated_requests() {
 
 #[devkit::test]
 fn tool_effects_match_backend_command_access() {
-    let tools = tools();
-    for (name, read_only) in [
-        ("sinex_read", true),
-        ("sinex_write", false),
-        ("sinex_forecast-issue", false),
-        ("sinex_library-curate", false),
-        // Listing needs the agent's access but changes nothing.
-        ("sinex_privacy-rules", true),
-        ("sinex_privacy-rule", false),
-    ] {
-        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+    for tool in tools() {
         assert_eq!(
             tool.annotations.as_ref().and_then(|a| a.read_only_hint),
-            Some(read_only),
-            "{name}",
-        );
-    }
-    for spec in COMMANDS.iter().filter(|spec| spec.mcp) {
-        let tool = tools
-            .iter()
-            .find(|tool| tool.name == format!("sinex_{}", spec.name))
-            .unwrap();
-        assert_eq!(
-            tool.annotations.as_ref().unwrap().read_only_hint,
-            Some(spec.read_only()),
+            Some(tool.name == "sinex_read"),
             "{}",
-            spec.name
+            tool.name
         );
     }
 }
 
 #[devkit::test]
 fn domain_results_are_text_with_the_data_notice() {
-    for data in [
-        json!({"commit_seq": 42, "verdict":{"state":"healthy"}}),
-        json!([{ "n": 2 }]),
-    ] {
-        let reply = success_result(data.clone());
-        assert!(reply.structured_content.is_none());
-        let encoded = serde_json::to_value(reply).unwrap();
-        assert_eq!(encoded["isError"], false);
-        let text = encoded["content"][0]["text"].as_str().unwrap();
-        assert_eq!(
-            text.strip_prefix(DATA_NOTICE).unwrap().trim(),
-            serde_json::to_string_pretty(&data).unwrap()
-        );
-    }
+    let table = sinex_commands::declarations();
+    let request = table
+        .parse_mcp_call(
+            "sinex_read",
+            json!({"operation":"analysis_catalog","arguments":{}}),
+        )
+        .unwrap();
+    let answer = command_surface::Answer::ok(json!({"metrics":["synthetic"]}))
+        .with_note(sinex_protocol::DATA_NOTICE);
+    let result = transport(table.mcp_result(Some(&request), answer));
+    assert!(result.structured_content.is_none());
+    let result = serde_json::to_value(result).unwrap();
+    assert_eq!(result["isError"], false);
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains(sinex_protocol::DATA_NOTICE) && text.contains("synthetic"),
+        "{text}"
+    );
 }
 
 #[test]

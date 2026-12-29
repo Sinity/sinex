@@ -25,7 +25,8 @@ async fn a_derivation_turned_off_computes_what_arrived_once_it_is_on_again() {
     // Off: the daemon admits the command and computes no session for it.
     let staged = daemon.call(
         OPERATOR,
-        json!({"method": "stage", "path": [history], "parser": ["zsh"], "follow": true}),
+        "stage",
+        json!({"path": [history], "parser": ["zsh"], "follow": true}),
     );
     assert_eq!(staged["result"], "ok", "{staged}");
     assert_eq!(

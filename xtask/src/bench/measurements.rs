@@ -259,8 +259,14 @@ pub(super) fn journal_input(
 ) -> Result<SyntheticInput, String> {
     let path = out.join("journal");
     fs::create_dir(&path).map_err(|e| e.to_string())?;
-    let file = fs::File::create(path.join("000000000000.ndjson")).map_err(|e| e.to_string())?;
-    let mut file = BufWriter::new(file);
+    let create = |extension| {
+        fs::File::create(path.join(format!("000000000000.{extension}")))
+            .map(BufWriter::new)
+            .map_err(|e| e.to_string())
+    };
+    let mut file = create("stream")?;
+    let mut times = create("times")?;
+    let mut end = 0u64;
     for i in 0..events {
         // Multiplication permutes the keys so ordered input does not make
         // equivalence-index insertion sequential.
@@ -269,11 +275,19 @@ pub(super) fn journal_input(
             "synthetic café record {i} {}",
             "payload ".repeat((i % 257) as usize)
         );
-        let entry = json!({"__CURSOR": format!("{namespace}:s={key:016x};i={i}"),
-                "__REALTIME_TIMESTAMP": (1_600_000_000_000_000u64 + i * 1_000_000).to_string(), "MESSAGE": message, "PRIORITY": "6"});
-        writeln!(file, "{}", json!({"received_ns": (1_600_000_000_000_000_000u64 + i * 1_000_000_000).to_string(), "line": entry.to_string()})).map_err(|e| e.to_string())?;
+        let us = 1_600_000_000_000_000u64 + i * 1_000_000;
+        let entry = format!(
+            "__CURSOR={namespace}:s={key:016x};i={i}\n__REALTIME_TIMESTAMP={us}\nMESSAGE={message}\nPRIORITY=6\n\n"
+        );
+        end += entry.len() as u64;
+        file.write_all(entry.as_bytes())
+            .and_then(|()| times.write_all(&end.to_le_bytes()))
+            .and_then(|()| times.write_all(&(us * 1000).to_le_bytes()))
+            .map_err(|e| e.to_string())?;
     }
-    file.flush().map_err(|e| e.to_string())?;
+    file.flush()
+        .and_then(|()| times.flush())
+        .map_err(|e| e.to_string())?;
     Ok(SyntheticInput {
         format: "journald",
         path,
@@ -971,7 +985,29 @@ pub(super) fn summarize_batches(batches: &[Value]) -> Value {
             json!(values.map(|values| values.iter().sum::<f64>() / 1000.0)),
         );
     }
-    json!({"reported_batches": batches.len(), "totals": totals, "by_batch_size": groups})
+    // Queue and service belong to the same submission. Summing percentiles
+    // or taking them per batch size would answer a different question.
+    let live = batches.iter().filter(|batch| batch["live_capture"] == true);
+    let count = live.clone().count();
+    let mut summary =
+        json!({"reported_batches": batches.len(), "totals": totals, "by_batch_size": groups});
+    if count > 0 {
+        let samples: Option<Vec<_>> = live
+            .map(|batch| {
+                let timings = &batch["timings_ms"];
+                let queue = timings["queue"].as_f64().filter(|n| *n >= 0.0)?;
+                let service = timings["service"].as_f64().filter(|n| *n >= 0.0)?;
+                let elapsed = queue + service;
+                elapsed.is_finite().then_some(elapsed)
+            })
+            .collect();
+        let p99 = samples.map(|mut times| {
+            times.sort_by(f64::total_cmp);
+            times[(99 * count).div_ceil(100) - 1]
+        });
+        summary["live_capture"] = json!({"batches":count, "submission_to_commit_p99_ms":p99});
+    }
+    summary
 }
 
 pub(super) fn relation_size(snapshot: &Value, relation: &str, field: &str) -> Option<u64> {

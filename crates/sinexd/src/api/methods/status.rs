@@ -2,6 +2,7 @@
 use super::*;
 use command_surface::Verdict;
 use sinex_model::event_types::telemetry::SinexTelemetry;
+use sinex_model::{DbCheck, SourceState};
 use sinex_store::telemetry::{
     DIRTY_KEYS, OLDEST_DIRTY, PENDING_RECOMPUTES, REFUSED_WORK, Sample, WAITING_INPUTS,
     WAITING_INPUTS_AT_LEAST, WAITING_KEYS,
@@ -148,7 +149,7 @@ pub(crate) fn status_fields(
     for source in sources {
         if let Some(state) = source["state"].as_str() {
             *source_states.entry(state).or_default() += 1;
-            if state == "stalled" {
+            if SourceState::from_db(state) == Some(SourceState::Stalled) {
                 degrading.push(format!(
                     "{}: {}",
                     source["binding"].as_str().unwrap_or("source"),
@@ -515,12 +516,12 @@ impl Api {
         let parts = Parts::new(&names, report);
         let positions = async {
             let mut conn = self.acquire(caller).await?;
-            let row = sinex_store::diagnostics::positions(&mut conn).await?;
             let holds = sinex_store::backup::open_summary(&mut conn).await?;
             if brief {
                 parts.done("positions");
-                return Ok::<_, Error>((row, holds, Vec::new(), Vec::new()));
+                return Ok::<_, Error>((None, holds, Vec::new(), Vec::new()));
             }
+            let row = sinex_store::diagnostics::positions(&mut conn).await?;
             // A switch holds every key of its derivation until it ends;
             // `sinexd admin abandon-switch` closes one that cannot.
             let switches: Vec<Value> =
@@ -539,7 +540,7 @@ impl Api {
             )
             .await?;
             parts.done("positions");
-            Ok::<_, Error>((row, holds, rules, switches))
+            Ok::<_, Error>((Some(row), holds, rules, switches))
         };
         let telemetry = async {
             let mut conn = self.acquire(caller).await?;
@@ -587,7 +588,7 @@ impl Api {
         };
         let sources = async {
             let mut conn = self.acquire(caller).await?;
-            let sources = sinex_store::query::source_rows(&mut conn, &context).await?;
+            let sources = sinex_store::query::source_rows(&mut conn, &context, brief).await?;
             let waiting = if brief {
                 Vec::new()
             } else {
@@ -747,11 +748,10 @@ impl Api {
                 None => {}
             }
         }
-        let storage: Vec<_> = storage.iter().map(|volume| volume.report()).collect();
 
         let mut result =
             status_fields(&telemetry, &sources, &context, &self.turned_off(), problems)?;
-        if brief {
+        let Some(row) = row else {
             let sources: Vec<_> = sources
                 .iter()
                 .map(|source| {
@@ -763,7 +763,8 @@ impl Api {
                 json!({"verdict": result["verdict"], "reasons": result["reasons"],
                 "source_states": result["source_states"], "sources": sources}),
             );
-        }
+        };
+        let storage: Vec<_> = storage.iter().map(|volume| volume.report()).collect();
         let watches = json!({"configured":self.source_config.signals.is_some(),"rules":rule_rows.into_iter().map(|(id,payload)|json!({"citation":format!("sinex:ev/{id}"),"rule":payload})).collect::<Vec<_>>()});
         let details = json!({
            "storage": {"filesystems":storage,"reason":storage.is_empty().then_some("no filesystem observation")},

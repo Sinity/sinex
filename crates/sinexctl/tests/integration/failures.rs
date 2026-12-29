@@ -61,11 +61,12 @@ fn daemon(answers: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<V
 
 fn failed(failure: &Failure) -> (u16, String) {
     let status = failure.kind.http_status().unwrap_or(503);
-    let body = json!({"outcome": "failed", "failure": failure}).to_string();
+    let body =
+        serde_json::to_string(&command_surface::Answer::<Value>::error(failure.clone())).unwrap();
     (status, body)
 }
 
-/// One failure of each kind the daemon reports, as `/v1` answers it.
+/// One failure of each kind the daemon reports.
 fn daemon_failures() -> Vec<Failure> {
     vec![
         Failure::new(
@@ -106,8 +107,11 @@ fn each_failure_kind_reaches_cli_and_mcp() {
     for (failure, exit) in daemon_failures().into_iter().zip(expected_exit) {
         // A stopped operation carries what moved beside its failure.
         let body = if failure.kind == FailureKind::StoppedEarly {
-            json!({"outcome": "stopped_early", "failure": failure, "result": {"batches": 1}})
-                .to_string()
+            serde_json::to_string(&command_surface::Answer::error_after(
+                json!({"batches": 1}),
+                failure.clone(),
+            ))
+            .unwrap()
         } else {
             failed(&failure).1
         };
@@ -124,7 +128,12 @@ fn each_failure_kind_reaches_cli_and_mcp() {
         assert!(output.stderr.is_empty(), "{output:?}");
         let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(printed["error"]["kind"], failure.kind.name(), "{printed}");
-        server.join().unwrap();
+        if failure.kind == FailureKind::StoppedEarly {
+            assert_eq!(printed["value"]["batches"], 1);
+        }
+        let requests = server.join().unwrap();
+        assert_eq!(requests[0]["operation"], "stage_show");
+        assert_eq!(requests[0]["arguments"]["operation"], "synthetic-operation");
 
         let stopped = failure.kind == FailureKind::StoppedEarly;
         let mcp_body = if stopped {
@@ -313,7 +322,7 @@ fn sinexctl_client_failures_use_shared_table() {
     // A stage report that does not decode is the same mismatch, not a refusal.
     let (endpoint, server) = daemon(vec![(
         200,
-        json!({"outcome": "ok", "result": {"not": "a stage report"}}).to_string(),
+        json!({"outcome": "ok", "value": {"not": "a stage report"}}).to_string(),
     )]);
     let output = sinexctl(
         &endpoint,

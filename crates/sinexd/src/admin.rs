@@ -1,8 +1,9 @@
 //! `sinexd admin`: administration that needs the database but not the running
-//! daemon, and any command of the command table run locally.
+//! daemon, and declared operations run locally.
 use crate::{Error, Result};
 use crate::{api, catalog, reader_context};
 use clap::Subcommand;
+use sinex_protocol::domain::{DomainRequest, Replay, Stage, Unlock};
 use std::path::PathBuf;
 
 pub(crate) fn emit(text: &str) {
@@ -88,9 +89,8 @@ pub(crate) enum Admin {
         #[arg(long = "producer")]
         producers: Vec<String>,
     },
-    /// A complete typed request (`request --request JSON`) or a remaining
-    /// command of the command table (`replay`, `tombstone`,
-    /// `recompute`, `library-add`, `crawl`, …), run locally against the
+    /// A complete typed request (`request --request JSON`) or a declared
+    /// command (`replay`, `tombstone`, `stage`, …), run locally against the
     /// database and content store without the daemon, with the operator's
     /// access: `sinexd admin <command> [arguments] --database URL --store DIR`.
     /// It is the same code the daemon's API runs.
@@ -279,130 +279,115 @@ pub(crate) fn password_hash(password: &str) -> Result<String> {
         .map_err(|e| Error::internal(format!("hashing a NATS password: {e}")))
 }
 
-/// Run one command-table command locally: the daemon's API, built over a
-/// local writer, called with the operator's access.
+/// The caller's grants may change after an unlock in this process.
+pub(crate) async fn local_call(
+    api: &api::Api,
+    table: &command_surface::OperationTable,
+    request: command_surface::RunnableRequest,
+) -> command_surface::Answer<serde_json::Value> {
+    let identity = api.caller(sinex_protocol::Access::Operator).await;
+    let caller = command_surface::Caller::authenticated("operator", identity)
+        .with_access(command_surface::Access::Permanent)
+        .with_authorship(command_surface::Authorship {
+            author: command_surface::Author::Operator,
+            via: command_surface::Via::Cli,
+        });
+    crate::request_deadline::with_cleanup(table.call_as(
+        request,
+        command_surface::Via::Cli,
+        caller,
+        command_surface::CancellationToken::new(),
+    ))
+    .await
+}
+
+/// The process ends with the command, so even a stage supplied as a complete
+/// envelope must finish here and record absolute paths.
+fn local_request(
+    mut request: command_surface::RunnableRequest,
+    id: &str,
+) -> Result<command_surface::RunnableRequest> {
+    if request.operation == "request" {
+        let envelope = std::mem::take(&mut request.arguments);
+        if request != command_surface::RunnableRequest::new("request", serde_json::Value::Null, id)
+        {
+            return Err(Error::bad_request(
+                "put request options inside the complete typed request",
+            ));
+        }
+        request = serde_json::from_value(envelope).map_err(Error::bad_request)?;
+    }
+    if request.operation == Stage::OPERATION {
+        let mut stage: Stage =
+            serde_json::from_value(request.arguments).map_err(Error::bad_request)?;
+        stage.follow = Some(true);
+        for given in &mut stage.path {
+            *given = std::path::absolute(&*given)
+                .map_err(|e| Error::bad_request(format!("{given}: {e}")))?
+                .display()
+                .to_string();
+        }
+        request.arguments = serde_json::to_value(stage)?;
+    }
+    Ok(request)
+}
+
+/// Run the daemon's API over a local writer, with the operator's access.
 async fn admin_table(
     args: Vec<String>,
     class_recipient: Option<std::sync::Arc<sinex_sealing::Recipient>>,
     library_cache: std::path::PathBuf,
     report_timings: bool,
 ) -> Result<()> {
-    use clap::{Arg, value_parser};
-    enum LocalRequest {
-        Command(sinex_protocol::Request),
-        Typed(command_surface::RunnableRequest),
-    }
-    let name = args
-        .first()
-        .ok_or_else(|| Error::bad_request("admin needs a command"))?;
-    let spec = if name == "request" {
-        None
-    } else {
-        Some(sinex_protocol::command(name).ok_or_else(|| {
-            let names: Vec<String> = sinex_protocol::COMMANDS
-                .iter()
-                .map(|c| c.name.to_owned())
-                .collect();
-            command_surface::Failure::new(
-                command_surface::FailureKind::BadRequest,
-                format!("no command `{name}`"),
-            )
-            .with_candidates(names)
-        })?)
-    };
-    let command = if let Some(spec) = spec {
-        sinex_protocol::cli::subcommand(spec)
-    } else {
-        clap::Command::new("request")
-            .about("Run one complete typed request locally without a daemon")
-            .arg(Arg::new("request").long("request").required(true))
-    };
-    let matches = command
-        .arg(Arg::new("database").long("database").required(true))
-        .arg(
-            Arg::new("store")
-                .long("store")
-                .required(true)
-                .value_parser(value_parser!(PathBuf)),
-        )
-        .arg(
-            Arg::new("identity-file")
-                .long("identity-file")
-                .value_parser(value_parser!(PathBuf)),
-        )
-        .arg(
-            Arg::new("deadline")
-                .long("deadline")
-                .value_name("MS|none")
-                .value_parser(str::parse::<command_surface::Deadline>),
-        )
-        .arg(Arg::new("host").long("host").default_value("localhost"))
-        .arg(Arg::new("zone").long("zone"))
-        .arg(
-            Arg::new("day-start")
-                .long("day-start")
-                .default_value("04:00"),
-        )
-        .try_get_matches_from(&args)
-        .map_err(Error::bad_request)?;
-    let mut request = if let Some(spec) = spec {
-        LocalRequest::Command(sinex_protocol::Request::from_args(
-            name,
-            sinex_protocol::cli::arguments(spec, &matches),
-        )?)
-    } else {
-        if matches.contains_id("deadline") {
-            return Err(Error::bad_request(
-                "put the deadline inside the complete typed request",
-            ));
-        }
-        LocalRequest::Typed(serde_json::from_str(
-            matches.get_one::<String>("request").expect("required"),
-        )?)
-    };
-    // The process ends with the command, so a local stage runs to its end;
-    // its paths are recorded as absolute paths.
-    if let LocalRequest::Command(sinex_protocol::Request::Stage { path, follow, .. }) = &mut request
+    let declarations = sinex_commands::admin_declarations();
+    if let Some((flag, words)) = args.split_last()
+        && matches!(flag.as_str(), "-h" | "--help")
+        && let Some(description) = declarations
+            .descriptions()
+            .iter()
+            .find(|description| !words.is_empty() && description.spec.command == words)
+        && let Some(help) = declarations.help_for(&description.spec.name)
     {
-        *follow = Some(true);
-        for given in path.iter_mut() {
-            *given = std::path::absolute(&*given)
-                .map_err(|e| Error::bad_request(format!("{given}: {e}")))?
-                .display()
-                .to_string();
-        }
+        emit(&help.replacen("sinex ", "sinexd admin ", 1));
+        return Ok(());
     }
-    let database: &String = matches.get_one("database").expect("required");
-    let store: &PathBuf = matches.get_one("store").expect("required");
-    let host: &String = matches.get_one("host").expect("defaulted");
-    let zone = match matches.get_one::<String>("zone") {
+    let id = sinex_model::OperationId::new().to_string();
+    let parsed = declarations.parse_cli(&args, &id)?;
+    let envelope = parsed.request.operation == "request";
+    let request = local_request(parsed.request, &id)?;
+    let option = |name: &str| {
+        parsed
+            .calling_process
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+    };
+    let database =
+        option("database").ok_or_else(|| Error::bad_request("admin needs --database"))?;
+    let store = std::path::Path::new(
+        option("store").ok_or_else(|| Error::bad_request("admin needs --store"))?,
+    );
+    let host = option("host").unwrap_or("localhost");
+    let zone = match option("zone") {
         Some(name) => jiff::tz::TimeZone::get(name)
             .map_err(|e| Error::bad_request(format!("zone {name}: {e}")))?,
         None => jiff::tz::TimeZone::system(),
     };
-    let day_start: &String = matches.get_one("day-start").expect("defaulted");
+    let day_start = option("day_start").unwrap_or("04:00");
     let day_start = sinex_query::time::clock(day_start).ok_or_else(|| {
         Error::bad_request(format!(
             "day start `{day_start}` is not a clock time like 04:00"
         ))
     })?;
-    let identity = if let Some(path) = matches.get_one::<PathBuf>("identity-file") {
-        if !matches!(
-            &request,
-            LocalRequest::Typed(_)
-                | LocalRequest::Command(
-                    sinex_protocol::Request::Replay {
-                        sealed: Some(true),
-                        ..
-                    } | sinex_protocol::Request::Stage { .. }
-                )
-        ) {
+    let identity = if let Some(path) = option("identity_file") {
+        if !(envelope
+            || request.operation == Stage::OPERATION
+            || (request.operation == Replay::OPERATION && request.arguments["sealed"] == true))
+        {
             return Err(Error::bad_request(
                 "--identity-file requires a typed request, replay --sealed or stage",
             ));
         }
-        let identity = std::fs::read_to_string(path).map_err(|e| Error::file(path, e))?;
-        Some(identity)
+        Some(std::fs::read_to_string(path).map_err(|e| Error::file(path, e))?)
     } else {
         None
     };
@@ -443,86 +428,45 @@ async fn admin_table(
         derivations,
         agent_grants: Vec::new(),
         unlock: Default::default(),
-        host: host.clone(),
+        host: host.to_owned(),
         library_roots: Vec::new(),
         library_cache,
     };
-    if let Some(identity) = identity
-        && let sinex_protocol::Reply::Failed { failure } = local
-            .call(
-                sinex_protocol::Request::Unlock {
-                    identity: identity.trim().to_owned(),
-                    minutes: None,
-                },
-                sinex_protocol::Access::Operator,
-            )
-            .await
-    {
-        drop(local);
-        ctx.close().await?;
-        return Err(failure.into());
-    }
-    let deadline = matches
-        .get_one::<command_surface::Deadline>("deadline")
-        .copied()
-        .unwrap_or_default();
-    let request = match request {
-        LocalRequest::Typed(request) => {
-            let rows = request.operation == "rows";
-            let caller = local.caller(sinex_protocol::Access::Operator).await;
-            let caller = command_surface::Caller::authenticated("operator", caller)
-                .with_access(command_surface::Access::Permanent);
-            let table = api::operation_table(local.clone());
-            let answer = crate::request_deadline::with_cleanup(table.call_as(
-                request,
-                command_surface::Via::Cli,
-                caller,
-                command_surface::CancellationToken::new(),
-            ))
-            .await;
-            let failure = if rows {
-                answer
-                    .value()
-                    .map(|value| {
-                        serde_json::from_value::<sinex_protocol::rows::RowsReply>(value.clone())
-                    })
-                    .transpose()?
-                    .and_then(|rows| rows.failure().cloned())
-                    .or_else(|| answer.failure().cloned())
-            } else {
-                answer.failure().cloned()
-            };
-            emit(&format!("{}\n", serde_json::to_string_pretty(&answer)?));
+    let table = api::operation_table_with(local.clone(), declarations);
+    if let Some(identity) = identity {
+        let unlock = command_surface::RunnableRequest::new(
+            Unlock::OPERATION,
+            serde_json::json!({"identity": identity.trim()}),
+            sinex_model::OperationId::new().to_string(),
+        );
+        if let Some(failure) = local_call(&local, &table, unlock).await.failure() {
             drop(table);
             drop(local);
             ctx.close().await?;
-            return failure.map_or(Ok(()), |failure| Err(failure.into()));
-        }
-        LocalRequest::Command(request) => request,
-    };
-    let reply = local
-        .call(
-            sinex_protocol::Call { request, deadline },
-            sinex_protocol::Access::Operator,
-        )
-        .await;
-    drop(local);
-    ctx.close().await?;
-    match reply {
-        sinex_protocol::Reply::Ok { result } => {
-            emit(&format!(
-                "{}\n",
-                serde_json::to_string_pretty(&result).expect("JSON values print")
-            ));
-            Ok(())
-        }
-        sinex_protocol::Reply::Failed { failure } => Err(failure.into()),
-        sinex_protocol::Reply::StoppedEarly { failure, result } => {
-            emit(&format!(
-                "{}\n",
-                serde_json::to_string_pretty(&result).expect("JSON values print")
-            ));
-            Err(failure.into())
+            return Err(failure.clone().into());
         }
     }
+    let rows = request.operation == "rows";
+    let answer = local_call(&local, &table, request).await;
+    drop(table);
+    drop(local);
+    ctx.close().await?;
+    if envelope {
+        emit(&format!("{}\n", serde_json::to_string_pretty(&answer)?));
+    } else if let Some(value) = answer.value() {
+        emit(&format!("{}\n", serde_json::to_string_pretty(value)?));
+    }
+    if rows && let Some(value) = answer.value() {
+        let rows: sinex_protocol::rows::RowsReply = serde_json::from_value(value.clone())?;
+        if let Some(failure) = rows.failure() {
+            return Err(failure.clone().into());
+        }
+    }
+    answer
+        .failure()
+        .cloned()
+        .map_or(Ok(()), |failure| Err(failure.into()))
 }
+
+#[cfg(test)]
+mod tests;

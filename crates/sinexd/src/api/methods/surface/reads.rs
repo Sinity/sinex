@@ -13,10 +13,7 @@ pub(super) async fn answered<T: Send + 'static, F>(
 where
     F: std::future::Future<Output = Result<(T, Option<String>)>> + Send + 'static,
 {
-    let remaining = context
-        .read_deadline()
-        .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
-    match crate::request_deadline::run(name, remaining, read).await {
+    match crate::request_deadline::run(name, context, read).await {
         Ok((value, cursor)) => {
             let mut answer = SurfaceAnswer::ok(value);
             answer
@@ -184,9 +181,15 @@ impl Operation for CoverageOperation {
                 let mut conn = api.acquire(&caller).await?;
                 let mut tx = conn.begin().await?;
                 sinex_store::query::read_one_snapshot(&mut tx).await?;
-                let reply =
-                    crate::gaps::gaps(&mut tx, &settings, request.source.as_deref(), first, last)
-                        .await?;
+                let reply = crate::gaps::gaps(
+                    &mut tx,
+                    &settings,
+                    request.source.as_deref(),
+                    first,
+                    last,
+                    ctx.now,
+                )
+                .await?;
                 tx.commit().await?;
                 Ok((reply, None))
             })

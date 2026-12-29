@@ -173,7 +173,7 @@ fn masks_only_the_matched_span_and_raises_class() {
         Class::Guarded,
         Action::Mask,
     );
-    let applied = set(vec![r]).apply(&mut e).unwrap();
+    let applied = set(vec![r]).protect_for_storage(&mut e).unwrap();
     assert_eq!(
         applied,
         Applied {
@@ -191,8 +191,8 @@ fn hashes_join_without_revealing() {
     let mut b = event("ssh alice@host");
     let r = rule(Some("/command"), Matcher::All, Class::Open, Action::Hash);
     let rs = set(vec![r]);
-    rs.apply(&mut a).unwrap();
-    rs.apply(&mut b).unwrap();
+    rs.protect_for_storage(&mut a).unwrap();
+    rs.protect_for_storage(&mut b).unwrap();
     let h = a.payload["command"].as_str().unwrap();
     assert!(h.starts_with("hash:") && !h.contains("alice"));
     assert_eq!(a.payload, b.payload);
@@ -201,19 +201,17 @@ fn hashes_join_without_revealing() {
 #[devkit::test]
 fn drop_field_removes_it_and_rekeys() {
     let mut e = event("pass show bank");
-    let before = e.equivalence_key.clone();
+    e.equivalence_key = Some(EquivalenceKey("pass show bank".into()));
     let r = rule(
         Some("/command"),
         Matcher::parse("terms", Some("pass")).unwrap(),
         Class::Open,
         Action::DropField,
     );
-    set(vec![r]).apply(&mut e).unwrap();
+    set(vec![r]).protect_for_storage(&mut e).unwrap();
     assert!(e.payload.get("command").is_none());
-    if let (Some(b), Some(a)) = (before, &e.equivalence_key) {
-        assert_ne!(&b, a);
-        assert!(a.0.starts_with("hash:"));
-    }
+    let digest = blake3::keyed_hash(&[7; 32], b"pass show bank");
+    assert_eq!(e.equivalence_key.unwrap().0, format!("hash:{digest}"));
 }
 
 #[devkit::test]
@@ -239,13 +237,13 @@ fn minimum_classes_raise_and_other_sources_untouched() {
     let mut minimum_classes = HashMap::new();
     minimum_classes.insert("terminal.zsh-history".to_string(), Class::Guarded);
     RuleSet::new(vec![], minimum_classes, [0; 32])
-        .apply(&mut e)
+        .protect_for_storage(&mut e)
         .unwrap();
     assert_eq!(e.class, Class::Guarded);
     let mut other = rule(None, Matcher::All, Class::Guarded, Action::Classify);
     other.source = "x".into();
     let mut e = event("ls");
-    set(vec![other]).apply(&mut e).unwrap();
+    set(vec![other]).protect_for_storage(&mut e).unwrap();
     assert_eq!(e.class, Class::Open);
 }
 
@@ -254,7 +252,7 @@ fn an_unsealed_event_of_a_sealed_class_fails_closed() {
     let mut e = event("ls");
     let r = rule(None, Matcher::All, Class::Sealed, Action::Classify);
     assert!(matches!(
-        set(vec![r]).apply(&mut e),
+        set(vec![r]).protect_for_storage(&mut e),
         Err(Error::Unsealed(_))
     ));
     let mut sealed = event("ls");
@@ -262,9 +260,31 @@ fn an_unsealed_event_of_a_sealed_class_fails_closed() {
     sinex_sealing::seal_event(&mut sealed, &key).unwrap();
     let mask = rule(None, Matcher::All, Class::Open, Action::Mask);
     let before = sealed.payload.clone();
-    set(vec![mask]).apply(&mut sealed).unwrap();
+    set(vec![mask]).protect_for_storage(&mut sealed).unwrap();
     assert_eq!(
         sealed.payload, before,
         "rules never rewrite a sealed payload"
     );
+}
+
+#[devkit::test]
+fn matching_uses_the_previous_rewrite_and_rekeys_only_once() {
+    let mut reading = event("show sample");
+    reading.equivalence_key = Some(EquivalenceKey("sample".into()));
+    let rules = set(vec![
+        rule(Some("/command"), Matcher::All, Class::Open, Action::Mask),
+        rule(
+            Some("/command"),
+            Matcher::parse("pattern", Some("masked")).unwrap(),
+            Class::Guarded,
+            Action::Hash,
+        ),
+    ]);
+    let applied = rules.protect_for_storage(&mut reading).unwrap();
+    assert_eq!(applied.matched, 2);
+    assert_eq!(reading.class, Class::Guarded);
+    let digest = blake3::keyed_hash(&[7; 32], b"[masked]");
+    assert_eq!(reading.payload["command"], format!("hash:{digest}"));
+    let key = blake3::keyed_hash(&[7; 32], b"sample");
+    assert_eq!(reading.equivalence_key.unwrap().0, format!("hash:{key}"));
 }

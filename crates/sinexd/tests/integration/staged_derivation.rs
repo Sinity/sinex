@@ -7,8 +7,8 @@ use std::time::Duration;
 fn stage(daemon: &Daemon, path: &Path, parser: &str) -> Value {
     let report = daemon.call(
         OPERATOR,
-        json!({
-            "method": "stage", "path": [path], "parser": [parser],
+        "stage",
+        json!({"path": [path], "parser": [parser],
             "follow": true, "batch_events": 1
         }),
     );

@@ -1,14 +1,14 @@
 use super::*;
+use serde_json::Value;
 use sinex_model::{MaterialId, ReadingOrder, RecordOutcome};
 use sinex_source_core::Reader;
 use sinex_source_core::{DrainInput, Limits, Source};
 
-fn rec(line: &str, ns: i128) -> Map<String, Value> {
-    serde_json::from_slice(&live_stream::frame(
-        Timestamp::from_unix_ns(ns).unwrap(),
-        line.as_bytes(),
-    ))
-    .unwrap()
+fn rec(line: &str, ns: i128) -> live_stream::Captured {
+    live_stream::Captured {
+        received: Timestamp::from_unix_ns(ns).unwrap(),
+        bytes: line.as_bytes().to_vec(),
+    }
 }
 
 fn parse_all(lines: &[&str]) -> Vec<Desktop> {
@@ -46,6 +46,37 @@ fn focus_halves_merge_and_keep_the_first_halfs_time() {
             title: Some("~/src".into()),
         })]
     );
+}
+
+#[devkit::test]
+fn deployed_state_samples_resume_the_pending_focus_and_title_filter() {
+    let saved: Carry = serde_json::from_str(
+        r#"{
+        "pending":{"class":"editor", "title":"example", "received_ns":"17"},
+        "titles":{"aa":"example"}
+    }"#,
+    )
+    .unwrap();
+    let context = sinex_source_core::RecordContext::none();
+    let (events, next) = HyprlandParser
+        .parse(&rec("activewindowv2>>aa", 42), &saved, &context)
+        .unwrap();
+    assert_eq!(
+        events,
+        vec![Desktop::Focused(WindowFocused {
+            scope: None,
+            host: None,
+            received_at: at(17),
+            window: Some("aa".into()),
+            class: Some("editor".into()),
+            title: Some("example".into()),
+        })]
+    );
+    assert!(next.pending.is_none());
+    let (unchanged, _) = HyprlandParser
+        .parse(&rec("windowtitlev2>>aa,example", 43), &next, &context)
+        .unwrap();
+    assert!(unchanged.is_empty());
 }
 
 #[devkit::test]
@@ -300,22 +331,6 @@ fn instance(runtime: &Path, signature: &str) -> (PathBuf, std::os::unix::net::Un
     (socket, listener)
 }
 
-/// The records of every segment of `spool`, in order.
-fn spooled(spool: &Path) -> Vec<Map<String, Value>> {
-    live_stream::segments(spool)
-        .unwrap()
-        .into_iter()
-        .flat_map(|index| {
-            std::fs::read(spool.join(format!("{index:012}.ndjson")))
-                .unwrap()
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty())
-                .map(|line| serde_json::from_slice(line).unwrap())
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
 /// The producer started before the desktop session existed: nothing in its
 /// environment names an instance. The stream is planned once an instance's
 /// socket appears under the runtime directory, and until then the plan says
@@ -433,18 +448,25 @@ fn the_interval_without_an_instance_is_recorded_as_a_gap_when_capture_resumes() 
         lines
     });
     assert_eq!(lines, 2);
-    let records = spooled(&spool);
-    assert_eq!(records.len(), 3);
-    let raw = serde_json::to_vec(&records[0]).unwrap();
+    let raw = std::fs::read(spool.join("000000000001.ndjson")).unwrap();
+    let records = live_stream::segment_records(&spool, 2)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        std::fs::read(spool.join("000000000002.stream")).unwrap(),
+        b"workspacev2>>2,two\nopenwindow>>abc,2,kitty,shell\n"
+    );
     let gap = live_stream::spooled_gap(&raw, SPEC.name).unwrap().unwrap();
     assert_eq!(gap.stream, "desktop.hyprland");
     assert_eq!(gap.reason, "disconnected");
     assert_eq!(gap.start, Some(since));
-    let (first_line, _) = live_stream::received(&records[1]).unwrap();
+    let first_line = records[0].received;
     assert!(gap.end >= gap.start && gap.end <= Some(first_line));
     let mut carry = Carry::default();
     let mut kinds = Vec::new();
-    for record in &records[1..] {
+    for record in &records {
         let (events, next) = HyprlandParser
             .parse(record, &carry, &sinex_source_core::RecordContext::none())
             .unwrap();

@@ -15,7 +15,8 @@ async fn watch_pair(
     for watch in [affected, rule("healthy", "notice")] {
         daemon.call(
             OPERATOR,
-            json!({"method":"watch","action":"add","rule":watch.to_string()}),
+            "watch",
+            json!({"action":"add","rule":watch.to_string()}),
         );
     }
     wait_scalar(conn, ADOPTED, 2).await;
@@ -138,10 +139,7 @@ async fn archived_revisions_leave_only_the_archive_watch_incomplete() {
     // Two historical readings share a logical occurrence. Both remain
     // queryable, neither is a live delivery parent.
     for count in 1..=2 {
-        daemon.call(
-            OPERATOR,
-            json!({"method":"replay","kind":["operator.mark"]}),
-        );
+        daemon.call(OPERATOR, "replay", json!({"kind":["operator.mark"]}));
         assert_eq!(daemon.rows_page(OPERATOR, archive, 10)["total"], count);
         assert_isolated(&mut conn, &["original"]).await;
     }
@@ -190,7 +188,8 @@ async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_rea
     held["for"] = json!(5000);
     daemon.call(
         OPERATOR,
-        json!({"method":"watch","action":"add","name":"held","rule":held.to_string()}),
+        "watch",
+        json!({"action":"add","name":"held","rule":held.to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
     moment_note(&daemon, "synthetic replayed occurrence");
@@ -211,10 +210,7 @@ async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_rea
         vec![i64::MAX],
         "the original firing is still held before replay"
     );
-    daemon.call(
-        OPERATOR,
-        json!({"method":"replay","kind":["operator.mark"]}),
-    );
+    daemon.call(OPERATOR, "replay", json!({"kind":["operator.mark"]}));
     let replaced: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit.archived a JOIN core.events e ON e.id = a.event_id WHERE e.event_type = 'operator.mark' AND a.reason = 'replay'",
     )
@@ -262,8 +258,10 @@ async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_rea
 #[devkit::test]
 async fn a_step_refused_for_a_changed_checkpoint_is_taken_again() {
     let (mut daemon, mut conn) = quiet_daemon(&["sinex.signals"]).await;
-    daemon.call(OPERATOR,
-        json!({"method":"watch","action":"add","name":"plain","rule":rule("plain","notice").to_string()}),
+    daemon.call(
+        OPERATOR,
+        "watch",
+        json!({"action":"add","name":"plain","rule":rule("plain","notice").to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
     // The next checkpoint save finds no row to update, as when another step
@@ -337,7 +335,8 @@ async fn held_threshold(archive_second: bool) {
     crossing["interrupt"] = json!(true);
     daemon.call(
         OPERATOR,
-        json!({"method":"watch","action":"add","name":"crossing","rule":crossing.to_string()}),
+        "watch",
+        json!({"action":"add","name":"crossing","rule":crossing.to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
     presence(
@@ -438,7 +437,8 @@ async fn disjoint_groups_cite_only_their_own_mark_readings() {
     );
     daemon.call(
         OPERATOR,
-        json!({"method":"watch","action":"add","name":"grouped","rule":grouped.to_string()}),
+        "watch",
+        json!({"action":"add","name":"grouped","rule":grouped.to_string()}),
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
     let (references, bytes): (i64, i32) = sqlx::query_as(

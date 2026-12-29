@@ -13,12 +13,12 @@ async fn state(world: &World) -> Value {
     json!({"seq":seq,"tables":tables})
 }
 
-async fn preview(world: &World, mut request: Value) {
+async fn preview(world: &World, operation: &str, mut request: Value) {
     let before = state(world).await;
     request["dry_run"] = json!(true);
-    let (_, body) = call_unbounded(world, Some(OPERATOR), request).await;
+    let (_, body) = domain(world, Some(OPERATOR), operation, request).await;
     assert_eq!(body["outcome"], "ok", "{body}");
-    assert_eq!(body["result"]["compare_only"], true, "{body}");
+    assert_eq!(body["value"]["compare_only"], true, "{body}");
     assert_eq!(state(world).await, before, "{body}");
 }
 
@@ -75,7 +75,7 @@ async fn restore_dry_run_changes_nothing(db: devkit::pg::TestDatabase) {
 async fn tombstone_dry_run_changes_nothing(db: devkit::pg::TestDatabase) {
     let world = world(db).await;
     let operation = archived(&world).await;
-    preview(&world, json!({"method":"tombstone","operation":operation})).await;
+    preview(&world, "tombstone", json!({"operation":operation})).await;
 }
 
 #[devkit::test]
@@ -102,14 +102,14 @@ async fn tombstone_uses_the_selected_reading_even_when_a_projection_renames_id(
         "archive where id = {} | as of seq {cut} | fields text as id",
         ids.0
     );
-    let request = json!({"method":"tombstone","target":target});
+    let request = json!({"target":target});
     let mut preview_request = request.clone();
     preview_request["dry_run"] = json!(true);
-    let (_, compared) = call_unbounded(&world, Some(OPERATOR), preview_request).await;
+    let (_, compared) = domain(&world, Some(OPERATOR), "tombstone", preview_request).await;
     assert_eq!(compared["outcome"], "ok", "{compared}");
-    assert_eq!(compared["result"]["scope"]["events"], json!([ids.0]));
+    assert_eq!(compared["value"]["scope"]["events"], json!([ids.0]));
     assert_eq!(
-        compared["result"]["cascade"]["tombstoned"]["command.executed"],
+        compared["value"]["cascade"]["tombstoned"]["command.executed"],
         1
     );
     assert!(
@@ -120,9 +120,9 @@ async fn tombstone_uses_the_selected_reading_even_when_a_projection_renames_id(
             .is_empty(),
     );
 
-    let (_, moved) = call_unbounded(&world, Some(OPERATOR), request).await;
+    let (_, moved) = domain(&world, Some(OPERATOR), "tombstone", request).await;
     assert_eq!(moved["outcome"], "ok", "{moved}");
-    let operation = moved["result"]["operation"].as_str().unwrap();
+    let operation = moved["value"]["operation"].as_str().unwrap();
     let started_at: i64 = sqlx::query_scalar("SELECT start_seq FROM core.operations WHERE id = $1")
         .bind(operation.parse::<uuid::Uuid>().unwrap())
         .fetch_one(&world.reads)
@@ -161,10 +161,11 @@ async fn replay_dry_run_changes_nothing(db: devkit::pg::TestDatabase) {
     let dir = tempfile::tempdir().unwrap();
     let history = dir.path().join("history");
     std::fs::write(&history, ": 1600000000:0;synthetic replay target\n").unwrap();
-    let (_, staged) = call_unbounded(
+    let (_, staged) = domain(
         &world,
         Some(OPERATOR),
-        json!({"method":"stage","path":[history],"parser":["zsh"],"follow":true}),
+        "stage",
+        json!({"path":[history],"parser":["zsh"],"follow":true}),
     )
     .await;
     assert_eq!(staged["outcome"], "ok", "{staged}");
@@ -181,5 +182,5 @@ async fn replay_dry_run_changes_nothing(db: devkit::pg::TestDatabase) {
     let material = materials["value"]["population"]["rows"][0]["id"]
         .as_str()
         .unwrap();
-    preview(&world, json!({"method":"replay","material":[material]})).await;
+    preview(&world, "replay", json!({"material":[material]})).await;
 }

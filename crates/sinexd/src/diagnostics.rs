@@ -3,7 +3,7 @@
 //! directly in read-only transactions and never write.
 use crate::{Error, Result};
 use serde_json::{Value, json};
-use sinex_model::EventPayload;
+use sinex_model::{DbCheck, EventPayload, SourceState};
 use sinex_store::Verified;
 use sinex_store::diagnostics;
 use std::path::Path;
@@ -98,7 +98,7 @@ async fn status(database: &str, sources: Option<&Path>) -> Result<Value> {
     let context = utc_context();
     let (sources, samples, waiting_histories) = if s.schema_version.is_some() {
         (
-            sinex_store::query::source_rows(&mut conn, &context).await?,
+            sinex_store::query::source_rows(&mut conn, &context, false).await?,
             sinex_store::telemetry::recent(
                 &mut conn,
                 sinex_model::event_types::telemetry::SinexTelemetry::EVENT_TYPE,
@@ -191,11 +191,11 @@ async fn doctor(database: &str, store: &Path) -> Value {
                             Err(error) => check("located_files", false, error.to_string()),
                         }
                     }
-                    match sinex_store::query::source_rows(&mut conn, &utc_context()).await {
+                    match sinex_store::query::source_rows(&mut conn, &utc_context(), true).await {
                         Ok(rows) => {
                             let stalled: Vec<_> = rows
                                 .iter()
-                                .filter(|source| source["state"] == "stalled")
+                                .filter(|source| source["state"] == SourceState::Stalled.as_db())
                                 .map(|source| {
                                     format!(
                                         "{}: {}",

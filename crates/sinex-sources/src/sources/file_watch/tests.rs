@@ -7,12 +7,11 @@ fn temp() -> PathBuf {
     d
 }
 
-fn rec(v: Value) -> Map<String, Value> {
-    serde_json::from_slice(&live_stream::frame(
-        Timestamp::now(),
-        v.to_string().as_bytes(),
-    ))
-    .unwrap()
+fn rec(v: Value) -> live_stream::Captured {
+    live_stream::Captured {
+        received: Timestamp::now(),
+        bytes: v.to_string().as_bytes().to_vec(),
+    }
 }
 
 #[devkit::test]
@@ -192,9 +191,8 @@ fn capture_ignores_only_confirmed_sqlite_shared_memory_updates() {
         .records
         .iter()
         .map(|&(start, end)| {
-            let record: Map<String, Value> =
+            let line: Value =
                 serde_json::from_slice(&crate::test_support::body(&material)[start..end]).unwrap();
-            let line: Value = serde_json::from_str(record["line"].as_str().unwrap()).unwrap();
             (line["kind"].clone(), line["paths"].clone())
         })
         .collect();
@@ -244,10 +242,10 @@ fn inotify_overflow_records_unknown_gap_and_rescans_each_root() {
         .material
         .unwrap();
     assert_eq!(material.records.len(), 1);
-    let record = serde_json::from_slice(
-        &crate::test_support::body(&material)[material.records[0].0..material.records[0].1],
-    )
-    .unwrap();
+    let record = live_stream::Captured {
+        received: Timestamp::now(),
+        bytes: crate::test_support::body(&material).to_vec(),
+    };
     let events = FileWatchParser
         .parse(&record, &sinex_source_core::RecordContext::none())
         .unwrap();
@@ -270,11 +268,7 @@ fn captured_changes(reader: &mut LiveStream) -> Vec<Value> {
     material
         .records
         .iter()
-        .map(|&(start, end)| {
-            let record: Map<String, Value> = serde_json::from_slice(&bytes[start..end]).unwrap();
-            let (_, line) = live_stream::received(&record).unwrap();
-            serde_json::from_slice(&line).unwrap()
-        })
+        .map(|&(start, end)| serde_json::from_slice(&bytes[start..end]).unwrap())
         .collect()
 }
 

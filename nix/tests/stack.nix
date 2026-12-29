@@ -213,7 +213,7 @@ self: {
         machine.succeed("su - client -c 'sinexctl status'")
         machine.fail(f"runuser -u client -- test -r {tokens}/operator.token")
         refusal = machine.fail("su - client -c 'sinexctl backup list' 2>&1")
-        assert "this token grants agent access; the request needs operator" in refusal, refusal
+        assert "backup needs permanent access" in refusal, refusal
         machine.succeed(f"su - alice -c 'sinexctl --token-file {tokens}/operator.token backup list'")
 
     with subtest("the staging grant does not include neighboring fixture files"):

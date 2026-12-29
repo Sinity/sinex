@@ -38,17 +38,17 @@ pub(crate) enum Answer {
 impl Answer {
     /// The reply every surface gives: ok, refused (kind `refused`, nothing
     /// moved), or stopped early with what moved.
-    pub(crate) fn reply(self) -> sinex_protocol::Reply {
+    pub(crate) fn reply(self) -> command_surface::Answer<Value> {
         use command_surface::{Failure, FailureKind};
         match self {
-            Self::Done(result) => sinex_protocol::Reply::Ok { result },
+            Self::Done(result) => command_surface::Answer::ok(result),
             Self::Refused(reason) => {
-                sinex_protocol::Reply::failed(Failure::new(FailureKind::Refused, reason))
+                command_surface::Answer::error(Failure::new(FailureKind::Refused, reason))
             }
-            Self::StoppedEarly(reason, result) => sinex_protocol::Reply::StoppedEarly {
-                failure: sinex_protocol::stopped_early(Failure::new(FailureKind::Refused, reason)),
+            Self::StoppedEarly(reason, result) => command_surface::Answer::error_after(
                 result,
-            },
+                sinex_protocol::stopped_early(Failure::new(FailureKind::Refused, reason)),
+            ),
         }
     }
 }

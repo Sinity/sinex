@@ -190,8 +190,9 @@ pub(super) async fn explain_absences(
     scope: &sinex_query::CoverageScope,
 ) -> Result<()> {
     use sinex_model::query_reply::{Absence, WindowCoverage as State};
+    use sinex_model::{DbCheck, SourceState};
     #[derive(sqlx::FromRow)]
-    struct SourceState {
+    struct Health {
         name: String,
         state: String,
         reason: Option<String>,
@@ -202,7 +203,7 @@ pub(super) async fn explain_absences(
         .replace("{now}", "$1::text");
     let sql = format!("SELECT name, state, reason,
         coalesce(last_event < $2::text::timestamptz OR first_event >= $3::text::timestamptz, false) AS outside FROM {source}");
-    let states = sqlx::query_as::<_, SourceState>(&sql)
+    let states = sqlx::query_as::<_, Health>(&sql)
         .bind(ctx.now.to_string())
         .bind(scope.from.to_string())
         .bind(scope.to.to_string())
@@ -227,16 +228,14 @@ pub(super) async fn explain_absences(
         } else if row.empty_hours == row.hours && row.hours > 0 && coverage.through == seq {
             (State::Quiet, "recording was live and quiet".into())
         } else if let Some(source) = now
-            && matches!(
-                source.state.as_str(),
-                "excluded" | "unavailable" | "waiting"
-            )
+            && let Some(state) =
+                SourceState::from_db(&source.state).and_then(|current| match current {
+                    SourceState::Excluded => Some(State::Excluded),
+                    SourceState::Waiting => Some(State::NotYet),
+                    SourceState::Unavailable => Some(State::Unavailable),
+                    SourceState::Stalled | SourceState::Capturing | SourceState::Quiet => None,
+                })
         {
-            let state = match source.state.as_str() {
-                "excluded" => State::Excluded,
-                "waiting" => State::NotYet,
-                _ => State::Unavailable,
-            };
             (
                 state,
                 format!(

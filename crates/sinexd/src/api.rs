@@ -1,6 +1,5 @@
-//! The HTTP API: JSON over a Unix socket and, when configured, localhost. One
-//! endpoint takes every request of the command table and each declared
-//! operation has its own route; `/v1/follow` (`read --follow`) streams new
+//! The HTTP API: JSON over a Unix socket and, when configured, localhost. Each
+//! declared operation has its own route; `/v1/follow` (`read --follow`) streams new
 //! matching events as server-sent events. Three fixed tokens grant read, agent
 //! and operator access.
 use crate::{Error, Result};
@@ -9,8 +8,8 @@ mod methods;
 #[cfg(test)]
 pub(crate) use methods::Problem;
 pub(crate) use methods::surface::events::Scope as ReadScope;
-pub(crate) use methods::surface::table as operation_table;
-pub(crate) use methods::{Api, HISTORY_WINDOW, status_fields, waiting_histories};
+pub(crate) use methods::surface::{table as operation_table, table_with as operation_table_with};
+pub(crate) use methods::{Api, Caller, HISTORY_WINDOW, status_fields, waiting_histories};
 
 use axum::extract::{Query as UrlQuery, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -20,7 +19,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sinex_protocol::{Access, COMMANDS, DATA_NOTICE, Reply};
+use sinex_protocol::{Access, DATA_NOTICE};
 use sinex_query::{self as query};
 use sinex_store::query::Page;
 use std::net::SocketAddr;
@@ -132,21 +131,19 @@ fn actor(access: Access) -> &'static str {
     }
 }
 
-/// A reply as an HTTP response: a failure's status comes from the shared
-/// table, so `/v1` answers a missing event 404 and a bad query 400.
-fn respond(reply: Reply) -> Response {
-    let status = reply
-        .failure()
-        .and_then(|failure| failure.kind.http_status())
-        .and_then(|code| StatusCode::from_u16(code).ok());
-    let status = match (&reply, status) {
-        (Reply::Ok { .. }, _) => StatusCode::OK,
-        (_, Some(status)) => status,
-        // A kind with no HTTP status (the daemon reporting a part of itself
-        // not running) is still not a success.
-        (_, None) => StatusCode::SERVICE_UNAVAILABLE,
-    };
-    (status, Json(reply)).into_response()
+/// Before a stream starts, a refusal has the same shape as any other answer.
+fn refusal(failure: impl Into<command_surface::Failure>) -> Response {
+    let failure = failure.into();
+    let status = failure
+        .kind
+        .http_status()
+        .and_then(|code| StatusCode::from_u16(code).ok())
+        .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    (
+        status,
+        Json(command_surface::Answer::<Value>::error(failure)),
+    )
+        .into_response()
 }
 
 #[expect(
@@ -154,42 +151,30 @@ fn respond(reply: Reply) -> Response {
     reason = "return the HTTP response directly to the handler"
 )]
 fn authorize(state: &AppState, headers: &HeaderMap, needs: Access) -> Result<Access, Response> {
-    credential(state, headers, needs)
-        .map_err(|(status, failure)| (status, Json(Reply::failed(failure))).into_response())
-}
-
-fn credential(
-    state: &AppState,
-    headers: &HeaderMap,
-    needs: Access,
-) -> Result<Access, (StatusCode, command_surface::Failure)> {
+    let unauthorized = |message| {
+        let failure = Error::refused(message).failure();
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(command_surface::Answer::<Value>::error(failure)),
+        )
+            .into_response()
+    };
     let presented = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .map(str::trim)
-        .ok_or_else(|| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Error::refused("no token: send `Authorization: Bearer <token>`").failure(),
-            )
-        })?;
-    let granted = state.tokens.grant(presented).ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Error::refused("unknown token").failure(),
-        )
-    })?;
+        .ok_or_else(|| unauthorized("no token: send `Authorization: Bearer <token>`"))?;
+    let granted = state
+        .tokens
+        .grant(presented)
+        .ok_or_else(|| unauthorized("unknown token"))?;
     if granted < needs {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Error::refused(format!(
-                "this token grants {} access; the request needs {}",
-                actor(granted),
-                actor(needs),
-            ))
-            .failure(),
-        ));
+        return Err(refusal(Error::refused(format!(
+            "this token grants {} access; the request needs {}",
+            actor(granted),
+            actor(needs),
+        ))));
     }
     Ok(granted)
 }
@@ -201,12 +186,15 @@ pub(crate) fn router(
     commits: watch::Receiver<u64>,
     read_models: watch::Receiver<()>,
 ) -> Router {
-    let mut router = Router::new().route("/v1", post(call));
+    let mut router = Router::new();
     for route in declared_routes() {
         router = router.route(route, post(surface_call));
     }
     router
-        .route("/v1/commands", get(commands))
+        .route(
+            "/v1/commands",
+            get(|| async { Json(sinex_commands::declarations().descriptions()) }),
+        )
         .route("/v1/follow", get(follow))
         .route("/v1/backup/prepare", get(backup_prepare))
         .layer(axum::middleware::from_fn(same_protocol))
@@ -234,23 +222,9 @@ fn declared_routes() -> impl Iterator<Item = &'static str> {
 /// an MCP server older than the daemon relaunches as the installed program
 /// on it. A request that names no protocol is served.
 async fn same_protocol(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    let Some(refusal) = other_protocol(&request) else {
-        return next.run(request).await;
-    };
-    let status = refusal
-        .kind
-        .http_status()
-        .and_then(|code| StatusCode::from_u16(code).ok())
-        .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-    // Each route refuses in the shape its client reads.
-    if declared_routes().any(|route| route == request.uri().path()) {
-        (
-            status,
-            Json(command_surface::Answer::<Value>::error(refusal)),
-        )
-            .into_response()
-    } else {
-        (status, Json(Reply::failed(refusal))).into_response()
+    match other_protocol(&request) {
+        Some(failure) => refusal(failure),
+        None => next.run(request).await,
     }
 }
 
@@ -287,17 +261,6 @@ pub(crate) fn protocol_mismatch(
     .with_code("daemon_protocol_mismatch")
 }
 
-async fn call(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<sinex_protocol::Call>,
-) -> Response {
-    match authorize(&state, &headers, request.request.access()) {
-        Ok(granted) => respond(state.api.call(request, granted).await),
-        Err(r) => r,
-    }
-}
-
 /// Who writes through a bearer token: the operator's token writes as the
 /// operator, an agent token as an agent the token does not name, and a read
 /// token, which cannot write, is unattributed.
@@ -327,15 +290,9 @@ async fn surface_call(
     uri: axum::http::Uri,
     body: axum::body::Bytes,
 ) -> Response {
-    let granted = match credential(&state, &headers, Access::Read) {
+    let granted = match authorize(&state, &headers, Access::Read) {
         Ok(granted) => granted,
-        Err((status, failure)) => {
-            return (
-                status,
-                Json(command_surface::Answer::<Value>::error(failure)),
-            )
-                .into_response();
-        }
+        Err(response) => return response,
     };
     let caller = state.api.caller(granted).await;
     let access = surface_access(granted);
@@ -354,32 +311,6 @@ async fn surface_call(
     .await;
     let (parts, body) = response.into_parts();
     Response::from_parts(parts, axum::body::Body::from(body))
-}
-
-async fn commands() -> Json<Value> {
-    Json(Value::Array(
-        COMMANDS
-            .iter()
-            .map(|c| {
-                json!({
-                    "name": c.name,
-                    "summary": c.summary,
-                    "examples": c.examples,
-                    "access": c.access,
-                    "mcp": c.mcp,
-                    "latency": c.latency(),
-                    "default_deadline_ms": c.default_deadline().as_millis(),
-                    "args": c.args.iter().map(|a| json!({
-                        "name": a.name,
-                        "kind": format!("{:?}", a.kind).to_lowercase(),
-                        "required": a.required,
-                        "positional": a.positional,
-                        "help": a.help,
-                    })).collect::<Vec<_>>(),
-                })
-            })
-            .collect(),
-    ))
 }
 
 #[derive(Deserialize)]
@@ -430,7 +361,7 @@ async fn follow(
         .transpose()
     {
         Ok(position) => position,
-        Err(error) => return respond(Reply::failed(error)),
+        Err(error) => return refusal(error),
     };
     let deadline = match params
         .deadline
@@ -439,7 +370,7 @@ async fn follow(
         .transpose()
     {
         Ok(deadline) => deadline.unwrap_or_default(),
-        Err(failure) => return respond(Reply::failed(failure)),
+        Err(failure) => return refusal(failure),
     };
     let duration = deadline.duration(Some(sinex_protocol::default_deadline(
         command_surface::LatencyClass::Read,
@@ -448,10 +379,10 @@ async fn follow(
     let ctx = state.api.context();
     let bound = match query::bind(&params.query, &ctx) {
         Ok(q) => q,
-        Err(e) => return respond(Reply::failed(e.failure(&params.query))),
+        Err(e) => return refusal(e.failure(&params.query)),
     };
     if let Err(refused) = sinex_store::query::followable(&bound) {
-        return respond(Reply::failed(Error::from(refused)));
+        return refusal(Error::from(refused));
     }
     let reads_needed = bound.read_dependencies(true);
     let (tx, rx) = mpsc::channel::<Result<Event, std::convert::Infallible>>(64);

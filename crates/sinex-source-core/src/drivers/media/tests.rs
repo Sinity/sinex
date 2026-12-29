@@ -4,16 +4,16 @@ use super::*;
 fn segments_are_stored_one_per_poll_in_order_and_removed_after() {
     let dir = std::env::temp_dir().join(format!("sinex-media-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
-    for (stem, body) in [
-        ("000002-000003.screen", b"bb".as_slice()),
-        ("000001-000002.screen", b"a"),
-    ] {
-        let partial = dir.join(format!("{stem}.jpg.partial"));
-        std::fs::write(&partial, body).unwrap();
-        publish_segment(&dir, &partial, stem, "jpg", &json!({"kind": "screen"})).unwrap();
+    for (time, body) in [(200, b"a".as_slice()), (100, b"bb")] {
+        let recording = Recording::begin(&dir).unwrap();
+        std::fs::write(recording.partial("jpg"), body).unwrap();
+        recording
+            .publish("jpg", json!({"kind":"screen","started_ns":time}))
+            .unwrap();
     }
     // A segment still being written is not complete.
-    std::fs::write(dir.join("000003-000004.screen.jpg.partial"), b"c").unwrap();
+    let recording = Recording::begin(&dir).unwrap();
+    std::fs::write(recording.partial("jpg"), b"c").unwrap();
     let mut media = Media {
         staged: None,
         spool: dir.clone(),
@@ -25,10 +25,12 @@ fn segments_are_stored_one_per_poll_in_order_and_removed_after() {
     };
     let first = media.poll(&Value::Null).unwrap().material.unwrap();
     assert_eq!(first.bytes, b"a");
+    assert_eq!(first.manifest.detail("started_ns"), 200);
     assert_eq!(first.records, vec![(0, 1)]);
     let cursor = (first.cursor_at)(1).unwrap();
     let second = media.poll(&cursor).unwrap().material.unwrap();
     assert_eq!(second.bytes, b"bb");
+    assert_eq!(second.manifest.detail("started_ns"), 100);
     assert_eq!(second.part_index, 1);
     assert!(
         media
@@ -40,6 +42,40 @@ fn segments_are_stored_one_per_poll_in_order_and_removed_after() {
     assert_eq!(media.committed(&cursor).unwrap(), 1);
     assert_eq!(complete(&dir).unwrap().len(), 1);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[devkit::test]
+fn a_timestamp_cursor_does_not_authorize_deleting_an_earlier_unread_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path();
+    let mut media = Media {
+        staged: None,
+        spool: spool.to_owned(),
+        input: InputRef {
+            kind: "media".into(),
+            locator: "audio".into(),
+            host: "h".into(),
+        },
+    };
+    let old = "000002-000003.audio";
+    let cursor = json!({"last":old,"material":MaterialId::new(),"part_index":1});
+    for stem in ["000001-000002.audio", old] {
+        std::fs::write(spool.join(format!("{stem}.wav")), stem).unwrap();
+        std::fs::write(spool.join(format!("{stem}.json")), "{}").unwrap();
+    }
+    assert_eq!(media.committed(&cursor).unwrap(), 1);
+    let recording = Recording::begin(spool).unwrap();
+    std::fs::write(recording.partial("wav"), b"new").unwrap();
+    let data = recording.publish("wav", json!({"kind":"audio"})).unwrap();
+    let next = media.poll(&cursor).unwrap().material.unwrap();
+    assert_eq!(next.bytes, b"new");
+    let mut committed = (next.cursor_at)(3).unwrap();
+    committed["keep_files"] = json!([data.as_os_str().as_bytes()]);
+    assert_eq!(media.committed(&committed).unwrap(), 0);
+    assert!(data.exists());
+    committed["keep_files"] = json!([]);
+    assert_eq!(media.committed(&committed).unwrap(), 1);
+    assert!(spool.join("000001-000002.audio.wav").exists());
 }
 
 #[devkit::test]
@@ -66,18 +102,14 @@ fn place_moves_whole_bytes_and_syncs_the_directory_after_renaming() {
 #[devkit::test]
 fn publish_segment_syncs_before_rename() {
     let dir = tempfile::tempdir().unwrap();
-    let partial = dir.path().join("segment.audio.ogg.partial");
+    let recording = Recording::begin(dir.path()).unwrap();
+    let partial = recording.partial("ogg");
     // This readable file cannot be synced. Its final name must never appear
     // when syncing fails, even though a rename of the link would succeed.
     std::os::unix::fs::symlink("/dev/null", &partial).unwrap();
-    let error = publish_segment(
-        dir.path(),
-        &partial,
-        "segment.audio",
-        "ogg",
-        &json!({"kind": "audio"}),
-    )
-    .unwrap_err();
+    let error = recording
+        .publish("ogg", json!({"kind":"audio"}))
+        .unwrap_err();
     assert_eq!(error.raw_os_error(), Some(22));
     assert_eq!(
         std::fs::read_link(&partial).unwrap(),
@@ -86,10 +118,10 @@ fn publish_segment_syncs_before_rename() {
     assert_eq!(complete(dir.path()).unwrap(), Vec::new());
     assert_eq!(
         serde_json::from_slice::<Value>(
-            &std::fs::read(dir.path().join("segment.audio.json")).unwrap()
+            &std::fs::read(dir.path().join("m00000000000000000001.json")).unwrap()
         )
         .unwrap(),
-        json!({"kind": "audio"})
+        json!({"kind": "audio", "media_segment":"m00000000000000000001"})
     );
 }
 

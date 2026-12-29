@@ -125,3 +125,86 @@ async fn failed_request_response_rolls_back_effect_and_receipt(db: devkit::pg::T
             .is_none()
     );
 }
+
+#[devkit::test]
+async fn requests_planned_at_one_position_commit_only_the_winning_step(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_model::planned_read::{PlannedRead, Test};
+    let url = db.url(None);
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    let [a, b] = batches(&mut conn, ["first", "second"]).await;
+    let mut read = PlannedRead::new(sinex_store::query::current_seq(&mut conn).await.unwrap());
+    read.read(
+        "command.imported",
+        &["hostname"],
+        &["h".into()],
+        Test::Equals,
+    );
+    let check = unchanged_since(
+        read,
+        ReadScope::All {
+            conflict: "hostname changed",
+        },
+    );
+    let (handle, queues) = channels();
+    let writer = tokio::spawn(run(
+        url.clone(),
+        claim(conn).await.unwrap(),
+        queues,
+        Arc::new(sinex_store::NoDerivations),
+        None,
+    ));
+    let begin = |id: &str| {
+        handle.begin_request(
+            "agent".into(),
+            id.into(),
+            "agent".into(),
+            serde_json::json!({}),
+        )
+    };
+    let left = begin("first").await.unwrap().operation;
+    let right = begin("second").await.unwrap().operation;
+    let send = |operation, batch| {
+        handle.submit_request(
+            Priority::Live,
+            batch,
+            RequestStep {
+                request: StepRequest::Accepted(operation),
+                index: 0,
+                response: Arc::new(|outcome| Ok(serde_json::json!(outcome.admitted_ids))),
+            },
+            Arc::new(|| Ok(())),
+            Some(check.clone()),
+        )
+    };
+    let (one, two) = tokio::join!(send(left, Some(a)), send(right, Some(b)));
+    let (won, lost, committed) = match (one, two) {
+        (Ok(done), Err(WriteError::Stale(reason))) if reason == "hostname changed" => {
+            (left, right, done)
+        }
+        (Err(WriteError::Stale(reason)), Ok(done)) if reason == "hostname changed" => {
+            (right, left, done)
+        }
+        _ => panic!("exactly one request must commit and the other must conflict"),
+    };
+    // A reply-only write is subject to the same plan. A committed retry,
+    // however, must return its original result even after the plan is stale.
+    assert!(matches!(send(lost, None).await, Err(WriteError::Stale(_))));
+    assert_eq!(send(won, None).await.unwrap().reply, committed.reply);
+    drop(handle);
+    writer.await.unwrap().unwrap();
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    assert!(
+        sinex_store::requests::step(&mut conn, lost, 0)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let events: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM core.events")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(committed.reply, Some(serde_json::json!(events)));
+}

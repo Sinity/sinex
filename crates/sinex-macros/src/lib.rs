@@ -31,7 +31,6 @@
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
-use syn::ext::IdentExt;
 use syn::parse::Parse;
 use syn::{Data, DeriveInput, Fields, Ident, LitStr, Type, parse_macro_input};
 
@@ -50,16 +49,6 @@ pub fn db_check(input: TokenStream) -> TokenStream {
     match expand_db_check(&input) {
         Ok(tokens) => tokens.into(),
         Err(e) => e.to_compile_error().into(),
-    }
-}
-
-/// Return the serialized tag of an internally tagged enum.
-#[proc_macro_derive(TagName, attributes(serde))]
-pub fn tag_name(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    match expand_tag_name(&input) {
-        Ok(tokens) => tokens.into(),
-        Err(error) => error.to_compile_error().into(),
     }
 }
 
@@ -102,71 +91,6 @@ fn serde_value(attrs: &[syn::Attribute], key: &str) -> syn::Result<Option<LitStr
         }
     }
     Ok(value)
-}
-
-fn expand_tag_name(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
-    let name = &input.ident;
-    let Data::Enum(data) = &input.data else {
-        return Err(syn::Error::new_spanned(name, "TagName derives on enums"));
-    };
-    let tag = serde_value(&input.attrs, "tag")?
-        .ok_or_else(|| syn::Error::new_spanned(name, "TagName needs #[serde(tag = \"name\")]"))?;
-    // Report the tag requirement at the literal. The parser sees only the
-    // string contents, so its token diagnostic has no useful source span.
-    let Ok(method) = syn::parse_str::<Ident>(&tag.value()) else {
-        return Err(syn::Error::new_spanned(
-            &tag,
-            "the tag must be a Rust method name",
-        ));
-    };
-    let rename_all = serde_value(&input.attrs, "rename_all")?;
-    if let Some(rename) = &rename_all
-        && !matches!(rename.value().as_str(), "snake_case" | "kebab-case")
-    {
-        return Err(syn::Error::new_spanned(
-            rename,
-            "TagName supports snake_case and kebab-case",
-        ));
-    }
-    let mut arms = Vec::new();
-    for variant in &data.variants {
-        let ident = &variant.ident;
-        let text = match serde_value(&variant.attrs, "rename")? {
-            Some(text) => text,
-            None => {
-                let name = ident.unraw().to_string();
-                let renamed = match rename_all.as_ref().map(LitStr::value).as_deref() {
-                    Some(rule @ ("snake_case" | "kebab-case")) => {
-                        let mut text = String::new();
-                        for (index, character) in name.chars().enumerate() {
-                            if index > 0 && character.is_uppercase() {
-                                text.push(if rule == "snake_case" { '_' } else { '-' });
-                            }
-                            // Serde lowercases only ASCII in variant names.
-                            text.push(character.to_ascii_lowercase());
-                        }
-                        text
-                    }
-                    _ => name,
-                };
-                LitStr::new(&renamed, ident.span())
-            }
-        };
-        let pattern = match &variant.fields {
-            Fields::Unit => quote!(Self::#ident),
-            Fields::Named(_) => quote!(Self::#ident { .. }),
-            Fields::Unnamed(_) => quote!(Self::#ident(..)),
-        };
-        arms.push(quote!(#pattern => #text));
-    }
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
-    Ok(quote! {
-        impl #impl_generics #name #ty_generics #where_clause {
-            pub fn #method(&self) -> &'static str {
-                match self { #(#arms),* }
-            }
-        }
-    })
 }
 
 enum Key {

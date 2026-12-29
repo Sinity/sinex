@@ -54,7 +54,8 @@ pub(crate) struct SamplerState {
     pub last_error_at: Option<Timestamp>,
     pub storage: Vec<storage::Volume>,
     #[serde(skip)]
-    history: storage::History,
+    // Status readers clone only a handle to the sampler's multi-day history.
+    history: std::sync::Arc<storage::History>,
 }
 
 impl SamplerState {
@@ -62,7 +63,7 @@ impl SamplerState {
         &mut self,
         stored: impl IntoIterator<Item = (u64, Timestamp, u64)>,
     ) {
-        self.history.resume(stored);
+        std::sync::Arc::make_mut(&mut self.history).resume(stored);
     }
 
     pub(crate) fn observe_storage(
@@ -70,7 +71,7 @@ impl SamplerState {
         at: Timestamp,
         observed: impl IntoIterator<Item = (String, std::result::Result<(u64, u64), String>)>,
     ) {
-        self.storage = self.history.observe(at, observed);
+        self.storage = std::sync::Arc::make_mut(&mut self.history).observe(at, observed);
     }
 }
 
@@ -180,18 +181,19 @@ pub(crate) async fn sample(
         readings.extend(state.storage.iter().filter_map(storage::Volume::reading));
     });
     for r in &readings {
-        let line = serde_json::to_vec(&Sample {
-            component: r.component.to_owned(),
-            name: r.name.clone(),
-            measures: r.measures.clone(),
-        })
-        .expect("samples serialize");
-        writer.append(at, &line)?;
+        writer.append_json(
+            at,
+            &Sample {
+                component: r.component.to_owned(),
+                name: r.name.clone(),
+                measures: r.measures.clone(),
+            },
+        )?;
     }
     // A sample is rare and small; sync it now rather than leaving up to a
     // segment's age of samples in the page cache, off the async workers.
-    if let Some(file) = writer.sync_later()? {
-        tokio::task::spawn_blocking(move || file.sync_data())
+    if let Some((data, times)) = writer.sync_later()? {
+        tokio::task::spawn_blocking(move || data.sync_data().and_then(|()| times.sync_data()))
             .await
             .map_err(std::io::Error::other)??;
     }

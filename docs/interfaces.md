@@ -9,8 +9,7 @@ deadlines, SSE framing, the status figure format, budget fitting) belong to comm
 [`command-surface`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/command-surface/README.md);
 the watch rule schema, evaluator and decision function to common
 [signals](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md).
-The commands and options of a build are in its generated help, tool schemas and
-`GET /v1/commands`; this page describes the design they implement.
+The generated help, tool schemas and `GET /v1/commands` describe each build.
 
 ## Principles
 
@@ -42,10 +41,16 @@ The commands and options of a build are in its generated help, tool schemas and
 - Handlers hold only the read pool. Every write goes to the one
   [admission function](admission.md) as a request material plus events.
 - `sinexd` serves a Unix socket (mode 0600) and a loopback HTTP listener
-  ([configuration](operations.md#configuration)) with one protocol: `POST /v1`, `GET
-  /v1/commands` and SSE for `follow`. `sinexd admin request` runs the same table
-  offline. Each request presents a read, agent or operator token; remote access goes
-  through a proxy the deployment configures.
+  ([configuration](operations.md#configuration)). Each operation has a declared
+  POST route, such as `/v1/rows` or `/v1/stage`. The two event streams use
+  `GET /v1/follow` and `GET /v1/backup/prepare`. The public `GET /v1/commands`
+  lists the declared routes, argument and answer schemas and access levels. Calling
+  an operation or opening a stream requires a read, agent or operator token.
+  A deployment proxy handles remote access.
+- Offline, `sinexd admin` runs the same operations as the operator. Supply command
+  words to print the result or `request --request JSON` to exchange whole envelopes.
+  The database, store and identity file stay local to the process. A local stage
+  records absolute paths and waits for completion before the writer shuts down.
 - Requests are strict: unknown fields are refused, and a state change has no default
   scope. Health is its own route. The client names its protocol (a hash of the declared
   schemas) and build, and the daemon refuses another protocol before decoding. Only
