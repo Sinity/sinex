@@ -20,7 +20,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "samsung-sms",
     parser_version: 5,
     event_types: &["conversation.message"],
-    framer: Framer::export(frame, Framing::Csv),
+    framer: Framer::export(Framing::Csv),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -99,10 +99,6 @@ impl Parser for SmsParser {
             header.clone(),
         ))
     }
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Csv.frame(bytes, true)
 }
 
 pub fn driver(path: PathBuf, host: String) -> ExportArchive {

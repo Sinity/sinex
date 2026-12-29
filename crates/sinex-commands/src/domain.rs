@@ -8,30 +8,11 @@ use command_surface::{
 use serde_json::Value;
 use sinex_protocol::domain::*;
 
-pub(super) const CURATE: &str = "library_curate applies writes atomically in order. Each object names one act from tag, untag, reject, set, note, rate, collect, uncollect, move, judge, define_scale, define_property, define_tag, relate, dismiss, withdraw or undo. Reuse the request ID on retry.";
+pub(super) const CURATE: &str = "library_curate applies writes atomically in order. Each object names one act from tag, untag, reject, set, note, rate, collect, uncollect, move, judge, define_scale, define_property, define_tag, relate, dismiss, withdraw or undo. Reuse the request ID on retry. repeat: true means nothing new was written. Send a new request_id to apply it again.";
 
-/// A revision conditional on an old head, an additive act or a sequence
-/// that can reverse its own writes needs its original receipt on retry.
 pub(super) fn sets_state(arguments: &Value) -> bool {
-    let Some([write]) = arguments["writes"].as_array().map(Vec::as_slice) else {
-        return false;
-    };
-    write["expects"].is_null()
-        && matches!(
-            write["act"].as_str(),
-            Some(
-                "tag"
-                    | "untag"
-                    | "reject"
-                    | "set"
-                    | "rate"
-                    | "define_tag"
-                    | "define_scale"
-                    | "define_property"
-                    | "relate"
-                    | "dismiss"
-            )
-        )
+    <LibraryCurate as serde::Deserialize>::deserialize(arguments)
+        .is_ok_and(|request| CurationAct::sets_state(&request.writes))
 }
 
 enum Exposure {

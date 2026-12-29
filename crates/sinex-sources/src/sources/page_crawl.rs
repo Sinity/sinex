@@ -30,10 +30,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     purpose: "page content for recall and search over what was read",
     parser: "page-fetch",
     event_types: &["page.fetched"],
-    framer: sinex_source_core::Framer::export(
-        sinex_source_core::drivers::media::whole,
-        sinex_source_core::drivers::export_archive::Framing::Whole,
-    ),
+    framer: sinex_source_core::Framer::MEDIA,
     parser_version: 4,
     ..SourceSpec::of_class(Class::Guarded)
 };
@@ -405,7 +402,7 @@ impl sinex_source_core::Reader for Crawl {
                     previous_part: previous.material,
                     reading_order: sinex_source_core::drivers::reading_order(&manifest),
                     manifest,
-                    cursor_at: Box::new({
+                    cursor_at: std::sync::Arc::new({
                         let cursor =
                             move |_| serde_json::to_value(&next).expect("cursor serializes");
                         move |end| Ok(cursor(end))

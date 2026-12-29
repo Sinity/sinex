@@ -34,7 +34,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         "journal.directive",
         "journal.imported",
     ],
-    framer: sinex_source_core::Framer::export(framing::complete, TRANSACTIONS),
+    framer: sinex_source_core::Framer::export(TRANSACTIONS),
     ..SourceSpec::of_class(Class::Guarded)
 };
 

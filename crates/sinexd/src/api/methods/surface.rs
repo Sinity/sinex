@@ -29,53 +29,13 @@ pub(crate) fn table_with(
     table
         .bind("snapshot", replay::Snapshot)
         .expect("snapshot binds a consumer cursor");
-    table
-        .bind("material_bytes", reads::MaterialBytes(api.clone()))
-        .expect("material bytes bind the range reader");
+    reads::bind(&mut table, &api);
     table
         .bind("lifecycle", lifecycle::Named(api.clone()))
         .expect("lifecycle binds a named selection");
     table
-        .bind("event_page", events::EventPage(api.clone()))
-        .expect("event page binds a list of IDs");
-    table
-        .bind("execution", events::Execution(api.clone()))
-        .expect("execution binds an exact UUID");
-    table
-        .bind("public_context", reads::PublicContext(api.clone()))
-        .expect("public context binds the policy read");
-    table
-        .bind("rows", RowsOperation(api.clone()))
+        .bind("rows", RowsOperation(api))
         .expect("rows binds its declared request and reply");
-    table
-        .bind("status", reads::StatusOperation(api.clone()))
-        .expect("status binds its declared request and reply");
-    table
-        .bind("sql", reads::SqlOperation(api.clone()))
-        .expect("SQL binds its typed request and page");
-    for fields in [false, true] {
-        table
-            .bind(
-                if fields { "fields" } else { "kinds" },
-                reads::KindsOperation {
-                    api: api.clone(),
-                    fields,
-                },
-            )
-            .expect("declaration reads bind their typed request");
-    }
-    table
-        .bind("saved", reads::SavedOperation(api.clone()))
-        .expect("saved questions bind their typed request");
-    table
-        .bind("complete", reads::CompleteOperation)
-        .expect("completion binds its typed request");
-    table
-        .bind("coverage", reads::CoverageOperation(api.clone()))
-        .expect("coverage binds its typed request");
-    table
-        .bind("discover", reads::DiscoverOperation(api))
-        .expect("discovery binds its typed request");
     table
         .check_bound()
         .expect("every declared operation has a handler");

@@ -86,7 +86,18 @@ impl DriverError {
     }
 }
 
+fn decode_cursor<T: serde::de::DeserializeOwned + Default>(
+    cursor: &Value,
+) -> Result<T, DriverError> {
+    if cursor.is_null() {
+        Ok(T::default())
+    } else {
+        serde_json::from_value(cursor.clone()).map_err(|e| DriverError::Cursor(e.to_string()))
+    }
+}
+
 /// What one poll of an input produced.
+#[derive(Clone)]
 pub struct Acquired {
     /// Reader cache committed with this poll, including a poll with no new material.
     pub memory: Option<sinex_model::ReaderMemory>,
@@ -101,6 +112,29 @@ pub struct Acquired {
 }
 
 impl Acquired {
+    fn without_material(input: InputRef, observation: ObservationFacts, cursor: Value) -> Self {
+        Self {
+            memory: None,
+            input,
+            observation,
+            revision: RevisionChange::Same,
+            material: None,
+            cursor_without_material: cursor,
+        }
+    }
+
+    fn unavailable(input: InputRef, cursor: &Value, reason: String) -> Self {
+        Self::without_material(
+            input,
+            ObservationFacts {
+                unavailable: Some(reason),
+                observed_at: Some(sinex_model::Timestamp::now()),
+                ..Default::default()
+            },
+            cursor.clone(),
+        )
+    }
+
     /// Whether this acquisition starts the binding over from a new copy of
     /// its whole input, so the parser's carried state is dropped.
     pub fn starts_over(&self) -> Result<bool, DriverError> {
@@ -144,6 +178,7 @@ impl std::fmt::Debug for StoredBytes {
     }
 }
 
+#[derive(Clone)]
 pub struct NewMaterial {
     pub id: MaterialId,
     /// In-memory decoded record bytes. `FramedFile` supplies these ranges
@@ -158,10 +193,10 @@ pub struct NewMaterial {
     pub previous_part: Option<MaterialId>,
     pub manifest: sinex_model::Manifest,
     /// Which of two readings is newer, by the record's offset.
-    pub reading_order: Box<dyn Fn(usize) -> ReadingOrder + Send + Sync>,
+    pub reading_order: std::sync::Arc<dyn Fn(usize) -> ReadingOrder + Send + Sync>,
     /// The cursor after this record. Failures reading the stored bytes refuse the
     /// batch before its progress or readings become visible.
-    pub cursor_at: Box<dyn Fn(usize) -> Result<Value, DriverError> + Send + Sync>,
+    pub cursor_at: std::sync::Arc<dyn Fn(usize) -> Result<Value, DriverError> + Send + Sync>,
     /// A rewrite aligned against the previous revision: `records` holds only
     /// the records not read before. Its records are admitted as one batch, so
     /// the cursor never stops inside it (a resumed read would take the
@@ -509,17 +544,19 @@ impl Prepared<'_> {
 /// order of the reading it replaces.
 pub fn reading_order(
     manifest: &sinex_model::Manifest,
-) -> Box<dyn Fn(usize) -> ReadingOrder + Send + Sync> {
+) -> std::sync::Arc<dyn Fn(usize) -> ReadingOrder + Send + Sync> {
     if let Some(base) = manifest.order_base {
-        return Box::new(move |record_offset| {
+        return std::sync::Arc::new(move |record_offset| {
             ReadingOrder(base.saturating_add(record_offset as i64))
         });
     }
     if let Some(at) = manifest.read_at_ns {
-        return Box::new(move |_| ReadingOrder(at));
+        return std::sync::Arc::new(move |_| ReadingOrder(at));
     }
     let offset = manifest.file_offset.unwrap_or(0);
-    Box::new(move |record_offset| ReadingOrder(offset.saturating_add(record_offset as u64) as i64))
+    std::sync::Arc::new(move |record_offset| {
+        ReadingOrder(offset.saturating_add(record_offset as u64) as i64)
+    })
 }
 
 /// Listed ranges select the fresh records of an aligned rewrite. A source

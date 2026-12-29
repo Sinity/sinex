@@ -25,7 +25,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "google-fit",
     parser_version: 5,
     event_types: &["health.record"],
-    framer: Framer::export(frame, Framing::JsonArray("/Data Points")),
+    framer: Framer::export(Framing::JsonArray("/Data Points")),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -99,10 +99,6 @@ pub fn source() -> DeclaredSource<Stateless<FitParser>> {
         spec: SPEC,
         parser: Stateless(FitParser),
     }
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::JsonArray("/Data Points").frame(bytes, true)
 }
 
 pub fn driver(path: PathBuf, host: String) -> ExportArchive {

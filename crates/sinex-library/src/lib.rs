@@ -13,7 +13,6 @@ pub mod rank;
 pub mod reads;
 pub mod render;
 pub mod shown;
-pub mod shown_view;
 
 pub use items::{copy_key, new_id};
 pub use shown::{Shown, Tag, property, tags};

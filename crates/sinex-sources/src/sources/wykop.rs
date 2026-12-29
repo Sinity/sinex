@@ -43,7 +43,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         "notification.received",
         "account.setting",
     ],
-    framer: Framer::export(frame, Framing::Lines),
+    framer: Framer::export(Framing::Lines),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -457,10 +457,6 @@ fn warsaw(raw: &str) -> Result<Option<Timestamp>, RecordError> {
         .record_with(|| format!("invalid time {raw:?}"))?;
     let tz = jiff::tz::TimeZone::get("Europe/Warsaw").record("Europe/Warsaw")?;
     fields::local_instant(&tz, civil)
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Lines.frame(bytes, true)
 }
 
 /// The operator's own activity files; the observer feeds are other people's.

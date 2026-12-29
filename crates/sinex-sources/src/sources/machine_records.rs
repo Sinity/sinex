@@ -109,7 +109,6 @@ pub const EXPERIMENTS: SourceSpec = SourceSpec {
     parser: "machine-experiments",
     event_types: &["experiment.started", "experiment.run"],
     framer: sinex_source_core::Framer::export(
-        sinex_source_core::drivers::export_archive::frame_whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
     ),
     ..SourceSpec::of_class(Class::Open)

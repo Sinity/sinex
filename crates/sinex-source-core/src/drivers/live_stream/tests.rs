@@ -871,6 +871,7 @@ fn frame_bytes_are_distinct_from_citable_source_bytes_and_restart_offsets() {
         expected.extend_from_slice(&signed);
         signed.extend_from_slice(line);
         expected.extend_from_slice(blake3::hash(&signed).as_bytes());
+        expected.extend_from_slice(&(!(line.len() as u64)).to_le_bytes());
         expected.extend_from_slice(line);
     }
     assert_eq!(bytes, expected);
@@ -880,7 +881,7 @@ fn frame_bytes_are_distinct_from_citable_source_bytes_and_restart_offsets() {
     assert_eq!(material.manifest.detail("received_ns"), &json!([25, -6]));
     let saved = (material.cursor_at)(first.len()).unwrap();
     assert_eq!(saved["inner"]["through"], first.len());
-    assert_eq!(saved["inner"]["offset"], first.len() + 48);
+    assert_eq!(saved["inner"]["offset"], first.len() + 56);
     let next = stream(dir.path()).poll(&saved).unwrap();
     assert_eq!(lines_of(&next), ["next\n"]);
     assert_eq!(end_cursor(&next)["inner"]["offset"], bytes.len());
@@ -894,7 +895,13 @@ fn every_native_tear_keeps_exactly_the_committed_prefix_and_failed_bytes() {
     let mut signed = (payload.len() as u64).to_le_bytes().to_vec();
     signed.extend_from_slice(&25_i64.to_le_bytes());
     signed.extend_from_slice(payload);
-    let frame = [&signed[..16], blake3::hash(&signed).as_bytes(), payload].concat();
+    let frame = [
+        &signed[..16],
+        blake3::hash(&signed).as_bytes(),
+        &(!(payload.len() as u64)).to_le_bytes(),
+        payload,
+    ]
+    .concat();
     for cut in 0..=frame.len() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("000000000000.stream");
@@ -934,8 +941,38 @@ fn every_native_tear_keeps_exactly_the_committed_prefix_and_failed_bytes() {
 }
 
 #[devkit::test]
+fn a_damaged_length_cannot_promote_an_embedded_spool_to_capture() {
+    let frame = |bytes: &[u8]| {
+        [
+            records::header(Timestamp::now(), bytes).unwrap().as_slice(),
+            bytes,
+        ]
+        .concat()
+    };
+    let first = frame(b"nested one");
+    let payload = [first.as_slice(), &frame(b"nested two")].concat();
+    for length in [0, first.len() as u64] {
+        let mut bytes = frame(&payload);
+        // Both wrong offsets point at the beginning of a fully valid suffix.
+        bytes[..8].copy_from_slice(&length.to_le_bytes());
+        assert_eq!(
+            records::closed_frames(&bytes),
+            (vec![(0, bytes.len())], bytes.len())
+        );
+        assert_eq!(material_bytes(&bytes[..]).unwrap(), bytes);
+    }
+}
+
+#[devkit::test]
 fn closed_damage_resumes_only_at_a_verified_suffix() {
-    for (changed, tear_last) in [(0, false), (8, false), (16, false), (48, false), (48, true)] {
+    for (changed, tear_last) in [
+        (0, false),
+        (8, false),
+        (16, false),
+        (48, false),
+        (56, false),
+        (56, true),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("000000000000.stream");
         let mut writer = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
@@ -954,25 +991,20 @@ fn closed_damage_resumes_only_at_a_verified_suffix() {
             bytes.truncate(bytes.len() - 1);
         }
         std::fs::write(&path, &bytes).unwrap();
-        if changed == 0 {
-            // A longer declared payload still looks like an append in flight.
-            assert_eq!(backup_prefix(&path).unwrap(), boundary as u64);
-        } else {
-            assert_eq!(
-                backup_prefix(&path).unwrap_err().kind(),
-                std::io::ErrorKind::InvalidData
-            );
-        }
+        assert_eq!(
+            backup_prefix(&path).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
         assert_eq!(segment_records(dir.path(), 0).unwrap().count(), 1);
         let open = stream(dir.path()).poll(&Value::Null).unwrap();
         assert_eq!(lines_of(&open), ["first"]);
         let cursor = end_cursor(&open);
         assert!(stream(dir.path()).poll(&cursor).unwrap().material.is_none());
         let _drain = close_for_drain(dir.path()).unwrap();
-        let stop = if changed == 0 || tear_last {
+        let stop = if matches!(changed, 0 | 48) || tear_last {
             bytes.len()
         } else {
-            boundary + 48 + b"broken".len()
+            boundary + 56 + b"broken".len()
         };
         let closed = stream(dir.path()).poll(&cursor).unwrap();
         let material = closed.material.as_ref().unwrap();

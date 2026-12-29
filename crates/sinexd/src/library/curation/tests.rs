@@ -861,6 +861,49 @@ fn shown_parts(view: &Value) -> Value {
     json!({"tags": view["tags"], "properties": view["properties"], "parts": view["parts"]})
 }
 
+#[devkit::test]
+async fn item_shows_statements_with_support_in_citation_order(db: devkit::pg::TestDatabase) {
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.txt", "a").await;
+    let part = |name: &str| json!({"item":a,"revision":null,"rendition":null,"part":name});
+    let receipt = w
+        .curate(json!([
+            {"act":"tag","target":t(&a),"tag":"cat"},
+            {"act":"set","target":t(&a),"property":"medium","value":"ink"},
+            {"act":"set","target":t(&a),"property":"empty","value":null},
+            {"act":"reject","target":part("t=2-3"),"tag":"cat"},
+            {"act":"tag","target":part("t=1-2"),"tag":"cat"},
+            {"act":"note","target":part("t=3-4"),"text":"note only"}
+        ]))
+        .await;
+    let support = |index| {
+        json!([{
+            "record": written(&receipt,index), "level":"operator", "author":"operator", "cites":null
+        }])
+    };
+    let applied = |index| {
+        json!([{
+            "tag":"cat", "state":"applies", "level":"operator", "applied_by":support(index), "rejected_by":[]
+        }])
+    };
+    assert_eq!(
+        shown_parts(&view(&mut w, &a).await),
+        json!({
+            "tags":applied(0),
+            "properties":{
+                "medium":{"state":"value","level":"operator","value":"ink","supporting_records":support(1)},
+                "empty":{"state":"empty","level":"operator","supporting_records":support(2)}
+            },
+            "parts":[
+                {"target":part("t=1-2"),"properties":{},"tags":applied(4)},
+                {"target":part("t=2-3"),"properties":{},"tags":[{
+                    "tag":"cat","state":"rejected","level":"operator","applied_by":[],"rejected_by":support(3)
+                }]}
+            ]
+        })
+    );
+}
+
 async fn curation_events(w: &mut World, archived: bool) -> Vec<uuid::Uuid> {
     sqlx::query_scalar(
         "SELECT e.id FROM core.events e
@@ -977,21 +1020,19 @@ async fn shown_values_match_function_after_generated_history(db: devkit::pg::Tes
             }
             let expected = expected_shown_values(&mut w).await;
             for item in &items {
-                let of_item: Vec<shown::Values> = expected
-                    .iter()
-                    .filter(|values| &values.target.item == item)
-                    .cloned()
-                    .collect();
+                // These generated acts all refer to whole items.
                 let whole = Target {
                     item: item.clone(),
                     ..Target::default()
                 };
-                let (tags, properties, parts) =
-                    crate::library::views::shown_by_target(&whole, &of_item);
-                shown_seen |= !tags.is_empty() || !properties.is_empty() || !parts.is_empty();
+                let expected = expected.iter().find(|v| v.target == whole);
+                shown_seen |= expected.is_some();
+                let (tags, properties) = expected
+                    .map(|v| (json!(v.tags), json!(v.properties)))
+                    .unwrap_or_else(|| (json!([]), json!({})));
                 assert_eq!(
                     shown_parts(&view(&mut w, item).await),
-                    json!({"tags": tags, "properties": properties, "parts": parts}),
+                    json!({"tags": tags, "properties": properties, "parts": []}),
                     "case {case}, item {item}"
                 );
             }

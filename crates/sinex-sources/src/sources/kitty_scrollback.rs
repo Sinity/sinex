@@ -33,7 +33,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["scrollback.captured", "scrollback.window"],
     framer: sinex_source_core::Framer::export(
-        sinex_source_core::drivers::export_archive::frame_whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
     ),
     // What terminals show includes what was typed into them.

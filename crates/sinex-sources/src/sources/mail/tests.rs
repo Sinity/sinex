@@ -97,7 +97,7 @@ Message-ID: <two@x>\n\
 Subject: two\n\
 \n\
 body\n";
-    let (records, _) = sinex_source_core::drivers::export_archive::frame_mbox(mbox);
+    let (records, _) = MBOX.framer.frame(mbox);
     assert_eq!(records.len(), 2);
     let first = parse(&mbox[records[0].0..records[0].1]);
     assert_eq!(first.message_id.as_deref(), Some("one@x"));
@@ -286,7 +286,7 @@ fn equal_mbox_messages_without_ids_use_their_own_locations() {
     use sinex_model::EventPayload;
     let message = b"From a@x Mon Jan  1 00:00:00 2024\nSubject: x\n\nbody\n\n";
     let mbox = [message.as_slice(), message.as_slice()].concat();
-    let (records, _) = sinex_source_core::drivers::export_archive::frame_mbox(&mbox);
+    let (records, _) = MBOX.framer.frame(&mbox);
     assert_eq!(records.len(), 2);
     for (start, end) in records {
         let parsed = parse(&mbox[start..end]);

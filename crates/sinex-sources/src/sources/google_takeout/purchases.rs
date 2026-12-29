@@ -20,7 +20,7 @@ pub const PLAY_STORE: SourceSpec = SourceSpec {
     purpose: "apps installed, bought and reviewed",
     parser: "google-play-store",
     event_types: &["purchase.observed"],
-    framer: Framer::export(frame_play_store, Framing::JsonArray("")),
+    framer: Framer::export(Framing::JsonArray("")),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -31,7 +31,7 @@ pub const PURCHASES: SourceSpec = SourceSpec {
     purpose: "orders and reservations",
     parser: "google-purchases",
     event_types: &["purchase.observed"],
-    framer: Framer::export(frame_purchases, Framing::Whole),
+    framer: Framer::export(Framing::Whole),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -165,14 +165,6 @@ pub fn purchases() -> DeclaredSource<Stateless<PurchasesParser>> {
         spec: PURCHASES,
         parser: Stateless(PurchasesParser),
     }
-}
-
-pub fn frame_play_store(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::JsonArray("").frame(bytes, true)
-}
-
-pub fn frame_purchases(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Whole.frame(bytes, true)
 }
 
 pub fn select_play_store(member: &str) -> bool {

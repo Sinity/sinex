@@ -13,6 +13,21 @@ use sinex_protocol::rows::{Rows, RowsReply};
 use std::sync::{Arc, LazyLock};
 pub use steps::steps;
 
+/// Operations with durable receipts and the writes that can take a fresh
+/// identity when the caller supplied none.
+type ReceiptPolicy = (&'static str, fn(&serde_json::Value) -> bool);
+const RECEIPTS: &[ReceiptPolicy] = &[
+    ("rows", steps::fixed_subject),
+    ("library_curate", domain::sets_state),
+    ("lifecycle", |args| {
+        matches!(args["act"].as_str(), Some("archive" | "restore" | "undo"))
+            && matches!(
+                args["scope"]["by"].as_str(),
+                Some("events" | "materials" | "operation")
+            )
+    }),
+];
+
 /// Keep the accepted identity available even when no receipt arrived.
 /// A retry can carry the ID without copying the input into an error.
 pub fn request_failure(
@@ -26,10 +41,8 @@ pub fn request_failure(
             | FailureKind::NotRunning
             | FailureKind::Io
             | FailureKind::Internal
-    ) && matches!(
-        request.operation.as_str(),
-        "rows" | "lifecycle" | "library_curate"
-    ) {
+    ) && RECEIPTS.iter().any(|(name, _)| *name == request.operation)
+    {
         let id = serde_json::json!(request.request_id);
         let hint = error.hint.get_or_insert_default();
         if !hint.is_empty() {
@@ -548,26 +561,11 @@ impl Operations {
         domain::commands(&mut table, !admin);
         // Keep the content identity for additions and for writes whose
         // target might change when the same selection runs again.
-        let fresh = || uuid::Uuid::now_v7().to_string();
-        table
-            .state_request_ids("rows", steps::fixed_subject, fresh)
-            .expect("rows has declared steps");
-        table
-            .state_request_ids(
-                "lifecycle",
-                |args| {
-                    matches!(args["act"].as_str(), Some("archive" | "restore" | "undo"))
-                        && matches!(
-                            args["scope"]["by"].as_str(),
-                            Some("events" | "materials" | "operation")
-                        )
-                },
-                fresh,
-            )
-            .expect("named lifecycle write");
-        table
-            .state_request_ids("library_curate", domain::sets_state, fresh)
-            .expect("curation write");
+        for &(name, sets_state) in RECEIPTS {
+            table
+                .state_request_ids(name, sets_state, || uuid::Uuid::now_v7().to_string())
+                .expect("receipt for a declared operation");
+        }
         table
             .set_tool_default("read", "rows")
             .expect("rows belongs to the read tool");

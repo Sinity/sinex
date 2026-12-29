@@ -1,42 +1,38 @@
-//! SQL, status, declaration, saved-question, completion, coverage and discovery reads.
+//! Typed reads under a shared deadline, with operation-specific grants and pagination.
 use super::*;
+use command_surface::{JsonSchema, OperationTable};
+use serde::{Serialize, de::DeserializeOwned};
 use sinex_commands::Status;
-use sinex_protocol::reads::{Complete, Coverage, CoverageReply, Discover, Kinds, Saved};
+use sinex_protocol::{
+    FetchEvents, FetchMaterial, FetchedEvent, PublicContext, PublicContextRequest,
+    nats::ExecutionLookup,
+    reads::{Complete, Coverage, CoverageReply, Discover, Kinds, MaterialPage, Saved},
+    sql::{Sql, SqlReply},
+};
 
 /// Run `read` under the request's accepted read deadline and attach the
 /// data notice; a returned cursor becomes the ready request for the next page.
 pub(super) async fn answered<T: Send + 'static, F>(
     name: &'static str,
     context: &RequestContext,
-    arguments: &Value,
     read: F,
 ) -> SurfaceAnswer<T>
 where
     F: std::future::Future<Output = Result<(T, Option<String>)>> + Send + 'static,
 {
-    match crate::request_deadline::run(name, context, read).await {
-        Ok((value, cursor)) => {
-            let mut answer = SurfaceAnswer::ok(value);
-            answer
-                .envelope
-                .notes
-                .push(sinex_protocol::DATA_NOTICE.into());
-            if let Some(cursor) = cursor {
-                match read_continuation(context, arguments, Some(cursor)) {
-                    Ok(request) => answer.envelope.next.push(command_surface::Next {
-                        label: "next".into(),
-                        request,
-                    }),
-                    Err(error) => return SurfaceAnswer::error(error.failure()),
-                }
-            }
-            answer
-        }
+    let (value, cursor) = match crate::request_deadline::run(name, context, read).await {
+        Ok(page) => page,
+        Err(error) => return SurfaceAnswer::error(error.failure()),
+    };
+    let answer = SurfaceAnswer::ok(value).with_note(DATA_NOTICE);
+    let Some(cursor) = cursor else { return answer };
+    match read_continuation(context, &context.request().arguments, Some(cursor)) {
+        Ok(request) => answer.with_next("next", request),
         Err(error) => SurfaceAnswer::error(error.failure()),
     }
 }
 
-fn caller(context: &RequestContext, operation: &str) -> std::result::Result<Caller, Error> {
+fn caller(context: &RequestContext, operation: &str) -> Result<Caller> {
     context
         .caller()
         .identity::<Caller>()
@@ -44,253 +40,172 @@ fn caller(context: &RequestContext, operation: &str) -> std::result::Result<Call
         .ok_or_else(|| Error::refused(format!("{operation} needs an authenticated Sinex caller")))
 }
 
-pub(super) struct SqlOperation(pub Api);
+// Authentication and argument checks can reject the request before starting
+// the cancellable database work. Only SQL accepts native database errors.
+type ReadFuture<R> = OperationFuture<'static, Result<(R, Option<String>)>>;
+type Prepare<Q, R> = fn(Api, Q, &RequestContext) -> Result<ReadFuture<R>>;
 
-impl Operation for SqlOperation {
-    type Request = sinex_protocol::sql::Sql;
-    type Response = sinex_protocol::sql::SqlReply;
+struct Read<Q, R> {
+    api: Api,
+    name: &'static str,
+    prepare: Prepare<Q, R>,
+}
+
+impl<Q, R> Operation for Read<Q, R>
+where
+    Q: Serialize + DeserializeOwned + JsonSchema + Send + 'static,
+    R: Serialize + DeserializeOwned + JsonSchema + Send + 'static,
+{
+    type Request = Q;
+    type Response = R;
 
     fn accepts_native_failure_code(&self, code: &str, kind: command_surface::FailureKind) -> bool {
-        sinex_store::failure::accepts_database_failure_code(code, kind)
+        self.name == "sql" && sinex_store::failure::accepts_database_failure_code(code, kind)
     }
 
     fn execute(
         &self,
-        request: Self::Request,
+        request: Q,
         context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Self::Response>> {
+    ) -> OperationFuture<'_, SurfaceAnswer<R>> {
         Box::pin(async move {
-            let caller = match caller(&context, "SQL") {
-                Ok(caller) => caller,
-                Err(error) => return SurfaceAnswer::error(error.failure()),
-            };
-            let api = self.0.clone();
-            let cursor = context.request().cursor.clone();
-            answered("sql", &context, &context.request().arguments, async move {
-                let page = api
-                    .sql(&caller, request.sql, request.page_size, cursor)
-                    .await?;
-                let next = page.page.cursor.clone();
-                Ok((page, next))
-            })
-            .await
-        })
-    }
-}
-
-pub(super) struct StatusOperation(pub Api);
-
-impl Operation for StatusOperation {
-    type Request = Status;
-    type Response = Value;
-
-    fn execute(
-        &self,
-        request: Status,
-        context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
-        Box::pin(async move {
-            let caller = match caller(&context, "status") {
-                Ok(caller) => caller,
-                Err(error) => return SurfaceAnswer::error(error.failure()),
-            };
-            let api = self.0.clone();
-            let progress = context.clone();
-            answered("status", &context, &Value::Null, async move {
-                // The enclosing deadline cancels the read. Report which parts
-                // were still outstanding so its timeout can name them.
-                let report = move |stage: String, parts: u64| {
-                    progress.progress(stage, parts, None).ok();
-                };
-                Ok((api.status(&caller, request.brief, &report).await?, None))
-            })
-            .await
-        })
-    }
-}
-
-/// `kinds` lists declarations; `fields` lists the fields they declare.
-pub(super) struct KindsOperation {
-    pub api: Api,
-    pub fields: bool,
-}
-
-impl Operation for KindsOperation {
-    type Request = Kinds;
-    type Response = Value;
-    fn execute(
-        &self,
-        request: Kinds,
-        context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
-        Box::pin(async move {
-            let name = if self.fields { "fields" } else { "kinds" };
-            let caller = match caller(&context, name) {
-                Ok(caller) => caller,
-                Err(error) => return SurfaceAnswer::error(error.failure()),
-            };
-            let arguments = context.request().arguments.clone();
-            let cursor = context.request().cursor.clone();
-            let api = self.api.clone();
-            let fields = self.fields;
-            answered(name, &context, &arguments, async move {
-                let mut page = api
-                    .kind_fields_page(&caller, request.kind, request.page_size, cursor, fields)
-                    .await?;
-                let cursor = page
-                    .as_object_mut()
-                    .and_then(|page| page.remove("cursor"))
-                    .and_then(|cursor| cursor.as_str().map(str::to_owned));
-                Ok((page, cursor))
-            })
-            .await
-        })
-    }
-}
-
-pub(super) struct SavedOperation(pub Api);
-
-impl Operation for SavedOperation {
-    type Request = Saved;
-    type Response = Value;
-    fn execute(
-        &self,
-        _: Saved,
-        context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
-        Box::pin(async move {
-            let caller = match caller(&context, "saved") {
-                Ok(caller) => caller,
-                Err(error) => return SurfaceAnswer::error(error.failure()),
-            };
-            let api = self.0.clone();
-            answered("saved", &context, &Value::Null, async move {
-                let mut conn = api.acquire(&caller).await?;
-                let queries = sinex_store::query::saved_records(&mut conn).await?;
-                Ok((json!({ "queries": queries }), None))
-            })
-            .await
-        })
-    }
-}
-
-pub(super) struct CompleteOperation;
-
-impl Operation for CompleteOperation {
-    type Request = Complete;
-    type Response = Value;
-    fn execute(
-        &self,
-        request: Complete,
-        _: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
-        Box::pin(
-            async move { SurfaceAnswer::ok(json!({ "fields": query::complete(&request.query) })) },
-        )
-    }
-}
-
-pub(super) struct DiscoverOperation(pub Api);
-
-impl Operation for DiscoverOperation {
-    type Request = Discover;
-    type Response = Value;
-    fn execute(
-        &self,
-        request: Discover,
-        context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
-        Box::pin(async move {
-            let api = self.0.clone();
-            answered("discover", &context, &Value::Null, async move {
-                Ok((api.sources_discover(request.last_plan).await?, None))
-            })
-            .await
-        })
-    }
-}
-
-pub(super) struct CoverageOperation(pub Api);
-
-impl Operation for CoverageOperation {
-    type Request = Coverage;
-    type Response = CoverageReply;
-    fn execute(
-        &self,
-        request: Coverage,
-        context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<CoverageReply>> {
-        Box::pin(async move {
-            let caller = match caller(&context, "coverage") {
-                Ok(caller) => caller,
-                Err(error) => return SurfaceAnswer::error(error.failure()),
-            };
-            let api = self.0.clone();
-            answered("coverage", &context, &Value::Null, async move {
-                let day = |s: &str| {
-                    s.parse::<jiff::civil::Date>().map_err(|error| {
-                        Error::bad_value(format!(
-                            "expected a logical day like 2026-09-14, got {s}: {error}"
-                        ))
-                    })
-                };
-                let first = day(&request.first)?;
-                let last = day(&request.last)?;
-                if first > last {
-                    return Err(Error::bad_value(
-                        "the first coverage day must not follow the last",
-                    ));
-                }
-                let ctx = api.context();
-                let settings =
-                    sinex_model::time_settings::TimeSettings::from_parts(ctx.zone, ctx.day_start)?;
-                let mut conn = api.acquire(&caller).await?;
-                let mut tx = conn.begin().await?;
-                sinex_store::query::read_one_snapshot(&mut tx).await?;
-                let reply = crate::gaps::gaps(
-                    &mut tx,
-                    &settings,
-                    request.source.as_deref(),
-                    first,
-                    last,
-                    ctx.now,
-                )
-                .await?;
-                tx.commit().await?;
-                Ok((reply, None))
-            })
-            .await
-        })
-    }
-}
-
-pub(super) struct MaterialBytes(pub Api);
-impl Operation for MaterialBytes {
-    type Request = sinex_protocol::FetchMaterial;
-    type Response = sinex_protocol::reads::MaterialPage;
-    fn execute(
-        &self,
-        mut request: Self::Request,
-        context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Self::Response>> {
-        Box::pin(async move {
-            let scope = match events::Scope::authenticated(&context) {
-                Ok(caller) => caller,
-                Err(error) => return SurfaceAnswer::error(error.failure()),
-            };
-            if context.request().cursor.is_some() {
-                return SurfaceAnswer::error(
-                    Error::bad_value("use the returned byte offset to continue").failure(),
-                );
+            match (self.prepare)(self.api.clone(), request, &context) {
+                Ok(read) => answered(self.name, &context, read).await,
+                Err(error) => SurfaceAnswer::error(error.failure()),
             }
-            let api = self.0.clone();
-            let arguments = context.request().arguments.clone();
+        })
+    }
+}
+
+fn read<Q, R>(table: &mut OperationTable, api: &Api, name: &'static str, prepare: Prepare<Q, R>)
+where
+    Read<Q, R>: Operation,
+{
+    table
+        .bind(
+            name,
+            Read {
+                api: api.clone(),
+                name,
+                prepare,
+            },
+        )
+        .expect("read handler agrees with the declared request and reply");
+}
+
+pub(super) fn bind(table: &mut OperationTable, api: &Api) {
+    table
+        .bind("complete", CompleteOperation)
+        .expect("completion binds its typed request");
+    read::<Sql, SqlReply>(table, api, "sql", |api, request, context| {
+        let caller = caller(context, "SQL")?;
+        let cursor = context.request().cursor.clone();
+        Ok(Box::pin(async move {
+            let page = api
+                .sql(&caller, request.sql, request.page_size, cursor)
+                .await?;
+            let next = page.page.cursor.clone();
+            Ok((page, next))
+        }))
+    });
+    read::<Status, Value>(table, api, "status", |api, request, context| {
+        let caller = caller(context, "status")?;
+        let progress = context.clone();
+        Ok(Box::pin(async move {
+            let report = move |stage: String, parts: u64| {
+                progress.progress(stage, parts, None).ok();
+            };
+            Ok((api.status(&caller, request.brief, &report).await?, None))
+        }))
+    });
+    for name in ["kinds", "fields"] {
+        read::<Kinds, Value>(table, api, name, |api, request, context| {
+            let name = &context.request().operation;
+            let caller = caller(context, name)?;
+            let fields = name == "fields";
+            let cursor = context.request().cursor.clone();
+            Ok(Box::pin(async move {
+                api.kind_fields_page(&caller, request.kind, request.page_size, cursor, fields)
+                    .await
+            }))
+        });
+    }
+    read::<Saved, Value>(table, api, "saved", |api, _, context| {
+        let caller = caller(context, "saved")?;
+        Ok(Box::pin(async move {
+            let mut conn = api.acquire(&caller).await?;
+            let queries = sinex_store::query::saved_records(&mut conn).await?;
+            Ok((json!({ "queries": queries }), None))
+        }))
+    });
+    read::<Discover, Value>(table, api, "discover", |api, request, _| {
+        Ok(Box::pin(async move {
+            Ok((api.sources_discover(request.last_plan).await?, None))
+        }))
+    });
+    read::<Coverage, CoverageReply>(table, api, "coverage", |api, request, context| {
+        let caller = caller(context, "coverage")?;
+        Ok(Box::pin(async move {
+            let day = |s: &str| {
+                s.parse::<jiff::civil::Date>().map_err(|error| {
+                    Error::bad_value(format!(
+                        "expected a logical day like 2026-09-14, got {s}: {error}"
+                    ))
+                })
+            };
+            let first = day(&request.first)?;
+            let last = day(&request.last)?;
+            if first > last {
+                return Err(Error::bad_value(
+                    "the first coverage day must not follow the last",
+                ));
+            }
+            let ctx = api.context();
+            let settings =
+                sinex_model::time_settings::TimeSettings::from_parts(ctx.zone, ctx.day_start)?;
+            let mut conn = api.acquire(&caller).await?;
+            let mut tx = conn.begin().await?;
+            sinex_store::query::read_one_snapshot(&mut tx).await?;
+            let reply = crate::gaps::gaps(
+                &mut tx,
+                &settings,
+                request.source.as_deref(),
+                first,
+                last,
+                ctx.now,
+            )
+            .await?;
+            tx.commit().await?;
+            Ok((reply, None))
+        }))
+    });
+    read::<FetchEvents, Vec<FetchedEvent>>(table, api, "event_page", |api, request, context| {
+        let scope = events::Scope::authenticated(context);
+        Ok(Box::pin(async move {
+            Ok((api.events_for(&scope?, &request.events).await?, None))
+        }))
+    });
+    read::<ExecutionLookup, Value>(table, api, "execution", |api, request, context| {
+        let scope = events::Scope::authenticated(context);
+        Ok(Box::pin(async move {
+            Ok((api.fetch_execution(&scope?, request).await?, None))
+        }))
+    });
+    read::<FetchMaterial, MaterialPage>(
+        table,
+        api,
+        "material_bytes",
+        |api, mut request, context| {
+            let scope = events::Scope::authenticated(context)?;
+            if context.request().cursor.is_some() {
+                return Err(Error::bad_value("use the returned byte offset to continue"));
+            }
             // Same page size as the producer client. The next offset reaches
             // the rest even when the caller asks for a larger range.
             request.byte_budget = request
                 .byte_budget
-                .min(sinex_protocol::FetchMaterial::new(request.material).byte_budget);
-            answered("material_bytes", &context, &arguments, async move {
+                .min(FetchMaterial::new(request.material).byte_budget);
+            Ok(Box::pin(async move {
                 use sinex_protocol::FetchRefusalKind as Kind;
                 let mut conn = crate::request_deadline::acquire(&api.reads).await?;
                 sinex_store::query::set_grants(&mut conn, &scope.classes()).await?;
@@ -316,55 +231,50 @@ impl Operation for MaterialBytes {
                         })?;
                 tx.commit().await?;
                 Ok((page, None))
-            })
-            .await
-        })
-    }
+            }))
+        },
+    );
+    read::<PublicContextRequest, PublicContext>(table, api, "public_context", |api, _, context| {
+        if let Some(producer) = context.caller().identity::<crate::ingress::Producer>() {
+            if !producer
+                .requests
+                .read_grants
+                .get(&producer.name)
+                .is_some_and(|grant| grant.public_context)
+            {
+                return Err(Error::refused(
+                    "public context is not granted to this producer",
+                ));
+            }
+        } else {
+            caller(context, "public_context")?;
+        }
+        Ok(Box::pin(async move {
+            let provider = api.public_context()?;
+            let mut conn = api.reads.acquire().await?;
+            let mut tx = conn.begin().await?;
+            sinex_store::query::read_one_snapshot(&mut tx).await?;
+            let policy = provider
+                .snapshot(&mut tx, sinex_model::Timestamp::now())
+                .await?;
+            tx.commit().await?;
+            Ok((policy, None))
+        }))
+    });
 }
 
-pub(super) struct PublicContext(pub Api);
-impl Operation for PublicContext {
-    type Request = sinex_protocol::PublicContextRequest;
-    type Response = sinex_protocol::PublicContext;
+struct CompleteOperation;
 
+impl Operation for CompleteOperation {
+    type Request = Complete;
+    type Response = Value;
     fn execute(
         &self,
-        sinex_protocol::PublicContextRequest {}: Self::Request,
-        context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Self::Response>> {
-        Box::pin(async move {
-            let api = self.0.clone();
-            if let Some(producer) = context.caller().identity::<crate::ingress::Producer>() {
-                if !producer
-                    .requests
-                    .read_grants
-                    .get(&producer.name)
-                    .is_some_and(|grant| grant.public_context)
-                {
-                    return SurfaceAnswer::error(
-                        Error::refused("public context is not granted to this producer").failure(),
-                    );
-                }
-            } else if let Err(error) = caller(&context, "public_context") {
-                return SurfaceAnswer::error(error.failure());
-            }
-            answered(
-                "public_context",
-                &context,
-                &context.request().arguments,
-                async move {
-                    let provider = api.public_context()?;
-                    let mut conn = api.reads.acquire().await?;
-                    let mut tx = conn.begin().await?;
-                    sinex_store::query::read_one_snapshot(&mut tx).await?;
-                    let policy = provider
-                        .snapshot(&mut tx, sinex_model::Timestamp::now())
-                        .await?;
-                    tx.commit().await?;
-                    Ok((policy, None))
-                },
-            )
-            .await
-        })
+        request: Complete,
+        _: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
+        Box::pin(
+            async move { SurfaceAnswer::ok(json!({ "fields": query::complete(&request.query) })) },
+        )
     }
 }

@@ -145,7 +145,7 @@ impl Library<'_> {
         stored: Stored<'_>,
     ) -> R<Value> {
         if records.is_empty() {
-            return Ok(json!({"records":0}));
+            return Ok(Value::Null);
         }
         let n = records.len();
         let binding = format!("library.request:{actor}@{}", self.host);
@@ -172,25 +172,17 @@ impl Library<'_> {
         // inline it gave each caller's debug-build poll frame a ~15 KiB slot
         // per await site, enough to overflow a 2 MiB thread stack.
         let source = std::sync::Arc::new(library_source::request_source());
-        if let Some((receipt, planned_read)) = stored.planned {
-            let material = json!(acquired.material.as_ref().map(|material| material.id));
-            return Box::pin(crate::submit::request(
-                conn,
-                self.writer,
-                self.blobs,
-                source,
-                &binding,
-                self.host,
-                acquired,
+        let planned = stored.planned.is_some();
+        let admission = match stored.planned {
+            Some((receipt, read)) => {
+                let material = json!(acquired.material.as_ref().map(|material| material.id));
                 crate::submit::Admission::Step(
                     receipt.step(material),
-                    Some(curation::unchanged_since(planned_read)),
-                ),
-            ))
-            .await?
-            .reply
-            .ok_or_else(|| Error::internal("a curation request has no reply"));
-        }
+                    Some(curation::unchanged_since(read)),
+                )
+            }
+            None => crate::submit::Admission::Plain(None),
+        };
         let result = Box::pin(crate::submit::request(
             conn,
             self.writer,
@@ -199,19 +191,21 @@ impl Library<'_> {
             &binding,
             self.host,
             acquired,
-            crate::submit::Admission::Plain(None),
+            admission,
         ))
         .await?;
+        if planned {
+            return result
+                .reply
+                .ok_or_else(|| Error::internal("a curation request has no reply"));
+        }
         if result.outcome.failures > 0 {
             return Err(Error::bad_request(format!(
                 "{} of {n} library records failed to read back",
                 result.outcome.failures
             )));
         }
-        Ok(
-            json!({"records":n, "admitted":result.outcome.admitted, "replaced":result.outcome.replaced,
-            "material":result.material}),
-        )
+        Ok(Value::Null)
     }
 
     async fn item_or(&self, conn: &mut PgConnection, item: &str) -> R<Item> {

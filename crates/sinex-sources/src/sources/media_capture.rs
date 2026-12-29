@@ -37,10 +37,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "media-segment",
     parser_version: 3,
     event_types: &["media.segment", "capture.gap"],
-    framer: sinex_source_core::Framer::export(
-        media::whole,
-        sinex_source_core::drivers::export_archive::Framing::Whole,
-    ),
+    framer: sinex_source_core::Framer::MEDIA,
     // Whatever was on screen or within the microphone's reach.
     ..SourceSpec::of_class(Class::Guarded)
 };

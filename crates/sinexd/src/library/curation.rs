@@ -4,7 +4,7 @@
 //! and admitted only while the plan's reads still hold.
 use super::{Library, R, Receipt, Stored, VIA_API};
 use crate::Error;
-use crate::writer::{Priority, RequestStep, StepRequest};
+use crate::writer::{Priority, StepRequest};
 use serde_json::{Value, json};
 use sinex_library::curation::Snapshot;
 use sinex_library::plan::{self, Caller, Draft, Key, Outcome, PlanError, Planned};
@@ -172,12 +172,12 @@ impl Library<'_> {
             .collect();
         let written = plan::written(&planned.records);
         let receipt = Receipt {
-            request: StepRequest::Whole {
+            request: StepRequest::Whole(crate::writer::NewRequest {
                 caller: REQUESTS.into(),
                 id: planned.request.clone(),
                 actor: actor.to_owned(),
                 arguments: arguments(&planned.digest),
-            },
+            }),
             reply: json!({
                 "request": planned.request,
                 "writes": placed,
@@ -189,18 +189,12 @@ impl Library<'_> {
             // Nothing changes, and a retry must hear the same after others
             // have changed what this request found.
             crate::request_deadline::finish_read(conn).await?;
-            let reply = receipt.reply;
-            let step = RequestStep {
-                request: receipt.request,
-                index: 0,
-                response: Arc::new(move |_| Ok(reply.clone())),
-            };
             let admitted = self
                 .writer
                 .submit_request(
                     Priority::Live,
                     None,
-                    step,
+                    receipt.step(Value::Null),
                     Arc::new(|| Ok(())),
                     Some(unchanged_since(planned.planned_read)),
                 )

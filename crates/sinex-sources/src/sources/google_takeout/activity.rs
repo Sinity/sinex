@@ -25,7 +25,7 @@ pub const MY_ACTIVITY: SourceSpec = SourceSpec {
     parser: "google-my-activity",
     parser_version: 3,
     event_types: &["action.recorded"],
-    framer: Framer::export(frame, Framing::Delimited(CELL)),
+    framer: Framer::export(Framing::Delimited(CELL)),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -37,13 +37,9 @@ pub const YOUTUBE: SourceSpec = SourceSpec {
     parser: "google-youtube-history",
     parser_version: 5,
     event_types: &["video.watched", "video.searched"],
-    framer: Framer::export(frame, Framing::Delimited(CELL)),
+    framer: Framer::export(Framing::Delimited(CELL)),
     ..SourceSpec::of_class(Class::Guarded)
 };
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Delimited(CELL).frame(bytes, true)
-}
 
 pub struct MyActivityParser;
 

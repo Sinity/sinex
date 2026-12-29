@@ -144,12 +144,7 @@ impl DirSnapshot {
         state: &mut DirState,
         excluded: &[PathBuf],
     ) -> Result<Acquired, DriverError> {
-        let previous: Cursor = if cursor.is_null() {
-            Cursor::default()
-        } else {
-            serde_json::from_value(cursor.clone())
-                .map_err(|e| DriverError::Cursor(e.to_string()))?
-        };
+        let previous: Cursor = super::decode_cursor(cursor)?;
         state.release_admitted(cursor);
         if let Some(held) = &state.held {
             return held.material.acquired(cursor);
@@ -157,19 +152,11 @@ impl DirSnapshot {
         let facts = match state.access.facts(&self.root) {
             Ok(f) => f,
             Err(e) => {
-                return Ok(Acquired {
-                    memory: None,
-                    input: self.input(),
-                    observation: ObservationFacts {
-                        unavailable: Some(format!("{}: {e}", self.root.display())),
-                        changed: false,
-                        observed_at: Some(Timestamp::now()),
-                        ..Default::default()
-                    },
-                    revision: RevisionChange::Same,
-                    material: None,
-                    cursor_without_material: cursor.clone(),
-                });
+                return Ok(Acquired::unavailable(
+                    self.input(),
+                    cursor,
+                    format!("{}: {e}", self.root.display()),
+                ));
             }
         };
         // Sorted walk: a stable order makes materials and part cuts repeatable.
@@ -553,7 +540,7 @@ impl DirSnapshot {
                 previous_part,
                 reading_order: super::reading_order(&manifest),
                 manifest,
-                cursor_at: Box::new(move |end| Ok(cursor_at(end))),
+                cursor_at: std::sync::Arc::new(move |end| Ok(cursor_at(end))),
                 aligned: false,
                 removed,
                 owned_files: Vec::new(),

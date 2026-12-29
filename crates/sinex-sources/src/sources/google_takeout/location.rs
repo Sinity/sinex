@@ -21,7 +21,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     purpose: "where the operator was",
     parser: "google-location-history",
     event_types: &["location.sample"],
-    framer: Framer::export(frame, Framing::JsonArray("/locations")),
+    framer: Framer::export(Framing::JsonArray("/locations")),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -89,10 +89,6 @@ pub fn source() -> DeclaredSource<Stateless<LocationParser>> {
         spec: SPEC,
         parser: Stateless(LocationParser),
     }
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::JsonArray("/locations").frame(bytes, true)
 }
 
 pub fn driver(path: PathBuf, host: String) -> ExportArchive {

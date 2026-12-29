@@ -76,12 +76,7 @@ impl<A: Api + Send> Reader for ApiCursor<A> {
     }
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
-        let previous: Cursor = if cursor.is_null() {
-            Cursor::default()
-        } else {
-            serde_json::from_value(cursor.clone())
-                .map_err(|e| DriverError::Cursor(e.to_string()))?
-        };
+        let previous: Cursor = super::decode_cursor(cursor)?;
         let asked_at = Timestamp::now();
         let page = self.api.fetch(&previous.api)?;
         let observation = ObservationFacts {
@@ -94,15 +89,11 @@ impl<A: Api + Send> Reader for ApiCursor<A> {
                 api: page.next,
                 ..previous
             };
-            return Ok(Acquired {
-                memory: None,
-                input: self.api.input(),
+            return Ok(Acquired::without_material(
+                self.api.input(),
                 observation,
-                revision: RevisionChange::Same,
-                material: None,
-                cursor_without_material: serde_json::to_value(unchanged)
-                    .expect("cursor serializes"),
-            });
+                serde_json::to_value(unchanged).expect("cursor serializes"),
+            ));
         }
         let mut bytes = Vec::new();
         let mut records = Vec::with_capacity(page.records.len());
@@ -167,7 +158,7 @@ impl<A: Api + Send> Reader for ApiCursor<A> {
                 previous_part: previous.material,
                 reading_order: super::reading_order(&manifest),
                 manifest,
-                cursor_at: Box::new({
+                cursor_at: std::sync::Arc::new({
                     let cursor = cursor_at;
                     move |end| Ok(cursor(end))
                 }),

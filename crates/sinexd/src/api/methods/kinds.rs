@@ -19,7 +19,7 @@ impl Api {
         page: Option<u64>,
         cursor: Option<String>,
         fields: bool,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<String>)> {
         let size = usize::try_from(page.unwrap_or(50))
             .map_err(|error| Error::bad_request(format!("page size is out of range: {error}")))?;
         if size == 0 {
@@ -84,39 +84,20 @@ impl Api {
         let mut rows = vec![];
         for definition in &declarations {
             let declaration = definition.body();
+            let kind = &declaration.kind;
+            let prefix = format!("{}@{:020}/", kind.name, kind.version);
             if fields {
                 for field in sinex_query::catalog::declaration_fields(declaration).into_values() {
-                    rows.push(json!({"kind":declaration.kind,"field":field}));
+                    let id = format!("{prefix}{}", serde_json::to_string(&field.path)?);
+                    rows.push((id, json!({"kind":kind,"field":field})));
                 }
             } else {
-                rows.push(json!({"declaration":declaration,"hash":definition.hash()}));
+                rows.push((
+                    prefix,
+                    json!({"declaration":declaration,"hash":definition.hash()}),
+                ));
             }
         }
-        let identity = |row: &Value| -> Result<String> {
-            let reference = if fields {
-                &row["kind"]
-            } else {
-                &row["declaration"]["kind"]
-            };
-            let name = reference["name"]
-                .as_str()
-                .ok_or_else(|| Error::bad_request("missing kind name"))?;
-            let version = reference["version"]
-                .as_i64()
-                .ok_or_else(|| Error::bad_request("missing kind version"))?;
-            Ok(format!(
-                "{name}@{version:020}/{}",
-                if fields {
-                    row["field"]["path"].to_string()
-                } else {
-                    String::new()
-                }
-            ))
-        };
-        let mut rows = rows
-            .into_iter()
-            .map(|row| identity(&row).map(|id| (id, row)))
-            .collect::<Result<Vec<_>, _>>()?;
         rows.sort_by(|a, b| a.0.cmp(&b.0));
         let total = rows.len();
         let mut chosen = Vec::new();
@@ -164,8 +145,8 @@ impl Api {
         } else {
             None
         };
-        let result = json!({if fields {"fields"}else{"kinds"}:chosen,"total":total,"cursor":next});
+        let result = json!({if fields {"fields"}else{"kinds"}:chosen,"total":total});
         tx.commit().await?;
-        Ok(result)
+        Ok((result, next))
     }
 }

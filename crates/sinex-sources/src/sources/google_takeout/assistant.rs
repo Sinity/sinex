@@ -30,7 +30,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "google-assistant-notes",
     parser_version: 3,
     event_types: &["note.observed"],
-    framer: Framer::export(frame, Framing::Whole),
+    framer: Framer::export(Framing::Whole),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -148,10 +148,6 @@ pub fn source() -> DeclaredSource<Stateless<AssistantParser>> {
         spec: SPEC,
         parser: Stateless(AssistantParser),
     }
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Whole.frame(bytes, true)
 }
 
 pub fn select(member: &str) -> bool {

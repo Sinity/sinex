@@ -21,22 +21,15 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::OnDemand,
     purpose: "authored watch rules, delivery outcomes and forwarded evaluator reports",
     event_types: &["signal.rule", "signal.outcome", "signal.report"],
-    framer: Framer::export(
-        frame_complete,
-        Framing::Custom {
-            name: "signals-json-values",
-            frame,
-        },
-    ),
+    framer: Framer::export(Framing::Custom {
+        name: "signals-json-values",
+        frame,
+    }),
     ..SourceSpec::of_class(Class::Open)
 };
 
 /// Host JSON lines and a producer's complete JSON frame share exact byte
 /// record offsets, including pretty-printed frames and an unterminated final value.
-fn frame_complete(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    frame(bytes, true)
-}
-
 fn frame(bytes: &[u8], eof: bool) -> (Vec<(usize, usize)>, usize) {
     let mut records = Vec::new();
     let mut offset = 0;

@@ -51,9 +51,5 @@ pub fn frame(bytes: &[u8], eof: bool) -> (Vec<(usize, usize)>, usize) {
     (records, consumed)
 }
 
-pub fn complete(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    frame(bytes, true)
-}
-
 #[cfg(test)]
 mod tests;

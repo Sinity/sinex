@@ -23,7 +23,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "raindrop-export",
     parser_version: 2,
     event_types: &["bookmark.saved"],
-    framer: Framer::detected(frame, framing),
+    framer: Framer::detected(framing),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -197,10 +197,6 @@ fn framing(bytes: &[u8]) -> Framing {
     } else {
         Framing::Csv
     }
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    framing(bytes).frame(bytes, true)
 }
 
 /// A CSV export (`.csv`) or an API export (`.jsonl`), by the file's name.

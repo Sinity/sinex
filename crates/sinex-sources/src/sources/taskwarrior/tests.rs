@@ -10,7 +10,7 @@ const EXPORT: &[u8] = br#"[
 ]"#;
 
 fn tasks() -> Vec<TaskRevised> {
-    let (records, _) = frame(EXPORT);
+    let (records, _) = SPEC.framer.frame(EXPORT);
     records
         .iter()
         .map(|(start, end)| {
@@ -71,7 +71,7 @@ fn exports_and_replay_keep_the_admitted_task_revision() {
         let export = format!(
             r#"[{{"id":{id}, "status":"{status}", "urgency":{urgency}, "uuid":"u", "zeta":{{"z":1,"a":2}}}}]"#
         );
-        let (records, _) = frame(export.as_bytes());
+        let (records, _) = SPEC.framer.frame(export.as_bytes());
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(export.as_bytes()).unwrap();
         for bytes in [

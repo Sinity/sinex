@@ -102,7 +102,7 @@ async fn reader_for(context: &mut ReaderContext, mut scope: Scope) -> (SequenceR
     )
     .await
     .unwrap();
-    let mut saved_scope = scope.to_json();
+    let mut saved_scope = json!(scope);
     saved_scope["identity"] = build_identity().unwrap();
     saved_scope["selected_materials"] = json!(materials);
     saved_scope["sealed"] = json!(false);

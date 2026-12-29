@@ -5,10 +5,7 @@ use sinex_source_core::{
     DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     SourceSpec, Stateless, StatelessParser,
     discovery::DiscoverySpec,
-    drivers::{
-        Acquired,
-        export_archive::{Framing, frame_lines},
-    },
+    drivers::{Acquired, export_archive::Framing},
 };
 
 pub const REQUEST: SourceSpec = SourceSpec {
@@ -19,7 +16,7 @@ pub const REQUEST: SourceSpec = SourceSpec {
     parser: "query-request",
     parser_version: 3,
     event_types: &["operator.mark", "query.saved"],
-    framer: Framer::export(frame_lines, Framing::Lines),
+    framer: Framer::export(Framing::Lines),
     ..SourceSpec::of_class(Class::Guarded)
 };
 

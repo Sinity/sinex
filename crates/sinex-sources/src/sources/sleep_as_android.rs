@@ -35,7 +35,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "sleep-as-android",
     parser_version: 5,
     event_types: &["health.record"],
-    framer: Framer::export(frame, Framing::Csv),
+    framer: Framer::export(Framing::Csv),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -265,10 +265,6 @@ fn event(raw: &str) -> Result<Value, RecordError> {
     let at = fields::from_unix_ms(ms)?;
     let value = parts.next().and_then(|v| v.parse::<f64>().ok());
     Ok(json!({"kind": kind, "at": at, "value": value}))
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Csv.frame(bytes, true)
 }
 
 pub fn driver(path: PathBuf, host: String) -> ExportArchive {

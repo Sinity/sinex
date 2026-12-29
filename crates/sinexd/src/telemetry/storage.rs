@@ -63,7 +63,7 @@ impl Volume {
         };
         format!("disk: {left} until the filesystem of {components} is full")
     }
-    pub(super) fn reading(&self) -> Option<sinex_store::telemetry::Reading> {
+    pub(crate) fn reading(&self) -> Option<sinex_store::telemetry::Reading> {
         let mut measures = BTreeMap::from([
             ("available_bytes".into(), self.available_bytes? as f64),
             (

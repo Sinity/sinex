@@ -7,10 +7,7 @@ use sinex_source_core::{
     DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     SourceSpec, Stateless, StatelessParser,
     discovery::DiscoverySpec,
-    drivers::{
-        Acquired,
-        export_archive::{Framing, frame_lines},
-    },
+    drivers::{Acquired, export_archive::Framing},
 };
 
 pub const REQUEST: SourceSpec = SourceSpec {
@@ -20,7 +17,7 @@ pub const REQUEST: SourceSpec = SourceSpec {
     purpose: "decisions on whether two records are one occurrence",
     parser: "duplicate-request",
     event_types: &["curation.duplicate"],
-    framer: Framer::export(frame_lines, Framing::Lines),
+    framer: Framer::export(Framing::Lines),
     ..SourceSpec::of_class(Class::Guarded)
 };
 

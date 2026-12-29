@@ -18,7 +18,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "google-access-log",
     parser_version: 1,
     event_types: &["service.accessed", "account.device"],
-    framer: Framer::export(frame, Framing::Csv),
+    framer: Framer::export(Framing::Csv),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -135,10 +135,6 @@ pub fn source() -> DeclaredSource<AccessParser> {
         spec: SPEC,
         parser: AccessParser,
     }
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Csv.frame(bytes, true)
 }
 
 pub fn driver(path: PathBuf, host: String) -> ExportArchive {

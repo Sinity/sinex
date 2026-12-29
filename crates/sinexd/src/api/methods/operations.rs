@@ -7,97 +7,81 @@ use sinex_model::lifecycle::{Act, Scope};
 use sinex_store::query::{LifecycleUnits, Question};
 use sqlx::Connection;
 
-/// A lifecycle request's scope options, as the command table names them.
-struct ScopeArgs {
-    pub target: Option<String>,
-    pub material: Vec<String>,
-    pub run: Option<String>,
-    pub source: Option<String>,
-    pub since: Option<String>,
-    pub until: Option<String>,
-    pub operation: Option<String>,
-    pub material_only: bool,
-}
-
 enum TombstoneTarget {
     Scope(Scope),
     Selection(String),
 }
 
-impl ScopeArgs {
-    fn target(self, ctx: &Context) -> Result<TombstoneTarget> {
-        let provided = [
-            self.target.is_some(),
-            !self.material.is_empty(),
-            self.run.is_some(),
-            self.source.is_some(),
-            self.operation.is_some(),
-        ];
-        if provided.into_iter().filter(|given| *given).count() != 1 {
-            return Err(Error::bad_request(
-                "name exactly one scope: a reference or query, --material, --run, --source or --operation",
-            ));
+fn tombstone_target(request: domain::Tombstone, ctx: &Context) -> Result<TombstoneTarget> {
+    let provided = [
+        request.target.is_some(),
+        !request.material.is_empty(),
+        request.run.is_some(),
+        request.source.is_some(),
+        request.operation.is_some(),
+    ];
+    if provided.into_iter().filter(|given| *given).count() != 1 {
+        return Err(Error::bad_request(
+            "name exactly one scope: a reference or query, --material, --run, --source or --operation",
+        ));
+    }
+    if request.source.is_none()
+        && (request.since.is_some() || request.until.is_some() || request.material_only)
+    {
+        return Err(Error::bad_request(
+            "--since, --until and --material-only narrow --source",
+        ));
+    }
+    let scope = if !request.material.is_empty() {
+        Scope::Materials {
+            materials: request
+                .material
+                .iter()
+                .map(|material| uuid("material", material).map(sinex_model::MaterialId))
+                .collect::<Result<_>>()?,
         }
-        if self.source.is_none()
-            && (self.since.is_some() || self.until.is_some() || self.material_only)
-        {
-            return Err(Error::bad_request(
-                "--since, --until and --material-only narrow --source",
-            ));
+    } else if let Some(run) = &request.run {
+        Scope::Run {
+            run: RunId(uuid("run", run)?),
         }
-        let scope = if !self.material.is_empty() {
-            Scope::Materials {
-                materials: self
-                    .material
-                    .iter()
-                    .map(|material| uuid("material", material).map(sinex_model::MaterialId))
-                    .collect::<Result<_>>()?,
-            }
-        } else if let Some(run) = &self.run {
-            Scope::Run {
-                run: RunId(uuid("run", run)?),
-            }
-        } else if let Some(operation) = &self.operation {
-            Scope::Operation {
-                operation: OperationId(uuid("operation", operation)?),
-            }
-        } else if let Some(source) = self.source {
-            let after = self
-                .since
-                .as_deref()
-                .map(|text| timestamp(ctx, "since", text))
-                .transpose()?;
-            let before = self
-                .until
-                .as_deref()
-                .map(|text| timestamp(ctx, "until", text))
-                .transpose()?;
-            if self.material_only {
-                let declaration = sinex_sources::sources::sinnix_lake::lake_source(&source)
-                    .filter(|source| source.material_only.is_some())
-                    .ok_or_else(|| {
-                        Error::bad_request("the source declares no material-only rule")
-                    })?;
-                Scope::MaterialOnly {
-                    source,
-                    parser_version: declaration.spec.parser_version,
-                    after,
-                    before,
-                }
-            } else {
-                Scope::Source {
-                    source,
-                    after,
-                    before,
-                }
+    } else if let Some(operation) = &request.operation {
+        Scope::Operation {
+            operation: OperationId(uuid("operation", operation)?),
+        }
+    } else if let Some(source) = request.source {
+        let after = request
+            .since
+            .as_deref()
+            .map(|text| timestamp(ctx, "since", text))
+            .transpose()?;
+        let before = request
+            .until
+            .as_deref()
+            .map(|text| timestamp(ctx, "until", text))
+            .transpose()?;
+        if request.material_only {
+            let declaration = sinex_sources::sources::sinnix_lake::lake_source(&source)
+                .filter(|source| source.material_only.is_some())
+                .ok_or_else(|| Error::bad_request("the source declares no material-only rule"))?;
+            Scope::MaterialOnly {
+                source,
+                parser_version: declaration.spec.parser_version,
+                after,
+                before,
             }
         } else {
-            return Ok(TombstoneTarget::Selection(
-                self.target.expect("one scope was given"),
-            ));
-        };
-        Ok(TombstoneTarget::Scope(scope))
-    }
+            Scope::Source {
+                source,
+                after,
+                before,
+            }
+        }
+    } else {
+        return Ok(TombstoneTarget::Selection(
+            request.target.expect("one scope was given"),
+        ));
+    };
+    Ok(TombstoneTarget::Scope(scope))
 }
 
 fn uuid(what: &str, text: &str) -> Result<uuid::Uuid> {
@@ -110,28 +94,8 @@ impl Api {
         caller: &Caller,
         request: domain::Tombstone,
     ) -> Result<Answer<Value>> {
-        let domain::Tombstone {
-            material_only,
-            target,
-            material,
-            run,
-            source,
-            since,
-            until,
-            operation,
-            dry_run,
-        } = request;
-        let target = ScopeArgs {
-            target,
-            material,
-            run,
-            source,
-            since,
-            until,
-            operation,
-            material_only,
-        }
-        .target(&self.context())?;
+        let dry_run = request.dry_run.unwrap_or(false);
+        let target = tombstone_target(request, &self.context())?;
         let writer = self.writer()?;
         let mut conn = self.acquire(caller).await?;
         let operation = match target {
@@ -182,14 +146,9 @@ impl Api {
             }
         };
         Ok(
-            crate::lifecycle::run_operation(
-                &mut conn,
-                writer,
-                &operation,
-                dry_run.unwrap_or(false),
-            )
-            .await?
-            .reply(),
+            crate::lifecycle::run_operation(&mut conn, writer, &operation, dry_run)
+                .await?
+                .reply(),
         )
     }
 
@@ -270,15 +229,52 @@ impl Api {
             .map(|text| timestamp(&context, "until", text))
             .transpose()?;
         let range = sinex_store::derivations::InputTimes::from_bounds(since, until);
-        self.recompute(
-            caller,
-            &derivation,
-            compare.unwrap_or(false),
-            switch,
-            range,
-            usize::try_from(examples.unwrap_or(5)).unwrap_or(usize::MAX),
+        let derivation = derivation.as_str();
+        let compare = compare.unwrap_or(false);
+        let examples = usize::try_from(examples.unwrap_or(5)).unwrap_or(usize::MAX);
+        let writer = self.writer()?;
+        let conn = self.acquire(caller).await?;
+        let mut driver = crate::derivation_runner::DerivationRunner::for_one(
+            conn,
+            writer.clone(),
+            derivation,
+            &self.host,
+            &self.derivations,
+            sinex_model::time_settings::TimeSettings::from_parts(
+                self.zone.clone(),
+                self.day_start,
+            )?,
+            crate::build_identity::current()?,
         )
-        .await
+        .await?
+        .with_blobs(self.blobs.clone());
+        let result = if let Some(comparison) = switch {
+            if compare || range.is_some() {
+                Err(Error::bad_request(
+                    "switch requires a comparison ID and no compare or range options",
+                ))
+            } else {
+                driver.switch(derivation, comparison, caller.actor).await
+                    .map(|count| json!({"derivation": derivation, "comparison": comparison, "keys_marked": count}))
+            }
+        } else if compare {
+            driver
+                .compare(derivation, range, examples)
+                .await
+                .map(|cmp| json!({ "comparison": cmp.id, "summary": cmp.to_string() }))
+        } else {
+            driver.recompute_all(derivation, range).await.map(|r| {
+                json!({
+                    "derivation": derivation,
+                    "keys_marked": r.keys_marked,
+                    "inputs_read": r.inputs_read,
+                })
+            })
+        };
+        let ended = driver.end_runs().await;
+        let result = result?;
+        ended?;
+        Ok(Answer::ok(result))
     }
 
     pub(super) async fn comparisons(
@@ -325,31 +321,6 @@ impl Api {
         Ok(Answer::ok(
             json!({ "total": null, "rows": rows, "page": { "cursor": cursor } }),
         ))
-    }
-
-    pub(super) async fn stage_request(
-        &self,
-        caller: &Caller,
-        request: domain::Stage,
-    ) -> Result<Answer<Value>> {
-        let domain::Stage {
-            path,
-            parser,
-            account,
-            export_date,
-            follow,
-            batch_events,
-        } = request;
-        self.stage(
-            caller,
-            &path,
-            &parser,
-            account,
-            export_date,
-            follow.unwrap_or(false),
-            batch_events,
-        )
-        .await
     }
 
     pub(super) async fn stage_list(&self, caller: &Caller, active: bool) -> Result<Answer<Value>> {
@@ -439,60 +410,6 @@ impl Api {
         Ok(Answer::ok(report.to_json(compare, all)))
     }
 
-    pub(super) async fn recompute(
-        &self,
-        caller: &Caller,
-        derivation: &str,
-        compare: bool,
-        switch: Option<i64>,
-        range: Option<sinex_store::derivations::InputTimes>,
-        examples: usize,
-    ) -> Result<Answer<Value>> {
-        let writer = self.writer()?;
-        let conn = self.acquire(caller).await?;
-        let mut driver = crate::derivation_runner::DerivationRunner::for_one(
-            conn,
-            writer.clone(),
-            derivation,
-            &self.host,
-            &self.derivations,
-            sinex_model::time_settings::TimeSettings::from_parts(
-                self.zone.clone(),
-                self.day_start,
-            )?,
-            crate::build_identity::current()?,
-        )
-        .await?
-        .with_blobs(self.blobs.clone());
-        let result = if let Some(comparison) = switch {
-            if compare || range.is_some() {
-                Err(Error::bad_request(
-                    "switch requires a comparison ID and no compare or range options",
-                ))
-            } else {
-                driver.switch(derivation, comparison, caller.actor).await
-                    .map(|count| json!({"derivation": derivation, "comparison": comparison, "keys_marked": count}))
-            }
-        } else if compare {
-            driver
-                .compare(derivation, range, examples)
-                .await
-                .map(|cmp| json!({ "comparison": cmp.id, "summary": cmp.to_string() }))
-        } else {
-            driver.recompute_all(derivation, range).await.map(|r| {
-                json!({
-                    "derivation": derivation,
-                    "keys_marked": r.keys_marked,
-                    "inputs_read": r.inputs_read,
-                })
-            })
-        };
-        let ended = driver.end_runs().await;
-        let result = result?;
-        ended?;
-        Ok(Answer::ok(result))
-    }
-
     pub(super) async fn crawl(
         &self,
         caller: &Caller,
@@ -519,21 +436,21 @@ impl Api {
 impl Api {
     /// Stage `paths`, each with the parser named for it or recognised by
     /// detection, in the background; with `follow`, answer when it ends.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Keep stage options aligned with the public command fields before building the validated plan"
-    )]
-    pub(super) async fn stage(
+    pub(super) async fn stage_request(
         &self,
         caller: &Caller,
-        paths: &[String],
-        parsers: &[String],
-        account: Option<String>,
-        export_date: Option<String>,
-        follow: bool,
-        batch_events: Option<u64>,
+        request: domain::Stage,
     ) -> Result<Answer<Value>> {
-        let items = crate::stage::items(paths, parsers)?;
+        let domain::Stage {
+            path,
+            parser,
+            account,
+            export_date,
+            follow,
+            batch_events,
+        } = request;
+        let items = crate::stage::items(&path, &parser)?;
+        let follow = follow.unwrap_or(false);
         if let Some(date) = &export_date {
             sinex_source_core::binding::export_order(date).map_err(Error::bad_request)?;
         }

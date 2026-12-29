@@ -42,7 +42,6 @@ pub const MBOX: SourceSpec = SourceSpec {
     parser_version: 5,
     event_types: &["mail.message"],
     framer: sinex_source_core::Framer::export(
-        sinex_source_core::drivers::export_archive::frame_mbox,
         sinex_source_core::drivers::export_archive::Framing::Mbox,
     ),
     ..SourceSpec::of_class(Class::Guarded)
@@ -57,7 +56,6 @@ pub const MAILDIR: SourceSpec = SourceSpec {
     parser_version: 7,
     event_types: &["mail.message"],
     framer: sinex_source_core::Framer::export(
-        sinex_source_core::drivers::export_archive::frame_whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
     ),
     ..SourceSpec::of_class(Class::Guarded)

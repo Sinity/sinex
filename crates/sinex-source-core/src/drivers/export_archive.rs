@@ -366,31 +366,6 @@ fn is_from_line(line: &[u8]) -> bool {
     })
 }
 
-/// Framers for a source's stored plain-file parts, so a replay finds the
-/// records the driver read. (A compressed export's records
-/// are in its decoded member stream, which these do not decode.)
-pub fn frame_lines(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Lines.frame(bytes, true)
-}
-
-pub fn frame_csv(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Csv.frame(bytes, true)
-}
-
-pub fn frame_mbox(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Mbox.frame(bytes, true)
-}
-
-pub fn frame_json_array(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::JsonArray("").frame(bytes, true)
-}
-
-/// One record per stored material; for directory snapshots the manifest
-/// lists the records instead.
-pub fn frame_whole(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Whole.frame(bytes, true)
-}
-
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }

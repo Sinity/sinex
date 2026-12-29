@@ -821,6 +821,7 @@ async fn mcp_curation_repeats_a_receipt_only_for_an_explicit_request_id() {
     let root = world.daemon.root().join("media");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("note.txt"), "synthetic note").unwrap();
+    std::fs::write(root.join("other.txt"), "another item").unwrap();
     let added = world
         .daemon
         .call(OPERATOR, "library_add", json!({"path":root}));
@@ -886,11 +887,53 @@ async fn mcp_curation_repeats_a_receipt_only_for_an_explicit_request_id() {
             ("sinex_write", curate("tag")),
         ],
     );
-    for pair in answers[..6].chunks_exact(2) {
+    for pair in answers[..6].as_chunks::<2>().0 {
         let first = &pair[0]["value"];
         let again = &pair[1]["value"];
         assert!(!first["written"].as_array().unwrap().is_empty(), "{pair:?}");
         assert_ne!(again["request"], first["request"]);
         assert_eq!(again["written"], json!([]), "{pair:?}");
+    }
+
+    let other = item_id(&item_key(
+        "fixture",
+        added["root"].as_str().unwrap(),
+        "other.txt",
+    ));
+    let batch = |act: &str| {
+        json!({
+            "operation":"library_curate", "format":"json", "deadline":null,
+            "arguments":{"writes":[
+                {"act":act,"target":{"item":item},"tag":"green"},
+                {"act":act,"target":{"item":other},"tag":"green"}
+            ]}
+        })
+    };
+    let answers = world.mcp(
+        OPERATOR,
+        &[
+            ("sinex_write", batch("tag")),
+            ("sinex_write", batch("untag")),
+            ("sinex_write", batch("tag")),
+            ("sinex_write", batch("tag")),
+        ],
+    );
+    for (answer, count) in answers[..4].iter().zip([2, 2, 2, 0]) {
+        assert_eq!(answer["outcome"], "ok", "{answer}");
+        assert_ne!(answer["value"]["repeat"], true, "{answer}");
+        assert_eq!(answer["value"]["written"].as_array().unwrap().len(), count);
+    }
+    for id in [item, other] {
+        let shown = world
+            .daemon
+            .call(OPERATOR, "library_item", json!({"item":id}));
+        assert!(
+            shown["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tag| tag["tag"] == "green" && tag["state"] == "applies"),
+            "{shown}"
+        );
     }
 }

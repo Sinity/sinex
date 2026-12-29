@@ -230,7 +230,7 @@ fn streaming_export_ranges_equal_slice_even_for_oversized_blocks() {
         SPEC.framer
             .ranges(&mut std::io::Cursor::new(input.as_bytes()))
             .unwrap(),
-        framing::complete(input.as_bytes()).0
+        SPEC.framer.frame(input.as_bytes()).0
     );
 }
 
@@ -339,7 +339,7 @@ fn three_authored_transactions_keep_multicurrency_postings_and_optional_narratio
     let mut carry = Carry::default();
     let mut transactions = vec![];
     let mut comments = 0;
-    for (start, end) in framing::complete(input).0 {
+    for (start, end) in SPEC.framer.frame(input).0 {
         let (records, next) = parser()
             .parse(&&input[start..end], &carry, &RecordContext::none())
             .unwrap();

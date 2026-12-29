@@ -30,7 +30,7 @@ fn reordered_header_missing_fields_and_equal_seconds() {
 #[devkit::test]
 fn multiline_device_and_archive_scope() {
     let csv = b"Device Type,Device Last Location,Gaia ID\nPhone,\"one\ntwo\",001\n";
-    let (rows, used) = frame(csv);
+    let (rows, used) = SPEC.framer.frame(csv);
     assert_eq!(used, csv.len());
     assert_eq!(rows.len(), 2);
     let mut h = Header::default();

@@ -30,14 +30,6 @@ pub(super) fn whisper(bytes: &[u8]) -> Result<DocumentIndex, RecordError> {
     index(bytes, true)
 }
 
-pub(super) fn frame_json(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    super::JSON_FRAMING.frame(bytes, true)
-}
-
-pub(super) fn frame_whisper(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    super::WHISPER_FRAMING.frame(bytes, true)
-}
-
 pub fn frame(bytes: &[u8], eof: bool) -> (Vec<(usize, usize)>, usize) {
     let mut records = Vec::new();
     let mut start = 0;
@@ -68,9 +60,5 @@ pub fn frame(bytes: &[u8], eof: bool) -> (Vec<(usize, usize)>, usize) {
     }
     (records, start)
 }
-pub fn whole(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    frame(bytes, true)
-}
-
 #[cfg(test)]
 mod tests;

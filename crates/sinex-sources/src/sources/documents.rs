@@ -15,7 +15,7 @@ use sinex_source_core::discovery::{
     Availability, Cause, DiscoveredInput, DiscoveryContext, DiscoverySpec, Location,
 };
 use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
-use sinex_source_core::drivers::export_archive::{Framing, frame_whole};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{
     Framer, RecordContext, RecordError, RecordResult, Stateless, StatelessParser, binding,
@@ -30,7 +30,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "documents",
     parser_version: 2,
     event_types: &["document.captured"],
-    framer: Framer::export(frame_whole, Framing::Whole),
+    framer: Framer::export(Framing::Whole),
     ..SourceSpec::of_class(Class::Guarded)
 };
 /// Subtrees assigned to another source are excluded before this reader walks.

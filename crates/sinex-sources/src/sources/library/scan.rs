@@ -1205,8 +1205,8 @@ impl LibraryScan {
                 part_index,
                 previous_part: previous.material,
                 manifest,
-                reading_order: Box::new(move |_| ReadingOrder(read_at)),
-                cursor_at: Box::new({
+                reading_order: std::sync::Arc::new(move |_| ReadingOrder(read_at)),
+                cursor_at: std::sync::Arc::new({
                     let cursor = move |end: usize| {
                         let at = if end == length {
                             finished.clone()

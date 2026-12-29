@@ -11,8 +11,7 @@ use authored::{Arrival, OnStale, OrderKey, Plan, Revision, Target as Withdrawn, 
 use serde::Serialize;
 use serde_json::{Value, json};
 use sinex_model::event_types::library::{
-    Act, Curation, CurationKind, FileCopy, Item, PropertyType, Rendition, TagRelation, Target,
-    ValueOrigin,
+    Act, Curation, CurationKind, FileCopy, Item, PropertyType, Rendition, Target, ValueOrigin,
 };
 use sinex_model::planned_read::{PlannedRead, Test};
 use sinex_model::{EventPayload, Timestamp};
@@ -56,7 +55,7 @@ fn invalid(act: usize, reason: impl Into<String>) -> PlanError {
 /// What one record's key holds while a request is being resolved: text, or
 /// the root of an earlier draft of the same request (a collection the
 /// request creates).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Key {
     None,
     Text(String),
@@ -238,32 +237,16 @@ pub async fn plan(
         drafts,
         ..
     } = resolver;
-    let slots = slots(&drafts, &caller.author);
-    snapshot.load_slots(conn, &slots).await?;
-    let arrival = Arrival {
-        author: caller.author.clone(),
-        via: caller.via.clone(),
-        at: millis(at),
-        on_stale: OnStale::Refuse,
-    };
-    // A single unconditional assignment can be retried after losing the
-    // reply. In a batch, earlier writes can change the meaning of later ones.
-    let (records, placed) = if acts.len() == 1
-        && let [draft] = drafts.as_slice()
-        && draft.revises.is_empty()
-        && curation::uniqueness(draft.kind)
-            .is_some_and(|key| key.when_held == authored::WhenHeld::Revise)
-        && let Some(heads) = matching_heads(&mut snapshot, &slots, draft)?
-        && heads.len() == 1
-        && snapshot.heads(&heads[0].root)?.len() == 1
-        && snapshot
-            .record(&heads[0])
-            .is_some_and(|record| record.author == caller.author && record.origin == draft.origin)
-    {
-        (Vec::new(), vec![Placed::Already { heads }])
-    } else {
-        place(&mut snapshot, &id, &digest, drafts, arrival, at)?
-    };
+    let (records, placed) = place(
+        conn,
+        &mut snapshot,
+        (&id, &digest),
+        drafts,
+        caller,
+        at,
+        Some(acts),
+    )
+    .await?;
     check_implications(conn, &mut snapshot, &records).await?;
     Ok(Outcome::Written(Planned {
         planned_read: snapshot.planned_read(position),
@@ -285,49 +268,22 @@ pub async fn plan_import(
 ) -> Result<Planned, PlanError> {
     let id = new_request();
     let mut snapshot = Snapshot::new();
-    let slots = slots(&drafts, &caller.author);
-    snapshot.load_slots(conn, &slots).await?;
     let digest = digest_hex(
         &drafts
             .iter()
             .map(|d| json!([d.kind, d.target, d.value, d.cites]))
             .collect::<Vec<_>>(),
     );
-    // A value its source already states is answered "already": importing
-    // the same sidecar again writes nothing. A slot two drafts of this
-    // request write is planned as written, so the last draft decides it
-    // every time; a draft naming another draft's root keeps every draft.
-    let mut per_slot: BTreeMap<String, usize> = BTreeMap::new();
-    for slot in &slots {
-        *per_slot.entry(slot_digest(slot)).or_default() += 1;
-    }
-    let shortcut = !drafts.iter().any(|d| matches!(d.key, Key::Draft(_)));
-    let mut stated: Vec<Option<Placed>> = Vec::with_capacity(drafts.len());
-    let mut fresh = Vec::new();
-    for draft in drafts {
-        let already = if shortcut {
-            already_stated(&mut snapshot, caller, &draft, &per_slot)?
-        } else {
-            None
-        };
-        if already.is_none() {
-            fresh.push(draft);
-        }
-        stated.push(already);
-    }
-    let arrival = Arrival {
-        author: caller.author.clone(),
-        via: caller.via.clone(),
-        at: millis(at),
-        on_stale: OnStale::Fork,
-    };
-    let (records, placed) = place(&mut snapshot, &id, &digest, fresh, arrival, at)?;
-    let mut placed = placed.into_iter();
-    let placed = stated
-        .into_iter()
-        .map(|already| already.or_else(|| placed.next()))
-        .collect::<Option<Vec<_>>>()
-        .expect("one placement per draft");
+    let (records, placed) = place(
+        conn,
+        &mut snapshot,
+        (&id, &digest),
+        drafts,
+        caller,
+        at,
+        None,
+    )
+    .await?;
     Ok(Planned {
         planned_read: targets.clone(),
         request: id,
@@ -344,6 +300,7 @@ fn already_stated(
     caller: &Caller,
     draft: &Draft,
     per_slot: &BTreeMap<String, usize>,
+    authored: bool,
 ) -> Result<Option<Placed>, PlanError> {
     let Key::Text(key) = &draft.key else {
         return Ok(None);
@@ -359,19 +316,16 @@ fn already_stated(
     {
         return Ok(None);
     }
-    Ok(matching_heads(snapshot, &slots, draft)?.map(|heads| Placed::Already { heads }))
-}
-
-fn matching_heads(
-    snapshot: &mut Snapshot,
-    slots: &[authored::UniqueSlot],
-    draft: &Draft,
-) -> Result<Option<Vec<Revision>>, PlanError> {
-    let holders = snapshot.holders(slots)?;
+    let holders = snapshot.holders(&slots)?;
     let mut holders = holders.into_values();
     let (Some(heads), None) = (holders.next(), holders.next()) else {
         return Ok(None);
     };
+    // Imports can repeat a value shared by all branches. An authored
+    // assignment cannot silently accept an unresolved fork or change author.
+    if authored && (heads.len() != 1 || snapshot.heads(&heads[0].root)?.len() != 1) {
+        return Ok(None);
+    }
     let same = heads.iter().all(|head| {
         snapshot.record(head).is_some_and(|record| {
             // A stored explicit empty property decodes from JSON null as None.
@@ -379,10 +333,12 @@ fn matching_heads(
                 && draft.origin == ValueOrigin::Authored
                 && record.value.is_none()
                 && draft.value == Some(Value::Null);
-            (record.value == draft.value || empty) && record.cites == draft.cites
+            (record.value == draft.value || empty)
+                && record.cites == draft.cites
+                && (!authored || record.author == caller.author && record.origin == draft.origin)
         })
     });
-    Ok(same.then_some(heads))
+    Ok(same.then_some(Placed::Already { heads }))
 }
 
 fn millis(at: Timestamp) -> i64 {
@@ -398,14 +354,51 @@ struct Body {
     cites: Option<String>,
 }
 
-fn place(
+async fn place(
+    conn: &mut Conn,
     snapshot: &mut Snapshot,
-    request: &str,
-    digest: &str,
+    (request, digest): (&str, &str),
     drafts: Vec<Draft>,
-    arrival: Arrival,
+    caller: &Caller,
     at: Timestamp,
+    acts: Option<&[Act]>,
 ) -> Result<(Vec<Curation>, Vec<Placed>), PlanError> {
+    let slots = slots(&drafts, &caller.author);
+    snapshot.load_slots(conn, &slots).await?;
+    // A later draft may rely on the result or index of an earlier one.
+    // Imports can also assign the same slot twice: the last value wins.
+    let independent = acts.map_or_else(
+        || !drafts.iter().any(|d| matches!(d.key, Key::Draft(_))),
+        Act::sets_state,
+    );
+    let mut per_slot = BTreeMap::new();
+    for slot in &slots {
+        *per_slot.entry(slot_digest(slot)).or_default() += 1;
+    }
+    let mut stated = Vec::with_capacity(drafts.len());
+    let mut fresh = Vec::new();
+    for draft in drafts {
+        let already = if independent {
+            already_stated(snapshot, caller, &draft, &per_slot, acts.is_some())?
+        } else {
+            None
+        };
+        if already.is_none() {
+            fresh.push(draft);
+        }
+        stated.push(already);
+    }
+    let arrival = Arrival {
+        author: caller.author.clone(),
+        via: caller.via.clone(),
+        at: millis(at),
+        on_stale: if acts.is_some() {
+            OnStale::Refuse
+        } else {
+            OnStale::Fork
+        },
+    };
+    let drafts = fresh;
     let count = drafts.len();
     let author = arrival.author.clone();
     let via = arrival.via.clone();
@@ -475,7 +468,12 @@ fn place(
             slots: record.slots.iter().map(slot_digest).collect(),
         })
         .collect();
-    Ok((records, planned.placed))
+    let mut placed = planned.placed.into_iter();
+    let placed = stated
+        .into_iter()
+        .map(|already| already.unwrap_or_else(|| placed.next().expect("one placement per draft")))
+        .collect();
+    Ok((records, placed))
 }
 
 /// A defined scale, as a rating or comparison checks against it.
@@ -565,25 +563,6 @@ struct Resolver<'a> {
     /// Scales this request defines.
     scales: BTreeMap<String, Scale>,
 }
-
-impl Ord for Key {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        fn rank(key: &Key) -> (u8, &str, usize) {
-            match key {
-                Key::None => (0, "", 0),
-                Key::Text(text) => (1, text, 0),
-                Key::Draft(index) => (2, "", *index),
-            }
-        }
-        rank(self).cmp(&rank(other))
-    }
-}
-impl PartialOrd for Key {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Eq for Key {}
 
 fn suffix() -> u32 {
     uuid::Uuid::now_v7().as_u128() as u32
@@ -743,7 +722,7 @@ impl Resolver<'_> {
         &mut self,
         conn: &mut Conn,
         act: usize,
-        expects: &Option<String>,
+        expects: Option<&str>,
         kind: CurationKind,
         target: &Target,
         key: &str,
@@ -807,21 +786,16 @@ impl Resolver<'_> {
         if let Some(known) = self.entries.get(collection) {
             return Ok(known.clone());
         }
-        let mut out = Vec::new();
-        if let Key::Text(root) = collection {
-            self.snapshot
-                .load_where(conn, &["key"], std::slice::from_ref(root))
-                .await?;
-            for record in self.snapshot.current()? {
-                if record.kind == CurationKind::Entry
-                    && record.key.as_deref() == Some(root.as_str())
-                    && let Some(position) = entry_position(&record)
-                {
-                    out.push((position, record.root));
-                }
-            }
-        }
-        out.sort();
+        let out = match collection {
+            Key::Text(root) => self
+                .snapshot
+                .ordered_entries(conn, root)
+                .await?
+                .into_iter()
+                .map(|(position, record)| (position, record.root))
+                .collect(),
+            _ => Vec::new(),
+        };
         self.entries.insert(collection.clone(), out.clone());
         Ok(out)
     }
@@ -863,24 +837,176 @@ impl Resolver<'_> {
 
     async fn act(&mut self, conn: &mut Conn, act: usize, request: &Act) -> Result<(), PlanError> {
         match request {
-            Act::Tag { .. } | Act::Reject { .. } | Act::Untag { .. } => {
-                self.tag_act(conn, act, request).await
+            Act::Tag {
+                target,
+                tag,
+                expects,
+            } => {
+                self.tag(conn, act, target, tag, true, expects.as_deref())
+                    .await?
             }
-            Act::Set { .. } => self.set_act(conn, act, request).await,
-            Act::Note { .. } => self.note_act(conn, act, request).await,
-            Act::Rate { .. } => self.rate_act(conn, act, request).await,
-            Act::Collect { .. } | Act::Uncollect { .. } | Act::Move { .. } => {
-                self.collection_act(conn, act, request).await
+            Act::Reject { target, tag } => self.tag(conn, act, target, tag, false, None).await?,
+            Act::Untag { target, tag } => self.untag(conn, act, target, tag).await?,
+            Act::Set {
+                target,
+                property,
+                value,
+                expects,
+            } => {
+                let property = label(act, property)?;
+                self.check_value(conn, act, &property, value).await?;
+                self.assign(
+                    conn,
+                    act,
+                    target,
+                    CurationKind::Property,
+                    property,
+                    value,
+                    expects.as_deref(),
+                )
+                .await?;
             }
-            Act::Judge { .. } => self.judge_act(conn, act, request).await,
-            Act::DefineScale { .. } | Act::DefineProperty { .. } | Act::DefineTag { .. } => {
-                self.define_act(conn, act, request).await
+            Act::Rate {
+                target,
+                scale,
+                value,
+                expects,
+            } => {
+                self.scale(conn, act, scale)
+                    .await?
+                    .check(value)
+                    .map_err(|reason| invalid(act, reason))?;
+                self.assign(
+                    conn,
+                    act,
+                    target,
+                    CurationKind::Rating,
+                    scale.clone(),
+                    value,
+                    expects.as_deref(),
+                )
+                .await?;
             }
-            Act::Relate { .. } => self.relate_act(act, request),
-            Act::Dismiss { .. } => self.dismiss_act(conn, act, request).await,
-            Act::Withdraw { .. } => self.withdraw_act(conn, act, request).await,
-            Act::Undo { .. } => self.undo_act(conn, act, request).await,
+            Act::Note { target, text } => {
+                if text.trim().is_empty() {
+                    return Err(invalid(act, "a note needs text"));
+                }
+                let target = self.target(conn, act, target, false).await?;
+                self.drafts.push(Draft {
+                    target: Some(target),
+                    value: Some(Value::String(text.clone())),
+                    ..Draft::authored(CurationKind::Note)
+                });
+            }
+            Act::Collect {
+                target,
+                collection,
+                after,
+                before,
+            } => {
+                self.collect(
+                    conn,
+                    act,
+                    target,
+                    collection,
+                    after.as_deref(),
+                    before.as_deref(),
+                )
+                .await?
+            }
+            Act::Uncollect { entry } => {
+                self.entry(conn, act, entry).await?;
+                self.drafts
+                    .push(Draft::withdrawal(vec![Withdrawn::Root(entry.clone())]));
+            }
+            Act::Move {
+                entry,
+                after,
+                before,
+            } => {
+                self.move_entry(conn, act, entry, after.as_deref(), before.as_deref())
+                    .await?
+            }
+            Act::Judge {
+                scale,
+                order,
+                blind,
+            } => self.judge(conn, act, scale, order, *blind).await?,
+            Act::DefineScale {
+                name,
+                question,
+                range,
+                choices,
+            } => {
+                let scale = Scale {
+                    name: label(act, name)?,
+                    question: question.trim().to_owned(),
+                    range: *range,
+                    choices: choices.clone(),
+                };
+                self.define_scale(conn, act, scale).await?;
+            }
+            Act::DefineProperty {
+                name,
+                value_type,
+                choices,
+            } => {
+                self.define_property(conn, act, name, *value_type, choices.as_deref())
+                    .await?
+            }
+            Act::DefineTag {
+                tag,
+                namespace,
+                description,
+            } => {
+                let tag = label(act, tag)?;
+                self.drafts.push(Draft {
+                    key: Key::Text(tag),
+                    value: Some(json!({ "namespace": namespace, "description": description })),
+                    ..Draft::authored(CurationKind::TagDefinition)
+                });
+            }
+            Act::Relate {
+                relation,
+                tag,
+                other,
+            } => {
+                let (key, pair) = relation.statement(tag, other);
+                if pair.contains(&"") {
+                    return Err(invalid(act, "a label needs text"));
+                }
+                if pair[0] == pair[1] {
+                    return Err(invalid(act, "a tag is not related to itself"));
+                }
+                self.drafts.push(Draft {
+                    key: Key::Text(key.to_owned()),
+                    value: Some(json!(pair)),
+                    ..Draft::authored(CurationKind::TagRelation)
+                });
+            }
+            Act::Dismiss {
+                collection,
+                target,
+                query,
+            } => {
+                let collection = self
+                    .named(conn, act, CurationKind::Collection, collection)
+                    .await?
+                    .ok_or_else(|| invalid(act, format!("no collection named `{collection}`")))?;
+                let target = self.target(conn, act, target, false).await?;
+                self.drafts.push(Draft {
+                    target: Some(target),
+                    key: Key::Text(collection.root),
+                    value: Some(Value::String(label(act, query)?)),
+                    ..Draft::authored(CurationKind::Dismissal)
+                });
+            }
+            Act::Withdraw { record, expects } => {
+                self.withdraw(conn, act, record, expects.as_deref()).await?
+            }
+            Act::Undo { request } => self.undo(conn, act, request).await?,
         }
+        Ok(())
     }
 
     /// The loaded slots include this author's applications and the withdrawal
@@ -903,659 +1029,416 @@ impl Resolver<'_> {
         Ok(false)
     }
 
-    async fn tag_act(
+    async fn tag(
         &mut self,
         conn: &mut Conn,
         act: usize,
-        request: &Act,
+        target: &Target,
+        tag: &str,
+        applies: bool,
+        expects: Option<&str>,
     ) -> Result<(), PlanError> {
-        match request {
-            Act::Tag {
-                target,
-                tag,
-                expects,
-            } => {
-                let tag = label(act, tag)?;
-                let target = self.target(conn, act, target, false).await?;
-                let rejected = Value::Bool(false);
-                let opposite = self
-                    .holders(
-                        conn,
-                        CurationKind::Tag,
-                        Some(&target),
-                        Some(&tag),
-                        Some(&rejected),
-                    )
-                    .await?;
-                let revises = self
-                    .expected(conn, act, expects, CurationKind::Tag, &target, &tag, None)
-                    .await?;
-                // The opposite statement is withdrawn by its own record, so
-                // withdrawing this tag later does not bring it back.
-                if !opposite.is_empty() {
-                    self.drafts.push(Draft::withdrawal(
-                        opposite.into_keys().map(Withdrawn::Root).collect(),
-                    ));
-                }
-                self.drafts.push(Draft {
-                    target: Some(target),
-                    key: Key::Text(tag),
-                    revises,
-                    ..Draft::authored(CurationKind::Tag)
-                });
+        let tag = label(act, tag)?;
+        let target = self.target(conn, act, target, false).await?;
+        let rejected = Value::Bool(false);
+        let opposite = self
+            .holders(
+                conn,
+                CurationKind::Tag,
+                Some(&target),
+                Some(&tag),
+                applies.then_some(&rejected),
+            )
+            .await?;
+        let revises = self
+            .expected(conn, act, expects, CurationKind::Tag, &target, &tag, None)
+            .await?;
+        // Withdrawing this statement later must not revive its opposite.
+        if !opposite.is_empty() {
+            self.drafts.push(Draft::withdrawal(
+                opposite.into_keys().map(Withdrawn::Root).collect(),
+            ));
+        }
+        self.drafts.push(Draft {
+            target: Some(target),
+            key: Key::Text(tag),
+            value: (!applies).then_some(rejected),
+            revises,
+            ..Draft::authored(CurationKind::Tag)
+        });
+        Ok(())
+    }
+
+    async fn untag(
+        &mut self,
+        conn: &mut Conn,
+        act: usize,
+        target: &Target,
+        tag: &str,
+    ) -> Result<(), PlanError> {
+        let slots = self
+            .statement(CurationKind::Tag, Some(target), Some(tag), None)
+            .slots();
+        self.snapshot.load_slots(conn, &slots).await?;
+        let applied = self.snapshot.holders(&slots)?;
+        if applied.is_empty() {
+            if self.was_withdrawn(&slots)? {
+                return Ok(());
             }
-            Act::Reject { target, tag } => {
-                let tag = label(act, tag)?;
-                let target = self.target(conn, act, target, false).await?;
-                let applied = self
-                    .holders(conn, CurationKind::Tag, Some(&target), Some(&tag), None)
-                    .await?;
-                if !applied.is_empty() {
-                    self.drafts.push(Draft::withdrawal(
-                        applied.into_keys().map(Withdrawn::Root).collect(),
-                    ));
+            return Err(invalid(
+                act,
+                format!(
+                    "{} has not applied `{tag}` to {}; withdraw another author's record by its reference",
+                    self.caller.author, target.item
+                ),
+            ));
+        }
+        self.drafts.push(Draft::withdrawal(
+            applied.into_keys().map(Withdrawn::Root).collect(),
+        ));
+        Ok(())
+    }
+
+    async fn check_value(
+        &mut self,
+        conn: &mut Conn,
+        act: usize,
+        property: &str,
+        value: &Value,
+    ) -> Result<(), PlanError> {
+        if !matches!(
+            value,
+            Value::Null | Value::String(_) | Value::Number(_) | Value::Bool(_)
+        ) {
+            return Err(invalid(
+                act,
+                "a property value is text, a number, true or false, or null for empty",
+            ));
+        }
+        if !value.is_null()
+            && let Some(definition) = self
+                .named(conn, act, CurationKind::PropertyDefinition, property)
+                .await?
+        {
+            check_property(property, definition.value.as_ref(), value)
+                .map_err(|reason| invalid(act, reason))?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn assign(
+        &mut self,
+        conn: &mut Conn,
+        act: usize,
+        target: &Target,
+        kind: CurationKind,
+        key: String,
+        value: &Value,
+        expects: Option<&str>,
+    ) -> Result<(), PlanError> {
+        let target = self.target(conn, act, target, false).await?;
+        let revises = self
+            .expected(conn, act, expects, kind, &target, &key, Some(value))
+            .await?;
+        self.drafts.push(Draft {
+            target: Some(target),
+            key: Key::Text(key),
+            value: Some(value.clone()),
+            revises,
+            ..Draft::authored(kind)
+        });
+        Ok(())
+    }
+
+    async fn collect(
+        &mut self,
+        conn: &mut Conn,
+        act: usize,
+        target: &Target,
+        collection: &str,
+        after: Option<&str>,
+        before: Option<&str>,
+    ) -> Result<(), PlanError> {
+        let name = label(act, collection)?;
+        let target = self.target(conn, act, target, true).await?;
+        let key = match self.collections.get(&name) {
+            Some(index) => Key::Draft(*index),
+            None => match self
+                .named(conn, act, CurationKind::Collection, &name)
+                .await?
+            {
+                Some(existing) => Key::Text(existing.root),
+                None => {
+                    self.drafts.push(Draft {
+                        key: Key::Text(name.clone()),
+                        ..Draft::authored(CurationKind::Collection)
+                    });
+                    let index = self.drafts.len() - 1;
+                    self.collections.insert(name, index);
+                    Key::Draft(index)
                 }
-                self.drafts.push(Draft {
-                    target: Some(target),
-                    key: Key::Text(tag),
-                    value: Some(Value::Bool(false)),
-                    ..Draft::authored(CurationKind::Tag)
-                });
+            },
+        };
+        let mut entries = self.positions(conn, &key).await?;
+        let position = Self::position_in(act, &entries, after, before, None)?;
+        self.drafts.push(Draft {
+            target: Some(target),
+            key: key.clone(),
+            value: Some(json!({ "position": position })),
+            ..Draft::authored(CurationKind::Entry)
+        });
+        // Later acts of this request place against this entry too; it
+        // has no root until placed, so it cannot be named by them.
+        entries.push((position, String::new()));
+        entries.sort();
+        self.entries.insert(key, entries);
+        Ok(())
+    }
+
+    async fn move_entry(
+        &mut self,
+        conn: &mut Conn,
+        act: usize,
+        entry: &str,
+        after: Option<&str>,
+        before: Option<&str>,
+    ) -> Result<(), PlanError> {
+        let (head, record) = self.entry(conn, act, entry).await?;
+        let key = Key::Text(record.key.clone().unwrap_or_default());
+        let mut entries = self.positions(conn, &key).await?;
+        let position = Self::position_in(act, &entries, after, before, Some(entry))?;
+        self.drafts.push(Draft {
+            target: record.target.clone(),
+            key: key.clone(),
+            value: Some(json!({ "position": position })),
+            revises: vec![head],
+            ..Draft::authored(CurationKind::Entry)
+        });
+        for (key, root) in &mut entries {
+            if root.as_str() == entry {
+                *key = position.clone();
             }
-            Act::Untag { target, tag } => {
-                let slots = self
-                    .statement(CurationKind::Tag, Some(target), Some(tag), None)
-                    .slots();
-                self.snapshot.load_slots(conn, &slots).await?;
-                let applied = self.snapshot.holders(&slots)?;
-                if applied.is_empty() {
-                    if self.was_withdrawn(&slots)? {
-                        return Ok(());
-                    }
+        }
+        entries.sort();
+        self.entries.insert(key, entries);
+        Ok(())
+    }
+
+    async fn judge(
+        &mut self,
+        conn: &mut Conn,
+        act: usize,
+        scale: &str,
+        order: &[Vec<Target>],
+        blind: bool,
+    ) -> Result<(), PlanError> {
+        self.scale(conn, act, scale).await?;
+        let mut seen = BTreeSet::new();
+        let mut groups = Vec::with_capacity(order.len());
+        for group in order {
+            if group.is_empty() {
+                return Err(invalid(act, "a tie group is never empty"));
+            }
+            let mut pinned = Vec::with_capacity(group.len());
+            for target in group {
+                if !seen.insert(target.item.clone()) {
                     return Err(invalid(
                         act,
-                        format!(
-                            "{} has not applied `{tag}` to {}; withdraw another author's record by its reference",
-                            self.caller.author, target.item
-                        ),
+                        format!("{} is named twice in one comparison", target.item),
                     ));
                 }
-                self.drafts.push(Draft::withdrawal(
-                    applied.into_keys().map(Withdrawn::Root).collect(),
-                ));
+                pinned.push(self.target(conn, act, target, true).await?);
             }
-            _ => unreachable!("tag act"),
+            groups.push(pinned);
         }
+        if seen.len() < 2 {
+            return Err(invalid(act, "a comparison orders two or more items"));
+        }
+        self.drafts.push(Draft {
+            key: Key::Text(scale.to_owned()),
+            value: Some(json!({ "order": groups, "blind": blind })),
+            ..Draft::authored(CurationKind::Comparison)
+        });
         Ok(())
     }
 
-    async fn set_act(
+    async fn define_scale(
         &mut self,
         conn: &mut Conn,
         act: usize,
-        request: &Act,
+        scale: Scale,
     ) -> Result<(), PlanError> {
-        match request {
-            Act::Set {
-                target,
-                property,
-                value,
-                expects,
-            } => {
-                let property = label(act, property)?;
-                if !matches!(
-                    value,
-                    Value::Null | Value::String(_) | Value::Number(_) | Value::Bool(_)
-                ) {
-                    return Err(invalid(
-                        act,
-                        "a property value is text, a number, true or false, or null for empty",
-                    ));
-                }
-                if !value.is_null()
-                    && let Some(definition) = self
-                        .named(conn, act, CurationKind::PropertyDefinition, &property)
-                        .await?
-                {
-                    check_property(&property, definition.value.as_ref(), value)
-                        .map_err(|reason| invalid(act, reason))?;
-                }
-                let target = self.target(conn, act, target, false).await?;
-                let revises = self
-                    .expected(
-                        conn,
-                        act,
-                        expects,
-                        CurationKind::Property,
-                        &target,
-                        &property,
-                        Some(value),
-                    )
-                    .await?;
-                self.drafts.push(Draft {
-                    target: Some(target),
-                    key: Key::Text(property),
-                    value: Some(value.clone()),
-                    revises,
-                    ..Draft::authored(CurationKind::Property)
-                });
-            }
-            _ => unreachable!("set act"),
+        let name = scale.name.clone();
+        if scale.question.is_empty() {
+            return Err(invalid(act, "a scale states the question a judge answers"));
         }
-        Ok(())
-    }
-
-    async fn note_act(
-        &mut self,
-        conn: &mut Conn,
-        act: usize,
-        request: &Act,
-    ) -> Result<(), PlanError> {
-        match request {
-            Act::Note { target, text } => {
-                if text.trim().is_empty() {
-                    return Err(invalid(act, "a note needs text"));
-                }
-                let target = self.target(conn, act, target, false).await?;
-                self.drafts.push(Draft {
-                    target: Some(target),
-                    value: Some(Value::String(text.clone())),
-                    ..Draft::authored(CurationKind::Note)
-                });
-            }
-            _ => unreachable!("note act"),
-        }
-        Ok(())
-    }
-
-    async fn rate_act(
-        &mut self,
-        conn: &mut Conn,
-        act: usize,
-        request: &Act,
-    ) -> Result<(), PlanError> {
-        match request {
-            Act::Rate {
-                target,
-                scale,
-                value,
-                expects,
-            } => {
-                let defined = self.scale(conn, act, scale).await?;
-                defined
-                    .check(value)
-                    .map_err(|reason| invalid(act, reason))?;
-                let target = self.target(conn, act, target, false).await?;
-                let revises = self
-                    .expected(
-                        conn,
-                        act,
-                        expects,
-                        CurationKind::Rating,
-                        &target,
-                        scale,
-                        Some(value),
-                    )
-                    .await?;
-                self.drafts.push(Draft {
-                    target: Some(target),
-                    key: Key::Text(scale.clone()),
-                    value: Some(value.clone()),
-                    revises,
-                    ..Draft::authored(CurationKind::Rating)
-                });
-            }
-            _ => unreachable!("rate act"),
-        }
-        Ok(())
-    }
-
-    async fn collection_act(
-        &mut self,
-        conn: &mut Conn,
-        act: usize,
-        request: &Act,
-    ) -> Result<(), PlanError> {
-        match request {
-            Act::Collect {
-                target,
-                collection,
-                after,
-                before,
-            } => {
-                let name = label(act, collection)?;
-                let target = self.target(conn, act, target, true).await?;
-                let key = match self.collections.get(&name) {
-                    Some(index) => Key::Draft(*index),
-                    None => match self
-                        .named(conn, act, CurationKind::Collection, &name)
-                        .await?
-                    {
-                        Some(existing) => Key::Text(existing.root),
-                        None => {
-                            self.drafts.push(Draft {
-                                key: Key::Text(name.clone()),
-                                ..Draft::authored(CurationKind::Collection)
-                            });
-                            let index = self.drafts.len() - 1;
-                            self.collections.insert(name, index);
-                            Key::Draft(index)
-                        }
-                    },
-                };
-                let mut entries = self.positions(conn, &key).await?;
-                let position =
-                    Self::position_in(act, &entries, after.as_deref(), before.as_deref(), None)?;
-                self.drafts.push(Draft {
-                    target: Some(target),
-                    key: key.clone(),
-                    value: Some(json!({ "position": position })),
-                    ..Draft::authored(CurationKind::Entry)
-                });
-                // Later acts of this request place against this entry too; it
-                // has no root until placed, so it cannot be named by them.
-                entries.push((position, String::new()));
-                entries.sort();
-                self.entries.insert(key, entries);
-            }
-            Act::Uncollect { entry } => {
-                self.entry(conn, act, entry).await?;
-                self.drafts
-                    .push(Draft::withdrawal(vec![Withdrawn::Root(entry.clone())]));
-            }
-            Act::Move {
-                entry,
-                after,
-                before,
-            } => {
-                let (head, record) = self.entry(conn, act, entry).await?;
-                let key = Key::Text(record.key.clone().unwrap_or_default());
-                let mut entries = self.positions(conn, &key).await?;
-                let position = Self::position_in(
+        match (&scale.range, &scale.choices) {
+            (Some((low, high)), None) if low.is_finite() && high.is_finite() && low < high => {}
+            (None, Some(choices))
+                if !choices.is_empty()
+                    && choices.iter().all(|c| !c.trim().is_empty())
+                    && choices
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        == choices.len() => {}
+            _ => {
+                return Err(invalid(
                     act,
-                    &entries,
-                    after.as_deref(),
-                    before.as_deref(),
-                    Some(entry),
-                )?;
-                self.drafts.push(Draft {
-                    target: record.target.clone(),
-                    key: key.clone(),
-                    value: Some(json!({ "position": position })),
-                    revises: vec![head],
-                    ..Draft::authored(CurationKind::Entry)
-                });
-                for (key, root) in &mut entries {
-                    if root == entry {
-                        *key = position.clone();
-                    }
-                }
-                entries.sort();
-                self.entries.insert(key, entries);
-            }
-            _ => unreachable!("collection act"),
-        }
-        Ok(())
-    }
-
-    async fn judge_act(
-        &mut self,
-        conn: &mut Conn,
-        act: usize,
-        request: &Act,
-    ) -> Result<(), PlanError> {
-        match request {
-            Act::Judge {
-                scale,
-                order,
-                blind,
-            } => {
-                self.scale(conn, act, scale).await?;
-                let mut seen = BTreeSet::new();
-                let mut groups = Vec::with_capacity(order.len());
-                for group in order {
-                    if group.is_empty() {
-                        return Err(invalid(act, "a tie group is never empty"));
-                    }
-                    let mut pinned = Vec::with_capacity(group.len());
-                    for target in group {
-                        if !seen.insert(target.item.clone()) {
-                            return Err(invalid(
-                                act,
-                                format!("{} is named twice in one comparison", target.item),
-                            ));
-                        }
-                        pinned.push(self.target(conn, act, target, true).await?);
-                    }
-                    groups.push(pinned);
-                }
-                if seen.len() < 2 {
-                    return Err(invalid(act, "a comparison orders two or more items"));
-                }
-                self.drafts.push(Draft {
-                    key: Key::Text(scale.clone()),
-                    value: Some(json!({ "order": groups, "blind": blind })),
-                    ..Draft::authored(CurationKind::Comparison)
-                });
-            }
-            _ => unreachable!("judge act"),
-        }
-        Ok(())
-    }
-
-    async fn define_act(
-        &mut self,
-        conn: &mut Conn,
-        act: usize,
-        request: &Act,
-    ) -> Result<(), PlanError> {
-        match request {
-            Act::DefineScale { .. } => self.define_scale_act(conn, act, request).await,
-            Act::DefineProperty { .. } => self.define_property_act(conn, act, request).await,
-            Act::DefineTag { .. } => self.define_tag_act(act, request),
-            _ => unreachable!("definition act"),
-        }
-    }
-
-    async fn define_scale_act(
-        &mut self,
-        conn: &mut Conn,
-        act: usize,
-        request: &Act,
-    ) -> Result<(), PlanError> {
-        match request {
-            Act::DefineScale {
-                name,
-                question,
-                range,
-                choices,
-            } => {
-                let name = label(act, name)?;
-                let scale = Scale {
-                    name: name.clone(),
-                    question: question.trim().to_owned(),
-                    range: *range,
-                    choices: choices.clone(),
-                };
-                if scale.question.is_empty() {
-                    return Err(invalid(act, "a scale states the question a judge answers"));
-                }
-                match (&scale.range, &scale.choices) {
-                    (Some((low, high)), None)
-                        if low.is_finite() && high.is_finite() && low < high => {}
-                    (None, Some(choices))
-                        if !choices.is_empty()
-                            && choices.iter().all(|c| !c.trim().is_empty())
-                            && choices
-                                .iter()
-                                .collect::<std::collections::BTreeSet<_>>()
-                                .len()
-                                == choices.len() => {}
-                    _ => {
-                        return Err(invalid(
-                            act,
-                            "a scale has a finite range low < high, or distinct non-empty choices",
-                        ));
-                    }
-                }
-                if let Some(existing) = self.named(conn, act, CurationKind::Scale, &name).await?
-                    && let Some(old) = existing
-                        .value
-                        .as_ref()
-                        .and_then(|value| Scale::from_value(&name, value))
-                    && !scale.accepts_all_of(&old)
-                {
-                    return Err(invalid(
-                        act,
-                        format!(
-                            "redefining `{name}` would refuse values it accepted; a range only widens and choices are only added"
-                        ),
-                    ));
-                }
-                self.drafts.push(Draft {
-                    key: Key::Text(name.clone()),
-                    value: Some(scale.value()),
-                    ..Draft::authored(CurationKind::Scale)
-                });
-                self.scales.insert(name, scale);
-            }
-            _ => unreachable!("define scale act"),
-        }
-        Ok(())
-    }
-
-    async fn define_property_act(
-        &mut self,
-        conn: &mut Conn,
-        act: usize,
-        request: &Act,
-    ) -> Result<(), PlanError> {
-        match request {
-            Act::DefineProperty {
-                name,
-                value_type,
-                choices,
-            } => {
-                let name = label(act, name)?;
-                let choices = match (value_type, choices) {
-                    (PropertyType::Choice, Some(c)) if !c.is_empty() => Some(c.clone()),
-                    (PropertyType::Choice, _) => {
-                        return Err(invalid(act, "a choice property lists its choices"));
-                    }
-                    (_, None) => None,
-                    (_, Some(_)) => {
-                        return Err(invalid(act, "only a choice property has choices"));
-                    }
-                };
-                if let Some(existing) = self
-                    .named(conn, act, CurationKind::PropertyDefinition, &name)
-                    .await?
-                    && let Some(old) = existing.value.as_ref()
-                {
-                    let same_type = old.get("value_type") == Some(&json!(value_type));
-                    let kept = old
-                        .get("choices")
-                        .and_then(Value::as_array)
-                        .is_none_or(|old| {
-                            old.iter().all(|c| {
-                                choices.as_ref().is_some_and(|new| {
-                                    c.as_str().is_some_and(|c| new.iter().any(|n| n == c))
-                                })
-                            })
-                        });
-                    if !same_type || !kept {
-                        return Err(invalid(
-                            act,
-                            format!("redefining `{name}` would refuse values it accepted"),
-                        ));
-                    }
-                }
-                let mut value = json!({ "value_type": value_type });
-                if let Some(choices) = choices {
-                    value["choices"] = json!(choices);
-                }
-                self.drafts.push(Draft {
-                    key: Key::Text(name),
-                    value: Some(value),
-                    ..Draft::authored(CurationKind::PropertyDefinition)
-                });
-            }
-            _ => unreachable!("define property act"),
-        }
-        Ok(())
-    }
-
-    fn define_tag_act(&mut self, act: usize, request: &Act) -> Result<(), PlanError> {
-        match request {
-            Act::DefineTag {
-                tag,
-                namespace,
-                description,
-            } => {
-                let tag = label(act, tag)?;
-                self.drafts.push(Draft {
-                    key: Key::Text(tag),
-                    value: Some(json!({ "namespace": namespace, "description": description })),
-                    ..Draft::authored(CurationKind::TagDefinition)
-                });
-            }
-            _ => unreachable!("define tag act"),
-        }
-        Ok(())
-    }
-
-    fn relate_act(&mut self, act: usize, request: &Act) -> Result<(), PlanError> {
-        match request {
-            Act::Relate {
-                relation,
-                tag,
-                other,
-            } => {
-                let (tag, other) = (label(act, tag)?, label(act, other)?);
-                if tag == other {
-                    return Err(invalid(act, "a tag is not related to itself"));
-                }
-                let pair = match relation {
-                    TagRelation::Alias => {
-                        let mut pair = [tag, other];
-                        pair.sort();
-                        pair
-                    }
-                    TagRelation::Implies => [tag, other],
-                };
-                self.drafts.push(Draft {
-                    key: Key::Text(
-                        match relation {
-                            TagRelation::Alias => "alias",
-                            TagRelation::Implies => "implies",
-                        }
-                        .to_owned(),
-                    ),
-                    value: Some(json!(pair)),
-                    ..Draft::authored(CurationKind::TagRelation)
-                });
-            }
-            _ => unreachable!("relate act"),
-        }
-        Ok(())
-    }
-
-    async fn dismiss_act(
-        &mut self,
-        conn: &mut Conn,
-        act: usize,
-        request: &Act,
-    ) -> Result<(), PlanError> {
-        match request {
-            Act::Dismiss {
-                collection,
-                target,
-                query,
-            } => {
-                let collection = self
-                    .named(conn, act, CurationKind::Collection, collection)
-                    .await?
-                    .ok_or_else(|| invalid(act, format!("no collection named `{collection}`")))?;
-                let target = self.target(conn, act, target, false).await?;
-                self.drafts.push(Draft {
-                    target: Some(target),
-                    key: Key::Text(collection.root),
-                    value: Some(Value::String(label(act, query)?)),
-                    ..Draft::authored(CurationKind::Dismissal)
-                });
-            }
-            _ => unreachable!("dismiss act"),
-        }
-        Ok(())
-    }
-
-    async fn withdraw_act(
-        &mut self,
-        conn: &mut Conn,
-        act: usize,
-        request: &Act,
-    ) -> Result<(), PlanError> {
-        match request {
-            Act::Withdraw { record, expects } => {
-                let target = Withdrawn::parse(record).map_err(|e| invalid(act, e.to_string()))?;
-                self.snapshot
-                    .load_roots(conn, [target.root().to_owned()])
-                    .await?;
-                if let Some(expected) = expects {
-                    let expected = parse_revision(act, expected)?;
-                    let heads = self.snapshot.heads(target.root())?;
-                    if expected.root != target.root() || !heads.contains(&expected) {
-                        return Err(PlanError::Refused(format!(
-                            "{expected} is not current; current: {}",
-                            list(&heads)
-                        )));
-                    }
-                }
-                let mut draft = Draft::withdrawal(vec![target]);
-                if let Some(expected) = expects {
-                    draft.value = Some(json!({ "expects": expected }));
-                }
-                self.drafts.push(draft);
-            }
-            _ => unreachable!("withdraw act"),
-        }
-        Ok(())
-    }
-
-    async fn undo_act(
-        &mut self,
-        conn: &mut Conn,
-        act: usize,
-        request: &Act,
-    ) -> Result<(), PlanError> {
-        match request {
-            Act::Undo { request } => {
-                let roots = self
-                    .snapshot
-                    .load_where(conn, &["request"], std::slice::from_ref(request))
-                    .await?;
-                let written: Vec<Revision> = self
-                    .snapshot
-                    .records()
-                    .iter()
-                    .filter(|(_, record)| &record.request == request)
-                    .map(|(revision, _)| revision.clone())
-                    .collect();
-                if written.is_empty() {
-                    return Err(invalid(
-                        act,
-                        format!("request {request} wrote no live record"),
-                    ));
-                }
-                let dependents: Vec<Revision> = self
-                    .snapshot
-                    .records()
-                    .iter()
-                    .filter(|(_, record)| &record.request != request)
-                    .filter(|(_, record)| {
-                        record
-                            .revises
-                            .iter()
-                            .any(|base| written.iter().any(|w| &w.to_string() == base))
-                            || record.withdraws.iter().any(|target| {
-                                roots.contains(target)
-                                    || written.iter().any(|w| &w.to_string() == target)
-                            })
-                    })
-                    .map(|(revision, _)| revision.clone())
-                    .collect();
-                if !dependents.is_empty() {
-                    return Err(PlanError::Refused(format!(
-                        "request {request} has later records that depend on it: {}",
-                        list(&dependents)
-                    )));
-                }
-                self.drafts.push(Draft::withdrawal(
-                    written.into_iter().map(Withdrawn::Revision).collect(),
+                    "a scale has a finite range low < high, or distinct non-empty choices",
                 ));
             }
-            _ => unreachable!("undo act"),
         }
+        if let Some(existing) = self.named(conn, act, CurationKind::Scale, &name).await?
+            && let Some(old) = existing
+                .value
+                .as_ref()
+                .and_then(|value| Scale::from_value(&name, value))
+            && !scale.accepts_all_of(&old)
+        {
+            return Err(invalid(
+                act,
+                format!(
+                    "redefining `{name}` would refuse values it accepted; a range only widens and choices are only added"
+                ),
+            ));
+        }
+        self.drafts.push(Draft {
+            key: Key::Text(name.clone()),
+            value: Some(scale.value()),
+            ..Draft::authored(CurationKind::Scale)
+        });
+        self.scales.insert(name, scale);
+        Ok(())
+    }
+
+    async fn define_property(
+        &mut self,
+        conn: &mut Conn,
+        act: usize,
+        name: &str,
+        value_type: PropertyType,
+        choices: Option<&[String]>,
+    ) -> Result<(), PlanError> {
+        let name = label(act, name)?;
+        let choices = match (value_type, choices) {
+            (PropertyType::Choice, Some(c)) if !c.is_empty() => Some(c),
+            (PropertyType::Choice, _) => {
+                return Err(invalid(act, "a choice property lists its choices"));
+            }
+            (_, None) => None,
+            (_, Some(_)) => {
+                return Err(invalid(act, "only a choice property has choices"));
+            }
+        };
+        if let Some(existing) = self
+            .named(conn, act, CurationKind::PropertyDefinition, &name)
+            .await?
+            && let Some(old) = existing.value.as_ref()
+        {
+            let same_type = old.get("value_type") == Some(&json!(value_type));
+            let kept = old
+                .get("choices")
+                .and_then(Value::as_array)
+                .is_none_or(|old| {
+                    old.iter().all(|c| {
+                        choices.is_some_and(|new| {
+                            c.as_str().is_some_and(|c| new.iter().any(|n| n == c))
+                        })
+                    })
+                });
+            if !same_type || !kept {
+                return Err(invalid(
+                    act,
+                    format!("redefining `{name}` would refuse values it accepted"),
+                ));
+            }
+        }
+        let mut value = json!({ "value_type": value_type });
+        if let Some(choices) = choices {
+            value["choices"] = json!(choices);
+        }
+        self.drafts.push(Draft {
+            key: Key::Text(name),
+            value: Some(value),
+            ..Draft::authored(CurationKind::PropertyDefinition)
+        });
+        Ok(())
+    }
+
+    async fn withdraw(
+        &mut self,
+        conn: &mut Conn,
+        act: usize,
+        record: &str,
+        expects: Option<&str>,
+    ) -> Result<(), PlanError> {
+        let target = Withdrawn::parse(record).map_err(|e| invalid(act, e.to_string()))?;
+        self.snapshot
+            .load_roots(conn, [target.root().to_owned()])
+            .await?;
+        if let Some(expected) = expects {
+            let expected = parse_revision(act, expected)?;
+            let heads = self.snapshot.heads(target.root())?;
+            if expected.root != target.root() || !heads.contains(&expected) {
+                return Err(PlanError::Refused(format!(
+                    "{expected} is not current; current: {}",
+                    list(&heads)
+                )));
+            }
+        }
+        let mut draft = Draft::withdrawal(vec![target]);
+        if let Some(expected) = expects {
+            draft.value = Some(json!({ "expects": expected }));
+        }
+        self.drafts.push(draft);
+        Ok(())
+    }
+
+    async fn undo(&mut self, conn: &mut Conn, act: usize, request: &str) -> Result<(), PlanError> {
+        let roots = self
+            .snapshot
+            .load_where(conn, &["request"], &[request.to_owned()])
+            .await?;
+        let written: Vec<Revision> = self
+            .snapshot
+            .records()
+            .iter()
+            .filter(|(_, record)| record.request == request)
+            .map(|(revision, _)| revision.clone())
+            .collect();
+        if written.is_empty() {
+            return Err(invalid(
+                act,
+                format!("request {request} wrote no live record"),
+            ));
+        }
+        let dependents: Vec<Revision> = self
+            .snapshot
+            .records()
+            .iter()
+            .filter(|(_, record)| record.request != request)
+            .filter(|(_, record)| {
+                record
+                    .revises
+                    .iter()
+                    .any(|base| written.iter().any(|w| &w.to_string() == base))
+                    || record.withdraws.iter().any(|target| {
+                        roots.contains(target) || written.iter().any(|w| &w.to_string() == target)
+                    })
+            })
+            .map(|(revision, _)| revision.clone())
+            .collect();
+        if !dependents.is_empty() {
+            return Err(PlanError::Refused(format!(
+                "request {request} has later records that depend on it: {}",
+                list(&dependents)
+            )));
+        }
+        self.drafts.push(Draft::withdrawal(
+            written.into_iter().map(Withdrawn::Revision).collect(),
+        ));
         Ok(())
     }
 }
@@ -1687,8 +1570,28 @@ fn check_property(name: &str, definition: Option<&Value>, value: &Value) -> Resu
     }
 }
 
+impl Snapshot {
+    /// Current entries in collection order, with the root breaking ties.
+    pub async fn ordered_entries(
+        &mut self,
+        conn: &mut Conn,
+        collection: &str,
+    ) -> Result<Vec<(OrderKey, Curation)>, curation::Error> {
+        self.load_where(conn, &["key"], &[collection.to_owned()])
+            .await?;
+        let mut entries: Vec<_> = self
+            .current()?
+            .into_iter()
+            .filter(|r| r.kind == CurationKind::Entry && r.key.as_deref() == Some(collection))
+            .filter_map(|r| Some((entry_position(&r)?, r)))
+            .collect();
+        entries.sort_by(|(a, x), (b, y)| (a, &x.root).cmp(&(b, &y.root)));
+        Ok(entries)
+    }
+}
+
 /// An entry's order key.
-pub fn entry_position(record: &Curation) -> Option<OrderKey> {
+fn entry_position(record: &Curation) -> Option<OrderKey> {
     record
         .value
         .as_ref()?

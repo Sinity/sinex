@@ -27,10 +27,11 @@ Every interval in which a stream may have missed data is a `capture.gap` event (
 
 ### Text records
 
-Each record in `N.stream` has a 48-byte header and the exact native bytes,
+Each record in `N.stream` has a 56-byte header and the exact native bytes,
 including separators. Two little-endian integers give the payload length
 (unsigned 64 bits) and receipt time (signed Unix nanoseconds). A 32-byte
-BLAKE3 digest covers those integers and the payload. The writer appends a
+BLAKE3 digest covers those integers and the payload. The last eight bytes
+hold the bitwise complement of the length. The writer appends a
 frame and syncs one file. A timer syncs completed records even when the
 input goes quiet. The journal resume cursor follows the sync.
 
@@ -42,8 +43,8 @@ the snapshot looks like an unfinished append. A fully present frame
 with a bad digest fails the backup.
 
 After closure, the reader keeps damaged bytes as one failed record.
-It resumes at the damaged frame’s declared end only if every remaining
-frame verifies. Otherwise the failure includes the entire suffix.
+It resumes at the damaged frame’s declared end only if both length fields
+agree and every remaining frame verifies. A payload can itself contain a spool. Otherwise the failure includes the entire suffix.
 A shortened segment with the same inode and fewer bytes than the cursor
 has nothing left to read, even before rotation. A missing or unreadable
 segment holds its binding in place while other captures continue.

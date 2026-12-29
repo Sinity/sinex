@@ -555,28 +555,12 @@ impl SqliteRows {
     }
 
     pub fn poll(&self, cursor: &Value, state: &mut RowState) -> Result<Acquired, DriverError> {
-        let mut previous: Cursor = if cursor.is_null() {
-            Cursor::default()
-        } else {
-            serde_json::from_value(cursor.clone())
-                .map_err(|e| DriverError::Cursor(e.to_string()))?
-        };
+        let mut previous: Cursor = super::decode_cursor(cursor)?;
         state.release_admitted(cursor);
         if let Some(held) = &state.held {
             return held.material.acquired(cursor);
         }
-        let unavailable = |reason: String| Acquired {
-            memory: None,
-            input: self.input(),
-            observation: ObservationFacts {
-                unavailable: Some(reason),
-                observed_at: Some(Timestamp::now()),
-                ..Default::default()
-            },
-            revision: RevisionChange::Same,
-            material: None,
-            cursor_without_material: cursor.clone(),
-        };
+        let unavailable = |reason: String| Acquired::unavailable(self.input(), cursor, reason);
         let facts = match state.access.facts(&self.path) {
             Ok(f) => f,
             Err(e) => return Ok(unavailable(format!("{}: {e}", self.path.display()))),
@@ -627,17 +611,14 @@ impl SqliteRows {
             Ok(Some(input)) => input,
             Ok(None) => {
                 state.unchanged = cached;
-                return Ok(Acquired {
-                    memory: None,
-                    input: self.input(),
-                    observation: ObservationFacts {
+                return Ok(Acquired::without_material(
+                    self.input(),
+                    ObservationFacts {
                         changed: false,
                         ..facts
                     },
-                    revision: RevisionChange::Same,
-                    material: None,
-                    cursor_without_material: cursor.clone(),
-                });
+                    cursor.clone(),
+                ));
             }
             Err(error) => return Ok(unavailable(format!("{}: {error}", self.path.display()))),
         };
@@ -844,17 +825,14 @@ impl SqliteRows {
             };
             let cursor = serde_json::to_value(unchanged).expect("cursor serializes");
             state.unchanged = input_database.files.map(|files| (cursor.clone(), files));
-            return Ok(Acquired {
-                memory: None,
-                input: self.input(),
-                observation: ObservationFacts {
+            return Ok(Acquired::without_material(
+                self.input(),
+                ObservationFacts {
                     changed: false,
                     ..facts
                 },
-                revision: RevisionChange::Same,
-                material: None,
-                cursor_without_material: cursor,
-            });
+                cursor,
+            ));
         }
         let id = MaterialId::new();
         // Orders are the snapshot's time plus the row's position in it, and
@@ -963,7 +941,7 @@ impl SqliteRows {
                 previous_part,
                 reading_order: super::reading_order(&manifest),
                 manifest,
-                cursor_at: Box::new(move |end| Ok(cursor_at(end))),
+                cursor_at: std::sync::Arc::new(move |end| Ok(cursor_at(end))),
                 aligned: false,
                 removed,
                 owned_files: Vec::new(),

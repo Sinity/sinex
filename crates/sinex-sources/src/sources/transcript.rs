@@ -50,9 +50,7 @@ pub enum Format {
     Srt,
 }
 
-type Frame = fn(&[u8]) -> (Vec<(usize, usize)>, usize);
-
-pub const fn spec(parser: &'static str, framing: Framing, frame: Frame) -> SourceSpec {
+pub const fn spec(parser: &'static str, framing: Framing) -> SourceSpec {
     SourceSpec {
         name: "media.transcripts",
         intake: Intake::Input(Shape::ExportArchive),
@@ -60,33 +58,29 @@ pub const fn spec(parser: &'static str, framing: Framing, frame: Frame) -> Sourc
         purpose: "imported timed speech text",
         parser,
         event_types: &["transcript.cue"],
-        framer: sinex_source_core::Framer::export(frame, framing),
+        framer: sinex_source_core::Framer::export(framing),
         ..SourceSpec::of_class(Class::Guarded)
     }
 }
 pub const JSON: SourceSpec = SourceSpec {
     parser_version: 3,
-    ..spec("transcript-json", JSON_FRAMING, framing::frame_json)
+    ..spec("transcript-json", JSON_FRAMING)
 };
 pub const WHISPER: SourceSpec = SourceSpec {
     parser_version: 3,
-    ..spec("whisper-json", WHISPER_FRAMING, framing::frame_whisper)
+    ..spec("whisper-json", WHISPER_FRAMING)
 };
 pub const TEXT: SourceSpec = SourceSpec {
     parser_version: 3,
-    ..spec(
-        "transcript-text",
-        Framing::Lines,
-        sinex_source_core::drivers::export_archive::frame_lines,
-    )
+    ..spec("transcript-text", Framing::Lines)
 };
 pub const WEBVTT: SourceSpec = SourceSpec {
     parser_version: 3,
-    ..spec("webvtt", CUE_FRAMING, framing::whole)
+    ..spec("webvtt", CUE_FRAMING)
 };
 pub const SRT: SourceSpec = SourceSpec {
     parser_version: 3,
-    ..spec("srt", CUE_FRAMING, framing::whole)
+    ..spec("srt", CUE_FRAMING)
 };
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

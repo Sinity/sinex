@@ -40,7 +40,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "samsung-health-export",
     parser_version: 3,
     event_types: &["health.record"],
-    framer: Framer::export(frame, Framing::Csv),
+    framer: Framer::export(Framing::Csv),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -52,7 +52,7 @@ pub const ATTACHMENTS: SourceSpec = SourceSpec {
     purpose: "sleep, heart, activity and body measurements",
     parser: "samsung-health-attachments",
     event_types: &["health.record"],
-    framer: Framer::export(whole, Framing::Whole),
+    framer: Framer::export(Framing::Whole),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -301,10 +301,6 @@ fn attachment_of(path: &str) -> Option<(String, &str, &str)> {
     Some((category, row, column.rsplit('.').next().unwrap_or(column)))
 }
 
-pub fn whole(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Whole.frame(bytes, true)
-}
-
 pub fn select_attachments(member: &str) -> bool {
     member.contains("jsons/") && member.ends_with(".json")
 }
@@ -317,10 +313,6 @@ pub fn attachments_driver(path: PathBuf, host: String) -> ExportArchive {
         framing: Framing::Whole,
         part_bytes: PART_BYTES,
     }
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Csv.frame(bytes, true)
 }
 
 pub fn select(member: &str) -> bool {

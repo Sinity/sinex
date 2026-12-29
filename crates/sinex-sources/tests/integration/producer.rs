@@ -1,7 +1,7 @@
 use sinex_protocol::{Ingress, Subjects};
 use sinex_source_core::Reader;
 use sinex_source_core::drivers::producer::{Position, Producer, Store};
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 #[path = "../../../sinex-source-core/tests/support/producer.rs"]
 mod support;
 use support::standin;
@@ -40,75 +40,48 @@ async fn a_spool_is_produced_once_material_first() {
     .await
     .unwrap();
 
-    let spool = driver.spool.clone();
-    let mut poll = |producer_positions: &Path| {
-        let p = Position::load(producer_positions, "hyprland@h").unwrap();
-        driver.poll(&p.cursor).unwrap()
-    };
-    let sent = producer
-        .produce(
-            &source,
-            "hyprland@h",
-            poll(&positions),
-            &store,
-            &positions,
-            &spool,
-        )
+    let (_, mut binding) =
+        sinex_sources::live::binding("hyprland", &driver.spool, "h", serde_json::Value::Null)
+            .unwrap();
+    binding.name = "hyprland@h".into();
+    let (first, recovered) = producer
+        .position(&binding.name, &positions, &store)
+        .await
+        .unwrap();
+    assert!(!recovered);
+    let acquired = driver.poll(&first.cursor).unwrap();
+    let mut committed = producer
+        .produce(&source, &binding, first, acquired, &store, &positions)
         .await
         .unwrap();
     assert_eq!(
-        (sent.materials, sent.events, sent.admitted, sent.unread),
-        (1, 2, 2, 0)
+        committed.cursor,
+        Position::load(&positions, &binding.name).unwrap().cursor
     );
+    assert!(committed.capture_failures.is_empty());
     let position_file = || {
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(positions.join("hyprland_h.json")).unwrap();
         (meta.ino(), meta.mtime_nsec(), meta.mtime())
     };
-    let again = producer
-        .produce(
-            &source,
-            "hyprland@h",
-            poll(&positions),
-            &store,
-            &positions,
-            &spool,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        again.events, 0,
-        "the position advanced; nothing is sent twice"
-    );
-    // Once the spool's last change is older than the racy-clean margin, a
-    // poll that finds nothing new has nothing new to record either.
-    std::thread::sleep(Duration::from_nanos(
-        2 * sinex_source_core::drivers::append_file::RACY_NS as u64,
-    ));
-    producer
-        .produce(
-            &source,
-            "hyprland@h",
-            poll(&positions),
-            &store,
-            &positions,
-            &spool,
-        )
-        .await
-        .unwrap();
-    let saved = position_file();
-    let idle = producer
-        .produce(
-            &source,
-            "hyprland@h",
-            poll(&positions),
-            &store,
-            &positions,
-            &spool,
-        )
-        .await
-        .unwrap();
-    assert_eq!(idle.events, 0);
+    // Include an immediate retry and polls past the racy-clean margin.
+    let mut saved = position_file();
+    for turn in 0..3 {
+        if turn == 1 {
+            std::thread::sleep(Duration::from_nanos(
+                2 * sinex_source_core::drivers::append_file::RACY_NS as u64,
+            ));
+        }
+        let acquired = driver.poll(&committed.cursor).unwrap();
+        assert!(acquired.material.is_none());
+        committed = producer
+            .produce(&source, &binding, committed, acquired, &store, &positions)
+            .await
+            .unwrap();
+        if turn == 1 {
+            saved = position_file();
+        }
+    }
     assert_eq!(
         position_file(),
         saved,
@@ -126,9 +99,18 @@ async fn a_spool_is_produced_once_material_first() {
         matches!(frames.first(), Some(Ingress::Material { .. })),
         "material first"
     );
-    let Some(Ingress::Events { events, .. }) = frames.get(1) else {
+    assert_eq!(
+        frames.len(),
+        2,
+        "one material and one event frame across all polls"
+    );
+    let Some(Ingress::Events {
+        events, failures, ..
+    }) = frames.get(1)
+    else {
         panic!("events after the material: {frames:?}")
     };
+    assert!(failures.is_empty());
     let types: Vec<&str> = events.iter().map(|e| e.kind.name.as_str()).collect();
     assert_eq!(types, vec!["window.focused", "window.closed"]);
     assert!(

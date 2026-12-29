@@ -444,6 +444,66 @@ pub enum Act {
     },
 }
 
+impl Act {
+    /// Retrying independent assignments with a new identity sets the same
+    /// state. Opposite tag decisions share a slot even though their records
+    /// are distinct. Align names with the resolver's trimmed labels.
+    pub fn sets_state(writes: &[Self]) -> bool {
+        use CurationKind as Kind;
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        enum Slot<'a> {
+            Value(Kind, &'a Target, &'a str),
+            Definition(Kind, &'a str),
+            Dismissal(&'a Target, &'a str, &'a str),
+            Relation((&'static str, [&'a str; 2])),
+        }
+        let mut slots = std::collections::BTreeSet::new();
+        for act in writes {
+            let slot = match act {
+                Self::Tag {
+                    target,
+                    tag,
+                    expects: None,
+                }
+                | Self::Untag { target, tag }
+                | Self::Reject { target, tag } => Slot::Value(Kind::Tag, target, tag.trim()),
+                Self::Set {
+                    target,
+                    property,
+                    expects: None,
+                    ..
+                } => Slot::Value(Kind::Property, target, property.trim()),
+                Self::Rate {
+                    target,
+                    scale,
+                    expects: None,
+                    ..
+                } => Slot::Value(Kind::Rating, target, scale),
+                Self::DefineScale { name, .. } => Slot::Definition(Kind::Scale, name.trim()),
+                Self::DefineProperty { name, .. } => {
+                    Slot::Definition(Kind::PropertyDefinition, name.trim())
+                }
+                Self::DefineTag { tag, .. } => Slot::Definition(Kind::TagDefinition, tag.trim()),
+                Self::Dismiss {
+                    collection,
+                    target,
+                    query,
+                } => Slot::Dismissal(target, collection, query.trim()),
+                Self::Relate {
+                    relation,
+                    tag,
+                    other,
+                } => Slot::Relation(relation.statement(tag, other)),
+                _ => return false,
+            };
+            if !slots.insert(slot) {
+                return false;
+            }
+        }
+        !writes.is_empty()
+    }
+}
+
 /// The type of a declared property's values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -459,6 +519,20 @@ pub enum PropertyType {
 pub enum TagRelation {
     Alias,
     Implies,
+}
+
+impl TagRelation {
+    /// An alias names an unordered pair. Implication has a direction.
+    pub fn statement<'a>(self, tag: &'a str, other: &'a str) -> (&'static str, [&'a str; 2]) {
+        let mut pair = [tag.trim(), other.trim()];
+        match self {
+            Self::Alias => {
+                pair.sort();
+                ("alias", pair)
+            }
+            Self::Implies => ("implies", pair),
+        }
+    }
 }
 
 /// One time something was opened for viewing or playing. The target is fixed

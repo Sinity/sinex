@@ -69,7 +69,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 5,
     event_types: &["mail.message", "capture.gap"],
     framer: sinex_source_core::Framer::export(
-        sinex_source_core::drivers::export_archive::frame_whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
     ),
     ..SourceSpec::of_class(Class::Guarded)
@@ -701,7 +700,7 @@ impl ImapMail {
                 previous_part: previous.material,
                 reading_order: sinex_source_core::drivers::reading_order(&manifest),
                 manifest,
-                cursor_at: Box::new(move |end| {
+                cursor_at: std::sync::Arc::new(move |end| {
                     at(&next, start, &cursor_records, end)
                         .map(|cursor| serde_json::to_value(cursor).expect("cursor serializes"))
                 }),

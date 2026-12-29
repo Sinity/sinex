@@ -404,9 +404,9 @@ pub fn backup_segments(dir: &Path, from: Option<u64>) -> std::io::Result<Vec<Pat
         .collect())
 }
 
-// Creating a successor lets the reader remove the preceding file. No other
-// writer or drain may do that while capture can still append to that file.
-fn lock_spool(dir: &Path) -> std::io::Result<File> {
+/// Creating a successor allows removal of the preceding file. A competing
+/// capture must neither rotate it nor replace its owner's watch mark.
+pub fn lock_spool(dir: &Path) -> std::io::Result<File> {
     let file = File::open(dir)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
@@ -927,12 +927,7 @@ impl Reader for LiveStream {
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
         self.more = false;
-        let mut state: Cursor = if cursor.is_null() {
-            Cursor::default()
-        } else {
-            serde_json::from_value(cursor.clone())
-                .map_err(|e| DriverError::Cursor(e.to_string()))?
-        };
+        let mut state: Cursor = super::decode_cursor(cursor)?;
         let access = self.staged.as_ref().unwrap_or(&InputAccess::Local);
         let present = match list(&self.spool, access) {
             Ok(present) => present,
@@ -949,18 +944,15 @@ impl Reader for LiveStream {
         };
         let Some(first) = present.keys().next() else {
             // Capture has not written anything yet: an unchanged look.
-            return Ok(Acquired {
-                memory: None,
-                input: self.input.clone(),
-                observation: sinex_model::ObservationFacts {
+            return Ok(Acquired::without_material(
+                self.input.clone(),
+                sinex_model::ObservationFacts {
                     observed_at: Some(Timestamp::now()),
                     changed: false,
                     ..Default::default()
                 },
-                revision: RevisionChange::Same,
-                material: None,
-                cursor_without_material: cursor.clone(),
-            });
+                cursor.clone(),
+            ));
         };
         if cursor.is_null() {
             state.segment = *first;
@@ -1027,11 +1019,10 @@ impl Reader for LiveStream {
                 let base = (state.segment << 40) | offset;
                 material.manifest.order_base = Some(base as i64);
                 material.reading_order = super::reading_order(&material.manifest);
-                let inner_cursor =
-                    std::mem::replace(&mut material.cursor_at, Box::new(|_| Ok(Value::Null)));
+                let inner_cursor = material.cursor_at.clone();
                 let wrapped = state.clone();
                 let id = material.id;
-                material.cursor_at = Box::new(move |end| {
+                material.cursor_at = std::sync::Arc::new(move |end| {
                     let inner = inner_cursor(end)?;
                     Ok(serde_json::to_value(Cursor {
                         inner,

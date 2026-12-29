@@ -20,7 +20,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "goodreads-library",
     parser_version: 2,
     event_types: &["book.status"],
-    framer: Framer::export(frame, Framing::Csv),
+    framer: Framer::export(Framing::Csv),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -110,10 +110,6 @@ fn unwrap_formula(cell: &str) -> String {
         .unwrap_or(cell)
         .trim()
         .to_owned()
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Csv.frame(bytes, true)
 }
 
 pub fn driver(path: PathBuf, host: String) -> ExportArchive {

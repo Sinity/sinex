@@ -36,7 +36,6 @@ pub const SPEC: SourceSpec = SourceSpec {
         "mail.provider_missing",
     ],
     framer: sinex_source_core::Framer::export(
-        sinex_source_core::drivers::export_archive::frame_lines,
         sinex_source_core::drivers::export_archive::Framing::Lines,
     ),
     ..SourceSpec::of_class(Class::Guarded)
@@ -295,8 +294,8 @@ impl<T: api::Transport + 'static> Reader for GmailReader<T> {
             }
             return Ok(acquired);
         };
-        let at = std::mem::replace(&mut material.cursor_at, Box::new(|_| Ok(Value::Null)));
-        material.cursor_at = Box::new(move |end| {
+        let at = material.cursor_at.clone();
+        material.cursor_at = std::sync::Arc::new(move |end| {
             let mut cursor = at(end)?;
             cursor
                 .as_object_mut()
