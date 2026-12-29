@@ -231,23 +231,19 @@ async fn authorship_comes_from_the_caller_and_decides_precedence(db: devkit::pg:
     let mut w = world(db).await;
     let a = item(&mut w, "a.txt", "a").await;
     let set = |value: &str| json!([{"act": "set", "target": t(&a), "property": "medium", "value": value}]);
-    w.curate_as("agent:one", set("agent value")).await.unwrap();
-    w.curate_as("agent:two", set("other agent value"))
+    let one = w.curate_as("agent:one", set("agent value")).await.unwrap();
+    let two = w
+        .curate_as("agent:two", set("other agent value"))
         .await
         .unwrap();
-    // Two agents disagreeing is a conflict listing both.
-    let v = view(&mut w, &a).await;
-    assert_eq!(v["properties"]["medium"]["state"], "conflict");
-    assert_eq!(v["properties"]["medium"]["level"], "agent");
-    let supporting_records: Vec<&str> = v["properties"]["medium"]["values"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|pair| pair[1].as_array().unwrap())
-        .map(|s| s["author"].as_str().unwrap())
-        .collect();
-    assert_eq!(supporting_records.len(), 2, "{v}");
-    assert!(supporting_records.contains(&"agent:one") && supporting_records.contains(&"agent:two"));
+    // Check each value with its own supporting revision, including order.
+    let conflict = json!({
+        "state":"conflict", "level":"agent", "values":[
+            ["agent value", [{"record":written(&one, 0), "level":"agent", "author":"agent:one", "cites":null}]],
+            ["other agent value", [{"record":written(&two, 0), "level":"agent", "author":"agent:two", "cites":null}]]
+        ]
+    });
+    assert_eq!(view(&mut w, &a).await["properties"]["medium"], conflict);
     // The operator's value ranks above every agent's.
     let operator = w.curate(set("operator value")).await;
     let v = view(&mut w, &a).await;
@@ -271,10 +267,7 @@ async fn authorship_comes_from_the_caller_and_decides_precedence(db: devkit::pg:
     // Withdrawing the operator's value shows the agents' conflict again.
     w.curate(json!([{"act": "withdraw", "record": root(&written(&operator, 0))}]))
         .await;
-    assert_eq!(
-        view(&mut w, &a).await["properties"]["medium"]["level"],
-        "agent"
-    );
+    assert_eq!(view(&mut w, &a).await["properties"]["medium"], conflict);
 }
 
 #[devkit::test]
