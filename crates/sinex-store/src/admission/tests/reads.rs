@@ -561,7 +561,7 @@ async fn replacing_reads_writes_only_the_rows_that_differ(db: devkit::pg::TestDa
         .await
         .unwrap()
     };
-    let all = [same.as_slice(), &[first.clone()]].concat();
+    let all = [same.as_slice(), std::slice::from_ref(&first)].concat();
     for reads in [&all, &all] {
         crate::reads::replace(&mut conn, NAME, &[(&kept, reads), (&other, &same)])
             .await
@@ -569,7 +569,7 @@ async fn replacing_reads_writes_only_the_rows_that_differ(db: devkit::pg::TestDa
     }
     let before = rows(&mut conn).await;
     assert_eq!(before.len(), 7);
-    let changed = [same.as_slice(), &[second]].concat();
+    let changed = [same.as_slice(), std::slice::from_ref(&second)].concat();
     crate::reads::replace(&mut conn, NAME, &[(&kept, &changed)])
         .await
         .unwrap();
