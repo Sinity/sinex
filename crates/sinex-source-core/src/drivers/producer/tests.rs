@@ -1254,6 +1254,19 @@ async fn missing_spool_needs_verified_stored_material_bytes() {
             ..
         })
     ));
+    // A copy that cannot be read for now is not a missing one.
+    use std::os::unix::fs::PermissionsExt;
+    let copy = frame_bytes::directory(&store.0, "stored", frame.frame())
+        .join(blob.strip_prefix("blake3:").unwrap());
+    let mode = |mode| {
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    assert!(matches!(
+        producer.rebuild(&frame, &ranges, &store),
+        Err(Error::Local(_))
+    ));
+    mode(0o600);
     // A power loss can cut the spool after the synced copy was made. The copy
     // serves then, and also once the segment is gone.
     assert!(producer.rebuild(&frame, &ranges, &store).is_ok());

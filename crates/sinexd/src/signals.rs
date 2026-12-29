@@ -79,9 +79,24 @@ impl Held {
     }
 }
 
+/// What each rule matches now. A recovery held only in memory would make a
+/// relapse after a crash look like the old problem going on.
+#[derive(PartialEq, serde::Deserialize)]
+struct Matches {
+    rules: BTreeMap<String, Matched>,
+}
+
+#[derive(PartialEq, serde::Deserialize)]
+struct Matched {
+    rows: BTreeMap<String, serde::de::IgnoredAny>,
+    /// A value, so that a checkpoint without the field is refused.
+    threshold: serde_json::Value,
+}
+
 /// The parts of the state a restart could not work out again from the stored
 /// readings. A step that changes one of them is saved at once.
-fn owed(state: &Checkpoint) -> impl PartialEq + use<> {
+fn owed(state: &Checkpoint) -> Result<impl PartialEq + use<>> {
+    let matches: Matches = serde_json::from_value(serde_json::to_value(&state.evaluator)?)?;
     let held: Vec<_> = state
         .host
         .held()
@@ -92,8 +107,9 @@ fn owed(state: &Checkpoint) -> impl PartialEq + use<> {
         .values()
         .map(|rule| rule.active.version.clone())
         .collect();
-    (
+    Ok((
         versions,
+        matches,
         state.evaluator.incomplete(),
         state.evaluator.pending_count(),
         held,
@@ -101,7 +117,7 @@ fn owed(state: &Checkpoint) -> impl PartialEq + use<> {
         state.outbox.clone(),
         state.forwarded.clone(),
         state.cancelled.clone(),
-    )
+    ))
 }
 
 /// What every part of the deliverer reads: the daemon, the deployment's
@@ -290,7 +306,7 @@ async fn step(
         Some(kept) => (Some(kept.revision), kept.checkpoint.clone()),
         None => load(host, &mut conn, now).await?,
     };
-    let before = owed(&state);
+    let before = owed(&state)?;
     let at = millis(now)?;
     // Outlet settings are private and deliberately absent from the public identity.
     let settings = config.host_settings();
@@ -399,7 +415,7 @@ async fn step(
         && !settings_changed
         && deliveries.is_empty()
         && records.is_empty()
-        && before == owed(&state)
+        && before == owed(&state)?
     {
         keep_deadlines();
         let last = Instant::now();

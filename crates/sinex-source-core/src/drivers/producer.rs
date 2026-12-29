@@ -698,10 +698,20 @@ impl Producer {
                 prepared.frame(),
                 &source.blob,
                 material.length,
-            )
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| snapshots.put_reader(bytes));
-            if !matches!(&copy, Ok(blob) if *blob == source.blob) {
+            );
+            let held = match copy {
+                Ok(bytes) => snapshots.put_reader(bytes).map_err(Error::Local)? == source.blob,
+                Err(frame_bytes::Error::Mismatch(_) | frame_bytes::Error::Invalid(_)) => false,
+                Err(frame_bytes::Error::Storage(error))
+                    if error.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    false
+                }
+                // The copy may still be good. Its frame keeps the name it is
+                // stored under, and a later try reads it again.
+                Err(error) => return Err(Error::Local(error.to_string())),
+            };
+            if !held {
                 from_spool.map_err(Error::Local)?;
                 return Err(Error::Refused {
                     frame: frame.frame().into(),
