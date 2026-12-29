@@ -786,7 +786,7 @@ async fn provider_contact_refreshes_expiry_but_a_spool_check_cannot(db: devkit::
         admit(&mut conn, vec![next]).await;
     }
     let rows = source_rows(&mut conn, &ctx(), false).await.unwrap();
-    let get = |name: &str| rows.iter().find(|r| r["source"] == name).unwrap();
+    let get = |name: &str| rows.iter().find(|r| r["binding"] == name).unwrap();
     assert_eq!(get("test.provider")["expiry_margin"], 23 * 3600);
     assert_eq!(get("test.provider")["state"], "capturing");
     assert_eq!(get("test.spool")["state"], "stalled");

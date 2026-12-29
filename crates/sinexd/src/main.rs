@@ -69,6 +69,23 @@ struct Cli {
     command: Command,
 }
 
+#[derive(clap::Args)]
+struct StreamOptions {
+    /// Subject root on the NATS server.
+    #[arg(long, default_value = "sinex")]
+    subject_root: String,
+    /// Reserved delivery window in MiB per confirmed stream. Use the same
+    /// value for run and publish. Smaller windows require more snapshots.
+    #[arg(long, default_value_t = 8192, value_parser = clap::value_parser!(u32).range(1..=8192))]
+    confirmed_mib: u32,
+}
+
+impl StreamOptions {
+    fn bytes(&self) -> i64 {
+        i64::from(self.confirmed_mib) << 20
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Run the daemon. Create the schema first with `sinexd admin schema`.
@@ -88,9 +105,8 @@ enum Command {
         /// Operator-configured producer read grants, keyed by authenticated NATS producer name.
         #[arg(long)]
         producer_grants: Option<PathBuf>,
-        /// Subject root on the NATS server.
-        #[arg(long, default_value = "sinex")]
-        subject_root: String,
+        #[command(flatten)]
+        stream: StreamOptions,
         #[arg(long, default_value = "localhost")]
         host: String,
         /// The API's Unix socket; default `$XDG_RUNTIME_DIR/sinex/sinexd.sock`,
@@ -128,8 +144,8 @@ enum Command {
         nats: String,
         #[arg(long)]
         nats_password_file: Option<PathBuf>,
-        #[arg(long, default_value = "sinex")]
-        subject_root: String,
+        #[command(flatten)]
+        stream: StreamOptions,
     },
     /// Administration that needs the database but not the running daemon.
     Admin {
@@ -282,7 +298,7 @@ async fn publish(
     database: &str,
     nats: &str,
     nats_password_file: Option<&std::path::Path>,
-    subject_root: &str,
+    stream: &StreamOptions,
     report_timings: bool,
 ) -> Result<()> {
     use sqlx::Connection;
@@ -296,7 +312,8 @@ async fn publish(
     let report = publisher::publish_all(
         &mut conn,
         &js,
-        &sinex_protocol::Subjects::new(subject_root),
+        &sinex_protocol::Subjects::new(stream.subject_root.clone()),
+        stream.bytes(),
         report_timings,
     )
     .await?;
@@ -409,7 +426,7 @@ async fn run(cli: Cli) -> std::process::ExitCode {
             store,
             nats,
             nats_password_file,
-            subject_root,
+            stream,
             host,
             socket,
             listen,
@@ -432,7 +449,7 @@ async fn run(cli: Cli) -> std::process::ExitCode {
                         store,
                         nats,
                         nats_password_file,
-                        subject_root,
+                        stream,
                         host,
                         api,
                         sources,
@@ -452,13 +469,13 @@ async fn run(cli: Cli) -> std::process::ExitCode {
             database,
             nats,
             nats_password_file,
-            subject_root,
+            stream,
         } => {
             publish(
                 &database,
                 &nats,
                 nats_password_file.as_deref(),
-                &subject_root,
+                &stream,
                 report_timings,
             )
             .await

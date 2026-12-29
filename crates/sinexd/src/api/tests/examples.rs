@@ -5,9 +5,11 @@ async fn command_examples_run_on_fixture(db: devkit::pg::TestDatabase) {
     use age::secrecy::ExposeSecret;
     let directory = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(directory.path()).unwrap();
-    let image = root.join("example.png");
+    let media = root.join("media");
+    std::fs::create_dir(&media).unwrap();
+    let image = media.join("example.png");
     let history = root.join("history.zsh");
-    let sidecar = root.join("example.png.json");
+    let sidecar = media.join("example.png.json");
     let identity_file = root.join("identity.age");
     let png: &[u8] = &[
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0,
@@ -118,7 +120,7 @@ async fn command_examples_run_on_fixture(db: devkit::pg::TestDatabase) {
         &["library-open", &item],
         &["library-viewed", &item, "--seconds", "12.5"],
         &["library-preview", &item],
-        &["library-import", sidecar.to_str().unwrap()],
+        &["library-import", media.to_str().unwrap()],
     ];
     for description in sinex_commands::declarations().descriptions() {
         if let [word] = description.spec.command.as_slice() {
@@ -152,8 +154,36 @@ async fn command_examples_run_on_fixture(db: devkit::pg::TestDatabase) {
             request.arguments["identity"] = json!(key);
         }
         let (status, body) = declared(&world, Some(OPERATOR), request).await;
-        if example[0] == "library-release-copy" {
-            assert_eq!(body["value"]["bytes_removed"], true, "{body}");
+        match example[0] {
+            "library-release-copy" => assert_eq!(body["value"]["bytes_removed"], true, "{body}"),
+            "library-import" => {
+                assert_eq!(body["outcome"], "ok", "{body}");
+                assert_eq!(body["value"]["files_with_sidecars_matched"], 1, "{body}");
+                // Two tags and the site from the gallery-dl sidecar.
+                assert_eq!(body["value"]["values_imported"], 3, "{body}");
+            }
+            "library-preview" if status == StatusCode::INTERNAL_SERVER_ERROR => {
+                // Only a missing decoder can explain a failed preview on this fixture.
+                let error = std::process::Command::new("ffmpeg")
+                    .arg("-version")
+                    .output()
+                    .expect_err("ffmpeg is installed but preview failed");
+                assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+                assert_eq!(body["outcome"], "error", "{body}");
+                assert_eq!(body["error"]["kind"], "internal", "{body}");
+                assert_eq!(
+                    body["error"]["message"],
+                    format!("ffmpeg: {error}"),
+                    "{body}"
+                );
+                continue;
+            }
+            "library-preview" => {
+                assert_eq!(body["outcome"], "ok", "{body}");
+                assert_eq!(body["value"]["item"], item, "{body}");
+                assert!(body["value"]["rendition"].is_string(), "{body}");
+            }
+            _ => {}
         }
         // Some references are intentionally absent from the fixture.
         // Every command must still decode and reach its handler.

@@ -48,12 +48,15 @@ fn manifest_of(dir: &Path) -> sinex_model::Manifest {
     }
 }
 
-fn run_case(parser: &str, dir: &Path) -> (Value, sinex_model::Accounting) {
+fn run_case(
+    parser: &str,
+    dir: &Path,
+    manifest: &sinex_model::Manifest,
+) -> (Value, sinex_model::Accounting) {
     let binding = sinex_sources::sources::binding_for_parser(parser, HOST)
         .unwrap_or_else(|| panic!("no source reads with parser {parser}"));
     let source = sinex_sources::sources::source_for(&binding).expect("source");
     let bytes = std::fs::read(dir.join("input")).expect("case input");
-    let manifest = manifest_of(dir);
     let (records, _covered) = source.spec().framer.frame(&bytes);
     struct Fragmented<R>(R);
     impl<R: std::io::Read> std::io::Read for Fragmented<R> {
@@ -84,7 +87,7 @@ fn run_case(parser: &str, dir: &Path) -> (Value, sinex_model::Accounting) {
             carry: Value::Null,
             reading_order: &order,
             limits: Limits::default(),
-            manifest: &manifest,
+            manifest,
         })
         .expect("drain");
     let mut totals = sinex_model::Accounting {
@@ -143,6 +146,23 @@ fn native_capture_preserves_the_golden_readings_at_their_new_byte_offsets() {
             let mut writer = SpoolWriter::open(spool.path(), Default::default()).unwrap();
             let mut expected: Vec<Value> =
                 serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
+            // The authored examples omit host metadata. Compare both encodings
+            // with the capture host present and no session identifier.
+            let mut manifest = manifest_of(&dir);
+            manifest.details.insert("host".into(), json!(HOST));
+            for record in &mut expected {
+                for event in record["events"].as_array_mut().unwrap() {
+                    if matches!(
+                        event["type"].as_str(),
+                        Some("window.focused" | "workspace.switched")
+                    ) {
+                        event["payload"]["host"] = json!(HOST);
+                        event["payload"]["scope"] = json!(r#"["golden-host",null]"#);
+                    }
+                }
+            }
+            let (wrapped, _) = run_case(parser, &dir, &manifest);
+            assert_eq!(wrapped.as_array().unwrap(), &expected, "{}", dir.display());
             let mut offset = 0;
             for (i, row) in std::fs::read_to_string(dir.join("input"))
                 .unwrap()
@@ -174,6 +194,11 @@ fn native_capture_preserves_the_golden_readings_at_their_new_byte_offsets() {
                 .unwrap()
                 .material
                 .unwrap();
+            assert_eq!(material.manifest.detail("host"), manifest.detail("host"));
+            assert_eq!(
+                material.manifest.detail("session"),
+                manifest.detail("session")
+            );
             let chunks = source
                 .drain(DrainInput {
                     source: source.spec().name,
@@ -219,7 +244,7 @@ fn golden_cases() {
                     ));
                 }
             }
-            let (got, totals) = run_case(&name, &dir);
+            let (got, totals) = run_case(&name, &dir, &manifest_of(&dir));
             let expected_path = dir.join("expected.json");
             if bless {
                 let text = serde_json::to_string_pretty(&got).unwrap() + "\n";

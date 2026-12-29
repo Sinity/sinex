@@ -152,7 +152,7 @@ async fn confirmed_consumers_filter_metadata_and_replay_a_restored_index(
     crate::publisher::ensure_stream(&mut conn, &js, &h.subjects)
         .await
         .unwrap();
-    crate::publisher::publish_pending(&mut conn, &js, &h.subjects, false)
+    crate::publisher::publish_pending(&mut conn, &js, &h.subjects)
         .await
         .unwrap();
     let head = sqlx::query_scalar!("SELECT value FROM core.counters WHERE name='commit_seq'")
@@ -246,7 +246,7 @@ async fn confirmed_consumers_filter_metadata_and_replay_a_restored_index(
 
     // This publication happens with the durable subscriber disconnected.
     let (_, offline_id) = record_command(&h, "kitty", "offline", sinex_model::Class::Open).await;
-    crate::publisher::publish_pending(&mut conn, &js, &h.subjects, false)
+    crate::publisher::publish_pending(&mut conn, &js, &h.subjects)
         .await
         .unwrap();
     let new_head = sinex_store::query::current_seq(&mut conn).await.unwrap();
@@ -353,11 +353,11 @@ async fn a_consumer_following_references_applies_the_commit_readers_changes(
             h.tombstone_materials(&[materials[0], materials[3]]).await;
         }
         // The publisher stops between rounds; the next pass resumes.
-        crate::publisher::publish_pending(&mut conn, &js, &h.subjects, false)
+        crate::publisher::publish_pending(&mut conn, &js, &h.subjects)
             .await
             .unwrap();
     }
-    crate::publisher::publish_pending(&mut conn, &js, &h.subjects, false)
+    crate::publisher::publish_pending(&mut conn, &js, &h.subjects)
         .await
         .unwrap();
 

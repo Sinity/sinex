@@ -156,10 +156,14 @@ impl World {
         let connection = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
             .await
             .unwrap();
+        let mut connection = writer::claim(connection).await.unwrap();
+        crate::catalog::install_built_in_sources(&mut connection)
+            .await
+            .unwrap();
         let (handle, queues) = writer::channels();
         let task = tokio::spawn(writer::run(
             url.clone(),
-            writer::claim(connection).await.unwrap(),
+            connection,
             queues,
             Arc::new(keys),
             blobs,

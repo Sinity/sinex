@@ -1,3 +1,14 @@
+#[devkit::test]
+fn publisher_reserves_eight_gib_by_default_and_refuses_an_empty_window() {
+    use clap::Parser;
+    let args = ["sinexd", "publish", "--database", "db", "--nats", "broker"];
+    let crate::Command::Publish { stream, .. } = crate::Cli::parse_from(args).command else {
+        unreachable!()
+    };
+    assert_eq!(stream.bytes(), 8 << 30);
+    assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--confirmed-mib", "0"])).is_err());
+}
+
 use super::*;
 use futures::StreamExt;
 use sinex_model::lifecycle::{Act, Scope};
@@ -165,7 +176,7 @@ async fn publishes_every_event_as_a_reference_in_commit_order(db: devkit::pg::Te
     admit(&mut conn, batch(vec![newer])).await;
 
     let mut publisher_conn = PgConnection::connect(&url).await.unwrap();
-    let done = publish_pending(&mut publisher_conn, &js, &subjects, false)
+    let done = publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     assert_eq!(
@@ -176,7 +187,7 @@ async fn publishes_every_event_as_a_reference_in_commit_order(db: devkit::pg::Te
         }
     );
     // Nothing new: nothing published again.
-    let again = publish_pending(&mut publisher_conn, &js, &subjects, false)
+    let again = publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     assert_eq!(again, Published::default());
@@ -233,7 +244,7 @@ async fn a_page_published_twice_is_stored_once(db: devkit::pg::TestDatabase) {
     let mut conn = sinex_store::AdmissionContext::connect(&url).await.unwrap();
     admit(&mut conn, batch(vec![executed("1", "ls", 1, Class::Open)])).await;
     let mut publisher_conn = PgConnection::connect(&url).await.unwrap();
-    publish_pending(&mut publisher_conn, &js, &subjects, false)
+    publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     // A crash after publishing but before saving the position: the page
@@ -242,7 +253,7 @@ async fn a_page_published_twice_is_stored_once(db: devkit::pg::TestDatabase) {
         .execute(&mut publisher_conn)
         .await
         .unwrap();
-    let again = publish_pending(&mut publisher_conn, &js, &subjects, false)
+    let again = publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     assert_eq!(again.events, 1);
@@ -267,12 +278,12 @@ async fn archive_after_publishing_sends_a_notice(db: devkit::pg::TestDatabase) {
     let id = event.id;
     admit(&mut conn, batch(vec![event])).await;
     let mut publisher_conn = PgConnection::connect(&url).await.unwrap();
-    publish_pending(&mut publisher_conn, &js, &subjects, false)
+    publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     // An archive commits no new event; its change still goes out.
     let (_, operation) = lifecycle(&mut conn, Act::Archive, vec![id]).await;
-    let done = publish_pending(&mut publisher_conn, &js, &subjects, false)
+    let done = publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     assert_eq!(
@@ -314,14 +325,14 @@ async fn tombstoning_sends_a_notice_and_erases_nothing(db: devkit::pg::TestDatab
     let sibling_id = sibling.id;
     admit(&mut conn, batch(vec![secret, sibling])).await;
     let mut publisher_conn = PgConnection::connect(&url).await.unwrap();
-    publish_pending(&mut publisher_conn, &js, &subjects, false)
+    publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     assert_eq!(read_all(&js, &subjects).await.len(), 2);
     lifecycle(&mut conn, Act::Archive, vec![secret_id, sibling_id]).await;
     let (_, operation) = lifecycle(&mut conn, Act::Tombstone, vec![secret_id]).await;
 
-    publish_pending(&mut publisher_conn, &js, &subjects, false)
+    publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     let messages = read_all(&js, &subjects).await;
@@ -353,7 +364,7 @@ async fn tombstoning_sends_a_notice_and_erases_nothing(db: devkit::pg::TestDatab
             .iter()
             .all(|body| !body.contains("hunter2"))
     );
-    let again = publish_pending(&mut publisher_conn, &js, &subjects, false)
+    let again = publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     assert_eq!(again, Published::default());
@@ -376,7 +387,7 @@ async fn tombstoning_sends_a_notice_and_erases_nothing(db: devkit::pg::TestDatab
     )
     .await
     .unwrap();
-    publish_pending(&mut publisher_conn, &js, &subjects, false)
+    publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     let rebuilt = read_wire_all(&js, &subjects).await;
@@ -415,7 +426,7 @@ async fn archive_consumer_observes_archive_restore_archive_without_duplicate_eve
         moved_at.push(lifecycle(&mut conn, act, vec![id]).await.0);
     }
     let mut publisher_conn = PgConnection::connect(&url).await.unwrap();
-    let published = publish_pending(&mut publisher_conn, &js, &subjects, false)
+    let published = publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     assert_eq!(published.events, 1);
@@ -452,7 +463,7 @@ async fn archive_consumer_observes_archive_restore_archive_without_duplicate_eve
         ]
     );
     assert_eq!(
-        publish_pending(&mut publisher_conn, &js, &subjects, false)
+        publish_pending(&mut publisher_conn, &js, &subjects)
             .await
             .unwrap(),
         Published::default()
@@ -467,7 +478,9 @@ async fn a_session_continues_from_its_cursor(db: devkit::pg::TestDatabase) {
     let subjects = Subjects::new(nats.prefix());
     let js = context(async_nats::connect(nats.url()).await.unwrap());
     let mut publisher = PgConnection::connect(&db.url(None)).await.unwrap();
-    let mut session = Session::open(&mut publisher, &js, &subjects).await.unwrap();
+    let mut session = Session::open(&mut publisher, &js, &subjects, TEST_BYTES)
+        .await
+        .unwrap();
     let mut conn = sinex_store::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
@@ -522,7 +535,7 @@ async fn confirmed_stream_is_limited_by_size_alone_after_reprovisioning(
     let declared = |config: &stream::Config| {
         assert_eq!(config.max_age, Duration::ZERO);
         assert_eq!(config.max_messages, -1);
-        assert_eq!(config.max_bytes, RETAINED_BYTES);
+        assert_eq!(config.max_bytes, TEST_BYTES);
         assert_eq!(config.max_messages_per_subject, -1);
         assert_eq!(config.retention, stream::RetentionPolicy::Limits);
         assert_eq!(config.storage, stream::StorageType::File);
@@ -534,9 +547,7 @@ async fn confirmed_stream_is_limited_by_size_alone_after_reprovisioning(
         declared(&found.info().await.unwrap().config);
     }
     js.delete_stream(subjects.confirmed_stream()).await.unwrap();
-    publish_pending(&mut conn, &js, &subjects, false)
-        .await
-        .unwrap();
+    publish_pending(&mut conn, &js, &subjects).await.unwrap();
     let mut found = js.get_stream(subjects.confirmed_stream()).await.unwrap();
     declared(&found.info().await.unwrap().config);
 }
@@ -555,7 +566,7 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
         .await
         .unwrap();
     admit(&mut conn, batch(vec![executed("1", "pwd", 1, Class::Open)])).await;
-    publish_pending(&mut publisher_conn, &js, &subjects, false)
+    publish_pending(&mut publisher_conn, &js, &subjects)
         .await
         .unwrap();
     let consumer = consumer_for(&instance(&js, &subjects).await);
@@ -601,7 +612,7 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
     let later_id = later.id;
     admit(&mut conn, batch(vec![later])).await;
     assert_eq!(
-        publish_pending(&mut publisher_conn, &js, &subjects, false)
+        publish_pending(&mut publisher_conn, &js, &subjects)
             .await
             .unwrap()
             .events,
@@ -644,7 +655,7 @@ async fn an_edited_confirmed_stream_gets_its_declared_limits_back(db: devkit::pg
     let config = &after.cached_info().config;
     assert_eq!(config.max_age, Duration::ZERO);
     assert_eq!(config.max_messages, -1);
-    assert_eq!(config.max_bytes, RETAINED_BYTES);
+    assert_eq!(config.max_bytes, TEST_BYTES);
     assert_eq!(config.max_messages_per_subject, -1);
     assert_eq!(config.discard, stream::DiscardPolicy::Old);
     assert_eq!(stream_instance(&after), instance);
@@ -666,14 +677,14 @@ async fn an_emptied_stream_continues_after_the_saved_position(db: devkit::pg::Te
     let mut publisher = PgConnection::connect(&url).await.unwrap();
     ensure_stream(&mut publisher, &js, &subjects).await.unwrap();
     admit(&mut conn, batch(vec![executed("1", "pwd", 1, Class::Open)])).await;
-    publish_pending(&mut publisher, &js, &subjects, false)
+    publish_pending(&mut publisher, &js, &subjects)
         .await
         .unwrap();
     let stream = js.get_stream(subjects.confirmed_stream()).await.unwrap();
     stream.purge().await.unwrap();
     for _ in 0..2 {
         assert_eq!(
-            publish_pending(&mut publisher, &js, &subjects, false)
+            publish_pending(&mut publisher, &js, &subjects)
                 .await
                 .unwrap(),
             Published::default()
@@ -684,7 +695,7 @@ async fn an_emptied_stream_continues_after_the_saved_position(db: devkit::pg::Te
         ));
     }
     admit(&mut conn, batch(vec![executed("2", "ls", 2, Class::Open)])).await;
-    let published = publish_pending(&mut publisher, &js, &subjects, false)
+    let published = publish_pending(&mut publisher, &js, &subjects)
         .await
         .unwrap();
     assert_eq!(published.events, 1);
@@ -696,14 +707,10 @@ async fn a_purged_position_zero_gets_a_new_marker(db: devkit::pg::TestDatabase) 
     let subjects = Subjects::new(nats.prefix());
     let js = context(async_nats::connect(nats.url()).await.unwrap());
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
-    publish_pending(&mut conn, &js, &subjects, false)
-        .await
-        .unwrap();
+    publish_pending(&mut conn, &js, &subjects).await.unwrap();
     let stream = js.get_stream(subjects.confirmed_stream()).await.unwrap();
     stream.purge().await.unwrap();
-    publish_pending(&mut conn, &js, &subjects, false)
-        .await
-        .unwrap();
+    publish_pending(&mut conn, &js, &subjects).await.unwrap();
     assert!(matches!(
         read_wire_all(&js, &subjects).await.as_slice(),
         [Confirmed::PositionComplete { commit_seq: 0 }]

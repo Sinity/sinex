@@ -10,6 +10,19 @@ use sinex_model::{
 use sqlx::Connection;
 use uuid::Uuid;
 
+#[devkit::test]
+fn native_bounds_round_up_in_absolute_time() {
+    let hour = OffsetDateTime::from_unix_timestamp(1_789_372_800).unwrap();
+    let local = hour.to_offset(time::UtcOffset::from_hms(2, 0, 0).unwrap());
+    assert_eq!(
+        first_id(local),
+        Uuid::from_u128(0x01a0_9eee_1c00_7000_8000_0000_0000_0000)
+    );
+    let next = Uuid::from_u128(0x01a0_9eee_1c01_7000_8000_0000_0000_0000);
+    assert_eq!(first_id(hour + time::Duration::nanoseconds(1)), next);
+    assert_eq!(first_id(hour + time::Duration::milliseconds(1)), next);
+}
+
 /// Take the coverage model from its position to the newest commit.
 async fn catch_up(conn: &mut PgConnection) -> i64 {
     let after = crate::commit_log::consumer_position(conn, CONSUMER)
@@ -384,7 +397,7 @@ async fn the_grid_fill_recall_and_comparison_use_the_same_hours(db: devkit::pg::
         .unwrap();
     let row = rows
         .iter()
-        .find(|r| r["source"] == "terminal.atuin")
+        .find(|r| r["binding"] == "terminal.atuin")
         .unwrap();
     let newest: jiff::Timestamp = row["last_captured_hour"].as_str().unwrap().parse().unwrap();
     assert_eq!(newest, scope.from);

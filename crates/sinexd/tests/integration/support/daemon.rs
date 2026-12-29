@@ -102,6 +102,9 @@ pub(crate) fn run(database: &str, store: &Path, args: &[&str]) -> Command {
         .args(args.get(2..).unwrap_or_default())
         .args(["--database", database, "--store"])
         .arg(store);
+    if args.first() == Some(&"run") {
+        command.args(["--confirmed-mib", "8"]);
+    }
     command
 }
 

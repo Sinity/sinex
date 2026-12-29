@@ -453,11 +453,12 @@ pub struct JournalExportParser;
 impl StatelessParser for JournalExportParser {
     type Record<'a> = &'a [u8];
     type Payload = JournalReading;
+    // Blank export lines are material-only records and count toward the cut.
+    const READS_BLANK_RECORDS: bool = true;
 
     fn parse(
         &self,
         record: &&[u8],
-
         _: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<JournalReading>, RecordError> {
         read_json(record)

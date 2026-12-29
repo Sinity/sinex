@@ -488,14 +488,14 @@ async fn snapshots_resume_after_a_complete_purge_without_a_new_commit(
     let (h, _, _) = setup(db, 1, sinex_model::Class::Open).await;
     let js = crate::publisher::context(h.client.clone());
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
-    crate::publisher::publish_pending(&mut conn, &js, &h.subjects, false)
+    crate::publisher::publish_pending(&mut conn, &js, &h.subjects)
         .await
         .unwrap();
     let stream = js.get_stream(h.subjects.confirmed_stream()).await.unwrap();
     let before = stream.cached_info().state.last_sequence;
     assert!(before > 0);
     stream.purge().await.unwrap();
-    crate::publisher::publish_pending(&mut conn, &js, &h.subjects, false)
+    crate::publisher::publish_pending(&mut conn, &js, &h.subjects)
         .await
         .unwrap();
     let subject = h.subjects.confirmed_event("open", "synthetic.message");

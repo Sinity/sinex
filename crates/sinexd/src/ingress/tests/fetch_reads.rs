@@ -677,13 +677,13 @@ async fn a_page_fetch_answers_each_event_under_the_callers_grant(db: devkit::pg:
     };
     let js = jetstream::new(h.client.clone());
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
-    crate::publisher::publish_pending(&mut conn, &js, &h.subjects, false)
+    crate::publisher::publish_pending(&mut conn, &js, &h.subjects)
         .await
         .unwrap();
     let stream = js.get_stream(h.subjects.confirmed_stream()).await.unwrap();
     let before = stream.cached_info().state.messages;
     h.tombstone_materials(&[tombstoned_material]).await;
-    crate::publisher::publish_pending(&mut conn, &js, &h.subjects, false)
+    crate::publisher::publish_pending(&mut conn, &js, &h.subjects)
         .await
         .unwrap();
 
