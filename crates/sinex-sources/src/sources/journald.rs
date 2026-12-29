@@ -308,7 +308,7 @@ fn read_export(
             }
             let mut separator = [0];
             input.read_exact(&mut separator)?;
-            if separator != [b'\n'] {
+            if separator != *b"\n" {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "missing journal field separator",
