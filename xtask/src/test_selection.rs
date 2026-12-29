@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use devkit::select::Workspace;
+use devkit::select::Plan;
 
 use crate::Result;
 
@@ -117,40 +117,31 @@ pub(crate) fn binary_build_options(args: &[String]) -> Result<Vec<&str>> {
     Ok(build)
 }
 
-pub(crate) fn plain_affected_base(args: &[String]) -> Option<&str> {
+pub(crate) fn plain_comparison(args: &[String]) -> bool {
     match args {
-        [flag] if flag == "--changed" => Some("origin/master"),
-        [flag] => flag.strip_prefix("--base="),
-        [flag, base] if flag == "--base" && !base.starts_with('-') => Some(base),
-        _ => None,
+        [flag] => flag == "--changed" || flag.starts_with("--base="),
+        [flag, _] => flag == "--base",
+        _ => false,
     }
 }
 
-pub(crate) fn affected_arguments(root: &Path, base: &str) -> Result<Option<Affected>> {
-    let root = root.canonicalize().map_err(|error| error.to_string())?;
-    let workspace = Workspace::read(&root)?;
-    let selection = workspace.changed(base)?;
-    if selection.is_empty() {
-        return Ok(None);
-    }
-    let mut args = vec!["--locked".into()];
+pub(crate) fn affected_arguments(root: &Path, plan: &Plan) -> Affected {
+    let mut args = Vec::new();
     let mut services = Services::ALL;
-    if let Some(packages) = workspace.packages_to_build(&selection) {
+    if let Some(packages) = &plan.build {
         let scoped: Vec<String> = packages
-            .into_iter()
-            .flat_map(|name| ["-p".to_owned(), name])
+            .iter()
+            .flat_map(|name| ["-p".to_owned(), name.clone()])
             .collect();
-        if let Ok((scoped, needs)) = preserve_features(&root, scoped) {
+        if let Ok((scoped, needs)) = preserve_features(root, scoped) {
             args.extend(scoped);
             services = needs;
         }
     }
-    if args.len() == 1 {
-        // Keep devkit from narrowing a workspace fallback back to the
-        // packages whose feature resolution we just rejected.
+    if args.is_empty() {
         args.push("--workspace".into());
     }
-    Ok(Some(Affected { args, services }))
+    Affected { args, services }
 }
 
 /// Retain the full test run's local features. Cargo can reject a qualified

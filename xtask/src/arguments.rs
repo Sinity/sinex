@@ -334,7 +334,7 @@ pub(crate) enum Cli {
     /// The development database: `ensure` prints `DATABASE_URL`, `exec` runs a
     /// command with it set.
     #[command(subcommand)]
-    Db(devkit::cli::db::Db),
+    Db(crate::database::Db),
     /// Write the third-party features that test builds share, after a
     /// dependency change.
     Features {

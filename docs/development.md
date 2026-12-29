@@ -22,7 +22,8 @@ The [shared command guide](https://github.com/Sinity/polylogue-sinex-common/blob
 | `cargo xtask vm --output DIR` | the module check and three exported NixOS VM scenarios |
 | `cargo xtask coverage --output DIR --format html -- -p <crate>` | LLVM coverage of selected tests |
 | `cargo xtask changed`, `changed --explain` | the nextest filter for packages changed since the merge base, and their dependents; why each file selects what it does, and what that took before |
-| `cargo xtask db ensure` | build the database for the current schema and print its `DATABASE_URL`; `db exec` runs a command with it set |
+| `cargo xtask db ready` | check the per-user server without building the schema tool. Cleanup and opening a named database also work independently of the schema build. |
+| `cargo xtask db ensure` | build the database identified by the schema declarations, PostgreSQL version and UTF-8 encoding, and print its `DATABASE_URL`; `db exec` runs a command with it set |
 | `cargo xtask bench ...` | backfill and derivation on a fixed sample of real inputs |
 | `cargo xtask why [RUN]` | what decided a run and the exact command to run next |
 | `cargo xtask status`, `cargo xtask history ...` | what failed in this checkout's last run, and the recorded run history |
@@ -30,6 +31,10 @@ The [shared command guide](https://github.com/Sinity/polylogue-sinex-common/blob
 | `nix build .#checks.x86_64-linux.vm-stack` | one NixOS VM test (`vm-stack`, `vm-topology`, `vm-restore`) |
 | `nix flake check` | the locked package plus Nix checks, including the VM tests |
 | `nix build` | the packages |
+
+A failed validation such as generated file drift or a denied lint leaves
+`check` failed while independent steps and tests continue. A compilation
+error stops the build. Standalone `lint` stops at the first failure.
 
 Entering the shell configures `.githooks` when Git has no hooks path; its
 commit hook checks staged whitespace and formats staged Rust files. The
@@ -63,6 +68,8 @@ filtersets, test names, `--partition`, `--base`, and options with values such
 as `--build-jobs 1` or `--profile fuzz`. A value belongs to the option before
 it, never to a test name. A plain `--base <rev>` or `--changed` builds the packages
 that own affected tests, including reverse dependencies identified by devkit.
+Feature resolution, service setup and execution use the same captured revision
+and package plan, even when a branch moves.
 It keeps the full run's resolved local features, and builds the workspace when
 the change is global or Cargo cannot preserve those features with package
 selection. Other invocations use Cargo's normal package and target rules.
