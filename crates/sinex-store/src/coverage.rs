@@ -11,6 +11,7 @@
 use crate::Result;
 use crate::query::time_bound;
 use sinex_model::query_reply::{CoverageFacet, RecordedGap, SourceCoverageFacet};
+use sinex_model::span::{Span, SpanSet};
 use sinex_query::{CoverageScope, Op};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,9 +21,6 @@ use time::OffsetDateTime;
 pub const CONSUMER: &str = "read.coverage_hours";
 
 const HOUR: i64 = 3_600_000_000;
-
-/// Half-open `[start, end)` spans in microseconds.
-type Spans = Vec<(i64, i64)>;
 
 /// Count the readings at positions `(after, up_to]` into their hours, inside
 /// the caller's transaction. A recorded gap is a reading of what was not
@@ -65,19 +63,6 @@ fn text(micros: i64) -> String {
     jiff::Timestamp::from_microsecond(micros)
         .expect("microseconds from a timestamp")
         .to_string()
-}
-
-/// `[start, end)` spans merged into a sorted disjoint list.
-fn merged(mut spans: Spans) -> Spans {
-    spans.sort_unstable();
-    let mut out: Spans = Vec::with_capacity(spans.len());
-    for (start, end) in spans {
-        match out.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => out.push((start, end)),
-        }
-    }
-    out
 }
 
 /// Compare recorded counts at the same hour grain as the coverage facet.
@@ -293,10 +278,10 @@ pub async fn facet(
     let clip = |start: Option<OffsetDateTime>, end: Option<OffsetDateTime>| {
         let start = start.map_or(from, micros).max(from);
         let end = end.map_or(to, micros).min(to);
-        (start < end).then_some((start, end))
+        (start < end).then_some(Span::new(start, end))
     };
     let mut listed: BTreeMap<&str, Vec<RecordedGap>> = BTreeMap::new();
-    let mut gap_spans: BTreeMap<&str, Spans> = BTreeMap::new();
+    let mut gap_spans: BTreeMap<&str, Vec<Span>> = BTreeMap::new();
     for gap in &gaps {
         let Some(span) = clip(gap.start, gap.end) else {
             continue;
@@ -308,7 +293,7 @@ pub async fn facet(
         });
         gap_spans.entry(&gap.source).or_default().push(span);
     }
-    let mut covered: BTreeMap<&str, Spans> = BTreeMap::new();
+    let mut covered: BTreeMap<&str, Vec<Span>> = BTreeMap::new();
     let evidence = evidence(
         conn,
         &names,
@@ -346,10 +331,10 @@ pub async fn facet(
     let (mut window_sources, mut window_starts, mut window_ends) =
         (Vec::new(), Vec::new(), Vec::new());
     for (source, spans) in gap_spans.iter().chain(&covered) {
-        for (start, end) in spans {
+        for span in spans {
             window_sources.push((*source).to_owned());
-            window_starts.push(instant(*start));
-            window_ends.push(instant(*end));
+            window_starts.push(instant(span.start));
+            window_ends.push(instant(span.end));
         }
     }
     if seq == head && !window_sources.is_empty() {
@@ -378,20 +363,18 @@ pub async fn facet(
     for name in &names {
         let captured_hours = counts.get(name).copied().unwrap_or(0) as u64;
         let gaps = listed.remove(name.as_str()).unwrap_or_default();
-        let gap_spans = merged(gap_spans.remove(name.as_str()).unwrap_or_default());
-        let live_spans = subtract(
-            &merged(covered.remove(name.as_str()).unwrap_or_default()),
-            &gap_spans,
-        );
+        let gap_spans = SpanSet::from_spans(gap_spans.remove(name.as_str()).unwrap_or_default());
+        let live_spans = SpanSet::from_spans(covered.remove(name.as_str()).unwrap_or_default())
+            .subtract(&gap_spans);
         let covered_fraction = if span > 0.0 {
-            live_spans.iter().map(|(s, e)| (e - s) as f64).sum::<f64>() / span
+            live_spans.len() as f64 / span
         } else {
             0.0
         };
         let mut touched = BTreeSet::new();
-        for (start, end) in gap_spans.iter().chain(&live_spans) {
-            let mut hour = start.div_euclid(HOUR) * HOUR;
-            while hour < *end {
+        for interval in gap_spans.spans().iter().chain(live_spans.spans()) {
+            let mut hour = interval.start.div_euclid(HOUR) * HOUR;
+            while hour < interval.end {
                 touched.insert(hour);
                 hour += HOUR;
             }
@@ -401,10 +384,18 @@ pub async fn facet(
             if captured.get(name).is_some_and(|set| set.contains(&hour)) {
                 continue;
             }
-            let part = (hour.max(from), (hour + HOUR).min(to));
-            if gap_spans.iter().any(|(s, e)| *s < part.1 && *e > part.0) {
+            let part = Span::new(hour.max(from), (hour + HOUR).min(to));
+            if gap_spans
+                .spans()
+                .iter()
+                .any(|s| s.intersect(&part).is_some())
+            {
                 gap_hours += 1;
-            } else if live_spans.iter().any(|(s, e)| *s <= part.0 && *e >= part.1) {
+            } else if live_spans
+                .spans()
+                .iter()
+                .any(|s| s.start <= part.start && s.end >= part.end)
+            {
                 empty_hours += 1;
             }
         }
@@ -427,27 +418,6 @@ pub async fn facet(
         lower_bound: sources.is_empty() || sources.iter().any(|s| s.covered_fraction < 1.0),
         sources,
     })
-}
-
-/// `spans` without `holes`; both sorted and disjoint.
-fn subtract(spans: &[(i64, i64)], holes: &[(i64, i64)]) -> Spans {
-    let mut out = Vec::new();
-    for &(start, end) in spans {
-        let mut at = start;
-        for &(hole_start, hole_end) in holes {
-            if hole_end <= at || hole_start >= end {
-                continue;
-            }
-            if hole_start > at {
-                out.push((at, hole_start));
-            }
-            at = at.max(hole_end);
-        }
-        if at < end {
-            out.push((at, end));
-        }
-    }
-    out
 }
 
 struct Interval {

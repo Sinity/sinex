@@ -235,7 +235,7 @@ fn counts<'a>(
     counts
 }
 
-fn union_ranges(mut ranges: Vec<(i128, i128)>) -> Vec<(i128, i128)> {
+pub(crate) fn union_ranges(mut ranges: Vec<(i128, i128)>) -> Vec<(i128, i128)> {
     ranges.sort_unstable();
     let mut union: Vec<(i128, i128)> = Vec::new();
     for (start, end) in ranges {
