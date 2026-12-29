@@ -144,6 +144,40 @@ fn logical_day_boundaries_and_membership_match_shared_gap_and_fold_cases() {
         "2026-10-25".parse::<Date>().unwrap()
     );
 }
+
+#[devkit::test]
+fn hour_keys_follow_a_day_start_in_the_warsaw_gap_or_fold() {
+    let settings = TimeSettings::new("Europe/Warsaw", 2, 30).unwrap();
+    let at = |s: &str| {
+        Timestamp::from_unix_ns(s.parse::<jiff::Timestamp>().unwrap().as_nanosecond()).unwrap()
+    };
+    for (date, first, cut, last) in [
+        ("2026-03-29", "00:00", "01:00", "02:00"),
+        ("2026-10-25", "00:00", "00:30", "01:00"),
+    ] {
+        let instant = |clock| at(&format!("{date}T{clock}:00Z"));
+        let cut = instant(cut);
+        let before = Timestamp::from_unix_ns(cut.unix_ns() - 1).unwrap();
+        assert_eq!(settings.hour_start(before).unwrap(), instant(first));
+        assert_eq!(settings.hour_end(instant(first)).unwrap(), cut);
+        assert_eq!(settings.hour_start(cut).unwrap(), cut);
+        assert_eq!(settings.hour_end(cut).unwrap(), instant(last));
+        assert_eq!(
+            settings.day(before).unwrap().tomorrow().unwrap(),
+            settings.day(cut).unwrap()
+        );
+    }
+    let second = at("2026-10-25T01:00:00Z");
+    assert_eq!(
+        settings.hour_start(at("2026-10-25T01:30:00Z")).unwrap(),
+        second
+    );
+    assert_eq!(
+        settings.hour_end(second).unwrap(),
+        at("2026-10-25T02:00:00Z")
+    );
+}
+
 #[devkit::test]
 fn logical_day_setting_requires_an_explicit_named_zone() {
     let settings = TimeSettings::from_parts(

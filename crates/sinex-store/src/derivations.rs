@@ -1214,25 +1214,28 @@ pub async fn inputs_in_time_range(
     bytes: i64,
 ) -> Result<Vec<Committed>> {
     let (from, until) = range.bounds();
+    let (from, position) = after.map_or((from, i64::MIN), |(at, seq)| (Some(at), seq));
     let start = from.and_then(ceiling);
     if from.is_some() && start.is_none() {
         return Ok(Vec::new());
     }
-    let kinds: Vec<_> = event_types.iter().map(|name| Kind::all(name)).collect();
-    let bounds = Bounds {
+    let rows = sqlx::query_file!(
+        "src/derivations/sql/inputs_in_time_range.sql",
+        event_types,
         start,
-        end: until.and_then(ceiling),
-    };
-    let (page, _) = window_page(
-        conn,
-        &kinds,
-        bounds,
-        after.map(|(at, seq)| (at.0, seq)),
+        until.and_then(ceiling),
+        position,
         limit,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    read_inputs(
+        conn,
+        rows.into_iter()
+            .map(|row| (row.commit_seq, row.id, row.event_type, Some(row.ts_orig))),
         bytes,
     )
-    .await?;
-    Ok(page)
+    .await
 }
 
 /// Stored output-order maxima for the requested producers, without reading history.

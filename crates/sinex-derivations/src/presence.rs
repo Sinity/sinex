@@ -17,7 +17,7 @@ pub struct Presence;
 impl Keyed for Presence {
     type Key = HourKey;
     const NAME: &'static str = "presence.intervals";
-    const VERSION: u32 = 9;
+    const VERSION: u32 = 3;
     const USES_TIME_SETTINGS: bool = true;
     const INPUTS: &'static [&'static str] = &["activity.span"];
     const OUTPUTS: &'static [&'static str] = &["presence.interval"];

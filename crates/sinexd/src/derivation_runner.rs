@@ -1118,7 +1118,9 @@ impl DerivationRunner {
                     .iter()
                     .position(|d| d.name() == name)
                     .ok_or_else(|| Error::internal(format!("no derivation {name}")))?;
-                let compared = self.compare_per_event(index, &env, &mut cmp).await;
+                let compared = self
+                    .compare_per_event(index, &env, &mut cmp, sinex_store::PAGE_BYTES as usize)
+                    .await;
                 self.bytes.member_material = None;
                 compared?;
                 let d = &self.per_event[index];
@@ -1317,6 +1319,7 @@ impl DerivationRunner {
         index: usize,
         env: &Env,
         cmp: &mut Comparison,
+        pair_bytes: usize,
     ) -> Result<()> {
         let d = &self.per_event[index];
         let name = d.name();
@@ -1353,7 +1356,7 @@ impl DerivationRunner {
                 }
                 after = derivations::Cursor::past(&row);
                 pairs.push((row.event, bytes, old));
-                if size >= sinex_store::PAGE_BYTES as usize {
+                if size >= pair_bytes {
                     break;
                 }
             }

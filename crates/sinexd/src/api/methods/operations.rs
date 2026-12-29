@@ -323,7 +323,7 @@ impl Api {
             "changed": comparison.changed, "removed": comparison.removed, "examples": comparison.examples,
         })).collect();
         Ok(Answer::ok(
-            json!({ "total": rows.len(), "rows": rows, "page": { "cursor": cursor } }),
+            json!({ "total": null, "rows": rows, "page": { "cursor": cursor } }),
         ))
     }
 

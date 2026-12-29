@@ -25,6 +25,10 @@ async fn comparisons_continue_from_the_last_row(db: devkit::pg::TestDatabase) {
     loop {
         let (_, body) = declared(&world, Some(READ), request.clone()).await;
         assert_eq!(body["outcome"], "ok", "{body}");
+        assert!(
+            body["value"]["total"].is_null() || body["value"]["total"] == 3,
+            "{body}"
+        );
         let rows = body["value"]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "{body}");
         seen.push(rows[0]["id"].as_i64().unwrap());

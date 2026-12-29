@@ -269,14 +269,7 @@ async fn switching_hour_producers_preserves_physical_time(db: devkit::pg::TestDa
     runner.catch_up().await.unwrap();
     let mut trials = Vec::new();
     for (name, count) in NAMES.into_iter().zip([8, 128, 8, 128]) {
-        let start = std::time::Instant::now();
         let cmp = runner.compare(name, None, 0).await.unwrap();
-        println!(
-            "{name} comparison {:?}, {} keys, {} unchanged",
-            start.elapsed(),
-            cmp.keys,
-            cmp.same
-        );
         assert_eq!(
             (
                 cmp.same,
@@ -291,12 +284,10 @@ async fn switching_hour_producers_preserves_physical_time(db: devkit::pg::TestDa
         );
         trials.push((name, cmp.id.unwrap()));
     }
-    let start = std::time::Instant::now();
     for (name, id) in trials {
         runner.switch(name, id, "fixture").await.unwrap();
     }
     runner.catch_up().await.unwrap();
-    println!("switch and settle {:?}", start.elapsed());
     assert_eq!(world.live::<ActivityWindow>().await.len(), 8);
     let spans = world.live::<ActivitySpan>().await;
     assert_eq!(spans.len(), 128);

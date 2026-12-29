@@ -1360,3 +1360,18 @@ async fn archiving_during_a_trial_cannot_create_an_addition(db: devkit::pg::Test
     assert!(w.live::<CommandFused>().await.is_empty());
     assert_eq!(d.compare("test.echo", None, 1).await.unwrap().keys, 0);
 }
+
+#[devkit::test]
+async fn trial_pages_resume_after_the_last_pair_that_fit(db: devkit::pg::TestDatabase) {
+    let w = World::with_keys(db, vec![]).await;
+    w.admit(vec![zsh("a", 0, 1), zsh("b", 1, 2), zsh("c", 2, 3)])
+        .await;
+    let mut d = w.driver_with(vec![], vec![Box::new(Echo)]).await;
+    d.catch_up().await.unwrap();
+    let mut trial = Comparison::default();
+    // Admit the first pair even if it is oversized, then fetch the next page.
+    d.compare_per_event(0, &d.env(), &mut trial, 1)
+        .await
+        .unwrap();
+    assert_eq!((trial.keys, trial.same, trial.behind), (3, 3, 0));
+}
