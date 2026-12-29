@@ -194,14 +194,8 @@ pub(crate) struct Options {
     pub library_cache: PathBuf,
     pub database: String,
     pub store: PathBuf,
-    /// The NATS server, with the daemon's user in the URL when the server
-    /// requires one.
-    pub nats: String,
-    /// That user's password.
-    pub nats_password_file: Option<PathBuf>,
+    pub broker: crate::BrokerOptions,
     pub producer_grants: ingress::fetch::ProducerGrants,
-    /// Subject root: `sinex` unless several deployments share a server.
-    pub stream: crate::StreamOptions,
     pub host: String,
     pub api: ApiOptions,
     /// The sources configuration (`sources.json`) the binding runner reads.
@@ -265,13 +259,11 @@ async fn serve(
     stop: watch::Receiver<bool>,
     tasks: &mut Tasks,
 ) -> Result<()> {
-    let confirmed_bytes = o.stream.bytes();
-    let subjects = Subjects::new(o.stream.subject_root);
     crate::notify::phase(o.notify.as_ref(), "connecting to the broker");
     let tokens = api::Tokens::load(&o.api.tokens).map_err(|e| Error::file(&o.api.tokens, e))?;
-    let client = sinex_source_core::nats::connect(&o.nats, o.nats_password_file.as_deref())
-        .await
-        .map_err(Error::Nats)?;
+    let client = o.broker.connect().await?;
+    let confirmed_bytes = o.broker.confirmed_bytes();
+    let subjects = Subjects::new(o.broker.subject_root);
     let js = publisher::context(client.clone());
 
     let (commits_tx, commits) = watch::channel(0u64);
