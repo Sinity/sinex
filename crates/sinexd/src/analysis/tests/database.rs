@@ -328,6 +328,7 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
         None,
         day("2026-09-14"),
         day("2026-09-16"),
+        context().now,
     )
     .await
     .unwrap()
@@ -364,6 +365,7 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
         Some(&["desktop.hyprland".to_owned()]),
         day("2026-09-14"),
         day("2026-09-14"),
+        context().now,
     )
     .await
     .unwrap()
@@ -378,6 +380,7 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
         Some(&["shell.history".to_owned()]),
         day("2026-09-14"),
         day("2026-09-14"),
+        context().now,
     )
     .await
     .unwrap()
@@ -445,6 +448,7 @@ async fn gaps_report_a_recorded_capture_gap_with_its_bounds(db: devkit::pg::Test
         Some(&["desktop.hyprland".to_owned()]),
         day,
         day,
+        context().now,
     )
     .await
     .unwrap()

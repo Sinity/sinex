@@ -2,7 +2,6 @@
 //! the common table owns request metadata, schema validation and dispatch.
 use super::*;
 use command_surface::{Answer as SurfaceAnswer, Operation, OperationFuture, RequestContext};
-use sinex_commands::Status;
 use sqlx::Connection;
 use std::sync::Arc;
 
@@ -49,10 +48,10 @@ pub(crate) fn table_with(
         .bind("rows", RowsOperation(api.clone()))
         .expect("rows binds its declared request and reply");
     table
-        .bind("status", StatusOperation(api.clone()))
+        .bind("status", reads::StatusOperation(api.clone()))
         .expect("status binds its declared request and reply");
     table
-        .bind("sql", SqlOperation(api.clone()))
+        .bind("sql", reads::SqlOperation(api.clone()))
         .expect("SQL binds its typed request and page");
     for fields in [false, true] {
         table
@@ -81,108 +80,6 @@ pub(crate) fn table_with(
         .check_bound()
         .expect("every declared operation has a handler");
     table
-}
-
-struct SqlOperation(Api);
-impl Operation for SqlOperation {
-    type Request = sinex_protocol::sql::Sql;
-    type Response = sinex_protocol::sql::SqlReply;
-    fn accepts_native_failure_code(&self, code: &str, kind: command_surface::FailureKind) -> bool {
-        sinex_store::failure::accepts_database_failure_code(code, kind)
-    }
-    fn execute(
-        &self,
-        request: Self::Request,
-        context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Self::Response>> {
-        Box::pin(async move {
-            let Some(caller) = context.caller().identity::<Caller>().cloned() else {
-                return SurfaceAnswer::error(
-                    Error::refused("SQL needs an authenticated Sinex caller").failure(),
-                );
-            };
-            let api = self.0.clone();
-            let cursor = context.request().cursor.clone();
-            let result = crate::request_deadline::run("sql", &context, async move {
-                api.sql(&caller, request.sql, request.page_size, cursor)
-                    .await
-            })
-            .await;
-            match result {
-                Ok(page) => {
-                    let mut answer = SurfaceAnswer::ok(page);
-                    answer
-                        .envelope
-                        .notes
-                        .push(sinex_protocol::DATA_NOTICE.into());
-                    if let Some(cursor) = answer.value().and_then(|page| page.page.cursor.clone()) {
-                        match read_continuation(
-                            &context,
-                            &context.request().arguments,
-                            Some(cursor),
-                        ) {
-                            Ok(request) => answer.envelope.next.push(command_surface::Next {
-                                label: "next".into(),
-                                request,
-                            }),
-                            Err(error) => return SurfaceAnswer::error(error.failure()),
-                        }
-                    }
-                    answer
-                }
-                Err(error) => SurfaceAnswer::error(error.failure()),
-            }
-        })
-    }
-}
-
-struct StatusOperation(Api);
-
-impl Operation for StatusOperation {
-    type Request = Status;
-    type Response = Value;
-
-    fn execute(
-        &self,
-        request: Status,
-        context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
-        Box::pin(async move {
-            let Some(caller) = context.caller().identity::<Caller>() else {
-                return SurfaceAnswer::error(command_surface::Failure::new(
-                    command_surface::FailureKind::Refused,
-                    "status needs an authenticated Sinex caller",
-                ));
-            };
-            let api = self.0.clone();
-            let caller = caller.clone();
-            // Database acquisition and statement cancellation use the same
-            // accepted deadline as the common operation context.
-            // Each part read is reported, so a timeout names the parts
-            // still being read rather than setup.
-            let progress = context.clone();
-            let report = move |stage: String, parts: u64| {
-                // The enclosing deadline owns cancellation. This callback only
-                // refreshes the diagnostic that the deadline will return.
-                progress.progress(stage, parts, None).ok();
-            };
-            let status = crate::request_deadline::run("status", &context, async move {
-                api.status(&caller, request.brief, &report).await
-            })
-            .await;
-            match status {
-                Ok(status) => {
-                    let mut answer = SurfaceAnswer::ok(status);
-                    answer
-                        .envelope
-                        .notes
-                        .push(sinex_protocol::DATA_NOTICE.into());
-                    answer
-                }
-                Err(error) => SurfaceAnswer::error(error.failure()),
-            }
-        })
-    }
 }
 
 struct RowsOperation(Api);

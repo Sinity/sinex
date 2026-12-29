@@ -1,5 +1,6 @@
 use super::*;
 use sinex_model::RecordOutcome;
+use sinex_model::event_types::query::{Mark, Saved};
 use sinex_source_core::drivers::NewMaterial;
 use sinex_source_core::{DrainInput, Limits, drain};
 
@@ -42,6 +43,7 @@ fn query_requests_keep_bytes_and_use_manifest_authorship_without_changing_the_ma
         panic!("request failed");
     };
     let payload: Mark = events[0].payload_as().unwrap();
+    assert_eq!(payload.host, "synthetic");
     assert_eq!(payload.at, marked);
     assert_eq!(payload.by, "operator");
     assert_eq!(payload.written_at, at);

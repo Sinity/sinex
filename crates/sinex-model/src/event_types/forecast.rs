@@ -35,7 +35,8 @@ pub struct Resolved {
 }
 
 crate::payload_enum! {
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "record", rename_all = "snake_case")]
     pub enum ForecastRecord {
         Issued(Issued),
         Resolved(Resolved),

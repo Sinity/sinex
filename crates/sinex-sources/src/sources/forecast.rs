@@ -1,10 +1,7 @@
 //! Authenticated forecast requests stored as JSON-line materials.
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sinex_model::{
-    Class, InputRef, Timestamp,
-    event_types::forecast::{ForecastRecord, Issued, Resolved},
-    json::JsonExt,
+    Class, InputRef, Timestamp, event_types::forecast::ForecastRecord, json::JsonExt,
 };
 use sinex_source_core::{
     DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
@@ -27,12 +24,6 @@ pub const REQUEST: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Guarded)
 };
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "record", rename_all = "snake_case")]
-enum Line {
-    Issued(Issued),
-    Resolved(Resolved),
-}
 pub struct RequestParser;
 impl StatelessParser for RequestParser {
     type Record<'a> = Map<String, Value>;
@@ -58,9 +49,10 @@ impl StatelessParser for RequestParser {
         let mut object = record.clone();
         object.insert("by".into(), json!(actor));
         object.insert("at".into(), json!(at));
-        let line: Line = serde_json::from_value(Value::Object(object)).record("invalid record")?;
-        let payload = match line {
-            Line::Issued(x) => {
+        let payload: ForecastRecord =
+            serde_json::from_value(Value::Object(object)).record("invalid record")?;
+        match &payload {
+            ForecastRecord::Issued(x) => {
                 if !x.probability.is_finite()
                     || !(0.0..=1.0).contains(&x.probability)
                     || x.target.trim().is_empty()
@@ -72,17 +64,15 @@ impl StatelessParser for RequestParser {
                         "invalid forecast probability, target, criteria or temporal bounds",
                     ));
                 }
-                ForecastRecord::Issued(x)
             }
-            Line::Resolved(x) => {
+            ForecastRecord::Resolved(x) => {
                 if x.evidence.is_empty() || x.outcome_at.is_some_and(|t| t > x.at) {
                     return Err(RecordError::new(
                         "resolution needs evidence and a nonfuture outcome time",
                     ));
                 }
-                ForecastRecord::Resolved(x)
             }
-        };
+        }
         Ok(vec![payload])
     }
 }
@@ -100,10 +90,6 @@ pub fn request_material(
     host: &str,
     at: Timestamp,
 ) -> Acquired {
-    let line = match record {
-        ForecastRecord::Issued(x) => Line::Issued(x),
-        ForecastRecord::Resolved(x) => Line::Resolved(x),
-    };
     super::request::material(
         InputRef {
             kind: "forecast".into(),
@@ -119,7 +105,7 @@ pub fn request_material(
             "read_at_ns": super::request::order(at),
             "media_type": "application/x-sinex-forecast-request",
         }),
-        [line],
+        [record],
     )
 }
 

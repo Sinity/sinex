@@ -1,5 +1,6 @@
 use super::*;
 use sinex_model::RecordOutcome;
+use sinex_model::event_types::forecast::{Issued, Resolved};
 use sinex_source_core::{DrainInput, Limits, drain};
 
 #[devkit::test]

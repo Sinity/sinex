@@ -1,5 +1,6 @@
-//! Declaration, saved-question, completion, coverage and discovery reads.
+//! SQL, status, declaration, saved-question, completion, coverage and discovery reads.
 use super::*;
+use sinex_commands::Status;
 use sinex_protocol::reads::{Complete, Coverage, CoverageReply, Discover, Kinds, Saved};
 
 /// Run `read` under the request's accepted read deadline and attach the
@@ -41,6 +42,71 @@ fn caller(context: &RequestContext, operation: &str) -> std::result::Result<Call
         .identity::<Caller>()
         .cloned()
         .ok_or_else(|| Error::refused(format!("{operation} needs an authenticated Sinex caller")))
+}
+
+pub(super) struct SqlOperation(pub Api);
+
+impl Operation for SqlOperation {
+    type Request = sinex_protocol::sql::Sql;
+    type Response = sinex_protocol::sql::SqlReply;
+
+    fn accepts_native_failure_code(&self, code: &str, kind: command_surface::FailureKind) -> bool {
+        sinex_store::failure::accepts_database_failure_code(code, kind)
+    }
+
+    fn execute(
+        &self,
+        request: Self::Request,
+        context: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Self::Response>> {
+        Box::pin(async move {
+            let caller = match caller(&context, "SQL") {
+                Ok(caller) => caller,
+                Err(error) => return SurfaceAnswer::error(error.failure()),
+            };
+            let api = self.0.clone();
+            let cursor = context.request().cursor.clone();
+            answered("sql", &context, &context.request().arguments, async move {
+                let page = api
+                    .sql(&caller, request.sql, request.page_size, cursor)
+                    .await?;
+                let next = page.page.cursor.clone();
+                Ok((page, next))
+            })
+            .await
+        })
+    }
+}
+
+pub(super) struct StatusOperation(pub Api);
+
+impl Operation for StatusOperation {
+    type Request = Status;
+    type Response = Value;
+
+    fn execute(
+        &self,
+        request: Status,
+        context: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
+        Box::pin(async move {
+            let caller = match caller(&context, "status") {
+                Ok(caller) => caller,
+                Err(error) => return SurfaceAnswer::error(error.failure()),
+            };
+            let api = self.0.clone();
+            let progress = context.clone();
+            answered("status", &context, &Value::Null, async move {
+                // The enclosing deadline cancels the read. Report which parts
+                // were still outstanding so its timeout can name them.
+                let report = move |stage: String, parts: u64| {
+                    progress.progress(stage, parts, None).ok();
+                };
+                Ok((api.status(&caller, request.brief, &report).await?, None))
+            })
+            .await
+        })
+    }
 }
 
 /// `kinds` lists declarations; `fields` lists the fields they declare.

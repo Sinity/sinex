@@ -53,6 +53,7 @@ async fn submit(
         "synthetic-gmail",
         "synthetic",
         acquired,
+        crate::submit::Admission::Plain(None),
     )
     .await
     .unwrap();
