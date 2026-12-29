@@ -67,6 +67,7 @@ fn run_daemon(url: &str, store: &std::path::Path) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_sinexd"))
         .args(["run", "--database", url, "--store"])
         .arg(store)
+        .args(["--confirmed-mib", "8"])
         .args(["--nats", nats.url(), "--subject-root", nats.prefix()])
         .args(["--host", "test-host", "--tokens"])
         .arg(&tokens)

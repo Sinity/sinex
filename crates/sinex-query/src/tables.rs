@@ -363,6 +363,10 @@ impl Table {
             Table::Sources => &[
                 "binding",
                 "state",
+                "state_since",
+                "expiry_margin",
+                "export_age",
+                "last_captured_hour",
                 "reason",
                 "last_error",
                 "exclusion",

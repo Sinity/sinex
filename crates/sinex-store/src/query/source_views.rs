@@ -88,7 +88,8 @@ pub async fn source_watches(
           UNION ALL
           (SELECT e.id FROM core.visible_events e
            WHERE s.coverage_id IS NULL AND e.source = s.name AND core.class_visible(e.class)
-             AND e.id BETWEEN (ms.prefix || repeat('0',20))::uuid AND (ms.prefix || repeat('f',20))::uuid
+             AND e.id BETWEEN (ms.prefix || '70008000000000000000')::uuid
+                          AND (ms.prefix || '7fffbfffffffffffffff')::uuid
              AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
            ORDER BY e.id DESC LIMIT 1)
         ) evidence

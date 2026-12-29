@@ -255,6 +255,7 @@ async fn the_stream_equals_the_commit_log_across_an_outage(db: devkit::pg::TestD
         PgConnection::connect(&url).await.unwrap(),
         publishing,
         subjects.clone(),
+        TEST_BYTES,
         commits_seen,
         stopped,
         false,
@@ -416,13 +417,13 @@ async fn stream_lost_its_newest_messages(
     let groups = [ids(&a), ids(&b), ids(&c)];
 
     admit(&mut conn, batch(a)).await;
-    publish_pending(&mut publisher, &js, subjects, false)
+    publish_pending(&mut publisher, &js, subjects)
         .await
         .unwrap();
     let copy = broker.copy_store();
     let js = context(async_nats::connect(broker.url.as_str()).await.unwrap());
     admit(&mut conn, batch(b)).await;
-    publish_pending(&mut publisher, &js, subjects, false)
+    publish_pending(&mut publisher, &js, subjects)
         .await
         .unwrap();
     broker.lose_newest(&copy);
@@ -436,7 +437,7 @@ async fn publisher_rewinds_to_last_marker_after_stream_truncation(db: devkit::pg
     let (broker, mut conn, mut publisher, groups) =
         stream_lost_its_newest_messages(&db, &subjects).await;
     let js = context(async_nats::connect(broker.url.as_str()).await.unwrap());
-    publish_pending(&mut publisher, &js, &subjects, false)
+    publish_pending(&mut publisher, &js, &subjects)
         .await
         .unwrap();
 
@@ -488,7 +489,7 @@ async fn confirmed_stream_keeps_an_old_message_across_restart(db: devkit::pg::Te
     let old = imported("old", 0);
     let old_id = old.id;
     admit(&mut conn, batch(vec![old])).await;
-    publish_pending(&mut publisher, &js, &subjects, false)
+    publish_pending(&mut publisher, &js, &subjects)
         .await
         .unwrap();
     let before = js
@@ -504,7 +505,7 @@ async fn confirmed_stream_keeps_an_old_message_across_restart(db: devkit::pg::Te
     ensure_stream(&mut publisher, &js, &subjects).await.unwrap();
     for n in 1..=3 {
         admit(&mut conn, batch(vec![imported(&format!("new{n}"), n)])).await;
-        publish_pending(&mut publisher, &js, &subjects, false)
+        publish_pending(&mut publisher, &js, &subjects)
             .await
             .unwrap();
     }
@@ -533,7 +534,9 @@ async fn a_session_fails_when_the_stream_loses_its_newest_messages(db: devkit::p
     let url = db.url(None);
     let mut conn = sinex_store::AdmissionContext::connect(&url).await.unwrap();
     let mut publisher = PgConnection::connect(&url).await.unwrap();
-    let mut session = Session::open(&mut publisher, &js, &subjects).await.unwrap();
+    let mut session = Session::open(&mut publisher, &js, &subjects, TEST_BYTES)
+        .await
+        .unwrap();
     let a = vec![imported("a0", 0), imported("a1", 1)];
     let b = vec![imported("b0", 2), imported("b1", 3)];
     let c = vec![imported("c0", 4)];
@@ -561,7 +564,7 @@ async fn a_session_fails_when_the_stream_loses_its_newest_messages(db: devkit::p
         error.to_string().contains("lost its newest messages"),
         "{error}"
     );
-    Session::open(&mut publisher, &js, &subjects)
+    Session::open(&mut publisher, &js, &subjects, TEST_BYTES)
         .await
         .unwrap()
         .publish(&mut publisher, &js, &subjects, |_| {})

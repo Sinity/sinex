@@ -260,9 +260,17 @@ async fn telemetry_payloads_use_the_callers_class_grants(db: devkit::pg::TestDat
         1
     );
     tx.commit().await.unwrap();
-    let answer = ask(&mut conn, "telemetry | fields payload, keys_computed").await;
-    assert!(answer.rows[0]["keys_computed"].is_null());
-    assert_eq!(column(&answer, "payload"), [json!({"withheld": "guarded"})]);
+    // A promoted field carries the same withholding marker as the payload.
+    // It must not supply a number for filtering or aggregation.
+    let projection = "telemetry | fields payload, keys_computed";
+    let answer = ask(&mut conn, projection).await;
+    for field in ["payload", "keys_computed"] {
+        assert_eq!(column(&answer, field), [json!({"withheld": "guarded"})]);
+    }
+    let measured = "telemetry | agg count(keys_computed) as measured";
+    assert_eq!(ask(&mut conn, measured).await.rows[0]["measured"], 0);
+    let positive = "telemetry where keys_computed > 0";
+    assert_eq!(ask(&mut conn, positive).await.total, 0);
     assert!(
         crate::telemetry::recent(
             &mut conn,
@@ -275,10 +283,11 @@ async fn telemetry_payloads_use_the_callers_class_grants(db: devkit::pg::TestDat
     );
     let answer = ask(&mut conn, "telemetry where payload.name = example").await;
     assert_eq!(answer.total, 0);
-    sqlx::query("SELECT set_config('sinex.grants', 'guarded', false)")
-        .execute(&mut conn)
-        .await
-        .unwrap();
+    set_grants(&mut conn, "guarded").await.unwrap();
+    let visible = ask(&mut conn, projection).await;
+    assert_eq!(visible.rows[0]["keys_computed"].as_f64(), Some(3.0));
+    assert_eq!(ask(&mut conn, measured).await.rows[0]["measured"], 1);
+    assert_eq!(ask(&mut conn, positive).await.total, 1);
     let payload: Value = sqlx::query_scalar(
         "SELECT payload FROM core.visible_events WHERE event_type = 'sinex.telemetry'",
     )

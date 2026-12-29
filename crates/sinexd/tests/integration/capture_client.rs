@@ -90,12 +90,16 @@ async fn watching(process: &mut Process, path: &Path) {
     }
 }
 
-fn spooled(root: &Path, needle: &str) -> bool {
-    std::fs::read_dir(root.join("capture-state/spool/files"))
-        .into_iter()
-        .flatten()
-        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
-        .any(|text| text.contains(needle))
+fn spooled(root: &Path, path: &Path) -> bool {
+    use sinex_source_core::drivers::live_stream::{segment_records, segments};
+    let spool = root.join("capture-state/spool/files");
+    let expected = serde_json::json!(path);
+    segments(&spool).unwrap().into_iter().rev().any(|index| {
+        segment_records(&spool, index).unwrap().rev().any(|record| {
+            let change: serde_json::Value = serde_json::from_slice(&record.unwrap().bytes).unwrap();
+            change["paths"].as_array().unwrap().contains(&expected)
+        })
+    })
 }
 
 async fn path_events(conn: &mut PgConnection, path: &Path) -> Vec<(String, String)> {
@@ -118,7 +122,7 @@ async fn capture_only_binary_spools_before_daemon_and_resumes_over_nats_once() {
     let first = watched.join("first-synthetic-file");
     std::fs::write(&first, b"first synthetic bytes").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !spooled(root, "first-synthetic-file") {
+    while !spooled(root, &first) {
         satellite.running();
         assert!(
             Instant::now() < deadline,
@@ -167,7 +171,7 @@ async fn capture_only_binary_spools_before_daemon_and_resumes_over_nats_once() {
     }
     let stalled = watched.join("blocked-synthetic-file");
     std::fs::write(&stalled, b"captured while admission is blocked").unwrap();
-    while !spooled(root, "blocked-synthetic-file") {
+    while !spooled(root, &stalled) {
         satellite.running();
         assert!(
             Instant::now() < deadline,

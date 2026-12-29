@@ -147,7 +147,7 @@ A stream instance created over a database that already holds history starts at a
 
 ### Retention
 
-**The confirmed stream keeps its newest 8 GiB of deliveries**, about 30 million references; the oldest leave first. Its size is the only limit. A reference repeats what PostgreSQL keeps, so what has left is not lost: a consumer that names a message the stream no longer holds is answered `snapshot_required`.
+**By default the confirmed stream keeps its newest 8 GiB of deliveries**, about 30 million references; the oldest leave first. Its size is the only limit. JetStream reserves that much space per stream. On a smaller broker, use the same `--confirmed-mib` value (1 to 8192) for `sinexd run` and `sinexd publish`. Shortening the window can force more snapshots. A reference repeats what PostgreSQL keeps, so what has left is not lost: a consumer that names a message the stream no longer holds is answered `snapshot_required`.
 
 **A consumer checks that nothing left while it read.** Before it accepts a completion marker it confirms that the message its delivery started from, or the marker it accepted before, is still on the stream (the stream's first sequence is not past it). If it has left, deliveries in between may have left unread, and the consumer takes a new snapshot.
 

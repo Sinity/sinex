@@ -351,6 +351,16 @@ struct Interval {
     stalled: bool,
 }
 
+/// First native admission at or after this instant. Both ends of a
+/// half-open range round up to a millisecond. TimescaleDB requires a
+/// valid UUIDv7 even for a partition bound.
+fn first_id(t: OffsetDateTime) -> uuid::Uuid {
+    let ms = (t.unix_timestamp_nanos() + 999_999)
+        .div_euclid(1_000_000)
+        .clamp(0, (1 << 48) - 1);
+    uuid::Builder::from_unix_timestamp_millis(ms as u64, &[0; 10]).into_uuid()
+}
+
 /// A single chain of contacts decides both liveness and silence. Keep the
 /// neighbors outside the requested window for a query wholly inside a gap.
 /// A newer reading preserves its predecessor as historical evidence. An
@@ -367,12 +377,6 @@ async fn evidence(
         return Ok(Vec::new());
     }
     let to = to.min(now);
-    // Native admission time is the UUIDv7 millisecond. Use primary-key
-    // ranges for the window and ordered seeks for its neighbors.
-    let first_id = |t: OffsetDateTime| {
-        let ms = (micros(t) + 999).div_euclid(1000).clamp(0, (1 << 48) - 1);
-        uuid::Uuid::from_u128((ms as u128) << 80)
-    };
     Ok(sqlx::query_as!(Interval,
         r#"WITH policy AS (
              SELECT name AS source, expectation, coalesce(silent_after, every) AS bound,

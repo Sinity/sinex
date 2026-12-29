@@ -201,7 +201,7 @@ pub(crate) struct Options {
     pub nats_password_file: Option<PathBuf>,
     pub producer_grants: ingress::fetch::ProducerGrants,
     /// Subject root: `sinex` unless several deployments share a server.
-    pub subject_root: String,
+    pub stream: crate::StreamOptions,
     pub host: String,
     pub api: ApiOptions,
     /// The sources configuration (`sources.json`) the binding runner reads.
@@ -265,7 +265,8 @@ async fn serve(
     stop: watch::Receiver<bool>,
     tasks: &mut Tasks,
 ) -> Result<()> {
-    let subjects = Subjects::new(o.subject_root.clone());
+    let confirmed_bytes = o.stream.bytes();
+    let subjects = Subjects::new(o.stream.subject_root);
     crate::notify::phase(o.notify.as_ref(), "connecting to the broker");
     let tokens = api::Tokens::load(&o.api.tokens).map_err(|e| Error::file(&o.api.tokens, e))?;
     let client = sinex_source_core::nats::connect(&o.nats, o.nats_password_file.as_deref())
@@ -416,7 +417,16 @@ async fn serve(
     let (c, s, sj) = (commits.clone(), stop.clone(), subjects.clone());
     let report_timings = o.report_timings;
     tasks.spawn_with_outcome("publisher", async move {
-        let in_flight = publisher::run(publisher_conn, js, sj, c, s, report_timings).await?;
+        let in_flight = publisher::run(
+            publisher_conn,
+            js,
+            sj,
+            confirmed_bytes,
+            c,
+            s,
+            report_timings,
+        )
+        .await?;
         Ok(if in_flight {
             StopOutcome::PublicationDeferred
         } else {
