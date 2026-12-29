@@ -215,6 +215,18 @@ impl Resolved {
         plan.map_err(|mut error| {
             // Definition spans belong to the stored text.
             if !self.definitions.is_empty() {
+                // Stored trees have no source text for a correction. Only
+                // consult the original definition on a matching refusal.
+                for saved in self.definitions.values() {
+                    if let Err(authored) = template::parse(&saved.query, ctx)
+                        && authored.at == error.at
+                        && authored.message == error.message
+                        && authored.suggestion().is_some()
+                    {
+                        error.help = authored.help;
+                        break;
+                    }
+                }
                 error.at = None;
             }
             error

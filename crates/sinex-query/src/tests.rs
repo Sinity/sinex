@@ -154,12 +154,73 @@ fn table_with_filter_and_clauses() {
 }
 
 #[devkit::test]
-fn field_colon_value_means_equals() {
-    let query = q("events where source:terminal.*");
+fn a_star_in_a_source_name_needs_a_pattern_or_quotes() {
+    let text = "events where source:terminal.*";
+    let error = err(text);
+    assert_eq!(
+        error.suggestion(),
+        Some(r#"events where source ^ "terminal.""#)
+    );
+    q(error.suggestion().unwrap());
+    let query = q(r#"events where source:"terminal.*""#);
     assert!(matches!(
         query.filter,
         Some(Expr::Compare { op: Op::Eq, rhs: Value::Text(ref g), .. }) if g == "terminal.*"
     ));
+}
+
+#[devkit::test]
+fn every_catalog_pattern_suggestion_binds() {
+    let context = ctx();
+    let mut failures = Vec::new();
+    for unit in &syntax::catalog(&context).units {
+        for field in &unit.fields {
+            for pattern in ["pre*", "pre*fix"] {
+                let input = format!("{} where {}:{pattern}", unit.name, field.name);
+                if let Err(error) = syntax::parse(&input, &context)
+                    && let Some(query) = error.suggestion()
+                    && let Err(why) = bind(query, &context)
+                {
+                    failures.push(format!("{input} -> {query}: {why}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[devkit::test]
+fn a_saved_star_is_refused_without_changing_the_definition() {
+    use query_language::ast::{ConditionKind, Source, Value};
+    let context = ctx();
+    let text = "events where source:terminal.*";
+    let mut old = saved::from_text(
+        "old".into(),
+        "events where source:terminal.x".into(),
+        vec![],
+        &context,
+    )
+    .unwrap();
+    old.query = text.into();
+    let Source::Unit {
+        condition: Some(condition),
+        ..
+    } = &mut old.template.relation.source
+    else {
+        panic!()
+    };
+    let ConditionKind::Match { value, .. } = &mut condition.kind else {
+        panic!()
+    };
+    *value = Value::scalar("terminal.*");
+    let definitions = std::collections::BTreeMap::from([(old.name.clone(), old.clone())]);
+    let refusal = saved::bind_saved("query:old", &context, &definitions).unwrap_err();
+    assert_eq!(
+        refusal.suggestion(),
+        Some(r#"events where source ^ "terminal.""#)
+    );
+    q(refusal.suggestion().unwrap());
+    assert_eq!(definitions["old"], old);
 }
 
 #[devkit::test]
