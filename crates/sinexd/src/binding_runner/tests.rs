@@ -242,6 +242,31 @@ async fn backup_keeps_spool_apart_from_same_named_lake_file(db: devkit::pg::Test
     );
 }
 
+/// The saved position of a removed source stays. Its input was never the
+/// daemon's to copy, unless it lies in the daemon's own spool root.
+#[devkit::test]
+async fn backup_passes_over_a_removed_source_outside_the_spool_root(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("lake");
+    let binding = Binding {
+        source: "synthetic.removed".into(),
+        ..Binding::of(
+            &sources::clipboard::SPEC,
+            &input,
+            Settings::new("synthetic-host"),
+        )
+    };
+    save_binding_with_material(&mut conn, &binding, &binding.parser).await;
+    let spool = root.path().join("spool");
+    let selected = backup_bindings(&mut conn, vec![], "synthetic-host", &spool).await;
+    assert!(selected.unwrap().is_empty());
+    let error = backup_bindings(&mut conn, vec![], "synthetic-host", &input)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("unknown source"), "{error}");
+}
+
 #[devkit::test]
 async fn backup_refuses_unresolved_or_contradictory_binding(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();

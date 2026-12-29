@@ -1232,9 +1232,6 @@
       "analysis.request": {
         "3": "e6ef088187b66c47bef7f5a977c6acacaad7f0eb582e362aad0fe4d1638cc046"
       },
-      "browser.chromium-history-api": {
-        "4": "4df67aad3134afde86bda714863cd4c68aae0c60d5acd9ff674f34409ac137b7"
-      },
       "browser.chromium-urls": {
         "2": "f4a9191f198c2bb85c93be5dbc9c85f12902d7599025ba8e4d68ffd6b2032e07"
       },
@@ -4701,42 +4698,6 @@
       "expiresAfterSeconds": null,
       "name": "browser.navigation",
       "purpose": "browsing trails, recall",
-      "shapes": [
-        "append-file"
-      ]
-    },
-    {
-      "class": "guarded",
-      "discovery": [
-        {
-          "capture": false,
-          "description": {
-            "capabilities": [],
-            "captured_by": "system",
-            "credentials": [],
-            "locations": [
-              {
-                "path": "realm",
-                "root": "declared"
-              }
-            ],
-            "streams": []
-          },
-          "format": "sinnix-lake"
-        }
-      ],
-      "eventTypes": [
-        "lake.observed",
-        "capture.gap"
-      ],
-      "expect": {
-        "everySeconds": null,
-        "kind": "continuous",
-        "silentAfterSeconds": 172800
-      },
-      "expiresAfterSeconds": null,
-      "name": "browser.chromium-history-api",
-      "purpose": "visits reported by the Chromium history API",
       "shapes": [
         "append-file"
       ]

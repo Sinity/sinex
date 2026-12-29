@@ -227,6 +227,10 @@ pub(crate) async fn backup_bindings(
         if settings.host != host {
             continue;
         }
+        let configured = bindings.iter().find(|binding| binding.name == row.binding);
+        if configured.is_none() && !std::path::Path::new(&row.input).starts_with(spool) {
+            continue;
+        }
         let formats = sources::formats();
         if !formats.iter().any(|format| format.reads(&row.source)) {
             return Err(Error::internal(format!(
@@ -238,10 +242,6 @@ pub(crate) async fn backup_bindings(
             .iter()
             .any(|format| !format.discovery.streams.is_empty() && format.reads(&row.source))
         {
-            continue;
-        }
-        let configured = bindings.iter().find(|binding| binding.name == row.binding);
-        if configured.is_none() && !std::path::Path::new(&row.input).starts_with(spool) {
             continue;
         }
         let cursor = sinex_store::positions::load(conn, &row.binding)

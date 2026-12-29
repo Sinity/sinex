@@ -52,18 +52,8 @@ pub(super) fn events(envelope: &Envelope) -> Result<Vec<LakeEvent>, RecordError>
     let payload = &envelope.payload;
     let at = envelope.observed_at;
     Ok(match lane {
-        "clipboard"
-        | "primary"
-        | "notifications"
-        | "mpris"
-        | "a11y"
-        | "idle-inhibitors"
-        | "screen-frames"
-        | "audio-devices"
-        | "audio-topology"
-        | "audio-index"
-        | "netflow"
-        | "chromium-history-api" => {
+        "clipboard" | "primary" | "notifications" | "mpris" | "a11y" | "idle-inhibitors"
+        | "screen-frames" | "audio-devices" | "audio-topology" | "audio-index" | "netflow" => {
             let mut payload = payload.clone();
             if matches!(lane, "clipboard" | "primary")
                 && let Some(fields) = payload.as_object_mut()
