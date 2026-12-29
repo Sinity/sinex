@@ -530,6 +530,29 @@ pub async fn read_window(conn: &mut PgConnection, w: &InputQuery) -> Result<Reso
     })
 }
 
+/// Fetch payloads in the order chosen by the page, preserving a restore's
+/// position even when it differs from the event's original admission.
+async fn read_inputs(
+    conn: &mut PgConnection,
+    rows: impl Iterator<Item = (i64, Uuid, String, Option<OffsetDateTime>)>,
+    bytes: i64,
+) -> Result<Vec<Committed>> {
+    let selected: Vec<_> = rows
+        .map(
+            |(commit_seq, id, event_type, ts_orig)| crate::commit_log::Selected {
+                commit_seq,
+                event: Some(crate::commit_log::SelectedEvent {
+                    id,
+                    event_type,
+                    ts_orig,
+                }),
+            },
+        )
+        .collect();
+    let (events, _) = crate::commit_log::fetch_selected(conn, &selected, bytes).await?;
+    events.into_iter().map(Committed::try_from).collect()
+}
+
 /// One window page: live events of a window without neighbours after
 /// `after` in (`ts_orig`, commit order), at most `limit`, ending early once
 /// their stored payloads pass `bytes` (the first is always read). Also how
@@ -558,22 +581,13 @@ async fn window_page(
     .fetch_all(&mut *conn)
     .await?;
     let matched = rows.first().map_or(0, |r| r.matched);
-    let selected: Vec<_> = rows
-        .into_iter()
-        .map(|row| crate::commit_log::Selected {
-            commit_seq: row.commit_seq,
-            event: Some(crate::commit_log::SelectedEvent {
-                id: row.id,
-                event_type: row.event_type,
-                ts_orig: row.ts_orig,
-            }),
-        })
-        .collect();
-    let (events, _) = crate::commit_log::fetch_selected(conn, &selected, i64::MAX).await?;
-    let out = events
-        .into_iter()
-        .map(Committed::try_from)
-        .collect::<Result<_>>()?;
+    let out = read_inputs(
+        conn,
+        rows.into_iter()
+            .map(|row| (row.commit_seq, row.id, row.event_type, row.ts_orig)),
+        i64::MAX,
+    )
+    .await?;
     Ok((out, matched))
 }
 
@@ -677,22 +691,16 @@ impl ValueGroup {
         .await?;
         let matched = rows.first().map_or(0, |row| row.matched);
         let finished = matched < page && rows.len() as i64 == matched;
-        let selected: Vec<_> = rows
-            .iter()
-            .map(|row| crate::commit_log::Selected {
-                commit_seq: row.commit_seq,
-                event: Some(crate::commit_log::SelectedEvent {
-                    id: row.id,
-                    event_type: row.event_type.clone(),
-                    ts_orig: row.ts_orig,
-                }),
-            })
-            .collect();
-        let (events, _) = crate::commit_log::fetch_selected(conn, &selected, i64::MAX).await?;
-        let mut events = events
-            .into_iter()
-            .map(|row| (row.id, row))
-            .collect::<std::collections::HashMap<_, _>>();
+        let mut events = read_inputs(
+            conn,
+            rows.iter()
+                .map(|row| (row.commit_seq, row.id, row.event_type.clone(), row.ts_orig)),
+            i64::MAX,
+        )
+        .await?
+        .into_iter()
+        .map(|row| (row.event.id.0, row))
+        .collect::<HashMap<_, _>>();
         for row in rows {
             let Some(event) = events.remove(&row.id) else {
                 continue;
@@ -702,10 +710,7 @@ impl ValueGroup {
                 row.ts_orig.expect("window time"),
                 row.commit_seq,
             ));
-            self.rows
-                .entry(row.value)
-                .or_default()
-                .push(Committed::try_from(event)?);
+            self.rows.entry(row.value).or_default().push(event);
         }
         let complete: Vec<_> = self
             .open
@@ -1100,73 +1105,42 @@ impl Cursor {
     }
 }
 
-struct InputPosition {
-    id: Uuid,
-    commit_seq: i64,
-    event_type: String,
-    ts_orig: Option<OffsetDateTime>,
+/// Trials and key discovery enumerate live admissions. Production follows
+/// all changes that make an input visible, including each restore.
+#[derive(Clone, Copy)]
+pub enum InputStream {
+    Admissions,
+    Changes,
 }
 
-async fn read_inputs(
-    conn: &mut PgConnection,
-    rows: Vec<InputPosition>,
-    bytes: i64,
-) -> Result<Vec<Committed>> {
-    let selected: Vec<_> = rows
-        .into_iter()
-        .map(|row| crate::commit_log::Selected {
-            commit_seq: row.commit_seq,
-            event: Some(crate::commit_log::SelectedEvent {
-                id: row.id,
-                event_type: row.event_type,
-                ts_orig: row.ts_orig,
-            }),
-        })
-        .collect();
-    let (events, _) = crate::commit_log::fetch_selected(conn, &selected, bytes).await?;
-    events.into_iter().map(Committed::try_from).collect()
-}
-
-/// Production follows changes, including every restore after its cursor.
-pub async fn after_seq(
-    conn: &mut PgConnection,
-    event_types: &[String],
-    after: Cursor,
-    limit: i64,
-    bytes: i64,
-) -> Result<Vec<Committed>> {
-    let rows = sqlx::query_file_as!(
-        InputPosition,
-        "src/derivations/sql/after_seq.sql",
-        event_types,
-        after.seq,
-        limit,
-        after.after,
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    read_inputs(conn, rows, bytes).await
-}
-
-/// Whole-history trials and recomputes enumerate admissions, never notifications.
-pub async fn live_inputs(
-    conn: &mut PgConnection,
-    event_types: &[String],
-    after: Cursor,
-    limit: i64,
-    bytes: i64,
-) -> Result<Vec<Committed>> {
-    let rows = sqlx::query_file_as!(
-        InputPosition,
-        "src/derivations/sql/live_inputs.sql",
-        event_types,
-        after.seq,
-        limit,
-        after.after,
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    read_inputs(conn, rows, bytes).await
+impl InputStream {
+    pub async fn page(
+        self,
+        conn: &mut PgConnection,
+        event_types: &[String],
+        after: Cursor,
+        limit: i64,
+        bytes: i64,
+    ) -> Result<Vec<Committed>> {
+        let changes = matches!(self, Self::Changes);
+        let rows = sqlx::query_file!(
+            "src/derivations/sql/after_seq.sql",
+            event_types,
+            after.seq,
+            limit,
+            after.after,
+            changes,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        read_inputs(
+            conn,
+            rows.into_iter()
+                .map(|row| (row.commit_seq, row.id, row.event_type, row.ts_orig)),
+            bytes,
+        )
+        .await
+    }
 }
 
 /// A live input is behind if either admission or its latest restore is

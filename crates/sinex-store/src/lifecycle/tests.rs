@@ -2082,7 +2082,7 @@ mod status_readings;
 /// page that ends inside that position must resume inside it, not after it.
 #[devkit::test]
 async fn per_event_paging_resumes_inside_one_restore_position(db: devkit::pg::TestDatabase) {
-    use crate::derivations::{Cursor, after_seq};
+    use crate::derivations::{Cursor, InputStream, behind};
     let mut conn = context(&db).await;
     let readings: Vec<Event> = (1..=5)
         .map(|key| reading("restored", key, key, MaterialId::new(), 0))
@@ -2102,12 +2102,26 @@ async fn per_event_paging_resumes_inside_one_restore_position(db: devkit::pg::Te
 
     let kinds = vec!["command.executed".to_owned()];
     let expected: BTreeSet<_> = readings.iter().map(|e| e.id.0).collect();
+    // A trial enumerates admissions once. Progress inside a restore still
+    // distinguishes the restored inputs production has yet to visit.
+    let live = InputStream::Admissions
+        .page(&mut conn, &kinds, Cursor::default(), 100, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(live.len(), expected.len());
+    assert_eq!(
+        live.iter()
+            .map(|row| row.event.id.0)
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
     // A page ends at its row limit or, with a one-byte budget, after each row.
     for (rows, bytes) in [(2, i64::MAX), (1000, 1)] {
         let mut cursor = Cursor::through(before_restore);
         let mut seen = BTreeSet::new();
         loop {
-            let page = after_seq(&mut conn, &kinds, cursor, rows, bytes)
+            let page = InputStream::Changes
+                .page(&mut conn, &kinds, cursor, rows, bytes)
                 .await
                 .unwrap();
             let Some(last) = page.last() else { break };
@@ -2119,6 +2133,14 @@ async fn per_event_paging_resumes_inside_one_restore_position(db: devkit::pg::Te
                     row.event.id.0
                 );
             }
+            let remaining = behind(&mut conn, cursor, &live).await.unwrap();
+            assert_eq!(
+                remaining,
+                expected
+                    .difference(&seen)
+                    .copied()
+                    .collect::<std::collections::HashSet<_>>()
+            );
         }
         assert_eq!(seen, expected, "rows {rows}, bytes {bytes}");
     }

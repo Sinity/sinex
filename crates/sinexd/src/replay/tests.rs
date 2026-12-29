@@ -1028,15 +1028,16 @@ async fn changed_parser(context: &mut ReaderContext, empty: bool) -> (SequenceRe
 }
 
 async fn first_command_id(conn: &mut PgConnection) -> Uuid {
-    let events = sinex_store::derivations::after_seq(
-        conn,
-        &["command.imported".into()],
-        Default::default(),
-        2,
-        i64::MAX,
-    )
-    .await
-    .unwrap();
+    let events = sinex_store::derivations::InputStream::Admissions
+        .page(
+            conn,
+            &["command.imported".into()],
+            Default::default(),
+            2,
+            i64::MAX,
+        )
+        .await
+        .unwrap();
     events
         .into_iter()
         .find(|row| row.event.payload["command"] == "first")

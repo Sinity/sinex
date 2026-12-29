@@ -439,14 +439,15 @@ impl DerivationRunner {
                 )
                 .await?
             } else {
-                derivations::live_inputs(
-                    &mut snapshot,
-                    &types,
-                    after,
-                    ROWS_PER_PAGE,
-                    sinex_store::PAGE_BYTES,
-                )
-                .await?
+                derivations::InputStream::Admissions
+                    .page(
+                        &mut snapshot,
+                        &types,
+                        after,
+                        ROWS_PER_PAGE,
+                        sinex_store::PAGE_BYTES,
+                    )
+                    .await?
             };
             snapshot.commit().await?;
             let Some(last) = page.last() else { break };
@@ -842,14 +843,15 @@ impl DerivationRunner {
         let mut snapshot = self.read.begin().await?;
         sinex_store::query::read_one_snapshot(&mut snapshot).await?;
         let read = sinex_store::admission::read_mark(&mut snapshot).await?;
-        let events = derivations::after_seq(
-            &mut snapshot,
-            &types,
-            position,
-            EVENTS_PER_PASS,
-            sinex_store::PAGE_BYTES,
-        )
-        .await?;
+        let events = derivations::InputStream::Changes
+            .page(
+                &mut snapshot,
+                &types,
+                position,
+                EVENTS_PER_PASS,
+                sinex_store::PAGE_BYTES,
+            )
+            .await?;
         let last = events.last().map(|c| c.commit_seq);
         let ids: Vec<_> = events.iter().map(|c| c.event.id.0).collect();
         let refused = derivations::refused_inputs(&mut snapshot, name, &ids).await?;
@@ -1324,14 +1326,15 @@ impl DerivationRunner {
             let mut snapshot = self.read.begin().await?;
             sinex_store::query::read_one_snapshot(&mut snapshot).await?;
             let derived_to = derivations::cursor(&mut snapshot, name).await?;
-            let page = derivations::live_inputs(
-                &mut snapshot,
-                &inputs,
-                after,
-                EVENTS_PER_PASS,
-                sinex_store::PAGE_BYTES,
-            )
-            .await?;
+            let page = derivations::InputStream::Admissions
+                .page(
+                    &mut snapshot,
+                    &inputs,
+                    after,
+                    EVENTS_PER_PASS,
+                    sinex_store::PAGE_BYTES,
+                )
+                .await?;
             let behind = derivations::behind(&mut snapshot, derived_to, &page).await?;
             self.bytes.member_material = None;
             let mut pairs = Vec::new();
