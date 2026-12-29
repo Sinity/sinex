@@ -214,7 +214,12 @@ fn only_kinds_introduced_after_versioning_can_start_at_one() {
         let name = declaration.kind.name.as_str();
         if matches!(
             name,
-            "bus.bootstrap" | "bus.message" | "notification.reply" | "terminal.screen"
+            "bus.bootstrap"
+                | "bus.message"
+                | "notification.reply"
+                | "terminal.screen"
+                | "service.accessed"
+                | "account.device"
         ) {
             assert_eq!(declaration.kind.version, 1, "{name}");
             assert!(declaration.payload_schema.is_some(), "{name}");
@@ -223,6 +228,33 @@ fn only_kinds_introduced_after_versioning_can_start_at_one() {
         } else {
             assert!(declaration.kind.version >= 2, "{name}");
         }
+    }
+}
+
+#[devkit::test]
+fn access_log_kinds_use_record_location_and_only_service_access_has_a_time() {
+    use crate::kinds::TimeRule;
+
+    for (name, time) in [
+        (
+            "service.accessed",
+            TimeRule::FirstPresent {
+                fields: vec!["at".into()],
+                quality: TimeQuality::Intrinsic,
+            },
+        ),
+        ("account.device", TimeRule::Unknown),
+    ] {
+        let kind = find(name).unwrap();
+        let declaration = (kind.declaration)();
+        assert_eq!(declaration.kind.name, name);
+        assert_eq!(declaration.key_rule, Some(KeyRule::Location), "{name}");
+        assert_eq!(
+            declaration.replace_rule,
+            Some(ReplaceRule::SuppressRepeat),
+            "{name}"
+        );
+        assert_eq!(declaration.time_rule, Some(time), "{name}");
     }
 }
 
