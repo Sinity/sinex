@@ -7,8 +7,8 @@
 //! Built: the writer, the derivation runner for keyed and per-event
 //! derivations, the commit-log reader for read models, the confirmed-stream
 //! publisher, the NATS ingress with its have responder, and the telemetry
-//! sampler, whose spool the binding runner reads with the configured sources. Commits wake
-//! the runner, the reader, the publisher and signals, at most once a second, and the API serves reads from its
+//! sampler, whose spool the binding runner reads with the configured sources. Every commit wakes
+//! the reader; the runner, the publisher and signals wake at most once a second. The API serves reads from its
 //! own pool and writes through the writer. The source tasks and signals are
 //! added here by their lanes.
 //!
@@ -237,7 +237,7 @@ async fn connect_follower(url: &str, task: &str) -> Result<PgConnection> {
     open_connection(options.options([("synchronous_commit", "off")])).await
 }
 
-/// Commits as the tasks behind the writer see them. The first after a pause
+/// Commits as the derivation runner, the publisher and signals see them. The first after a pause
 /// wakes them at once, those of the next second together, so what these tasks
 /// write grows with the time that passes and not with the number of commits.
 fn gathered(mut commits: watch::Receiver<u64>) -> watch::Receiver<u64> {
@@ -423,7 +423,9 @@ async fn serve(
         .await
         .map_err(|error| error.within("opening read models"))?
         .reporting_timings(o.report_timings);
-    let (c, s) = (followed.clone(), stop.clone());
+    // Not gathered: a search right after a write should find it, and a page
+    // of a read model asks for no disk flush.
+    let (c, s) = (commits.clone(), stop.clone());
     tasks.spawn("commit-log reader", reader.run(c, read_models_tx, s));
 
     let telemetry_js = js.clone();
