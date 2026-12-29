@@ -336,10 +336,7 @@ fn effective_time_settings(
             day
         }
     };
-    Ok(sinex_model::time_settings::TimeSettings::from_parts(
-        day.zone().clone(),
-        start,
-    ))
+    Ok(sinex_model::time_settings::TimeSettings(day))
 }
 
 fn api_options(
@@ -349,7 +346,7 @@ fn api_options(
     zone: Option<String>,
     day_start: &str,
 ) -> Result<daemon::ApiOptions> {
-    let day = effective_time_settings(zone.as_deref(), day_start)?.day_setting()?;
+    let day = effective_time_settings(zone.as_deref(), day_start)?.0;
     Ok(daemon::ApiOptions {
         socket: socket.unwrap_or_else(default_socket),
         listen,

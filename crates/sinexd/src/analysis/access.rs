@@ -104,7 +104,7 @@ pub(crate) async fn materialize(
     let time_settings = sinex_model::time_settings::TimeSettings::from_parts(
         jiff::tz::TimeZone::get(&request.zone)?,
         request.day_start.parse::<jiff::civil::Time>()?,
-    );
+    )?;
     let id = request.request.clone();
     let existing = find(conn, "analysis.request", &id).await?;
     let key = match existing {

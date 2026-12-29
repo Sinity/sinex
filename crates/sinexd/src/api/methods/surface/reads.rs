@@ -243,7 +243,7 @@ impl Operation for CoverageOperation {
                 }
                 let ctx = api.context();
                 let settings =
-                    sinex_model::time_settings::TimeSettings::from_parts(ctx.zone, ctx.day_start);
+                    sinex_model::time_settings::TimeSettings::from_parts(ctx.zone, ctx.day_start)?;
                 let mut conn = api.acquire(&caller).await?;
                 let mut tx = conn.begin().await?;
                 sinex_store::query::read_one_snapshot(&mut tx).await?;

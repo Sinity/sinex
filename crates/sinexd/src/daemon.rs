@@ -357,7 +357,7 @@ async fn serve(
         eprintln!("sinexd: derivation {name} is turned off by the configuration");
     }
     let time_settings =
-        sinex_model::time_settings::TimeSettings::from_parts(o.api.zone.clone(), o.api.day_start);
+        sinex_model::time_settings::TimeSettings::from_parts(o.api.zone.clone(), o.api.day_start)?;
     // Admission marks the keys of every keyed derivation the build has,
     // running or not. A derivation turned off is paused: its marks wait, and
     // it computes them when it runs again.

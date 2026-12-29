@@ -400,7 +400,7 @@ async fn admin_table(
         Catalog::load(option("sources").map(std::path::Path::new), Catalog::new)?;
     let keys = crate::dirty_keys::Registered::new(
         &derivations.keyed,
-        sinex_model::time_settings::TimeSettings::from_parts(zone.clone(), day_start),
+        sinex_model::time_settings::TimeSettings::from_parts(zone.clone(), day_start)?,
     );
     let mut ctx =
         reader_context::ReaderContext::open_with_keys(database, store, keys, report_timings)

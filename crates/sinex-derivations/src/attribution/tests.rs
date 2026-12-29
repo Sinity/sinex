@@ -67,18 +67,22 @@ fn compute(events: &[Event], projects: Value) -> Vec<ProjectSpan> {
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
     );
-    ProjectSpans(AttributionProfile {
+    let derivation = ProjectSpans(AttributionProfile {
         projects: projects.as_array().unwrap().clone(),
-    })
-    .compute(
-        &json!({"hour":env.time_settings.hour_start(at(0)).unwrap()}),
-        events,
-        &env,
-    )
-    .outputs
-    .iter()
-    .map(|event| event.payload_as::<ProjectSpan>().unwrap())
-    .collect()
+    });
+    let key = json!({"hour":env.time_settings.hour_start(at(0)).unwrap()});
+    let query = derivation.inputs(&key, &env).unwrap();
+    let inputs: Vec<_> = events
+        .iter()
+        .filter(|event| query.admits(event).unwrap())
+        .cloned()
+        .collect();
+    derivation
+        .compute(&key, &inputs, &env)
+        .outputs
+        .iter()
+        .map(|event| event.payload_as::<ProjectSpan>().unwrap())
+        .collect()
 }
 #[devkit::test]
 fn exact_roots_match_components_and_the_recorded_effective_period() {
@@ -187,4 +191,15 @@ fn a_malformed_effective_until_does_not_turn_a_historical_root_into_a_current_on
         json!([{"project":"a","roots":[{"path":"/a","from":at(-1),"until":"invalid"}]}]),
     );
     assert_eq!(output[0].reason, "unknown");
+}
+
+#[devkit::test]
+fn a_span_ending_on_the_boundary_cannot_be_charged_again() {
+    // at(0) is 22:13:20 UTC. The overlap read can return the span ending
+    // exactly at this key's start alongside the first one in this hour.
+    let before = span("before", "box", &[], -900, -800);
+    let after = span("after", "box", &[], -800, -790);
+    let out = compute(&[before, after], json!([]));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].supported_seconds, 10.0);
 }

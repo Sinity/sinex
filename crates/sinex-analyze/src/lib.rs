@@ -177,8 +177,9 @@ fn text(time: Timestamp) -> String {
 
 fn day_setting(resolved: &ResolvedRead) -> Result<TimeSettings, Failure> {
     let unread = |e: jiff::Error| sinex_client::protocol_mismatch("rows", e);
-    Ok(TimeSettings::from_parts(
+    TimeSettings::from_parts(
         jiff::tz::TimeZone::get(&resolved.zone).map_err(unread)?,
         resolved.day_start.parse().map_err(unread)?,
-    ))
+    )
+    .map_err(|e| sinex_client::protocol_mismatch("rows", e))
 }

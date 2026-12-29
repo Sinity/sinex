@@ -35,33 +35,32 @@ impl Compiler<'_> {
             .filter(|k| !matches!(k.unnamed(), Operand::TimeFn(..)))
             .map(|k| alias_of(&k.column()))
             .collect();
-        let (ticks, bucket) = if func == TimeFn::Hour {
-            let local = |at| -> Result<SqlFragment> {
-                let mut out = SqlFragment::text("(");
-                out.param(time_bound(at, Op::Le)?)
-                    .push(" AT TIME ZONE ")
-                    .param(self.ctx.zone_name())
-                    .push(")");
-                Ok(out)
-            };
-            let mut ticks = SqlFragment::text(
-                "SELECT s.tick AS local_at FROM generate_series(date_trunc('hour',",
-            );
+        let day = self.ctx.clock()?.day;
+        let ticks = if func == TimeFn::Hour {
+            // hour() groups by clock label. Walk real instants until every
+            // possible label has occurred, including short transition hours.
+            let mut labels = BTreeSet::new();
+            let mut at = fill.from;
+            while at < fill.to && labels.len() < 24 {
+                labels.insert(at.to_zoned(day.zone().clone()).hour());
+                at = sinex_model::time_settings::hour(&day, at)
+                    .map_err(|e| invalid(e.to_string()))?
+                    .end;
+            }
+            let mut ticks = SqlFragment::text("SELECT unnest(ARRAY[");
+            let values = labels
+                .into_iter()
+                .map(|label| {
+                    let mut value = SqlFragment::text("");
+                    value.param(i64::from(label));
+                    value
+                })
+                .collect();
             ticks
-                .append(local(fill.from)?)
-                .push("),date_trunc('hour',")
-                .append(local(
-                    fill.to
-                        .checked_sub(jiff::SignedDuration::from_nanos(1))
-                        .map_err(|e| invalid(e.to_string()))?,
-                )?)
-                .push("),interval '1 hour') s(tick)");
-            (
-                ticks,
-                SqlFragment::text("extract(hour from local_at)::bigint"),
-            )
+                .append(SqlFragment::join(values, ", "))
+                .push("]::bigint[]) AS bucket");
+            ticks
         } else {
-            let day = self.ctx.clock()?.day;
             let from = day
                 .logical_day(fill.from)
                 .map_err(|e| invalid(e.to_string()))?;
@@ -99,7 +98,7 @@ impl Compiler<'_> {
                 .param(first)
                 .push(" AND ordinal<=")
                 .param(last);
-            (ticks, SqlFragment::text("bucket"))
+            ticks
         };
         let mut out = SqlFragment::text(
             "WITH filled_groups AS (SELECT filled_input.*, true AS _recorded FROM (",
@@ -107,8 +106,7 @@ impl Compiler<'_> {
         out.append(grouped)
             .push(") filled_input), filled_ticks AS (")
             .append(ticks)
-            .push("), filled_buckets AS (SELECT ")
-            .append(bucket)
+            .push("), filled_buckets AS (SELECT bucket")
             .push(format!(" AS {} FROM filled_ticks GROUP BY 1)", quote(&key)));
         let all_keys: Vec<String> = group.keys.iter().map(|k| alias_of(&k.column())).collect();
         out.push(", filled_keys AS (SELECT b.*");

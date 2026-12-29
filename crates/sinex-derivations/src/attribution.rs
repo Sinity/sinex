@@ -98,7 +98,7 @@ fn owners(act: &WorkAct, registry: &[Value]) -> (Option<u8>, BTreeSet<String>) {
 impl Keyed for ProjectSpans {
     type Key = HourKey;
     const NAME: &'static str = "activity.projects";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     const USES_TIME_SETTINGS: bool = true;
     const INPUTS: &'static [&'static str] = &["activity.span", "work.act"];
     const OUTPUTS: &'static [&'static str] = &["activity.project_span"];
@@ -118,7 +118,9 @@ impl Keyed for ProjectSpans {
         let hour = key.hour;
         let mut query =
             InputQuery::window(Self::INPUTS, hour, env.time_settings.hour_end(hour).ok()?);
-        query.intervals = crate::overlapping(&["activity.span", "work.act"]);
+        // Each activity span already belongs to one partition. Only an act
+        // can start earlier and still supply evidence for that partition.
+        query.intervals = crate::overlapping(&["work.act"]);
         Some(query)
     }
     fn compute(&self, _: &Self::Key, inputs: &[Event], _: &Env) -> Computed {

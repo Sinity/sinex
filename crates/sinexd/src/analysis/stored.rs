@@ -133,7 +133,7 @@ fn settings(request: &AnalysisRequest) -> Result<Settings> {
         .parse()
         .map_err(|e| Error::from(e).within("day start"))?;
     let zone = jiff::tz::TimeZone::get(&request.zone)?;
-    let time_settings = TimeSettings::from_parts(zone, start);
+    let time_settings = TimeSettings::from_parts(zone, start)?;
     Ok(Settings { time_settings })
 }
 

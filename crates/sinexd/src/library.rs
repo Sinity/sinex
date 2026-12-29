@@ -232,7 +232,7 @@ impl Api {
             time_settings: sinex_model::time_settings::TimeSettings::from_parts(
                 self.zone.clone(),
                 self.day_start,
-            ),
+            )?,
         })
     }
 

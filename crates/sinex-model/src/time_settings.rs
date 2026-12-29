@@ -3,13 +3,12 @@
 //! start at a configured local time (04:00 by default, one setting). Days
 //! across a DST change are 23 or 25 hours long.
 //!
-//! Hours are floored with the instant's own UTC offset, so the repeated hour at
-//! the autumn change (02:00–03:00 twice in Europe/Warsaw) gives two distinct
-//! buckets. Flooring the local clock time and resolving it again would put the
-//! second 02:xx into the first 02:00 bucket.
+//! A civil hour stops at an offset transition or a logical-day boundary.
+//! Use instants for both ends so even part-hour folds have distinct keys.
 use crate::Timestamp;
-use jiff::civil::{Date, DateTime, Time};
-use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
+use query_language::time::{DaySetting, TimeRange};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum TimeSettingsError {
@@ -17,16 +16,48 @@ pub enum TimeSettingsError {
     UnknownZone(String),
     #[error("day start {0:02}:{1:02} is not a time of day")]
     BadDayStart(u8, u8),
+    #[error("{0:?} is not the start of a local hour")]
+    NotHourStart(Timestamp),
     #[error("{0} is outside the supported time range")]
     OutOfRange(String),
 }
 
 /// The operator's zone and logical-day start.
 #[derive(Clone, Debug)]
-pub struct TimeSettings {
-    zone: TimeZone,
-    zone_name: String,
-    day_starts_at: Time,
+pub struct TimeSettings(pub DaySetting);
+
+/// The half-open portion of a local hour containing `at`. Intersect the
+/// hour at its actual offset with the offset's lifetime and the logical
+/// day. Resolving a floored wall time could jump into the other occurrence.
+pub fn hour(day: &DaySetting, at: jiff::Timestamp) -> Result<TimeRange, TimeSettingsError> {
+    const HOUR: i128 = 3_600_000_000_000;
+    let zone = day.zone();
+    let bounds = day
+        .logical_day(at)
+        .and_then(|date| day.day(date))
+        .map_err(|e| TimeSettingsError::OutOfRange(e.to_string()))?;
+    let offset = i128::from(zone.to_offset(at).seconds()) * 1_000_000_000;
+    let ns = at.as_nanosecond();
+    let floor = ns - (ns + offset).rem_euclid(HOUR);
+    let mut start = floor.max(bounds.start.as_nanosecond());
+    let mut end = (floor + HOUR).min(bounds.end.as_nanosecond());
+    // preceding() is exclusive. Include a transition at the exact input.
+    if let Ok(after) = at.checked_add(jiff::SignedDuration::from_nanos(1))
+        && let Some(previous) = zone.preceding(after).next()
+    {
+        start = start.max(previous.timestamp().as_nanosecond());
+    }
+    if let Some(next) = zone.following(at).next() {
+        end = end.min(next.timestamp().as_nanosecond());
+    }
+    let instant = |ns| {
+        jiff::Timestamp::from_nanosecond(ns)
+            .map_err(|e| TimeSettingsError::OutOfRange(e.to_string()))
+    };
+    Ok(TimeRange {
+        start: instant(start)?,
+        end: instant(end)?,
+    })
 }
 
 impl TimeSettings {
@@ -48,32 +79,22 @@ impl TimeSettings {
         let Ok(day_starts_at) = Time::new(hour, minute, 0, 0) else {
             return Err(bad_start());
         };
-        Ok(Self {
-            zone: tz,
-            zone_name: zone.to_owned(),
-            day_starts_at,
-        })
+        Self::from_parts(tz, day_starts_at)
     }
 
-    pub fn from_parts(zone: TimeZone, day_starts_at: Time) -> Self {
-        let zone_name = zone
-            .iana_name()
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{zone:?}"));
-        Self {
-            zone,
-            zone_name,
-            day_starts_at,
-        }
+    pub fn from_parts(zone: TimeZone, start: Time) -> Result<Self, TimeSettingsError> {
+        DaySetting::new(zone, start)
+            .map(Self)
+            .map_err(|e| TimeSettingsError::UnknownZone(e.to_string()))
     }
 
     pub fn zone_name(&self) -> &str {
-        &self.zone_name
+        self.0.zone_name()
     }
 
     /// The local day start and zone, including any configured seconds.
     pub fn label(&self) -> String {
-        format!("{} {}", self.day_starts_at, self.zone_name)
+        format!("{} {}", self.0.start(), self.zone_name())
     }
 
     fn instant(t: Timestamp) -> Result<jiff::Timestamp, TimeSettingsError> {
@@ -86,70 +107,23 @@ impl TimeSettings {
             .map_err(|e| TimeSettingsError::OutOfRange(format!("{t}: {e}")))
     }
 
-    /// Resolve a local date-time to an instant. In a fold, `prefer` picks the
-    /// instant with that offset; otherwise the earlier one. A gap resolves to
-    /// the instant just after it.
-    fn resolve(
-        &self,
-        dt: DateTime,
-        prefer: Option<jiff::tz::Offset>,
-    ) -> Result<Timestamp, TimeSettingsError> {
-        let ambiguous = self.zone.to_ambiguous_timestamp(dt);
-        let offset = match ambiguous.offset() {
-            AmbiguousOffset::Unambiguous { offset } => offset,
-            AmbiguousOffset::Fold { before, after } => match prefer {
-                Some(p) if p == after => after,
-                _ => before,
-            },
-            AmbiguousOffset::Gap { .. } => {
-                return Self::back(
-                    self.day_setting()?
-                        .local(dt)
-                        .map_err(|error| TimeSettingsError::OutOfRange(error.to_string()))?
-                        .instant,
-                );
-            }
-        };
-        let t = offset
-            .to_timestamp(dt)
-            .map_err(|e| TimeSettingsError::OutOfRange(format!("{dt}: {e}")))?;
-        Self::back(t)
-    }
-
-    /// Start of the local hour containing `t`.
     pub fn hour_start(&self, t: Timestamp) -> Result<Timestamp, TimeSettingsError> {
-        let zoned = Self::instant(t)?.to_zoned(self.zone.clone());
-        let floored = zoned
-            .datetime()
-            .with()
-            .minute(0)
-            .second(0)
-            .subsec_nanosecond(0)
-            .build()
-            .map_err(|e| TimeSettingsError::OutOfRange(format!("{zoned}: {e}")))?;
-        self.resolve(floored, Some(zoned.offset()))
+        Self::back(hour(&self.0, Self::instant(t)?)?.start)
     }
 
-    /// End of the local hour that starts at `start`.
+    /// Only a canonical hour key has an end. A key from an earlier setting
+    /// that now falls inside a bucket must retire its outputs.
     pub fn hour_end(&self, start: Timestamp) -> Result<Timestamp, TimeSettingsError> {
-        let next = Self::instant(start)?
-            .checked_add(jiff::SignedDuration::from_hours(1))
-            .map_err(|e| TimeSettingsError::OutOfRange(format!("{start:?}: {e}")))?;
-        self.hour_start(Self::back(next)?)
+        let at = Self::instant(start)?;
+        let period = hour(&self.0, at)?;
+        if period.start != at {
+            return Err(TimeSettingsError::NotHourStart(start));
+        }
+        Self::back(period.end)
     }
 
-    /// The shared logical-day setting; unnamed zones are refused.
-    pub fn day_setting(&self) -> Result<query_language::time::DaySetting, TimeSettingsError> {
-        // Keep the same public zone error as the constructor.
-        let Ok(setting) =
-            query_language::time::DaySetting::new(self.zone.clone(), self.day_starts_at)
-        else {
-            return Err(TimeSettingsError::UnknownZone(self.zone_name.clone()));
-        };
-        Ok(setting)
-    }
     pub fn day(&self, t: Timestamp) -> Result<Date, TimeSettingsError> {
-        self.day_setting()?
+        self.0
             .logical_day(Self::instant(t)?)
             .map_err(|error| TimeSettingsError::OutOfRange(error.to_string()))
     }
@@ -168,14 +142,14 @@ impl TimeSettings {
 
     pub fn day_start(&self, day: Date) -> Result<Timestamp, TimeSettingsError> {
         Self::back(
-            self.day_setting()?
+            self.0
                 .start_of(day)
                 .map_err(|error| TimeSettingsError::OutOfRange(error.to_string()))?,
         )
     }
     pub fn day_end(&self, day: Date) -> Result<Timestamp, TimeSettingsError> {
         Self::back(
-            self.day_setting()?
+            self.0
                 .day(day)
                 .map_err(|error| TimeSettingsError::OutOfRange(error.to_string()))?
                 .end,

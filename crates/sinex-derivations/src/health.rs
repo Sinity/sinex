@@ -93,7 +93,7 @@ fn closed_after(end: Option<Timestamp>, env: &Env) -> KeyState {
 impl Keyed for HourlyFigures {
     type Key = HourKey;
     const NAME: &'static str = "health.hourly";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     const USES_TIME_SETTINGS: bool = true;
     const INPUTS: &'static [&'static str] = &[HealthRecord::EVENT_TYPE];
     const OUTPUTS: &'static [&'static str] = &[HealthFigure::EVENT_TYPE];
@@ -112,9 +112,6 @@ impl Keyed for HourlyFigures {
 
     fn inputs(&self, key: &Self::Key, env: &Env) -> Option<InputQuery> {
         let hour = key.hour;
-        if env.time_settings.hour_start(hour).ok()? != hour {
-            return None;
-        }
         Some(
             InputQuery::window(
                 &[HealthRecord::EVENT_TYPE],

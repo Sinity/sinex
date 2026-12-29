@@ -665,3 +665,37 @@ fn short_dst_day_completes() {
     assert_eq!(total.value, Some(23.0 * 3600.0));
     assert_eq!((total.period_start, total.period_end), (start, end));
 }
+
+#[devkit::test]
+fn a_command_at_the_cut_is_only_context_in_the_previous_days_fusion_margin() {
+    let env = Env::at(
+        at(86400),
+        sinex_model::time_settings::TimeSettings::new("UTC", 4, 30).unwrap(),
+    );
+    let event = command(-12600, "/", Some(0));
+    for (date, count) in [("2024-06-14", 0), ("2024-06-15", 1)] {
+        let key = MetricDayKey {
+            metric: "shell.commands".into(),
+            day: date.parse().unwrap(),
+        };
+        assert_eq!(
+            HourlyMetrics.inputs(&key, &env).unwrap().admits(&event),
+            Some(true)
+        );
+        let hours = HourlyMetrics
+            .compute(&key, std::slice::from_ref(&event), &env)
+            .outputs;
+        let days = DailyMetrics.compute(&key, &hours, &env).outputs;
+        for outputs in [&hours, &days] {
+            let totals = outputs
+                .iter()
+                .filter_map(|row| row.payload_as::<MetricFigure>())
+                .filter(|f| f.dimension.is_empty())
+                .collect::<Vec<_>>();
+            assert_eq!(totals.len(), count);
+            if let Some(total) = totals.first() {
+                assert_eq!((total.day.as_str(), total.value), (date, Some(1.0)));
+            }
+        }
+    }
+}

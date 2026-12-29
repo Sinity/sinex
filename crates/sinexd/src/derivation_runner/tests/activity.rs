@@ -239,3 +239,83 @@ async fn quiet_windows_and_sessions_close_without_another_input(db: devkit::pg::
     assert!(!sessions[0].provisional);
     assert_eq!(sessions[0].close_reason.as_deref(), Some("gap"));
 }
+
+/// Comparing and switching the hour producers as one rollout must preserve
+/// the supported time even when archiving a parent also hides its children.
+#[devkit::test]
+async fn switching_hour_producers_preserves_physical_time(db: devkit::pg::TestDatabase) {
+    const NAMES: [&str; 4] = [
+        "activity.windows",
+        "activity.spans",
+        "presence.intervals",
+        "activity.projects",
+    ];
+    let selected = || {
+        sinex_derivations::keyed_with(&Default::default())
+            .into_iter()
+            .filter(|d| NAMES.contains(&d.name()))
+            .collect::<Vec<_>>()
+    };
+    let world = World::with_keys(db, selected()).await;
+    world
+        .admit(
+            (0..8)
+                .flat_map(|h| (0..17).map(move |i| physical(h * 3600 + 600 + i * 20)))
+                .collect(),
+        )
+        .await;
+    let mut runner = world.driver_with(selected(), vec![]).await;
+    runner.clock = Some(at(2 * 86_400));
+    runner.catch_up().await.unwrap();
+    let mut trials = Vec::new();
+    for (name, count) in NAMES.into_iter().zip([8, 128, 8, 128]) {
+        let start = std::time::Instant::now();
+        let cmp = runner.compare(name, None, 0).await.unwrap();
+        println!(
+            "{name} comparison {:?}, {} keys, {} unchanged",
+            start.elapsed(),
+            cmp.keys,
+            cmp.same
+        );
+        assert_eq!(
+            (
+                cmp.same,
+                cmp.added,
+                cmp.changed,
+                cmp.removed,
+                cmp.behind,
+                cmp.refused
+            ),
+            (count, 0, 0, 0, 0, 0),
+            "{name}: {cmp}"
+        );
+        trials.push((name, cmp.id.unwrap()));
+    }
+    let start = std::time::Instant::now();
+    for (name, id) in trials {
+        runner.switch(name, id, "fixture").await.unwrap();
+    }
+    runner.catch_up().await.unwrap();
+    println!("switch and settle {:?}", start.elapsed());
+    assert_eq!(world.live::<ActivityWindow>().await.len(), 8);
+    let spans = world.live::<ActivitySpan>().await;
+    assert_eq!(spans.len(), 128);
+    assert_eq!(
+        spans.iter().map(|s| s.operator_present_s).sum::<f64>(),
+        2560.0
+    );
+    assert_eq!(
+        world
+            .live::<sinex_model::event_types::desktop::PresenceInterval>()
+            .await
+            .len(),
+        8
+    );
+    assert_eq!(
+        world
+            .live::<sinex_model::event_types::work::ProjectSpan>()
+            .await
+            .len(),
+        128
+    );
+}

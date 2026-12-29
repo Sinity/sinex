@@ -846,8 +846,10 @@ impl Api {
 
     async fn producer_versions(&self, conn: &mut sqlx::PgConnection) -> Result<Vec<Value>> {
         let selected = sinex_store::registry::selected_derivations(&mut *conn).await?;
-        let time_settings =
-            sinex_model::time_settings::TimeSettings::from_parts(self.zone.clone(), self.day_start);
+        let time_settings = sinex_model::time_settings::TimeSettings::from_parts(
+            self.zone.clone(),
+            self.day_start,
+        )?;
         let mut available: Vec<(String, u32, sinex_model::DerivationHistory)> = self
             .derivations
             .keyed

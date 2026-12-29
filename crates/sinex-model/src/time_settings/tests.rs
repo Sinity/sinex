@@ -84,7 +84,8 @@ fn parsed_settings_keep_the_exact_day_start_and_zone() {
     let settings = TimeSettings::from_parts(
         jiff::tz::TimeZone::get("UTC").unwrap(),
         jiff::civil::Time::constant(6, 30, 15, 0),
-    );
+    )
+    .unwrap();
     let before = Timestamp::from_unix_secs(1_718_433_014).unwrap();
     let after = Timestamp::from_unix_secs(1_718_433_015).unwrap();
     assert_ne!(settings.day(before).unwrap(), settings.day(after).unwrap());
@@ -99,7 +100,7 @@ fn logical_day_boundaries_and_membership_match_shared_gap_and_fold_cases() {
     let zone = TimeZone::get("Europe/Warsaw").unwrap();
     let shared =
         query_language::time::DaySetting::new(zone.clone(), Time::constant(2, 30, 0, 0)).unwrap();
-    let settings = TimeSettings::from_parts(zone, Time::constant(2, 30, 0, 0));
+    let settings = TimeSettings::from_parts(zone, Time::constant(2, 30, 0, 0)).unwrap();
     for date in ["2026-03-29", "2026-10-25"] {
         let date: Date = date.parse().unwrap();
         let bounds = shared.day(date).unwrap();
@@ -149,10 +150,7 @@ fn logical_day_setting_requires_an_explicit_named_zone() {
         TimeZone::fixed(jiff::tz::offset(2)),
         Time::constant(4, 0, 0, 0),
     );
-    assert!(matches!(
-        settings.day(ts(1_718_487_000)),
-        Err(TimeSettingsError::UnknownZone(_))
-    ));
+    assert!(matches!(settings, Err(TimeSettingsError::UnknownZone(_))));
 }
 
 #[devkit::test]
@@ -169,8 +167,31 @@ fn a_half_hour_change_partitions_both_occurrences_by_offset() {
             let start = instant(&format!("{date}T{}:00Z", pair[0]));
             let end = instant(&format!("{date}T{}:00Z", pair[1]));
             let last = Timestamp::from_unix_ns(end.unix_ns() - 1).unwrap();
+            assert_eq!(settings.hour_start(start).unwrap(), start);
             assert_eq!(settings.hour_start(last).unwrap(), start);
             assert_eq!(settings.hour_end(start).unwrap(), end);
+        }
+    }
+}
+
+#[devkit::test]
+fn whole_hour_days_keep_the_same_periods_across_warsaw_clock_changes() {
+    let c = TimeSettings::new("Europe/Warsaw", 4, 0).unwrap();
+    // In this interval Warsaw always moves in whole hours, at an hour
+    // boundary. The former local floor therefore equals the UTC floor.
+    let first = jiff::Timestamp::from_second(1_356_998_400).unwrap();
+    let zone = c.0.zone();
+    assert_eq!(zone.to_offset(first).seconds() % 3600, 0);
+    for change in zone
+        .following(first)
+        .take_while(|t| t.timestamp().as_second() < 1_798_761_600)
+    {
+        let at = change.timestamp().as_second();
+        assert_eq!(at % 3600, 0);
+        assert_eq!(change.offset().seconds() % 3600, 0);
+        for start in [at - 3600, at, at + 3600] {
+            assert_eq!(c.hour_start(ts(start + 1800)).unwrap(), ts(start));
+            assert_eq!(c.hour_end(ts(start)).unwrap(), ts(start + 3600));
         }
     }
 }

@@ -42,12 +42,12 @@ impl Api {
         json!({"metrics": metrics, "methods": methods, "recipes": recipes})
     }
 
-    fn analysis_settings(&self) -> (Context, analysis::Settings) {
+    fn analysis_settings(&self) -> Result<(Context, analysis::Settings)> {
         let ctx = self.context();
         let time_settings =
-            sinex_model::time_settings::TimeSettings::from_parts(ctx.zone.clone(), ctx.day_start);
+            sinex_model::time_settings::TimeSettings::from_parts(ctx.zone.clone(), ctx.day_start)?;
 
-        (ctx, analysis::Settings { time_settings })
+        Ok((ctx, analysis::Settings { time_settings }))
     }
 
     async fn materialize(
@@ -77,7 +77,7 @@ impl Api {
             partial,
         }: domain::AnalysisRun,
     ) -> Result<Value> {
-        let (ctx, settings) = self.analysis_settings();
+        let (ctx, settings) = self.analysis_settings()?;
         let mut conn = self.acquire(caller).await?;
         let recipe = recipe.parse::<Recipe>()?;
         let min_observed_fraction = partial
@@ -122,7 +122,7 @@ impl Api {
             by,
         }: domain::AnalysisPanel,
     ) -> Result<Value> {
-        let (ctx, settings) = self.analysis_settings();
+        let (ctx, settings) = self.analysis_settings()?;
         let mut conn = self.acquire(caller).await?;
         let metrics = metrics(&metric.unwrap_or_default())?;
         let question = analysis::question(
@@ -151,7 +151,7 @@ impl Api {
         caller: &Caller,
         domain::AnalysisWhy { metric, day }: domain::AnalysisWhy,
     ) -> Result<Value> {
-        let (ctx, settings) = self.analysis_settings();
+        let (ctx, settings) = self.analysis_settings()?;
         let mut conn = self.acquire(caller).await?;
         let metric = metrics(&[metric])?[0];
         let day = analysis::parse_day(&day)?;
@@ -177,7 +177,7 @@ impl Api {
         caller: &Caller,
         domain::Brief { day, bytes }: domain::Brief,
     ) -> Result<Value> {
-        let (ctx, settings) = self.analysis_settings();
+        let (ctx, settings) = self.analysis_settings()?;
         let mut conn = self.acquire(caller).await?;
         let budget = bytes.map_or(4000, |b| usize::try_from(b).unwrap_or(usize::MAX));
         if let Some(reference) = day

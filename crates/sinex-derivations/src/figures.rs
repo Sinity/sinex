@@ -14,7 +14,7 @@
 //! sources' intervals.
 //!
 //! The hourly derivation is keyed by metric and logical day and emits that
-//! day's local hours (23 to 25 of them) from the day's input events. The
+//! day's local hours, cut at the day boundaries, from the day's input events. The
 //! daily derivation is keyed the same way and reads the day's hourly figures,
 //! never the inputs: a day's hours partition it, so counts, seconds and a
 //! ratio's parts add up exactly.
@@ -518,7 +518,7 @@ pub struct DailyMetrics;
 impl Keyed for HourlyMetrics {
     type Key = MetricDayKey;
     const NAME: &'static str = "metric.hourly";
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
     const USES_TIME_SETTINGS: bool = true;
     // Every type some metric counts (a test checks the list); `keys_for`
     // picks the metrics.
