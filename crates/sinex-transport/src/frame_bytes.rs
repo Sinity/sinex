@@ -84,8 +84,16 @@ fn prepare_directory(
     frame: &str,
 ) -> Result<(PathBuf, Option<u32>), Error> {
     let dir = directory(root, producer, frame);
+    // The upper levels outlive their frames. Only a level that is not there
+    // yet needs its name made durable in the level above.
+    let existing = dir
+        .ancestors()
+        .take_while(|at| at.starts_with(root))
+        .find(|at| at.is_dir())
+        .unwrap_or(root)
+        .to_owned();
     let group = permissions::prepare_directory(root, &dir)?;
-    sync_directories(root, &dir)?;
+    sync_directories(&existing, &dir)?;
     Ok((dir, group))
 }
 fn descriptor_path(dir: &Path, name: &str) -> PathBuf {
@@ -480,32 +488,27 @@ pub fn discard(root: &Path, producer: &str, frame: &str) -> Result<(), Error> {
             }
         }
     }
-    sync_directory(&dir)?;
     match std::fs::remove_dir(&dir) {
-        Ok(()) => {}
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
-            ) => {}
-        Err(error) => return Err(Error::Storage(error)),
-    };
-    sync_directory(dir.parent().expect("frame has parent"))
+        Ok(()) => sync_directory(dir.parent().expect("frame has parent")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => sync_directory(&dir),
+        Err(error) => Err(Error::Storage(error)),
+    }
 }
 fn sync_directory(dir: &Path) -> Result<(), Error> {
     std::fs::File::open(dir)
         .and_then(|file| file.sync_all())
         .map_err(Error::Storage)
 }
-fn sync_directories(root: &Path, leaf: &Path) -> Result<(), Error> {
+/// Sync each level above `leaf`, up to and including `existing`. The leaf is
+/// synced when a file is placed in it.
+fn sync_directories(existing: &Path, leaf: &Path) -> Result<(), Error> {
     let mut at = leaf;
-    loop {
-        sync_directory(at)?;
-        if at == root {
-            return Ok(());
-        }
+    while at != existing {
         at = at.parent().ok_or("producer frame left store root")?;
+        sync_directory(at)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]

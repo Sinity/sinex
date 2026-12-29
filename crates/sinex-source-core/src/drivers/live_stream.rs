@@ -929,8 +929,12 @@ pub(super) fn small_tail(path: &Path, cursor: &Value) -> bool {
     })
 }
 
+/// Short enough that a record is visible within the five seconds
+/// docs/sources.md promises.
+const OFFER_EVERY: Duration = Duration::from_secs(4);
+
 pub(super) fn next_offer(now: Instant, acquired: &Acquired, more: bool) -> Option<Instant> {
-    (acquired.material.is_some() && !more).then(|| now + Duration::from_secs(5))
+    (acquired.material.is_some() && !more).then(|| now + OFFER_EVERY)
 }
 
 impl Reader for LiveStream {

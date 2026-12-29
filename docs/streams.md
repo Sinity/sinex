@@ -28,7 +28,7 @@ Every interval in which a stream may have missed data is a `capture.gap` event (
 ### Offering live records
 
 Capture keeps its own sync deadlines. The first poll after a quiet spell
-offers complete records immediately. For the next five seconds a live reader
+offers complete records immediately. For the next four seconds a live reader
 leaves a tail smaller than 256 KiB in the open spool segment. It checks again
 on each poll. The deadline runs from the last offer, so new arrivals cannot
 postpone publication indefinitely. The next turn after rotation, a restart,

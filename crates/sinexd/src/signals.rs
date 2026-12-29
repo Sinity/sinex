@@ -18,7 +18,9 @@ use sinex_store::signals::{Checkpoint, Commit, Deliveries, Evidence, Forwarded, 
 use sqlx::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 /// The product that owns Sinex's own rules and the deliverer's summaries.
 const PRODUCT: &str = "sinex";
@@ -50,11 +52,56 @@ pub(crate) const SOURCE: sinex_store::query::signals::WatchSource =
 enum Step {
     /// A step committed; its outlets may run.
     Committed,
+    /// The rules were evaluated and nothing came of it. The state is kept
+    /// in memory until it is worth a write.
+    Held,
     /// Another step committed first; start again from the saved state.
     Again,
     /// Nothing to do until the store changes, the instant passes, or the
     /// desktop deliverer reports.
     Wait { due: Option<i64>, incomplete: bool },
+}
+
+/// Evaluated state that owes nothing. The whole checkpoint is one value of
+/// about 200 bytes per watched source, too much to rewrite after every commit
+/// of a busy host. A crash loses what a stop of at most a minute would.
+struct Held {
+    revision: u64,
+    checkpoint: Checkpoint,
+    since: Instant,
+    last: Instant,
+}
+
+impl Held {
+    /// Once commits pause, or after a minute of them.
+    fn due(&self) -> Instant {
+        (self.last + Duration::from_secs(10)).min(self.since + Duration::from_secs(60))
+    }
+}
+
+/// The parts of the state a restart could not work out again from the stored
+/// readings. A step that changes one of them is saved at once.
+fn owed(state: &Checkpoint) -> impl PartialEq + use<> {
+    let held: Vec<_> = state
+        .host
+        .held()
+        .map(|held| held.fired.id.clone())
+        .collect();
+    let versions: Vec<_> = state
+        .rules
+        .values()
+        .map(|rule| rule.active.version.clone())
+        .collect();
+    (
+        versions,
+        state.evaluator.incomplete(),
+        state.evaluator.pending_count(),
+        held,
+        state.open.keys().cloned().collect::<Vec<_>>(),
+        state.outbox.clone(),
+        state.forwarded.clone(),
+        state.cancelled.clone(),
+    )
 }
 
 /// What every part of the deliverer reads: the daemon, the deployment's
@@ -108,6 +155,7 @@ pub(crate) async fn run(
     // The first snapshot must also cover progress while signals were offline.
     // Keep a wake across a stale write or an unchanged clock until committed.
     let mut recheck = true;
+    let mut held: Option<Held> = None;
     // Requests sent to the desktop deliverer by this process, so a request
     // whose result is not persisted yet is not sent again.
     let mut requested = BTreeSet::new();
@@ -121,18 +169,34 @@ pub(crate) async fn run(
                 persist_update(&host, update).await?;
                 continue;
             }
+            if held
+                .as_ref()
+                .is_some_and(|held| held.due() <= Instant::now())
+            {
+                save_held(&host, &mut held).await?;
+            }
             commits.borrow_and_update();
             if recheck {
                 read_models.borrow_and_update();
             }
-            match step(&host, resumed, recheck, &mut source_changes, Timestamp::now).await? {
+            let step = step(
+                &host,
+                resumed,
+                recheck,
+                &mut source_changes,
+                &mut held,
+                Timestamp::now,
+            );
+            match step.await? {
                 Step::Committed => {
                     resumed = true;
                     recheck = false;
                     dispatch(&host, &notices, &mut requested).await?;
                 }
+                Step::Held => recheck = false,
                 Step::Again => {}
                 Step::Wait { due, incomplete } => {
+                    let save = held.as_ref().map(Held::due);
                     tokio::select! {
                         _ = commits.changed() => {}
                         _ = stop.changed() => {}
@@ -140,6 +204,8 @@ pub(crate) async fn run(
                             persist_update(&host, update).await?;
                         },
                         _ = wait_until(due) => {}
+                        () = tokio::time::sleep_until(save.unwrap_or_else(Instant::now)),
+                            if save.is_some() => {}
                         changed = read_models.changed(), if incomplete => {
                             if changed.is_err() {
                                 break;
@@ -150,7 +216,7 @@ pub(crate) async fn run(
                 }
             }
         }
-        Ok::<_, Error>(())
+        save_held(&host, &mut held).await
     }
     .await;
     // Closing the channel stops the deliverer; what it reports until then is
@@ -207,12 +273,24 @@ async fn step(
     resumed: bool,
     recheck: bool,
     source_changes: &mut BTreeMap<String, i64>,
+    held: &mut Option<Held>,
     clock: impl FnOnce() -> Timestamp,
 ) -> Result<Step> {
     let (api, config, calendar) = (host.api, host.config, host.calendar);
     let mut conn = api.reads.acquire().await?;
     let now = clock();
-    let (revision, mut state) = load(host, &mut conn, now).await?;
+    if let Some(kept) = held.as_ref()
+        && sinex_store::signals::revision(&mut conn, &api.host).await? != Some(kept.revision)
+    {
+        // An outlet's record was saved meanwhile. Its state is the current
+        // one, and the rules are read again from there.
+        *held = None;
+    }
+    let (revision, mut state) = match held.as_ref() {
+        Some(kept) => (Some(kept.revision), kept.checkpoint.clone()),
+        None => load(host, &mut conn, now).await?,
+    };
+    let before = owed(&state);
     let at = millis(now)?;
     // Outlet settings are private and deliberately absent from the public identity.
     let settings = config.host_settings();
@@ -305,6 +383,34 @@ async fn step(
     // Never claim a later writer position. The next step must still see
     // everything that committed during evaluation, even on a busy replay.
     state.observed_seq = seq;
+    let keep_deadlines = || {
+        // A stale write keeps the deadlines from the last accepted read.
+        if reselect {
+            *source_changes = next_changes;
+        } else {
+            for id in due_sources {
+                source_changes.remove(&id);
+            }
+            source_changes.extend(next_changes);
+        }
+    };
+    if let Some(revision) = revision
+        && resumed
+        && !settings_changed
+        && deliveries.is_empty()
+        && records.is_empty()
+        && before == owed(&state)
+    {
+        keep_deadlines();
+        let last = Instant::now();
+        *held = Some(Held {
+            revision,
+            checkpoint: state,
+            since: held.as_ref().map_or(last, |held| held.since),
+            last,
+        });
+        return Ok(Step::Held);
+    }
     let commit = Commit {
         host: api.host.clone(),
         class: Class::Guarded,
@@ -321,15 +427,8 @@ async fn step(
     // the same frozen inputs are never retried twice.
     match persist(api, &mut conn, records, commit, now).await {
         Ok(()) => {
-            // A stale write keeps the deadlines from the last accepted read.
-            if reselect {
-                *source_changes = next_changes;
-            } else {
-                for id in due_sources {
-                    source_changes.remove(&id);
-                }
-                source_changes.extend(next_changes);
-            }
+            keep_deadlines();
+            *held = None;
             Ok(Step::Committed)
         }
         Err(Error::Write(WriteError::Stale(_))) => Ok(Step::Again),
@@ -718,6 +817,25 @@ async fn persist(
     Ok(())
 }
 
+/// Write the state kept in memory, unless another step was saved since.
+async fn save_held(host: &Host<'_>, held: &mut Option<Held>) -> Result<()> {
+    let Some(kept) = held.take() else {
+        return Ok(());
+    };
+    let mut conn = host.api.reads.acquire().await?;
+    let commit = Commit {
+        host: host.api.host.clone(),
+        class: Class::Guarded,
+        deliveries: None,
+        expected_revision: Some(kept.revision),
+        checkpoint: kept.checkpoint,
+    };
+    match persist(host.api, &mut conn, vec![], commit, Timestamp::now()).await {
+        Err(Error::Write(WriteError::Stale(_))) => Ok(()),
+        result => result,
+    }
+}
+
 /// A missing outbox entry needs no write. An empty record list still
 /// commits the checkpoint under the revision that was read.
 async fn update_outlet(
@@ -848,7 +966,7 @@ async fn wait_until(due: Option<i64>) {
     match due {
         Some(due) => {
             let now = millis(Timestamp::now()).unwrap_or(due);
-            tokio::time::sleep(std::time::Duration::from_millis(
+            tokio::time::sleep(Duration::from_millis(
                 u64::try_from(due.saturating_sub(now)).unwrap_or(0),
             ))
             .await;

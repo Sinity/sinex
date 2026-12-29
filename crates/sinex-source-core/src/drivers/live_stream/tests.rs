@@ -70,14 +70,14 @@ fn live_turns_bound_the_small_tail_without_delaying_a_drain() {
             }
             ControlFlow::Break(until) => {
                 assert!(until > now);
-                assert_eq!(until, start + Duration::from_secs((tick / 50 + 1) * 5));
+                assert_eq!(until, start + Duration::from_secs((tick / 40 + 1) * 4));
             }
         }
     }
-    assert_eq!(offers, (0..1200).step_by(50).collect::<Vec<_>>());
+    assert_eq!(offers, (0..1200).step_by(40).collect::<Vec<_>>());
     assert_eq!(writer.syncs(), 120);
     let tail = live.poll(&cursor).unwrap();
-    assert_eq!(lines_of(&tail).len(), 49);
+    assert_eq!(lines_of(&tail).len(), 39);
     records.extend(lines_of(&tail));
     assert_eq!(
         records,

@@ -2,6 +2,10 @@ use super::*;
 use serde_json::json;
 use sinex_source_core::drivers::live_stream::{HEADER_LEN, Rotation, SpoolWriter};
 
+fn snapshot(positions: &Path, bindings: &[(Binding, Counter)]) -> Result<(), String> {
+    write(positions, read(bindings))
+}
+
 fn initialize_binding(positions: &Path, binding: &Binding) -> Result<Counter, String> {
     let format = sources::format_of_source(&binding.source, &binding.parser).unwrap();
     let reader = format.reader.unwrap()(binding)?.into_polled()?;

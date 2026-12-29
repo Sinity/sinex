@@ -141,6 +141,32 @@ impl Position {
     }
 }
 
+/// Encode the material's bytes again from its range in the spool. False when
+/// the range is shorter than when it was captured or holds other bytes.
+fn encode_spooled(
+    source: &CapturedRange,
+    length: u64,
+    snapshots: &Snapshots,
+) -> Result<bool, String> {
+    let mut file = std::fs::File::open(&source.path).map_err(|error| error.to_string())?;
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(source.offset))
+        .map_err(|error| error.to_string())?;
+    let mut bytes = file.take(source.length);
+    let blob = if source.length == length {
+        snapshots.put_reader(bytes)?
+    } else {
+        let decoded =
+            drivers::live_stream::material_bytes(&mut bytes).map_err(|error| error.to_string())?;
+        // A short range of bare payload has the right hash without being
+        // the captured frames.
+        if bytes.limit() != 0 {
+            return Ok(false);
+        }
+        snapshots.put_reader(decoded.as_slice())?
+    };
+    Ok(blob == source.blob)
+}
+
 /// A batch being sent: its frames and the position after them. Written
 /// and synced to disk before the first frame goes out and removed once the position is
 /// saved.
@@ -657,47 +683,32 @@ impl Producer {
         let Ingress::Material { material, .. } = frame else {
             return self.prepare(frame.clone(), &snapshots, store);
         };
-        let mismatch = || Error::Refused {
-            frame: frame.frame().into(),
-            reason: "spool bytes differ from the captured range".into(),
-            recorded: false,
-            kind: FrameRefusal::Bytes,
-        };
         for source in sources.iter().filter(|source| source.blob == material.blob) {
-            let blob = match std::fs::File::open(&source.path) {
-                Ok(mut file) => {
-                    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(source.offset))
-                        .map_err(|e| Error::Local(e.to_string()))?;
-                    let mut bytes = file.take(source.length);
-                    if source.length == material.length {
-                        snapshots.put_reader(bytes)
-                    } else {
-                        let decoded = drivers::live_stream::material_bytes(&mut bytes)
-                            .map_err(|e| Error::Local(e.to_string()))?;
-                        if bytes.limit() != 0 {
-                            return Err(mismatch());
-                        }
-                        snapshots.put_reader(decoded.as_slice())
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    let body = serde_json::to_vec(frame).expect("frame serializes");
-                    let prepared = self.frame_for_message(frame.clone(), &body);
-                    let bytes = frame_bytes::reader(
-                        self.frame_root(store),
-                        &self.name,
-                        prepared.frame(),
-                        &source.blob,
-                        material.length,
-                    )
-                    .map_err(|e| Error::Local(e.to_string()))?;
-                    snapshots.put_reader(bytes)
-                }
-                Err(error) => return Err(Error::Local(error.to_string())),
+            let from_spool = encode_spooled(source, material.length, &snapshots);
+            if matches!(from_spool, Ok(true)) {
+                continue;
             }
-            .map_err(Error::Local)?;
-            if blob != source.blob {
-                return Err(mismatch());
+            // A power loss can take the end of the spool, which is synced
+            // later than the copy in the frame directory.
+            let body = serde_json::to_vec(frame).expect("frame serializes");
+            let prepared = self.frame_for_message(frame.clone(), &body);
+            let copy = frame_bytes::reader(
+                self.frame_root(store),
+                &self.name,
+                prepared.frame(),
+                &source.blob,
+                material.length,
+            )
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| snapshots.put_reader(bytes));
+            if !matches!(&copy, Ok(blob) if *blob == source.blob) {
+                from_spool.map_err(Error::Local)?;
+                return Err(Error::Refused {
+                    frame: frame.frame().into(),
+                    reason: "spool bytes differ from the captured range".into(),
+                    recorded: false,
+                    kind: FrameRefusal::Bytes,
+                });
             }
         }
         self.prepare(frame.clone(), &snapshots, store)

@@ -85,7 +85,7 @@ producer still needs.
 
 ### PostgreSQL tuning
 
-The module sets PostgreSQL's memory, WAL and checkpoint settings from overridable defaults ([`nix/postgres.json`](../nix/postgres.json), exposed as `services.sinex.database.*` options), keeps synchronous commit on (the segment log's agreement with the database depends on it, [materials](materials.md#bytes-before-rows)) and logs temporary files over 16 MB. The defaults suit a workstation; buffer sizes, WAL size, checkpoint interval and work memory are host tuning, and Sinex's targets are stated independently of them ([architecture.md](architecture.md#throughput-targets)).
+The module sets PostgreSQL's memory, WAL and checkpoint settings from overridable defaults ([`nix/postgres.json`](../nix/postgres.json), exposed as `services.sinex.database.*` options), keeps synchronous commit on (the segment log's agreement with the database depends on it, [materials](materials.md#bytes-before-rows); only the daemon's read models and publisher turn it off for the positions they can read again) and logs temporary files over 16 MB. The defaults suit a workstation; buffer sizes, WAL size, checkpoint interval and work memory are host tuning, and Sinex's targets are stated independently of them ([architecture.md](architecture.md#throughput-targets)).
 
 ## Configuration
 
