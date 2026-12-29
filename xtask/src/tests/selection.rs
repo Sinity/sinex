@@ -42,7 +42,7 @@ fn focused_tests_run_without_the_unselected_schema_tool() {
         true,
     );
     let (mut run, selected) = fixture_run(root, &["-p", "parser", "--lib", "-E", "test(selected)"]);
-    run_tests(&mut run, &selected, None).unwrap();
+    run_tests(&mut run, &selected, false).unwrap();
     let mut outcomes: Vec<_> = run
         .tests
         .iter()
@@ -310,21 +310,18 @@ fn fixture_requirements_follow_features_in_focused_and_affected_builds() {
     git(&["init", "-q"]);
     git(&["add", "."]);
     git(&["commit", "--no-gpg-sign", "-qm", "fixture"]);
-    assert!(
-        test_selection::affected_arguments(root, "HEAD")
+    let plan = || {
+        let mut run = Run::unrecorded("fixture", "test", &[]);
+        run.root = root.into();
+        run.tree = devkit::Tree::observe(root);
+        run.select_tests("test", options(&["--base", "HEAD"]))
             .unwrap()
-            .is_none()
-    );
-
+    };
+    assert!(plan().comparison().unwrap().plan.selection.is_empty());
     fs::write(&test_source, "#[test] fn sample_changed() {}\n").unwrap();
-    let affected = test_selection::affected_arguments(root, "HEAD")
-        .unwrap()
-        .unwrap();
+    let affected = test_selection::affected_arguments(root, &plan().comparison().unwrap().plan);
     assert_eq!(affected.services, Services::ALL);
-    assert_eq!(
-        affected.args,
-        ["--locked", "-p", "app", "--features", "app/jetstream",]
-    );
+    assert_eq!(affected.args, ["-p", "app", "--features", "app/jetstream",]);
 }
 
 #[devkit::test]
@@ -380,7 +377,7 @@ fn daemon_integration_launches_current_clients_without_running_their_tests() {
     let debug = root.join("build/debug");
     fs::create_dir_all(&debug).unwrap();
     fs::write(debug.join("sinex-capture"), b"stale").unwrap();
-    run_tests(&mut run, &options, None).unwrap();
+    run_tests(&mut run, &options, false).unwrap();
     assert!(
         run.tests
             .iter()

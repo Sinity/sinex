@@ -2,9 +2,83 @@
 //! (the query-free `sinex-schema apply`), and the environment compile-time
 //! checks and tests read.
 use crate::Result;
-use devkit::pg::{ClusterOptions, Schema, SchemaDatabases, Server};
+use devkit::pg::{ClusterOptions, Reap, Schema, SchemaDatabases, Server};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum Db {
+    /// Build this schema version's databases if needed; print its `DATABASE_URL`.
+    Ensure,
+    /// Print this schema version's `DATABASE_URL` without starting a server or creating databases.
+    Url,
+    /// Open psql on this schema version's database, or on the named one,
+    /// such as a kept failed test database.
+    Psql { database: Option<String> },
+    /// Run a command with `DATABASE_URL`, `PGHOST` and `PGPORT` set; without
+    /// the per-user service, a throwaway server lives as long as the command.
+    Exec {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Drop schema versions nothing uses: those beyond the newest `--keep`
+    /// per project or unused for `--days`, never one a running command holds
+    /// or anything is connected to.
+    DropUnused {
+        #[arg(long, default_value_t = Reap::default().days)]
+        days: u64,
+        #[arg(long, default_value_t = Reap::default().schemas)]
+        keep: usize,
+    },
+    /// Exit 0 if the per-user service accepts connections.
+    Ready,
+}
+
+fn service() -> Result<Server> {
+    Server::service().ok_or_else(|| {
+        format!(
+            "the per-user PostgreSQL service is not running (socket {})",
+            Server::service_socket().map_or("unknown".into(), |p| p.display().to_string())
+        )
+    })
+}
+
+pub(crate) fn run(command: Db, root: &Path) -> Result {
+    match command {
+        Db::Ready => service().map(drop),
+        Db::Url => {
+            let socket = Server::service_socket().ok_or("XDG_RUNTIME_DIR is not set")?;
+            let (hash, _) = schema(root)?;
+            let names = SchemaDatabases::new("sinex", &hash)?;
+            println!("postgresql:///{}?host={}", names.schema, socket.display());
+            Ok(())
+        }
+        Db::Ensure => {
+            let server = service()?;
+            let names = ensure(&server, root)?;
+            println!("{}", server.url(&names.schema, None));
+            Ok(())
+        }
+        Db::Psql { database } => {
+            let server = service()?;
+            let database = match database {
+                Some(name) => name,
+                None => ensure(&server, root)?.schema,
+            };
+            execute(Command::new("psql").arg(server.url(&database, None)))
+        }
+        Db::Exec { command } => exec(root, &command),
+        Db::DropUnused { days, keep } => {
+            for name in service()?.reap(&Reap {
+                schemas: keep,
+                days,
+            })? {
+                println!("dropped {name}");
+            }
+            Ok(())
+        }
+    }
+}
 
 /// `sinex_inspector` is the tests' read-only inspection login; each test database
 /// grants it SELECT.
@@ -37,7 +111,20 @@ fn schema_hash(root: &Path, tool: &Path) -> Result<String> {
     let version = String::from_utf8(version.stdout).map_err(|e| e.to_string())?;
     let output = run_schema_tool(root, tool, &["hash"])?;
     let declarations = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
-    devkit::pg::schema_hash(&[], &[version.trim(), declarations.trim()])
+    Ok(schema_identity(version.trim(), declarations.trim()))
+}
+
+/// Retain the database names shared by existing checkouts. The encoding
+/// starts with zero file inputs, then three length-prefixed strings.
+fn schema_identity(version: &str, declarations: &str) -> String {
+    let mut hash = blake3::Hasher::new();
+    hash.update(&0_u64.to_le_bytes());
+    hash.update(&3_u64.to_le_bytes());
+    for input in [version, declarations, "encoding=UTF8"] {
+        hash.update(&(input.len() as u64).to_le_bytes());
+        hash.update(input.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
 }
 
 /// Build the query-free schema tool with the dependency features the tests
@@ -86,7 +173,7 @@ fn run_schema_tool(root: &Path, tool: &Path, args: &[&str]) -> Result<std::proce
     Ok(output)
 }
 
-pub fn schema(root: &Path) -> Result<(String, impl Fn(&Server, &str) -> devkit::pg::Result)> {
+fn schema(root: &Path) -> Result<(String, impl Fn(&Server, &str) -> devkit::pg::Result)> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let tool = build_schema_tool(&root)?;
     let hash = schema_hash(&root, &tool)?;
@@ -137,12 +224,19 @@ pub fn env(server: &Server, databases: &SchemaDatabases) -> Vec<(String, String)
     env
 }
 
-pub fn exec(root: &Path, command: &[String]) -> Result {
+fn exec(root: &Path, command: &[String]) -> Result {
     let (program, args) = command.split_first().ok_or("exec needs a command")?;
     let (server, databases) = prepare(root)?;
-    let status = Command::new(program)
-        .args(args)
-        .envs(env(&server, &databases))
+    execute(
+        Command::new(program)
+            .args(args)
+            .envs(env(&server, &databases)),
+    )
+}
+
+fn execute(command: &mut Command) -> Result {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let status = command
         .status()
         .map_err(|error| format!("{program}: {error}"))?;
     if status.success() {

@@ -63,3 +63,18 @@ fn main() {
     run(None, "postgresql://socket-c/manual", 4);
     run(Some("sinex_schema_b"), "postgresql://socket-c/schema-b", 5);
 }
+
+#[test]
+fn existing_schema_templates_keep_their_names() {
+    let digest = super::schema_identity("PostgreSQL 18.1", "example");
+    assert_eq!(
+        digest,
+        "d7b0d9588e11311c7e7a3319be064ccc693333bae282e2dbff25a603053e1a9b"
+    );
+    assert_ne!(digest, super::schema_identity("PostgreSQL 18.2", "example"));
+    assert_ne!(digest, super::schema_identity("PostgreSQL 18.1", "changed"));
+    assert_ne!(
+        super::schema_identity("a\0b", "c"),
+        super::schema_identity("a", "b\0c")
+    );
+}

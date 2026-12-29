@@ -9,7 +9,7 @@ mod rehearsal;
 mod test_selection;
 
 use arguments::{Cli, Compilation, TestRun};
-use devkit::{Nextest, Run, pg::Schema};
+use devkit::{Nextest, Run};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use test_selection::Services;
@@ -47,11 +47,13 @@ fn main() -> ExitCode {
         }),
         Cli::Lint => recorded("lint", &[], lint),
         Cli::Check => recorded("check", &[], |run| {
-            run.command(
-                "Kitty watcher",
-                std::process::Command::new("python3")
-                    .args(["-B", "integrations/kitty/test_watcher.py"]),
-            )?;
+            run.validate(|run| {
+                run.command(
+                    "Kitty watcher",
+                    std::process::Command::new("python3")
+                        .args(["-B", "integrations/kitty/test_watcher.py"]),
+                )
+            })?;
             let base = merge_base();
             if base.is_some() {
                 run.ignored_errors()?;
@@ -59,20 +61,24 @@ fn main() -> ExitCode {
             } else {
                 format_and_boundaries(run)?;
             }
-            run.step("registration history and operations", |_| {
-                Ok(generate::inputs(true)?)
+            run.validate(|run| {
+                run.step("registration history and operations", |_| {
+                    Ok(generate::inputs(true)?)
+                })
             })?;
-            run.command(
-                "PostgreSQL checks",
-                std::process::Command::new("nix").args([
-                    "build",
-                    "--no-link",
-                    "--print-build-logs",
-                    ".#checks.x86_64-linux.postgresql-array-receive",
-                    ".#checks.x86_64-linux.postgresql-compression",
-                    ".#checks.x86_64-linux.postgresql-uuid-bounds",
-                ]),
-            )?;
+            run.validate(|run| {
+                run.command(
+                    "PostgreSQL checks",
+                    std::process::Command::new("nix").args([
+                        "build",
+                        "--no-link",
+                        "--print-build-logs",
+                        ".#checks.x86_64-linux.postgresql-array-receive",
+                        ".#checks.x86_64-linux.postgresql-compression",
+                        ".#checks.x86_64-linux.postgresql-uuid-bounds",
+                    ]),
+                )
+            })?;
             if base.is_some() {
                 eprintln!(
                     "Building affected tests and running safety checks. Scheduled master CI runs Clippy and the full suite."
@@ -82,8 +88,9 @@ fn main() -> ExitCode {
                 // SQLx and the tests use the same schema and server.
                 with_services(run, Services::ALL, |run, env| {
                     run.clippy(&[], env)?;
-                    let options = test_options(&TestRun::default());
-                    run.nextest_with_setup("test", &options, |_| Ok(env.to_vec()))?;
+                    let mut options = test_options(&TestRun::default());
+                    options.env = env.to_vec();
+                    run.nextest("test", &options)?;
                     Ok(())
                 })
             }
@@ -102,24 +109,7 @@ fn main() -> ExitCode {
             let arguments = selection.recorded(&invocation(), inherited.as_deref());
             recorded("test", &arguments, |run| test(run, &selection, None))
         }
-        Cli::Db(devkit::cli::db::Db::Exec { command }) => {
-            exit_code(database::exec(Path::new("."), &command))
-        }
-        Cli::Db(command) => {
-            let (hash, apply) = match database::schema(Path::new(".")) {
-                Ok(schema) => schema,
-                Err(error) => {
-                    eprintln!("{error}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let schema = Schema {
-                project: "sinex",
-                hash,
-                bootstrap: &apply,
-            };
-            devkit::cli::db::execute(command, &database::cluster_options(), &schema)
-        }
+        Cli::Db(command) => exit_code(database::run(command, Path::new("."))),
         Cli::Features { check } => recorded("features", &invocation(), |run| {
             run.step("shared features", |run| {
                 Ok(generate::features(&run.root, check)?)
@@ -158,9 +148,8 @@ fn exit_code(result: Result) -> ExitCode {
 
 fn recorded(command: &str, args: &[String], steps: impl FnOnce(&mut Run) -> Result) -> ExitCode {
     let mut run = Run::start("sinex", command, args);
-    if let Err(error) = steps(&mut run) {
-        run.failure.get_or_insert(error);
-    }
+    let result = steps(&mut run);
+    run.fail_with(&result);
     run.finish()
 }
 
@@ -172,18 +161,22 @@ fn lint(run: &mut Run) -> Result {
 }
 
 fn format_and_boundaries(run: &mut Run) -> Result {
-    run.command(
-        "fmt",
-        devkit::cargo_command().args(["fmt", "--all", "--", "--check"]),
-    )?;
-    run.step("shared features", |run| {
-        Ok(generate::features(&run.root, true)?)
+    run.validate(|run| {
+        run.command(
+            "fmt",
+            devkit::cargo_command().args(["fmt", "--all", "--", "--check"]),
+        )
+    })?;
+    run.validate(|run| {
+        run.step("shared features", |run| {
+            Ok(generate::features(&run.root, true)?)
+        })
     })?;
     boundaries(run)
 }
 
 fn boundaries(run: &mut Run) -> Result {
-    run.step("boundaries", |run| Ok(boundaries::check(&run.root)?))?;
+    run.validate(|run| run.step("boundaries", |run| Ok(boundaries::check(&run.root)?)))?;
     Ok(())
 }
 
@@ -286,52 +279,41 @@ const SAFETY: &str = "package(=sinex-schema) | package(=sinex-sealing) | test(/c
 /// workspace.
 fn test(run: &mut Run, selection: &TestRun, filter: Option<&str>) -> Result {
     let mut options = test_options(selection);
-    // Devkit narrows a merge check inside nextest, after our setup inputs
-    // are chosen. Use the same package and feature plan as an explicit base
-    // so setup sees the binaries the affected tests actually need.
-    let inherited = merge_base();
-    let base = match selection.rest.as_slice() {
-        [] => inherited.as_deref(),
-        args => test_selection::plain_affected_base(args),
-    };
-    let services = if let Some(base) = base {
-        let Some(affected) = run.step("affected targets", |run| {
-            Ok(test_selection::affected_arguments(&run.root, base)?)
-        })?
-        else {
-            return run.step("test", |_| Ok(())).map_err(Into::into);
-        };
-        options.args = affected.args;
-        if let Some(threads) = &selection.test_threads {
-            options
-                .args
-                .extend(["--test-threads".into(), threads.clone()]);
-        }
-        // Devkit applies the inherited base itself; name an explicit one so
-        // it selects, and records why, in the same way.
-        if !selection.rest.is_empty() {
-            options.args.extend(["--base".into(), base.into()]);
-        }
-        Some(affected.services)
-    } else {
-        // With only failed-test reports there is no comparison to plan
-        // against. Keep the workspace build and let devkit filter execution.
-        if selection.rest.is_empty()
-            && std::env::var_os("DEVKIT_TEST_RERUN").is_some_and(|path| !path.is_empty())
-        {
-            options.args.push("--workspace".into());
-        }
-        None
-    };
+    // For a plain comparison Sinex supplies the package scope after checking
+    // feature resolution. Explicit package and target choices stay with Cargo.
+    let plain = selection.rest.is_empty();
+    let plan_features =
+        (plain && merge_base().is_some()) || test_selection::plain_comparison(&selection.rest);
+    if plan_features
+        || (plain && std::env::var_os("DEVKIT_TEST_RERUN").is_some_and(|path| !path.is_empty()))
+    {
+        options.args.push("--workspace".into());
+    }
     if let Some(filter) = filter {
         options.args.extend(["-E".into(), filter.into()]);
     }
-    run_tests(run, &options, services)
+    run_tests(run, &options, plan_features)
 }
 
-fn run_tests(run: &mut Run, options: &Nextest, planned: Option<Services>) -> Result {
+fn run_tests(run: &mut Run, options: &Nextest, plan_features: bool) -> Result {
+    let mut selected = run.select_tests("test", options.clone())?;
+    let planned = if plan_features
+        && let Some(diff) = selected.comparison()
+        && !diff.plan.selection.is_empty()
+    {
+        let affected = run.step("affected targets", |run| {
+            Ok(test_selection::affected_arguments(&run.root, &diff.plan))
+        })?;
+        let args = &mut selected.options.args;
+        args.retain(|arg| arg != "--workspace");
+        args.extend(affected.args);
+        Some(affected.services)
+    } else {
+        None
+    };
+    let options = &selected.options;
     let mut running = None;
-    let result = run.nextest_with_setup("test", options, |run| {
+    let result = run.run_selected(&selected, |run| {
         let mut needs = match planned {
             Some(services) => services,
             None => run.step("test dependencies", |run| {
