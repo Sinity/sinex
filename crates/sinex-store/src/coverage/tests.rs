@@ -183,7 +183,7 @@ async fn a_later_read_never_fills_a_gap(db: devkit::pg::TestDatabase) {
         .await
         .unwrap();
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
-    admit_commands(&mut admit, &[("ls", "/")]).await;
+    let first = admit_commands(&mut admit, &[("ls", "/")]).await;
     admit_gap(&mut admit).await;
     catch_up(&mut conn).await;
     let query = "events where source = terminal.atuin AND when >= 2026-09-14 08:00 AND when < 2026-09-14 12:00";
@@ -217,6 +217,11 @@ async fn a_later_read_never_fills_a_gap(db: devkit::pg::TestDatabase) {
         (2, 1, 1)
     );
     assert_eq!(atuin.gaps, recorded);
+    let historical = format!("{query} | as of seq {}", before.through);
+    assert_eq!(facet_of(&mut conn, &historical).await.1, before);
+    tombstone(&mut conn, first[0].1).await;
+    catch_up(&mut conn).await;
+    assert_eq!(facet_of(&mut conn, &historical).await.1, before);
 }
 
 /// `terminal.atuin` is a continuous source silent for at most two hours, and

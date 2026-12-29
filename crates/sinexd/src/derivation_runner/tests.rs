@@ -1309,3 +1309,51 @@ mod refusals;
 mod measure;
 
 mod windows;
+
+#[devkit::test]
+async fn trials_count_a_restored_input_once_at_its_latest_visibility(db: devkit::pg::TestDatabase) {
+    let w = World::with_keys(db, vec![]).await;
+    let input = zsh("a", 0, 1);
+    let id = input.id;
+    w.admit(vec![input]).await;
+    let mut d = w.driver_with(vec![], vec![Box::new(Echo)]).await;
+    d.catch_up().await.unwrap();
+    w.moved(Act::Archive, vec![id]).await;
+    w.moved(Act::Restore, vec![id]).await;
+    let one = d.compare("test.echo", None, 1).await.unwrap();
+    assert_eq!((one.keys, one.behind), (1, 1));
+    w.admit(vec![zsh("b", 10, 2)]).await;
+    let two = d.compare("test.echo", None, 1).await.unwrap();
+    assert_eq!((two.keys, two.behind), (2, 2));
+    d.catch_up().await.unwrap();
+    let settled = d.compare("test.echo", None, 1).await.unwrap();
+    assert_eq!((settled.keys, settled.behind, settled.same), (2, 0, 2));
+}
+
+/// Archive the input and its derived child after selection, during the trial.
+#[devkit::test(multi_thread)]
+async fn archiving_during_a_trial_cannot_create_an_addition(db: devkit::pg::TestDatabase) {
+    struct ArchiveOnRead(Arc<World>);
+    impl sinex_derivations::PerEvent for ArchiveOnRead {
+        const NAME: &'static str = "test.echo";
+        const VERSION: u32 = 1;
+        const INPUTS: &'static [&'static str] = &["command.imported"];
+        const OUTPUTS: &'static [&'static str] = &["command.fused"];
+
+        fn derive(&self, input: Input<'_>, env: &Env) -> Result<Vec<Event>, ComputationError> {
+            tokio::runtime::Handle::current()
+                .block_on(self.0.moved(Act::Archive, vec![input.event.id]));
+            sinex_derivations::PerEvent::derive(&Echo, input, env)
+        }
+    }
+
+    let w = Arc::new(World::with_keys(db, vec![]).await);
+    w.admit(vec![zsh("a", 0, 1)]).await;
+    let mut d = w.driver_with(vec![], vec![Box::new(Echo)]).await;
+    d.catch_up().await.unwrap();
+    d.per_event[0] = Arc::new(ArchiveOnRead(w.clone()));
+    let trial = d.compare("test.echo", None, 1).await.unwrap();
+    assert_eq!((trial.keys, trial.same, trial.added), (1, 1, 0));
+    assert!(w.live::<CommandFused>().await.is_empty());
+    assert_eq!(d.compare("test.echo", None, 1).await.unwrap().keys, 0);
+}

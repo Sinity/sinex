@@ -205,3 +205,55 @@ fn a_day_combines_its_hourly_figures_on_the_logical_day() {
     // own outputs.
     assert!(keys(&DailyFigures, event).is_empty());
 }
+
+#[devkit::test]
+fn the_two_halves_of_a_split_hour_belong_to_different_days() {
+    let env = Env::at(
+        at(12600),
+        sinex_model::time_settings::TimeSettings::new("UTC", 4, 30).unwrap(),
+    );
+    // at(0) is 01:00 UTC, so the two points are 04:15 and 04:45.
+    for (secs, start, end, day, state) in [
+        (11700, 10800, 12600, "2024-06-14", KeyState::Closed),
+        (13500, 12600, 14400, "2024-06-15", KeyState::Open),
+    ] {
+        let point = fit("pulse", secs, 65.0);
+        let keys = HourlyFigures.keys_for(
+            &KeyView {
+                event_type: &point.event_type,
+                ts_orig: point.ts_orig.at,
+                payload: &point.payload,
+            },
+            &env,
+        );
+        let key = &keys[0];
+        assert_eq!(key.hour, at(start));
+        assert_eq!(
+            HourlyFigures.inputs(key, &env).unwrap().range,
+            crate::InputRange::Window {
+                start: at(start),
+                end: at(end)
+            }
+        );
+        assert_eq!(HourlyFigures.key_state(key, &env), state);
+        let outputs = HourlyFigures
+            .compute(key, std::slice::from_ref(&point), &env)
+            .outputs;
+        let hour = outputs[0].payload_as::<HealthFigure>().unwrap();
+        assert_eq!((hour.period_start, hour.period_end), (at(start), at(end)));
+        assert_eq!(hour.day, day);
+        assert_eq!(parents(&outputs[0]), [point.id]);
+        let daily = DayKey {
+            day: day.parse().unwrap(),
+        };
+        assert!(
+            DailyFigures
+                .inputs(&daily, &env)
+                .unwrap()
+                .admits(&outputs[0])
+                .unwrap()
+        );
+        let days = DailyFigures.compute(&daily, &outputs, &env).outputs;
+        assert_eq!(days[0].payload_as::<HealthFigure>().unwrap().points, 1);
+    }
+}

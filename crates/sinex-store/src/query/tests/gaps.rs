@@ -598,3 +598,31 @@ async fn recorded_gaps_follow_the_cut_and_current_grants_on_a_mixed_source(
     set_grants(&mut reader, "").await.unwrap();
     assert_eq!(ask(&mut reader, &q).await.total, 2);
 }
+
+#[devkit::test]
+async fn hourly_fill_names_only_hours_that_occurred(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ctx = Context::new(
+        "2026-11-01T00:00:00Z".parse().unwrap(),
+        jiff::tz::TimeZone::get("Europe/Warsaw").unwrap(),
+        jiff::civil::Time::constant(4, 30, 0, 0),
+    );
+    for (date, hours) in [("2026-03-29", vec![1, 3]), ("2026-10-25", vec![1, 2, 3])] {
+        let text = format!(
+            "commands where when >= {date} 01:00 AND when < {date} 04:00 | group by hour(when) | count | fill | sort by hour"
+        );
+        let answer = run(&mut conn, &text, None, &ctx, &Page::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            answer
+                .rows
+                .iter()
+                .map(|row| row["hour"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            hours
+        );
+    }
+}

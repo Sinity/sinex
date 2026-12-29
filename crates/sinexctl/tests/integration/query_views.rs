@@ -137,7 +137,7 @@ fn lists_continue_their_own_command() {
                     "rows"
                 };
                 let mut body = json!({"outcome":"ok","value":{
-                    "columns":["id"], (field):[{"id":page + 1}], "total":2,
+                    "columns":["id"], (field):[{"id":page + 1}], "total":1,
                     "page":{"size":1,"cursor":null}
                 }});
                 if page == 0 {
@@ -167,6 +167,7 @@ fn lists_continue_their_own_command() {
         let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
         let field = if args[0] == "backup" { "holds" } else { "rows" };
         assert_eq!(answer["value"][field], json!([{"id":1},{"id":2}]));
+        assert_eq!(answer["value"]["total"], 2);
         assert_eq!(requests[1]["operation"], args[0]);
         assert_eq!(requests[1]["cursor"], "next");
         assert_eq!(requests[1]["arguments"]["page_size"], 1);

@@ -233,3 +233,43 @@ async fn public_recompute_marks_the_keys_of_a_time_range(db: devkit::pg::TestDat
     assert_eq!(body["value"]["keys_marked"], 0, "{body}");
     assert_eq!(body["value"]["inputs_read"], 0, "{body}");
 }
+
+#[devkit::test]
+async fn one_sided_recomputes_do_not_assume_an_epoch_or_a_clock(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    admit(&w, &["old"], -30_000_000).await;
+    admit(&w, &["today"], 0).await;
+    admit(&w, &["future"], 40_000_000).await;
+    for (bound, instant, absent) in [
+        ("until", "1969-12-31T00:00:00Z", "since"),
+        ("since", "2090-01-01T00:00:00Z", "until"),
+    ] {
+        let mut args = json!({"derivation":"shell.sessions", (bound):instant});
+        let (_, body) = domain(&w, Some(AGENT), "recompute", args.clone()).await;
+        assert_eq!(body["value"]["inputs_read"], 1, "{body}");
+        assert_eq!(body["value"]["keys_marked"], 1, "{body}");
+        args["compare"] = true.into();
+        let (_, body) = domain(&w, Some(AGENT), "recompute", args).await;
+        let id = body["value"]["comparison"].as_i64().unwrap();
+        let (_, listed) = domain(
+            &w,
+            Some(READ),
+            "comparisons",
+            json!({"derivation":"shell.sessions"}),
+        )
+        .await;
+        let row = &listed["value"]["rows"][0];
+        assert_eq!(row["id"], id);
+        assert_eq!(row["keys"], 1);
+        assert_eq!(row[bound], instant);
+        assert!(row[absent].is_null());
+        let (_, switched) = domain(
+            &w,
+            Some(OPERATOR),
+            "recompute",
+            json!({"derivation":"shell.sessions","switch":id}),
+        )
+        .await;
+        assert_ne!(switched["outcome"], "ok", "{switched}");
+    }
+}

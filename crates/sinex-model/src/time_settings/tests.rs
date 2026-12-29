@@ -154,3 +154,23 @@ fn logical_day_setting_requires_an_explicit_named_zone() {
         Err(TimeSettingsError::UnknownZone(_))
     ));
 }
+
+#[devkit::test]
+fn a_half_hour_change_partitions_both_occurrences_by_offset() {
+    let settings = TimeSettings::new("Australia/Lord_Howe", 4, 30).unwrap();
+    let instant = |s: &str| {
+        Timestamp::from_unix_ns(s.parse::<jiff::Timestamp>().unwrap().as_nanosecond()).unwrap()
+    };
+    for (date, boundaries) in [
+        ("2026-04-04", ["14:00", "15:00", "15:30", "16:30"]),
+        ("2026-10-03", ["14:30", "15:30", "16:00", "17:00"]),
+    ] {
+        for pair in boundaries.windows(2) {
+            let start = instant(&format!("{date}T{}:00Z", pair[0]));
+            let end = instant(&format!("{date}T{}:00Z", pair[1]));
+            let last = Timestamp::from_unix_ns(end.unix_ns() - 1).unwrap();
+            assert_eq!(settings.hour_start(last).unwrap(), start);
+            assert_eq!(settings.hour_end(start).unwrap(), end);
+        }
+    }
+}
