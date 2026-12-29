@@ -96,6 +96,7 @@ const RETAINED_BYTES: i64 = 8 << 30;
 
 fn retained(config: stream::Config) -> stream::Config {
     stream::Config {
+        discard: stream::DiscardPolicy::Old,
         max_age: Duration::ZERO,
         max_messages: -1,
         max_messages_per_subject: -1,
@@ -111,7 +112,8 @@ async fn keep_declared_limits(
     found: stream::Stream,
 ) -> Result<stream::Stream> {
     let config = &found.cached_info().config;
-    if config.max_age.is_zero()
+    if config.discard == stream::DiscardPolicy::Old
+        && config.max_age.is_zero()
         && config.max_messages < 0
         && config.max_messages_per_subject < 0
         && config.max_bytes == RETAINED_BYTES
@@ -299,13 +301,30 @@ impl Session {
         let stream = confirmed_stream(conn, js, subjects).await?;
         let stream_start = read_stream_start(&stream)?;
         let consumer = consumer_for(&stream_instance(&stream));
-        let appended = Appended {
+        let mut appended = Appended {
             stream: stream.cached_info().config.name.clone(),
             sequence: stream.cached_info().state.last_sequence,
         };
         let saved = commit_log::consumer_position(conn, &consumer).await?;
         let position =
             position_on_stream(conn, &stream, &consumer, saved, stream_start.position).await?;
+        let state = &stream.cached_info().state;
+        if state.messages == 0 && state.last_sequence > 0 {
+            // A purge keeps the instance and its sequence counter. Even an
+            // idle store needs a new message snapshots can resume from.
+            // The old marker ID can still be in the deduplication window.
+            let marker = Confirmed::PositionComplete {
+                commit_seq: position,
+            };
+            let ack = js
+                .publish(
+                    subjects.confirmed_control(),
+                    serde_json::to_vec(&marker)?.into(),
+                )
+                .await?
+                .await?;
+            appended.check(&ack)?;
+        }
         Ok(Self {
             stream_start,
             consumer,

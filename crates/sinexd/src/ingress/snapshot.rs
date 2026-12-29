@@ -102,7 +102,7 @@ impl Requests {
         // The last stream message is read before the database read starts, so
         // the read covers every event it delivered.
         let last: Option<Option<LastStreamMessage>> = if cursor.is_none() {
-            Some(super::stream_messages::last(&stream).await?)
+            Some(super::stream_messages::last(&stream, &self.subjects).await?)
         } else {
             None
         };

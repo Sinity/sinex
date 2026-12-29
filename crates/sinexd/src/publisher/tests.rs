@@ -632,6 +632,7 @@ async fn an_edited_confirmed_stream_gets_its_declared_limits_back(db: devkit::pg
     let before = js.get_stream(subjects.confirmed_stream()).await.unwrap();
     let instance = stream_instance(&before);
     let mut limited = before.cached_info().config.clone();
+    limited.discard = stream::DiscardPolicy::New;
     limited.max_age = Duration::from_secs(3600);
     limited.max_messages = 1000;
     limited.max_bytes = 1 << 20;
@@ -645,6 +646,7 @@ async fn an_edited_confirmed_stream_gets_its_declared_limits_back(db: devkit::pg
     assert_eq!(config.max_messages, -1);
     assert_eq!(config.max_bytes, RETAINED_BYTES);
     assert_eq!(config.max_messages_per_subject, -1);
+    assert_eq!(config.discard, stream::DiscardPolicy::Old);
     assert_eq!(stream_instance(&after), instance);
     assert_eq!(
         read_stream_start(&after).unwrap(),
@@ -662,15 +664,48 @@ async fn an_emptied_stream_continues_after_the_saved_position(db: devkit::pg::Te
     let url = db.url(None);
     let mut conn = sinex_store::AdmissionContext::connect(&url).await.unwrap();
     let mut publisher = PgConnection::connect(&url).await.unwrap();
+    ensure_stream(&mut publisher, &js, &subjects).await.unwrap();
     admit(&mut conn, batch(vec![executed("1", "pwd", 1, Class::Open)])).await;
     publish_pending(&mut publisher, &js, &subjects, false)
         .await
         .unwrap();
     let stream = js.get_stream(subjects.confirmed_stream()).await.unwrap();
     stream.purge().await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            publish_pending(&mut publisher, &js, &subjects, false)
+                .await
+                .unwrap(),
+            Published::default()
+        );
+        assert!(matches!(
+            read_wire_all(&js, &subjects).await.as_slice(),
+            [Confirmed::PositionComplete { commit_seq: 1 }]
+        ));
+    }
     admit(&mut conn, batch(vec![executed("2", "ls", 2, Class::Open)])).await;
     let published = publish_pending(&mut publisher, &js, &subjects, false)
         .await
         .unwrap();
     assert_eq!(published.events, 1);
+}
+
+#[devkit::test]
+async fn a_purged_position_zero_gets_a_new_marker(db: devkit::pg::TestDatabase) {
+    let nats = devkit::nats::test_nats().unwrap();
+    let subjects = Subjects::new(nats.prefix());
+    let js = context(async_nats::connect(nats.url()).await.unwrap());
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    publish_pending(&mut conn, &js, &subjects, false)
+        .await
+        .unwrap();
+    let stream = js.get_stream(subjects.confirmed_stream()).await.unwrap();
+    stream.purge().await.unwrap();
+    publish_pending(&mut conn, &js, &subjects, false)
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_wire_all(&js, &subjects).await.as_slice(),
+        [Confirmed::PositionComplete { commit_seq: 0 }]
+    ));
 }

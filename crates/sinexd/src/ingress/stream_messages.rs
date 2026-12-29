@@ -33,13 +33,17 @@ fn fingerprint(message: &StreamMessage) -> String {
 
 /// Call before opening the snapshot's database read. Publication follows
 /// commit, so the later read covers every event through this message.
-pub(super) async fn last(stream: &Stream) -> Result<Option<LastStreamMessage>> {
+pub(super) async fn last(
+    stream: &Stream,
+    subjects: &sinex_protocol::Subjects,
+) -> Result<Option<LastStreamMessage>> {
     let state = &stream.cached_info().state;
     if state.messages == 0 {
         return Ok(None);
     }
+    // A subject purge can leave the highest assigned sequence empty.
     let message = stream
-        .get_raw_message(state.last_sequence)
+        .get_last_raw_message_by_subject(&subjects.confirmed_all())
         .await
         .map_err(Error::nats)?;
     Ok(Some(LastStreamMessage {
