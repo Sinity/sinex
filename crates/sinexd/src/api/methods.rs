@@ -92,6 +92,13 @@ pub(crate) struct Caller {
     pub grants: String,
 }
 
+impl Caller {
+    /// Whether the caller may read values of the class named `grant`.
+    pub(crate) fn holds(&self, grant: &str) -> bool {
+        self.grants.split(',').any(|held| held == grant)
+    }
+}
+
 type Conn = crate::request_deadline::ReadConnection;
 
 /// A time argument, read the same way by every command: a duration back

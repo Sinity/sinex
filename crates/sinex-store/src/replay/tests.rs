@@ -63,20 +63,21 @@ async fn diff_names_changed_added_removed_and_counts_unchanged(db: devkit::pg::T
     let m = MaterialId::new();
     let first = OperationId::new();
     let mut tx = conn.begin().await.unwrap();
-    tx.admit_fixture(
-        &batch(
-            vec![
-                reading(m, "same", "ls"),
-                reading(m, "edit", "old"),
-                reading(m, "gone", "rm"),
-            ],
-            vec![],
-            first,
-        ),
-        &NoDerivations,
-    )
-    .await
-    .unwrap();
+    let initial = tx
+        .admit_fixture(
+            &batch(
+                vec![
+                    reading(m, "same", "ls"),
+                    reading(m, "edit", "old"),
+                    reading(m, "gone", "rm"),
+                ],
+                vec![],
+                first,
+            ),
+            &NoDerivations,
+        )
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 
     let operation = OperationId::new();
@@ -106,14 +107,28 @@ async fn diff_names_changed_added_removed_and_counts_unchanged(db: devkit::pg::T
         .unwrap();
     assert_eq!((out.replay_archived, out.admitted), (3, 3));
     let ids: Vec<Uuid> = out.admitted_ids.iter().map(|i| i.0).collect();
-    let diff = diff(&mut tx, operation, 0, &ids).await.unwrap();
-    assert_eq!(diff.unchanged, 1);
-    // Records are named by their equivalence key, a hash of the key fields.
-    let id = |v: &Option<serde_json::Value>| v.as_ref().unwrap()["native_id"].clone();
-    assert_eq!(diff.changed.len(), 1);
-    assert_eq!(id(&diff.changed[0].before), "edit");
-    assert_eq!(diff.changed[0].before.as_ref().unwrap()["command"], "old");
-    assert_eq!(diff.changed[0].after.as_ref().unwrap()["command"], "new");
-    assert_eq!(id(&diff.added[0].after), "born");
-    assert_eq!(id(&diff.removed[0].before), "gone");
+    let applied = diff(&mut tx, operation, 0, &ids, None).await.unwrap();
+    assert_eq!(applied.unchanged, 1);
+    assert_eq!(applied.changed.len(), 1);
+    assert_eq!(
+        applied.changed[0].archived_id,
+        Some(initial.admitted_ids[1].0)
+    );
+    assert_eq!(applied.changed[0].admitted_id, Some(ids[1]));
+    assert_eq!(applied.added[0].admitted_id, Some(ids[2]));
+    assert_eq!(
+        applied.removed[0].archived_id,
+        Some(initial.admitted_ids[2].0)
+    );
+    assert!(applied.changed[0].preview.is_none() && applied.added[0].preview.is_none());
+    let preview = diff(&mut tx, operation, 0, &ids, Some("")).await.unwrap();
+    assert_eq!(
+        preview.changed[0].preview.as_ref().unwrap()["command"],
+        "new"
+    );
+    assert_eq!(
+        preview.added[0].preview.as_ref().unwrap()["native_id"],
+        "born"
+    );
+    assert!(preview.removed[0].preview.is_none());
 }

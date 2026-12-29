@@ -148,6 +148,28 @@ impl Error {
         }
     }
 
+    /// What kind of problem this is, for status and logs, which have no
+    /// class. The message itself may quote a record, a path or a cursor.
+    pub(crate) fn category(&self) -> String {
+        use sinex_source_core::DriverError;
+        match self {
+            Self::Io(source)
+            | Self::File { source, .. }
+            | Self::Source(DriverError::Io { source, .. }) => return source.kind().to_string(),
+            Self::Source(DriverError::Cursor(_)) => "invalid saved cursor",
+            Self::Source(DriverError::Carry(_)) => "invalid parser carry",
+            Self::Source(DriverError::InvalidMaterial(_)) => "invalid material",
+            Self::Source(DriverError::Cancelled) => "capture cancelled",
+            Self::Source(DriverError::Store(_)) | Self::Blob(_) => "content store error",
+            Self::Database(_) | Self::Store(_) => "database error",
+            Self::Write(_) => "write failed",
+            Self::Failure(failure) => failure.kind.name(),
+            Self::Sealing(_) => "sealing failed",
+            _ => "source read failed",
+        }
+        .to_owned()
+    }
+
     /// The shared failure this error is reported as.
     pub(crate) fn failure(self) -> Failure {
         self.into()

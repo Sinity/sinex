@@ -637,7 +637,10 @@ async fn telemetry_samples_carry_each_derivations_work_since_the_previous_sample
     let fusion = &first["command.fusion"];
     assert_eq!(fusion["keys_computed"], computed.keys as f64);
     assert_eq!(fusion["inputs_read"], computed.inputs as f64);
-    assert_eq!(fusion["outputs_written"], computed.outputs as f64);
+    let written = "SELECT count(*) FROM core.events WHERE source = 'command.fusion'";
+    let committed = w.count(written).await;
+    assert!(committed > 0);
+    assert_eq!(fusion["outputs_written"], committed as f64);
     for figure in ["read_s", "compute_s", "write_s"] {
         assert!(fusion[figure] > 0.0, "{figure}: {fusion:?}");
     }
@@ -646,18 +649,54 @@ async fn telemetry_samples_carry_each_derivations_work_since_the_previous_sample
         assert_eq!(first[&idle].get(figure), Some(&0.0), "{idle} {figure}");
     }
 
-    // With no pass in between, every derivation did nothing.
-    let second = sample(&mut work).await;
-    for figure in FIGURES {
-        assert_eq!(second["command.fusion"][figure], 0.0, "{figure}");
+    // Recomputing unchanged inputs does real work but writes no new events.
+    d.recompute_all("command.fusion", None).await.unwrap();
+    d.catch_up().await.unwrap();
+    assert!(d.counts["command.fusion"].repeats > computed.repeats);
+    assert_eq!(w.count(written).await, committed);
+    let repeat = sample(&mut work).await;
+    let repeat = &repeat["command.fusion"];
+    assert_eq!(repeat["outputs_written"], 0.0);
+    for figure in [
+        "keys_computed",
+        "inputs_read",
+        "read_s",
+        "compute_s",
+        "write_s",
+    ] {
+        assert!(repeat[figure] > 0.0, "{figure}: {repeat:?}");
     }
 
-    // A stopped runner, such as one ended by a failed pass, leaves its counts
-    // unavailable: the figures are absent rather than zero.
+    // With no pass in between, every derivation did nothing.
+    let quiet = sample(&mut work).await;
+    for figure in FIGURES {
+        assert_eq!(quiet["command.fusion"][figure], 0.0, "{figure}");
+    }
+
+    // Interrupt a new key at admission. Its transaction rolls back and the
+    // failed runner stops publishing, so this interval is unavailable.
+    w.admit(vec![
+        atuin("2", "date", 7_200, 0, 2),
+        zsh("date", 7_201, 20),
+    ])
+    .await;
+    refusals::refuse_writes(&w, "core.events", Some("command.fusion")).await;
+    let failure = d.catch_up().await.unwrap_err().failure();
+    assert_eq!(failure.code.as_deref(), Some("database_unavailable"));
     drop(d);
-    let third = sample(&mut work).await;
-    assert!(third.contains_key("command.fusion"), "{third:?}");
-    for (name, measures) in &third {
+    refusals::allow_writes(&w, "core.events").await;
+    assert_eq!(w.count(written).await, committed);
+    assert!(
+        w.count("SELECT count(*) FROM derivation.dirty WHERE derivation = 'command.fusion'")
+            .await
+            > 0
+    );
+    let interrupted = sample(&mut work).await;
+    assert!(
+        interrupted.contains_key("command.fusion"),
+        "{interrupted:?}"
+    );
+    for (name, measures) in &interrupted {
         for figure in FIGURES {
             assert!(!measures.contains_key(figure), "{name} {figure}");
         }
@@ -684,12 +723,21 @@ async fn telemetry_samples_carry_each_derivations_work_since_the_previous_sample
     )
     .await
     .unwrap();
-    assert_eq!(answer.rows.len(), 3);
-    for expected in [Some(fusion), Some(&second["command.fusion"]), None] {
+    assert_eq!(answer.rows.len(), 4);
+    for expected in [
+        Some(fusion),
+        Some(repeat),
+        Some(&quiet["command.fusion"]),
+        None,
+    ] {
         assert!(
-            answer.rows.iter().any(|row| FIGURES
+            answer
+                .rows
                 .iter()
-                .all(|&figure| { row[figure].as_f64() == expected.map(|sample| sample[figure]) })),
+                .any(|row| FIGURES.iter().all(|&figure| match expected {
+                    Some(sample) => row[figure].as_f64() == Some(sample[figure]),
+                    None => row.get(figure) == Some(&Value::Null),
+                })),
             "{expected:?} in {:?}",
             answer.rows
         );
@@ -935,11 +983,11 @@ fn comparison_pairs_each_output_within_its_type_and_optional_key() {
     };
     assert_eq!(payloads(&cmp.examples[0]), (Some(json!(2)), Some(json!(5))));
     assert_eq!(payloads(&cmp.examples[2]), (Some(json!(4)), None));
-    // What is stored refers to outputs and hashes their payloads.
+    // The preview identifies the output without copying its payload or digest.
     let examples = cmp.stored_examples();
     assert_eq!(examples[0]["old"]["event"], json!(old[1].id.0));
     assert_eq!(examples[0]["new"]["event"], Value::Null);
-    assert_ne!(examples[0]["old"]["hash"], examples[0]["new"]["hash"]);
+    assert!(examples[0]["old"].get("hash").is_none());
     assert!(examples[0]["old"].get("payload").is_none());
 }
 
@@ -970,6 +1018,7 @@ async fn compare_shows_a_derivation_update_before_switching(db: devkit::pg::Test
     assert_eq!(Some(kept[0].id), cmp.id);
     assert_eq!((kept[0].version, kept[0].changed), (2, 1));
     assert_eq!(kept[0].examples[0]["kind"], "changed");
+    assert_eq!(kept[0].examples[0]["changed_fields"], json!(["command"]));
     assert_eq!(kept[0].examples[0]["old"]["payload"]["command"], "v1:2");
     assert!(kept[0].examples[0]["new"].get("payload").is_none());
     // Comparing alone preserves outputs; selecting the comparison schedules history.
@@ -1065,6 +1114,11 @@ async fn per_event_derivations_read_in_commit_order_and_keep_their_place(
     let out: Vec<CommandFused> = w.live().await;
     let commands: Vec<&str> = out.iter().map(|f| f.command.as_str()).collect();
     assert_eq!(commands, vec!["A", "B", "C"]);
+    let counts = d.counts_feed().borrow()["test.echo"].clone();
+    assert_eq!((counts.keys, counts.inputs, counts.admitted), (0, 3, 3));
+    for elapsed in [counts.read, counts.compute, counts.write] {
+        assert!(!elapsed.is_zero(), "{counts}");
+    }
     assert_eq!(
         w.count(
             "SELECT commit_seq FROM core.consumer_positions WHERE consumer = 'derivation/test.echo'"

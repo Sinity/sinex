@@ -119,15 +119,16 @@ pub async fn ingress_refusals(conn: &mut PgConnection) -> Result<Vec<IngressRefu
 #[derive(Debug, serde::Serialize)]
 pub struct ProducerError {
     pub producer: String,
-    pub frame: String,
-    pub reason: String,
+    /// Only the receipt number is public. Frame names and decoder
+    /// diagnostics can both include supplied data.
+    pub number: i64,
 }
 
 pub async fn producer_errors(conn: &mut PgConnection) -> Result<Vec<ProducerError>> {
     Ok(sqlx::query_as!(
         ProducerError,
         r#"SELECT DISTINCT ON (producer)
-        producer, frame, refusal AS "reason!" FROM core.ingress_frames
+        producer, number FROM core.ingress_frames
         WHERE refusal IS NOT NULL AND outcome->>'kind' = 'malformed'
         ORDER BY producer, number DESC"#
     )

@@ -8,6 +8,7 @@
 let
   inherit (pkgs.lib) escapeShellArg;
   root = cfg.backup.artifactDir;
+  realms = cfg.discovery.inputRoots.realm or [ ];
   scratch = "${cfg.stateDir}/backup-restore-check";
   client = "${cfg.package}/bin/sinexctl --endpoint ${escapeShellArg "unix:${cfg.api.socket}"} --token-file ${escapeShellArg "${cfg.stateDir}/tokens/operator.token"} --json";
   restic = cfg.backup.resticPackage;
@@ -216,18 +217,31 @@ in {
       createdb -O "$owner" sinex
       database="postgresql:///sinex?host=$PGHOST&user=postgres"
       ${cfg.package}/bin/sinexd admin prepare-database --database "$database" --owner "$owner"
-      ${cfg.package}/bin/sinexd admin restore-database --database "$database" --from "$check"
+      # No unambiguous source root means no exclusions.
+      inventory="$check.work/capture-files.jsonl"
+      args=()
+      ${if builtins.length realms == 1 then ''
+        args=(--capture-inventory "$inventory" --capture-host ${escapeShellArg cfg.host} --realm-root ${escapeShellArg (builtins.head realms)})
+      '' else ''
+        : > "$inventory"
+      ''}
+      ${cfg.package}/bin/sinexd admin restore-database --database "$database" --from "$check" "''${args[@]}"
       position=$(psql -X -v ON_ERROR_STOP=1 -d sinex -Atc "SELECT value FROM core.counters WHERE name='commit_seq'")
       test "$position" = "$(jq -er .boundary.commit_position "$check/main/manifest.json")"
       producers=$(jq -er '.producer_snapshots | length' "$check/main/manifest.json")
       pg_ctl -w -m fast stop
       files=$(jq '.files | length' "$check/main/manifest.json")
       bytes=$(jq '[.files[].bytes] | add' "$check/main/manifest.json")
-      jq -n --arg hold "$hold" --arg main "$mainId" --arg keys "$keysId" \
+      digest=$(sha256sum < "$inventory" | cut -d' ' -f1)
+      jq -n --arg inventory "$digest" --arg hold "$hold" --arg main "$mainId" --arg keys "$keysId" \
         --arg checked "$(date -u +%FT%TZ)" --argjson files "$files" --argjson bytes "$bytes" \
         --argjson position "$position" --argjson producers "$producers" \
-        '{checked_at:$checked,hold:$hold,main:$main,keys:$keys,files:$files,bytes:$bytes,commit_position:$position,producer_count:$producers,result:"ok"}' \
+        '{checked_at:$checked,hold:$hold,main:$main,keys:$keys,files:$files,bytes:$bytes,commit_position:$position,producer_count:$producers,inventory_sha256:$inventory,result:"ok"}' \
         > "$check.work/result.json"
+      # The receipt is published last. A reader between renames sees
+      # identical inventory bytes or a digest mismatch and keeps all files.
+      install -m 0600 "$inventory" ${escapeShellArg "${root}/.capture-files.new"}
+      mv -T ${escapeShellArg "${root}/.capture-files.new"} ${escapeShellArg "${root}/capture-files.jsonl"}
       install -m 0600 "$check.work/result.json" ${escapeShellArg "${root}/.restore-check.new"}
       mv -T ${escapeShellArg "${root}/.restore-check.new"} ${escapeShellArg "${root}/latest-restore-check.json"}
       cat "$check.work/result.json"

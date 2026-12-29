@@ -2,6 +2,7 @@
 //! these declarations; transports do not reconstruct another schema.
 mod domain;
 pub mod execution;
+pub mod mcp;
 mod steps;
 use command_surface::{
     ArgumentForm, ArgumentSpec, Deadlines, FailureKind, LatencyClass, OperationDeclarations,
@@ -149,18 +150,25 @@ struct Operations {
 }
 
 fn operations() -> &'static Operations {
-    static OPERATIONS: LazyLock<Operations> = LazyLock::new(|| Operations::new(false));
+    static OPERATIONS: LazyLock<Operations> = LazyLock::new(|| Operations::new(Surface::Public));
     &OPERATIONS
 }
 
 /// The same operations with local writer options instead of daemon credentials.
 /// These options belong to the process and never enter a request.
 pub fn admin_declarations() -> Arc<OperationDeclarations> {
-    Operations::new(true).table
+    Operations::new(Surface::Admin).table
+}
+
+enum Surface {
+    Public,
+    Admin,
+    Mcp,
 }
 
 impl Operations {
-    fn new(admin: bool) -> Self {
+    fn new(surface: Surface) -> Self {
+        let admin = matches!(surface, Surface::Admin);
         let mut producer = std::collections::BTreeSet::new();
         let mut shared_request = |name: &str, summary: &str, reason: &str| {
             producer.insert(name.to_owned());
@@ -559,6 +567,9 @@ impl Operations {
             .declare::<sinex_protocol::reads::Discover, serde_json::Value>(discover, render_value)
             .expect("discovery matches its declaration");
         domain::commands(&mut table, !admin);
+        if matches!(surface, Surface::Mcp) {
+            mcp::declare_help(&mut table);
+        }
         // Keep the content identity for additions and for writes whose
         // target might change when the same selection runs again.
         for &(name, sets_state) in RECEIPTS {
@@ -577,14 +588,7 @@ impl Operations {
                 ..ToolText::default()
             };
             if family.name == "write" {
-                text.closing = format!(
-                    "{}\n{}",
-                    domain::CURATE,
-                    serde_json::json!({
-                        "operation": "library_curate",
-                        "arguments": {"writes":[{"act":"tag","target":{"item":"item-id"},"tag":"sky"}]}
-                    })
-                );
+                text.closing = format!("{}\n{}", domain::CURATE, mcp::WRITE_EXAMPLES);
             }
             table
                 .describe_tool(&family.name, &text)
@@ -628,12 +632,12 @@ fn read_description() -> String {
         text.push_str(&serde_json::json!({"arguments": {"selection": selection}}).to_string());
         text.push('\n');
     }
+    text.push_str(mcp::READ_EXAMPLES);
+    text.push('\n');
     text.push_str(concat!(
         "{\"arguments\":{\"selection\":\"events\",\"steps\":[{\"verb\":\"read\"}]}}\n",
-        "{\"arguments\":{\"selection\":\"yesterday\",\"steps\":[{\"verb\":\"recall\"}]}}\n",
         "{\"arguments\":{\"selection\":\"latest\",\"steps\":[{\"verb\":\"recall\",\"cwd\":\"/src/tide\"}]}}\n",
         "{\"operation\":\"status\",\"arguments\":{}}\n",
-        "{\"operation\":\"fields\",\"arguments\":{\"kind\":\"command.executed\"}}\n",
         "{\"operation\":\"saved\",\"arguments\":{}}\n",
         "{\"operation\":\"sql\",\"arguments\":{\"sql\":\"SELECT 1 AS number\"}}",
     ));

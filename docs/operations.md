@@ -85,7 +85,7 @@ producer still needs.
 
 ### PostgreSQL tuning
 
-The module sets PostgreSQL's memory, WAL and checkpoint settings from overridable defaults ([`nix/postgres.json`](../nix/postgres.json), exposed as `services.sinex.database.*` options), keeps synchronous commit on (the segment log's agreement with the database depends on it, [materials](materials.md#bytes-before-rows)) and logs temporary files over 16 MB. The defaults suit a workstation; buffer sizes, WAL size, checkpoint interval and work memory are host tuning, and Sinex's targets are stated independently of them ([architecture.md](architecture.md#throughput-targets)).
+The module sets PostgreSQL's memory, WAL and checkpoint settings from overridable defaults ([`nix/postgres.json`](../nix/postgres.json), exposed as `services.sinex.database.*` options), keeps synchronous commit on (the segment log's agreement with the database depends on it, [materials](materials.md#bytes-before-rows); only the daemon's read models and publisher turn it off for the positions they can read again) and logs temporary files over 16 MB. The defaults suit a workstation; buffer sizes, WAL size, checkpoint interval and work memory are host tuning, and Sinex's targets are stated independently of them ([architecture.md](architecture.md#throughput-targets)).
 
 ## Configuration
 
@@ -304,6 +304,10 @@ copy and releases it. It never expires on restart.
 A missing extent, key or spool is a named failure, never an empty start.
 
 `sinex-backup-restore-check` checks that the newest pair restores, without touching the running deployment. It restores the main snapshot of the newest hold that also has exactly one keys snapshot (holds are UUIDv7, so the newest sorts last), and that keys snapshot, into scratch under the state directory, requires the two manifests to be identical and to name that hold, and checks every file the manifest lists, in either part, by length and BLAKE3. It reads the repositories directly, with no cache a backup run could have filled. It writes its result to `latest-restore-check.json` in `backup.artifactDir` and removes the scratch copy. Before publishing the result it restores both dumps into a private socket-only PostgreSQL cluster. It verifies the open hold, schema version, commit position, segment prefixes, individual blob extents and producer inventory. Allow space for both archives and the expanded database. The restore drill additionally checks client answers and producer replay.
+
+**Closed captures.** The restore check publishes a private `capture-files.jsonl` before its receipt. The receipt binds the SHA-256 of those exact bytes to the checked hold and both restic IDs. With one configured Realm root, the restore asks `sinexd admin restore-database` for `--capture-inventory FILE --realm-root ROOT --capture-host HOST`. The output is a new file. Rows contain the Realm-relative `path`, `bytes`, decoded `blake3` and `closed: true`. An ambiguous or absent root gives an empty inventory.
+
+Only a past UTC day of this host's capture lake qualifies, with a fully admitted end at the observed size and one live input material whose single plain extent passed the restore scan. A reference, pending tail, sequence of parts, chunk list or sealed encoding alone gives no such proof. No source path is opened by the restore. Older days can receive late records. An independent backup may omit a file only after matching the receipt to its current pair, checking freshness and the full inventory digest, and hashing the immutable file at the named path again. A mismatch keeps the file. This does not authorize removal of any original.
 
 ### The restore drill
 

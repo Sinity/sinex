@@ -103,21 +103,24 @@ fn wal_reset_never_looks_like_a_negative_or_valid_delta() {
     assert_eq!(
         measurements::wal_delta(
             &before,
-            &json!({"wal": {"stats_reset": "a", "wal_bytes": 160}})
+            &json!({"wal": {"stats_reset": "a", "wal_bytes": 160}}),
+            "wal_bytes"
         ),
         Some(60)
     );
     assert_eq!(
         measurements::wal_delta(
             &before,
-            &json!({"wal": {"stats_reset": "b", "wal_bytes": 160}})
+            &json!({"wal": {"stats_reset": "b", "wal_bytes": 160}}),
+            "wal_bytes"
         ),
         None
     );
     assert_eq!(
         measurements::wal_delta(
             &before,
-            &json!({"wal": {"stats_reset": "a", "wal_bytes": 80}})
+            &json!({"wal": {"stats_reset": "a", "wal_bytes": 80}}),
+            "wal_bytes"
         ),
         None
     );
@@ -230,6 +233,8 @@ fn synthetic_consumers_only_follow_the_generated_inputs() {
     for (format, name) in [
         ("zsh", "terminal.zsh-history"),
         ("journald", "machine.journald"),
+        ("sinnix-lake", "network.netflow"),
+        ("integration-socket", "session.integrations"),
     ] {
         let path = PathBuf::from(format!("/fixture/{format}"));
         inputs.insert(format, vec![path.clone()]);
@@ -323,5 +328,88 @@ fn every_path_of_a_benchmark_lies_under_its_root() {
         (root.lock(), "/chosen/sample.lock"),
     ] {
         assert_eq!(path, Path::new(expected));
+    }
+}
+
+#[devkit::test]
+fn the_requested_mix_controls_each_source_and_detects_a_substitution() {
+    assert!(Mix::from_weights(100, &[0; 4]).is_err());
+    assert!(Mix::from_weights(100, &[1; 3]).is_err());
+    for unit in [1, 10, 100, 100_000, 300_000, 1_000_000] {
+        let mix = Mix::from_weights(10 * unit, &[1, 2, 3, 4]).unwrap();
+        assert_eq!(
+            mix,
+            Mix {
+                commands: unit,
+                journals: unit * 2,
+                flows: unit * 3,
+                editor: unit * 4
+            }
+        );
+        let mut kinds = json!({"command.imported":unit,"journal.entry":unit*2+10,"lake.observed":unit*3,"editor.reported":unit*4});
+        assert!(mix.matches(&kinds, 10));
+        kinds["lake.observed"] = json!(unit * 3 - 1);
+        kinds["editor.reported"] = json!(unit * 4 + 1);
+        assert!(!mix.matches(&kinds, 10));
+        if unit <= 100 {
+            let dir = tempfile::tempdir().unwrap();
+            let generated = mix.generate(dir.path()).unwrap();
+            for (format, count) in [("journald", unit * 2), ("integration-socket", unit * 4)] {
+                let input = generated
+                    .iter()
+                    .find(|input| input.format == format)
+                    .unwrap();
+                assert_eq!(fs::read_dir(&input.path).unwrap().count(), 1);
+                let path = input.path.join(inputs::SPOOL);
+                let mut digest = blake3::Hasher::new();
+                measurements::hash_input(&mut digest, input).unwrap();
+                let mut expected = blake3::Hasher::new();
+                measurements::hash_file(&mut expected, format, &path).unwrap();
+                assert_eq!(digest.finalize(), expected.finalize());
+                let data = fs::read(path).unwrap();
+                let mut rest = data.as_slice();
+                for i in 0..count {
+                    let (header, bytes) = rest.split_at(56);
+                    let len = u64::from_le_bytes(header[..8].try_into().unwrap());
+                    let (entry, next) = bytes.split_at(len as usize);
+                    let us = 1_600_000_000_000_000 + i * 1_000_000;
+                    assert_eq!(header[8..16], (us * 1000).to_le_bytes());
+                    assert_eq!(header[48..], (!len).to_le_bytes());
+                    assert_eq!(
+                        &header[16..48],
+                        blake3::hash(&[&header[..16], entry].concat()).as_bytes()
+                    );
+                    if format == "journald" {
+                        assert!(entry.starts_with(b"__CURSOR=measurement:"));
+                        assert!(entry.ends_with(b"\n\n"));
+                        assert!(
+                            std::str::from_utf8(entry)
+                                .unwrap()
+                                .contains(&format!("\n__REALTIME_TIMESTAMP={us}\n"))
+                        );
+                    } else {
+                        assert!(entry.ends_with(b"\n"));
+                        assert!(!entry[..entry.len() - 1].contains(&b'\n'));
+                        let event: Value = serde_json::from_slice(entry).unwrap();
+                        assert_eq!(event["event"], "BufEnter");
+                        assert_eq!(event["path"], format!("source/{i}.rs"));
+                    }
+                    rest = next;
+                }
+                assert!(rest.is_empty());
+            }
+            for (file, expected) in [
+                ("zsh_history".to_owned(), unit),
+                (format!("lake/{}", inputs::FLOWS), unit * 3),
+            ] {
+                assert_eq!(
+                    fs::read_to_string(dir.path().join(file))
+                        .unwrap()
+                        .lines()
+                        .count() as u64,
+                    expected
+                );
+            }
+        }
     }
 }

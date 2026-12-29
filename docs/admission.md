@@ -46,7 +46,7 @@ Replay commits each independent record range together with its progress, or roll
 - **A tombstone takes a new position** and keeps the event's original admission position in its skeleton. It never reuses an existing position.
 - **Every position is committed in PostgreSQL with the work it covers**: a derivation's with its outputs, the publisher's and each read model's with their work, source cursors and carry with their events. No position lives in NATS, so losing the broker loses no progress.
 - **A derivation version switch keeps reading order rising.** The switch restarts the derivation's position, and the outputs it admits next are ordered after every output it admitted before.
-- **Wakeups only shorten waits.** Readers wake when a commit is published and also poll, so a lost wakeup delays and never stalls.
+- **Wakeups only shorten waits.** Readers wake when a commit is published and also poll, so a lost wakeup delays and never stalls. Read models wake on every commit, so a search soon after a write finds it. Derivations, the publisher and signals wake at once after a pause and then at most once a second, so their own writes grow with time and not with the number of commits.
 
 The order in which bytes, rows and positions become durable is the [durability order](architecture.md#durability-order).
 

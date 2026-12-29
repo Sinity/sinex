@@ -39,20 +39,24 @@ async fn status(w: &World) -> Value {
     body["value"].clone()
 }
 
-/// A brief report must say what the full one says, including why Sinex is
-/// not healthy and what each source last recorded.
-#[devkit::test]
-async fn a_brief_status_is_part_of_the_full_one(db: devkit::pg::TestDatabase) {
-    let world = world(db).await;
-    let source = sinex_store::registry::Source {
-        name: "synthetic.export".into(),
+fn export(name: &str) -> sinex_store::registry::Source {
+    sinex_store::registry::Source {
+        name: name.into(),
         shapes: vec!["snapshot".into()],
         version: 1,
         event_types: vec!["command.executed".into()],
         purpose: "Synthetic import".into(),
         expect: sinex_model::Expectation::Export,
         expires_after: None,
-    };
+    }
+}
+
+/// A brief report must say what the full one says, including why Sinex is
+/// not healthy and what each source last recorded.
+#[devkit::test]
+async fn a_brief_status_is_part_of_the_full_one(db: devkit::pg::TestDatabase) {
+    let world = world(db).await;
+    let source = export("synthetic.export");
     sinex_store::registry::write_sources(&mut world.reads.acquire().await.unwrap(), &[source])
         .await
         .unwrap();
@@ -389,15 +393,7 @@ async fn status_reports_rate_while_catching_up(db: devkit::pg::TestDatabase) {
 #[devkit::test]
 async fn status_import_only_source_not_dead(db: devkit::pg::TestDatabase) {
     let world = world(db).await;
-    let source = sinex_store::registry::Source {
-        name: "synthetic.export".into(),
-        shapes: vec!["snapshot".into()],
-        version: 1,
-        event_types: vec!["command.executed".into()],
-        purpose: "Synthetic import".into(),
-        expect: sinex_model::Expectation::Export,
-        expires_after: None,
-    };
+    let source = export("synthetic.export");
     sinex_store::registry::write_sources(&mut world.reads.acquire().await.unwrap(), &[source])
         .await
         .unwrap();
@@ -407,6 +403,67 @@ async fn status_import_only_source_not_dead(db: devkit::pg::TestDatabase) {
     assert_eq!(status["sources"][0]["reason"], "not_present");
     assert_eq!(status["source_states"]["unavailable"], 1);
     assert_eq!(status["verdict"]["state"], "unknown");
+}
+
+#[devkit::test]
+async fn full_status_separates_export_receipt_from_each_products_last_activity(
+    db: devkit::pg::TestDatabase,
+) {
+    let world = world(db).await;
+    let products = [export("synthetic.first"), export("synthetic.second")];
+    sinex_store::registry::write_sources(&mut world.reads.acquire().await.unwrap(), &products)
+        .await
+        .unwrap();
+
+    // The first export arrived today, but its activity predates the second
+    // product's. Receipt is the UUIDv7 timestamp, activity is the command time.
+    let received = Timestamp::now().0.unix_timestamp();
+    let reading = |product: &str, minute, receipt: i64| {
+        let mut event = command(product, minute);
+        event.source = product.into();
+        event.id = sinex_model::EventId(uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            receipt.try_into().unwrap(),
+            0,
+        )));
+        event
+    };
+    let mut advanced = world.read_models.subscribe();
+    let seq = submit_events(
+        &world,
+        vec![
+            reading(&products[0].name, 17, received),
+            reading(&products[1].name, 94, received - 86_400),
+        ],
+    )
+    .await;
+    while sinex_store::commit_log::consumer_position(
+        &mut world.reads.acquire().await.unwrap(),
+        sinex_store::coverage::CONSUMER,
+    )
+    .await
+    .unwrap()
+        < seq
+    {
+        advanced.changed().await.unwrap();
+    }
+
+    let report = status(&world).await;
+    let rows = report["sources"].as_array().unwrap();
+    let age = |product: &str, receipt: i64, hour: &str| {
+        let row = rows.iter().find(|row| row["binding"] == product).unwrap();
+        let seen: jiff::Timestamp = row["last_seen"].as_str().unwrap().parse().unwrap();
+        let activity: jiff::Timestamp =
+            row["last_captured_hour"].as_str().unwrap().parse().unwrap();
+        assert_eq!(seen.as_second(), receipt, "{row}");
+        assert_eq!(activity, hour.parse::<jiff::Timestamp>().unwrap(), "{row}");
+        row["export_age"].as_i64().unwrap()
+    };
+    // Both rows use the same evaluation instant, independent of how long
+    // admission and coverage indexing took.
+    let first = age(&products[0].name, received, "2026-09-14T08:00:00Z");
+    let second = age(&products[1].name, received - 86_400, "2026-09-14T09:00:00Z");
+    assert_eq!(second - first, 86_400);
 }
 
 #[devkit::test]
@@ -784,7 +841,7 @@ fn every_problem_is_a_reason_and_only_degrading_ones_set_the_verdict() {
     );
     let problems = vec![
         Problem {
-            reason: "producer synthetic: latest malformed frame f: bad".into(),
+            reason: "producer synthetic: latest malformed frame at receipt 7".into(),
             degrades: false,
         },
         Problem {
@@ -1021,4 +1078,29 @@ async fn storage_status_reports_the_last_measurement_without_committed_samples(
             .iter()
             .any(|d| d["reason"] == "unreadable" && d["available_bytes"].is_null())
     );
+}
+
+#[test]
+fn sources_that_stopped_or_wait_are_reasons_and_absent_ones_only_counted() {
+    let source = |binding: &str, state: &str, reason: &str| json!({"binding": binding, "state": state, "reason": reason});
+    let status = crate::api::status_fields(
+        &[],
+        &[
+            source("work.first", "unavailable", "permission denied"),
+            source("work.second", "waiting", "history waits for acceptance"),
+            source("work.third", "unavailable", "not_present"),
+        ],
+        &sinex_query::Context::utc(jiff::Timestamp::now()),
+        &Default::default(),
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        status["reasons"],
+        json!([
+            "sources unavailable: work.first",
+            "sources waiting: work.second"
+        ])
+    );
+    assert_eq!(status["source_states"]["unavailable"], 2);
 }

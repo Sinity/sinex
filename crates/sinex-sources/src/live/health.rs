@@ -22,7 +22,10 @@ pub(super) fn initialize(
     Ok(spool_health::register(&binding.input, initial))
 }
 
-fn snapshot(positions: &Path, bindings: &[(Binding, Counter)]) -> Result<(), String> {
+/// How old the written report may be while only its counts move.
+const REFRESH: Duration = Duration::from_secs(10);
+
+fn read(bindings: &[(Binding, Counter)]) -> Value {
     // Streams that cannot run, planned or not: a stream whose program or
     // socket is missing has no capture and no spool counter, and reads as
     // quiet everywhere else.
@@ -61,11 +64,11 @@ fn snapshot(positions: &Path, bindings: &[(Binding, Counter)]) -> Result<(), Str
             })
         })
         .collect();
-    let report = serde_json::json!({
-        "observed_at": sinex_model::Timestamp::now(),
-        "spools": spools,
-        "unable_to_run": unable_to_run,
-    });
+    serde_json::json!({"spools": spools, "unable_to_run": unable_to_run})
+}
+
+fn write(positions: &Path, mut report: Value) -> Result<(), String> {
+    report["observed_at"] = serde_json::json!(sinex_model::Timestamp::now());
     let root = positions
         .parent()
         .ok_or("positions need a state directory")?;
@@ -84,12 +87,25 @@ pub(super) async fn report(
     positions: &Path,
     bindings: tokio::sync::watch::Receiver<Vec<(Binding, Counter)>>,
 ) -> Result<(), String> {
+    let mut written: Option<(Instant, Value)> = None;
     loop {
-        let positions = positions.to_owned();
-        let bindings = bindings.borrow().clone();
-        tokio::task::spawn_blocking(move || snapshot(&positions, &bindings))
-            .await
-            .map_err(|e| e.to_string())??;
+        let report = read(&bindings.borrow());
+        let mut state = report.clone();
+        for spool in state["spools"].as_array_mut().expect("a list") {
+            spool["unpublished"] = Value::Null;
+        }
+        // Counts move with every record. Only a changed state is written at
+        // once, or a busy stream would replace the file at every look.
+        if written
+            .as_ref()
+            .is_none_or(|(at, before)| at.elapsed() >= REFRESH || *before != state)
+        {
+            let positions = positions.to_owned();
+            tokio::task::spawn_blocking(move || write(&positions, report))
+                .await
+                .map_err(|e| e.to_string())??;
+            written = Some((Instant::now(), state));
+        }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }

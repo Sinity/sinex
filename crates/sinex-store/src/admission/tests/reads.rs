@@ -534,3 +534,55 @@ async fn a_shared_output_retires_only_after_its_last_key_leaves(db: devkit::pg::
         assert_eq!((retained_memberships, archived), (2, true));
     }
 }
+
+/// Recomputing a key that reads the same spans leaves its rows alone, the
+/// read of unknown times with its null span included.
+#[devkit::test]
+async fn replacing_reads_writes_only_the_rows_that_differ(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let (kept, other) = (json!("kept"), json!("other"));
+    let same = [
+        between(Kind::all(KIND), Some(10), Some(20), false),
+        between(Kind::all(KIND), None, Some(5), false),
+        Read {
+            kind: Kind::all(KIND),
+            span: Span::UnknownTime,
+        },
+    ];
+    let first = between(Kind::all(KIND), Some(30), Some(40), false);
+    let second = between(Kind::all(KIND), Some(30), Some(50), false);
+    let rows = async |conn: &mut PgConnection| {
+        sqlx::query_as::<_, (Value, Option<String>, String)>(
+            "SELECT key, span::text, ctid::text FROM derivation.reads WHERE derivation = $1
+             ORDER BY key, span",
+        )
+        .bind(NAME)
+        .fetch_all(conn)
+        .await
+        .unwrap()
+    };
+    let all = [same.as_slice(), std::slice::from_ref(&first)].concat();
+    for reads in [&all, &all] {
+        crate::reads::replace(&mut conn, NAME, &[(&kept, reads), (&other, &same)])
+            .await
+            .unwrap();
+    }
+    let before = rows(&mut conn).await;
+    assert_eq!(before.len(), 7);
+    let changed = [same.as_slice(), std::slice::from_ref(&second)].concat();
+    crate::reads::replace(&mut conn, NAME, &[(&kept, &changed)])
+        .await
+        .unwrap();
+    let after = rows(&mut conn).await;
+    assert_eq!(after.len(), 7);
+    assert_eq!(after.iter().filter(|row| before.contains(row)).count(), 6);
+    // Only the first replacement and the changed one wrote rows.
+    let inserted: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT xmin::text) FROM derivation.reads WHERE derivation = $1",
+    )
+    .bind(NAME)
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(inserted, 2);
+}

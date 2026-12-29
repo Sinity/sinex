@@ -248,10 +248,14 @@ Polylogue's `brief` packages AI work and can carry Sinex's here pack.
 Three nested tools carry every operation an agent may use:
 
 - `sinex_read`: reads, including rows, recall, status, help and read-only SQL;
-- `sinex_write`: those plus authored writes, reversible lifecycle steps and staging
-  paths or text;
-- `sinex_act`: those plus URL staging, work resume, tombstone preview or confirmation
-  and interrupting requests.
+- `sinex_write` adds authored writes, reversible lifecycle steps, staging and resume.
+- `sinex_act` also offers the moment note step with operator credentials.
+
+Discovery lists the required arguments of each operation and step. For optional
+fields and examples call `sinex_read` with
+`{"operation":"help","arguments":{"operation":"library_curate"}}`.
+Omit the inner operation for the full guide. The client answers help locally.
+Direct operations such as replay and tombstoning are outside these tools.
 
 A call needing more than its tool offers is refused with the tool that can run it and
 the same request ready to send. Tool access and credential roles are separate checks
@@ -323,8 +327,10 @@ verdict.
 Each telemetry sample of a derivation the running daemon computes also carries
 what its runner did since the previous sample: `keys_computed`,
 `inputs_read`, `outputs_written`, and `read_s`, `compute_s` and `write_s`.
-They are zero for an interval without work and absent when the runner's counts
-are unavailable.
+Both per-event and keyed runners measure read, compute and write time.
+`outputs_written` counts newly admitted readings. A repeated offer, a refusal
+or a superseded input can take work without writing a reading. The counters
+are zero for an idle interval and absent when the runner is unavailable.
 
 The report also carries every source row with counts per [input state](sources.md#input-states),
 [waiting histories](sources.md#capture-by-default), derivation versions, exclusions

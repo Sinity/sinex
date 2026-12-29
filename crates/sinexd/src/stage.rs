@@ -562,7 +562,7 @@ impl Staging<'_> {
                                 &mut progress,
                                 index,
                                 &binding.source,
-                                &error.to_string(),
+                                (&error.category(), &error.to_string()),
                                 &mut failures,
                             );
                         }
@@ -593,7 +593,13 @@ impl Staging<'_> {
                             product.accounting.add(&totals.accounting);
                             if let Err(imbalance) = product.accounting.balanced() {
                                 let error = format!("accounting does not balance: {imbalance}");
-                                fail(&mut progress, index, &source, &error, &mut failures);
+                                fail(
+                                    &mut progress,
+                                    index,
+                                    &source,
+                                    ("unbalanced accounting", &error),
+                                    &mut failures,
+                                );
                             }
                             match per_source.iter_mut().find(|(s, _)| *s == source) {
                                 Some((_, t)) => t.add(totals),
@@ -604,7 +610,7 @@ impl Staging<'_> {
                             &mut progress,
                             index,
                             &source,
-                            &error.to_string(),
+                            (&error.category(), &error.to_string()),
                             &mut failures,
                         ),
                     }
@@ -792,12 +798,13 @@ fn prepare_unparsed_file(
     Ok((blobs.put_prepared(prepared)?, length, observation))
 }
 
-/// `source`'s binding of file `index` failed with `error`.
+/// `source`'s binding of file `index` failed: the category of the error and
+/// its text.
 fn fail(
     progress: &mut Progress,
     index: usize,
     source: &str,
-    error: &str,
+    (category, error): (&str, &str),
     failures: &mut Vec<String>,
 ) {
     let file = &mut progress.plan.files[index];
@@ -807,6 +814,7 @@ fn fail(
         .or_default();
     product.state = ProductState::Failed;
     product.error = Some(error.to_owned());
+    product.category = Some(category.to_owned());
     failures.push(format!("{} ({source}): {error}", file.path.display()));
 }
 
@@ -976,7 +984,7 @@ pub(crate) async fn drive(
             .unwrap_or((serde_json::Value::Null, serde_json::Value::Null));
         let poll_started = Instant::now();
         let polled = reader.acquire(cursor.clone(), priority);
-        let (mut acquired, more, looked) = if reader.remote {
+        let result = if reader.remote {
             // A provider can keep a poll waiting for minutes. Nothing of it is
             // stored yet, so a stop leaves the answer unread.
             tokio::select! {
@@ -990,13 +998,13 @@ pub(crate) async fn drive(
             polled.await?
         };
         totals.poll_time += poll_started.elapsed();
-        if !looked {
+        let Some((mut acquired, more)) = result else {
             // The reader held off and asked nothing: nothing was observed,
             // so nothing is stored. When no poll of this read looked, the
             // outcome on record stands.
             totals.held = !looked_before;
             break true;
-        }
+        };
         looked_before = true;
         drivers::note_previous_through(&cursor, &mut acquired);
         let carry = material.carry(read_conn, binding, carry, &acquired).await?;

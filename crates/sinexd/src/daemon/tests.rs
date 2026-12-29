@@ -736,3 +736,57 @@ async fn shutdown_reports_a_task_that_failed_while_stopping() {
     let failure = failure.expect("the writer's failure is reported");
     assert!(failure.to_string().contains("commit failed"), "{failure}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn commits_reach_followers_at_once_after_a_pause_and_then_once_a_second() {
+    let (commits, receiver) = watch::channel(0u64);
+    let mut followed = gathered(receiver);
+    let start = tokio::time::Instant::now();
+    let source = tokio::spawn(async move {
+        // Two seconds of a commit every 50 ms, a pause, then one more.
+        for _ in 0..40 {
+            commits.send_modify(|n| *n += 1);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        commits.send_modify(|n| *n += 1);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    });
+    let mut wakes = Vec::new();
+    while followed.changed().await.is_ok() {
+        wakes.push((start.elapsed().as_secs(), *followed.borrow_and_update()));
+    }
+    source.await.unwrap();
+    let seconds: Vec<_> = wakes.iter().map(|(at, _)| *at).collect();
+    assert_eq!(seconds, [0, 1, 2, 10], "{wakes:?}");
+    // The last wake of a burst covers all of it.
+    assert_eq!(wakes[2].1, 40, "{wakes:?}");
+    assert_eq!(wakes[3].1, 41, "{wakes:?}");
+}
+
+#[devkit::test]
+async fn only_followers_leave_their_commits_to_the_next_flush(db: devkit::pg::TestDatabase) {
+    let url = db.url(None);
+    // The test cluster has it off for everybody, a deployment on.
+    let mut owner = connect(&url, "test").await.unwrap();
+    sqlx::raw_sql(&format!(
+        "ALTER DATABASE \"{}\" SET synchronous_commit = on",
+        db.name
+    ))
+    .execute(&mut owner)
+    .await
+    .unwrap();
+    for (mut conn, expected) in [
+        (connect(&url, "sinex.writer").await.unwrap(), "on"),
+        (
+            connect_follower(&url, "sinex.publisher").await.unwrap(),
+            "off",
+        ),
+    ] {
+        let setting: String = sqlx::query_scalar("SHOW synchronous_commit")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(setting, expected);
+    }
+}

@@ -141,6 +141,32 @@ impl Position {
     }
 }
 
+/// Encode the material's bytes again from its range in the spool. False when
+/// the range is shorter than when it was captured or holds other bytes.
+fn encode_spooled(
+    source: &CapturedRange,
+    length: u64,
+    snapshots: &Snapshots,
+) -> Result<bool, String> {
+    let mut file = std::fs::File::open(&source.path).map_err(|error| error.to_string())?;
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(source.offset))
+        .map_err(|error| error.to_string())?;
+    let mut bytes = file.take(source.length);
+    let blob = if source.length == length {
+        snapshots.put_reader(bytes)?
+    } else {
+        let decoded =
+            drivers::live_stream::material_bytes(&mut bytes).map_err(|error| error.to_string())?;
+        // A short range of bare payload has the right hash without being
+        // the captured frames.
+        if bytes.limit() != 0 {
+            return Ok(false);
+        }
+        snapshots.put_reader(decoded.as_slice())?
+    };
+    Ok(blob == source.blob)
+}
+
 /// A batch being sent: its frames and the position after them. Written
 /// and synced to disk before the first frame goes out and removed once the position is
 /// saved.
@@ -421,7 +447,8 @@ impl Producer {
                     kind,
                 });
             }
-            if !self.resumed.contains(binding) {
+            let restarting = !self.resumed.contains(binding);
+            if restarting || matches!(batch.frames.first(), Some(Ingress::Material { .. })) {
                 if let Some(frame) = batch.frames.first_mut() {
                     let body = serde_json::to_vec(frame).expect("frame serializes");
                     let prepared = self.frame_for_message(frame.clone(), &body);
@@ -458,11 +485,28 @@ impl Producer {
                         ) || (kind == Some(FrameRefusal::Content)
                             && matches!(frame, Ingress::Material { .. }))
                     };
-                    if retryable(batch.refusal)
-                        || recorded
-                            .iter()
-                            .filter_map(Acknowledgment::refusal)
-                            .any(|(kind, _)| retryable(Some(kind)))
+                    if let Ingress::Material { material, .. } = &*frame
+                        && recorded.iter().any(|ack| {
+                            matches!(
+                                &ack.result,
+                                sinex_protocol::FrameResult::Admitted { material: Some(id), .. }
+                                    if *id == material.id
+                            )
+                        })
+                    {
+                        // The authenticated receipt above matched the exact frame
+                        // body. Its spool tail can have vanished in the crash.
+                        self.clear_frame_directories(&[prepared], store)?;
+                        batch.frames.remove(0);
+                        batch.mismatch = None;
+                        batch.refusal = None;
+                        self.frames_changed(binding, batch.frames.len());
+                    } else if restarting
+                        && (retryable(batch.refusal)
+                            || recorded
+                                .iter()
+                                .filter_map(Acknowledgment::refusal)
+                                .any(|(kind, _)| retryable(Some(kind))))
                     {
                         retry(frame);
                         batch.refusal = None;
@@ -619,7 +663,8 @@ impl Producer {
             batch.frames.remove(0);
             batch.refusal = None;
             batch.mismatch = None;
-            batch.save(state, binding)?;
+            // Keep the original batch until its position is durable. A retry
+            // reuses the same identities and receipts for its accepted prefix.
             self.frames_changed(binding, batch.frames.len());
             if let Some(transfer) = &transfer {
                 self.clear_frame_directories(std::slice::from_ref(transfer), store)?;
@@ -634,51 +679,46 @@ impl Producer {
         sources: &[CapturedRange],
         store: &Store,
     ) -> Result<Ingress, Error> {
-        let snapshots = Snapshots::new()?;
+        let snapshots = Snapshots::default();
         let Ingress::Material { material, .. } = frame else {
             return self.prepare(frame.clone(), &snapshots, store);
         };
-        let mismatch = || Error::Refused {
-            frame: frame.frame().into(),
-            reason: "spool bytes differ from the captured range".into(),
-            recorded: false,
-            kind: FrameRefusal::Bytes,
-        };
         for source in sources.iter().filter(|source| source.blob == material.blob) {
-            let blob = match std::fs::File::open(&source.path) {
-                Ok(mut file) => {
-                    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(source.offset))
-                        .map_err(|e| Error::Local(e.to_string()))?;
-                    let mut bytes = file.take(source.length);
-                    if source.length == material.length {
-                        snapshots.put_reader(bytes)
-                    } else {
-                        let decoded = drivers::live_stream::material_bytes(&mut bytes)
-                            .map_err(|e| Error::Local(e.to_string()))?;
-                        if bytes.limit() != 0 {
-                            return Err(mismatch());
-                        }
-                        snapshots.put_reader(decoded.as_slice())
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    let body = serde_json::to_vec(frame).expect("frame serializes");
-                    let prepared = self.frame_for_message(frame.clone(), &body);
-                    let bytes = frame_bytes::reader(
-                        self.frame_root(store),
-                        &self.name,
-                        prepared.frame(),
-                        &source.blob,
-                        material.length,
-                    )
-                    .map_err(|e| Error::Local(e.to_string()))?;
-                    snapshots.put_reader(bytes)
-                }
-                Err(error) => return Err(Error::Local(error.to_string())),
+            let from_spool = encode_spooled(source, material.length, &snapshots);
+            if matches!(from_spool, Ok(true)) {
+                continue;
             }
-            .map_err(Error::Local)?;
-            if blob != source.blob {
-                return Err(mismatch());
+            // A power loss can take the end of the spool, which is synced
+            // later than the copy in the frame directory.
+            let body = serde_json::to_vec(frame).expect("frame serializes");
+            let prepared = self.frame_for_message(frame.clone(), &body);
+            let copy = frame_bytes::reader(
+                self.frame_root(store),
+                &self.name,
+                prepared.frame(),
+                &source.blob,
+                material.length,
+            );
+            let held = match copy {
+                Ok(bytes) => snapshots.put_reader(bytes).map_err(Error::Local)? == source.blob,
+                Err(frame_bytes::Error::Mismatch(_) | frame_bytes::Error::Invalid(_)) => false,
+                Err(frame_bytes::Error::Storage(error))
+                    if error.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    false
+                }
+                // The copy may still be good. Its frame keeps the name it is
+                // stored under, and a later try reads it again.
+                Err(error) => return Err(Error::Local(error.to_string())),
+            };
+            if !held {
+                from_spool.map_err(Error::Local)?;
+                return Err(Error::Refused {
+                    frame: frame.frame().into(),
+                    reason: "spool bytes differ from the captured range".into(),
+                    recorded: false,
+                    kind: FrameRefusal::Bytes,
+                });
             }
         }
         self.prepare(frame.clone(), &snapshots, store)
@@ -818,7 +858,7 @@ impl Producer {
                 "sealed producer storage is unsupported".into(),
             ));
         }
-        let snapshots = Snapshots::new()?;
+        let snapshots = Snapshots::default();
         let batches = drivers::batches(
             source,
             binding,

@@ -151,6 +151,21 @@ pub struct Saved {
     pub checkpoint: Checkpoint,
 }
 
+/// The saved checkpoint's revision alone, to tell whether another step
+/// committed since it was read.
+pub async fn revision(conn: &mut PgConnection, host: &str) -> Result<Option<u64>> {
+    sqlx::query_scalar::<_, i64>("SELECT revision FROM core.signal_checkpoints WHERE host=$1")
+        .bind(host)
+        .fetch_optional(conn)
+        .await?
+        .map(|revision| {
+            u64::try_from(revision).map_err(|error| {
+                Error::Invalid(format!("negative watch checkpoint revision: {error}"))
+            })
+        })
+        .transpose()
+}
+
 pub async fn load(conn: &mut PgConnection, host: &str) -> Result<Option<Saved>> {
     let row: Option<(i64, serde_json::Value)> =
         sqlx::query_as("SELECT revision,state FROM core.signal_checkpoints WHERE host=$1")

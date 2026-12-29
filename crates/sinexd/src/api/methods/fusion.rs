@@ -165,7 +165,7 @@ impl Api {
         a: String,
         b: String,
     ) -> Result<Value> {
-        if !caller.grants.split(',').any(|g| g == "guarded") {
+        if !caller.holds("guarded") {
             return Err(Error::refused(
                 "duplicate decisions cite guarded records and need the guarded grant",
             ));

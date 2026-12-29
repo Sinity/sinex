@@ -40,7 +40,7 @@ impl PolledReader {
         &self,
         cursor: Value,
         priority: crate::writer::Priority,
-    ) -> Result<(drivers::Acquired, bool, bool)> {
+    ) -> Result<Option<(drivers::Acquired, bool)>> {
         let cursor = match (&self.start, cursor) {
             (Some(start), Value::Null) => start.clone(),
             (_, cursor) => cursor,
@@ -50,9 +50,16 @@ impl PolledReader {
             let mut reader = reader
                 .lock()
                 .map_err(|error| Error::internal(format!("{STOPPED}: {error}")))?;
-            let acquired = reader.poll(&cursor)?;
-            let more = reader.has_more();
-            Ok::<_, Error>((acquired, more, reader.looked()))
+            let acquired = if priority == crate::writer::Priority::Live {
+                let turn = reader.poll_live(&cursor, std::time::Instant::now())?;
+                let std::ops::ControlFlow::Continue(acquired) = turn else {
+                    return Ok(None);
+                };
+                acquired
+            } else {
+                reader.poll(&cursor)?
+            };
+            Ok::<_, Error>(reader.looked().then(|| (acquired, reader.has_more())))
         })
         .await?
     }

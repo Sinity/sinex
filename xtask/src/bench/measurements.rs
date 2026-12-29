@@ -2,7 +2,7 @@ use super::*;
 use devkit::daemon::Daemon;
 use devkit::user_manager::{self, systemctl};
 use std::collections::BTreeMap;
-use std::io::{BufWriter, Read, Write as _};
+use std::io::{Read, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::process::Stdio;
 use std::time::Duration;
@@ -191,13 +191,13 @@ pub(super) fn normalize_statements(statements: &Value, batches: Option<u64>) -> 
     json!(normalized)
 }
 
-pub(super) fn wal_delta(before: &Value, after: &Value) -> Option<u64> {
+pub(super) fn wal_delta(before: &Value, after: &Value, counter: &str) -> Option<u64> {
     if before["wal"]["stats_reset"] != after["wal"]["stats_reset"] {
         return None;
     }
-    after["wal"]["wal_bytes"]
+    after["wal"][counter]
         .as_u64()?
-        .checked_sub(before["wal"]["wal_bytes"].as_u64()?)
+        .checked_sub(before["wal"][counter].as_u64()?)
 }
 
 pub(super) fn environment(out: &Path) -> Value {
@@ -225,73 +225,27 @@ pub(super) struct SyntheticInput {
     pub path: PathBuf,
 }
 
-pub(super) fn synthetic_inputs(
-    out: &Path,
-    events: u64,
-    mixed: bool,
-) -> Result<Vec<SyntheticInput>, String> {
-    let commands = if mixed { events / 3 } else { events };
-    let path = out.join("zsh_history");
-    let mut history = BufWriter::new(fs::File::create(&path).map_err(|e| e.to_string())?);
-    for i in 0..commands {
-        if mixed && i % 2 == 0 {
-            writeln!(history, "echo untimed synthetic {i}").map_err(|e| e.to_string())?;
-            continue;
-        }
-        writeln!(history, ": {}:0;echo synthetic {i}", 1_600_000_000 + i * 60)
-            .map_err(|e| e.to_string())?;
+// Frame each file by logical role and byte length. Names of temporary
+// directories, host paths and execution timings are not workload identity.
+pub(super) fn hash_file(hash: &mut blake3::Hasher, role: &str, path: &Path) -> Result<(), String> {
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    hash.update(&(role.len() as u64).to_le_bytes())
+        .update(role.as_bytes())
+        .update(&size.to_le_bytes());
+    if std::io::copy(&mut file, hash).map_err(|e| e.to_string())? != size {
+        return Err("generated input changed while hashing".into());
     }
-    history.flush().map_err(|e| e.to_string())?;
-    let mut inputs = vec![SyntheticInput {
-        format: "zsh",
-        path,
-    }];
-    if mixed {
-        inputs.push(journal_input(out, events - commands, "measurement")?);
-    }
-    Ok(inputs)
+    Ok(())
 }
 
-pub(super) fn journal_input(
-    out: &Path,
-    events: u64,
-    namespace: &str,
-) -> Result<SyntheticInput, String> {
-    let path = out.join("journal");
-    fs::create_dir(&path).map_err(|e| e.to_string())?;
-    let create = |extension| {
-        fs::File::create(path.join(format!("000000000000.{extension}")))
-            .map(BufWriter::new)
-            .map_err(|e| e.to_string())
+pub(super) fn hash_input(hash: &mut blake3::Hasher, input: &SyntheticInput) -> Result<(), String> {
+    let path = match input.format {
+        "journald" | "integration-socket" => input.path.join(inputs::SPOOL),
+        "sinnix-lake" => input.path.join(inputs::FLOWS),
+        _ => input.path.clone(),
     };
-    let mut file = create("stream")?;
-    let mut times = create("times")?;
-    let mut end = 0u64;
-    for i in 0..events {
-        // Multiplication permutes the keys so ordered input does not make
-        // equivalence-index insertion sequential.
-        let key = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let message = format!(
-            "synthetic café record {i} {}",
-            "payload ".repeat((i % 257) as usize)
-        );
-        let us = 1_600_000_000_000_000u64 + i * 1_000_000;
-        let entry = format!(
-            "__CURSOR={namespace}:s={key:016x};i={i}\n__REALTIME_TIMESTAMP={us}\nMESSAGE={message}\nPRIORITY=6\n\n"
-        );
-        end += entry.len() as u64;
-        file.write_all(entry.as_bytes())
-            .and_then(|()| times.write_all(&end.to_le_bytes()))
-            .and_then(|()| times.write_all(&(us * 1000).to_le_bytes()))
-            .map_err(|e| e.to_string())?;
-    }
-    file.flush()
-        .and_then(|()| times.flush())
-        .map_err(|e| e.to_string())?;
-    Ok(SyntheticInput {
-        format: "journald",
-        path,
-    })
+    hash_file(hash, input.format, &path)
 }
 
 pub(super) fn source_totals(result: &Value) -> Value {
@@ -335,6 +289,17 @@ pub(super) fn source_totals(result: &Value) -> Value {
         totals.insert("admission_events_per_s".into(), json!(n / s));
     }
     json!(totals)
+}
+
+/// Compare the real sample with generated inputs after timing. Bucket
+/// serialized payload lengths by powers of two without retaining text.
+pub(super) fn population_profile(cluster: &Cluster) -> Result<Value, String> {
+    query(cluster, "SELECT coalesce(json_agg(p ORDER BY event_type,bytes_power_of_two), '[]'::json) FROM (
+        SELECT event_type, floor(log(2,octet_length(payload::text)::numeric))::int AS bytes_power_of_two,
+          count(*) AS events, count(equivalence_key) AS keyed,
+          count(*) FILTER(WHERE material_id IS NULL) AS derived,
+          sum(CASE WHEN material_id IS NULL THEN cardinality(core.event_parent_ids(id)) ELSE 0 END) AS parents
+        FROM core.events GROUP BY 1,2) p")
 }
 
 pub(super) fn correctness(cluster: &Cluster, events: u64) -> Result<Value, String> {
@@ -533,6 +498,35 @@ impl ConsumerCounts {
     }
 }
 
+// These are the generated sources' known search contracts. In particular
+// the first two journal entries contribute zero and two pieces. A count of
+// two would also pass if the reader wrote one for each.
+fn search_population(cluster: &Cluster) -> Result<Value, String> {
+    let result = query(
+        cluster,
+        "WITH expected AS (
+        SELECT id AS event_id, 0 AS part FROM core.events
+        WHERE event_type IN ('command.imported','command.fused') OR
+          (event_type='journal.entry' AND payload->>'message' <> '')
+        UNION ALL SELECT id, 1 FROM core.events
+        WHERE event_type='journal.entry' AND payload->>'message'=repeat('payload ',4097)
+      ), missing AS (
+        SELECT * FROM expected EXCEPT ALL SELECT event_id,part FROM core.search_text
+      ), extra AS (
+        SELECT event_id,part FROM core.search_text EXCEPT ALL SELECT * FROM expected
+      )
+      SELECT json_build_object('ids',(SELECT count(DISTINCT event_id) FROM expected),
+        'pieces',(SELECT count(*) FROM expected),'missing',(SELECT count(*) FROM missing),
+        'extra',(SELECT count(*) FROM extra))",
+    )?;
+    if result["missing"] != 0 || result["extra"] != 0 {
+        return Err(format!(
+            "search pieces do not match the generated events: {result}"
+        ));
+    }
+    Ok(result)
+}
+
 fn consumer_positions(cluster: &Cluster) -> Result<Value, String> {
     query(cluster, "SELECT json_build_object('admitted', (SELECT coalesce(sum(events),0) FROM core.source_counts WHERE source <> 'source.observation'),
         'coverage', (SELECT coalesce(sum(events),0) FROM core.source_counts WHERE source = 'source.observation'),
@@ -543,11 +537,14 @@ fn consumer_positions(cluster: &Cluster) -> Result<Value, String> {
 
 /// The publisher's position names the confirmed stream it publishes to; a
 /// run has one.
-fn publisher_caught_up(positions: &Value) -> bool {
-    positions["publisher"]
-        .as_u64()
-        .zip(positions["final_commit"].as_u64())
-        .is_some_and(|(position, head)| position == head)
+fn caught_up(positions: &Value) -> (bool, bool) {
+    let at_head = |key: &str| {
+        positions[key]
+            .as_u64()
+            .zip(positions["final_commit"].as_u64())
+            .is_some_and(|(position, head)| position == head)
+    };
+    (at_head("search"), at_head("publisher"))
 }
 
 pub(crate) fn consumer_sources(
@@ -576,7 +573,10 @@ pub(crate) fn consumer_sources(
             .into_iter()
             .flatten()
             .filter_map(|entry| entry["format"].as_str())
-            .any(|format| discovered.contains_key(format))
+            .any(|format| {
+                discovered.contains_key(format)
+                    && (format != "sinnix-lake" || name == "network.netflow")
+            })
         {
             sources.insert(name.into(), json!({"class":"open"}));
         } else {
@@ -589,6 +589,19 @@ pub(crate) fn consumer_sources(
     Ok(
         json!({"discovery":{"inputs":discovered}, "exclude":exclude, "sources":sources, "derivations":derivations}),
     )
+}
+
+/// This stream starts empty for each workload. The publisher can
+/// discard an old prefix before a large run ends, so its retained length
+/// cannot stand for the number of acknowledgements.
+fn confirmed_stream(nats: &Value) -> Option<(u64, u64)> {
+    let stream = nats["account_details"]
+        .as_array()?
+        .iter()
+        .flat_map(|a| a["stream_detail"].as_array().into_iter().flatten())
+        .find(|s| s["name"] == "BENCH_CONFIRMED")?;
+    let state = &stream["state"];
+    Some((state["last_seq"].as_u64()?, state["messages"].as_u64()?))
 }
 
 pub(super) fn with_consumers(
@@ -655,10 +668,8 @@ pub(super) fn with_consumers(
         "sources.json",
         &consumer_sources(&catalog, &discovered)?,
     )?;
-    let runtime = tempfile::Builder::new()
-        .prefix("r")
-        .tempdir_in(out)
-        .map_err(|error| error.to_string())?;
+    // Keep the API socket under the same short private root as PostgreSQL.
+    let runtime = tempfile::tempdir_in(cluster.socket.path()).map_err(|e| e.to_string())?;
     let daemon_log = fs::File::create(out.join("daemon.log")).map_err(|e| e.to_string())?;
     let not_capped = user_manager::available().err();
     let unit = not_capped
@@ -793,28 +804,25 @@ pub(super) fn with_consumers(
             if full && ready && admission_s.is_none() {
                 admission_s = Some(elapsed);
             }
-            if full
-                && ready
-                && positions["search"] == positions["final_commit"]
-                && search_s.is_none()
-            {
-                search_s = Some(elapsed);
+            // Coverage can advance the head between observations. Only keep
+            // completion times while both consumers still cover that head.
+            let (search, published) = caught_up(&positions);
+            if full && ready && search {
+                search_s.get_or_insert(elapsed);
+            } else {
+                search_s = None;
             }
-            if full && ready && publisher_caught_up(&positions) && publication_s.is_none() {
-                publication_s = Some(elapsed);
+            if full && ready && published {
+                publication_s.get_or_insert(elapsed);
+            } else {
+                publication_s = None;
             }
             samples.push(json!({"seconds": elapsed, "ready": ready, "positions": positions}));
             if admission_s.is_some() && search_s.is_some() && publication_s.is_some() {
                 save(out, "consumer-positions.json", &json!(samples))?;
                 let nats = monitor(monitoring)?;
                 save(out, "nats.json", &nats)?;
-                let messages = nats["account_details"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|a| a["stream_detail"].as_array().into_iter().flatten())
-                    .find(|s| s["name"] == "BENCH_CONFIRMED")
-                    .and_then(|s| s["state"]["messages"].as_u64());
+                let confirmed = confirmed_stream(&nats);
                 let expected_messages = expected
                     .messages
                     .checked_add(
@@ -823,25 +831,26 @@ pub(super) fn with_consumers(
                             .ok_or("missing coverage count")?,
                     )
                     .ok_or("message count overflow")?;
-                if messages.is_none_or(|messages| messages < expected_messages) {
+                let Some((last, retained)) =
+                    confirmed.filter(|&(last, _)| last >= expected_messages)
+                else {
                     publication_s = None;
                     std::thread::sleep(Duration::from_millis(200));
                     continue;
-                }
+                };
                 let correctness = correctness(cluster, expected.events)?;
-                if correctness["events"].as_u64() != Some(expected.events)
-                    || correctness["search_rows"].as_u64() != Some(expected.events)
-                {
-                    return Err("stored and searched event counts do not match the workload".into());
+                if correctness["events"].as_u64() != Some(expected.events) {
+                    return Err("stored event count does not match the workload".into());
                 }
+                let search = search_population(cluster)?;
                 return Ok(
                     json!({"peak_rss_mb": peak_rss_mb, "scope_memory_peak_bytes": memory_peak_bytes, "memory_cap_not_applied": not_capped,
                         "consumers": {"setup_s": setup_s, "complete_wall_s": elapsed, "admission_s": admission_s, "search_s": search_s, "publisher_s": publication_s,
                     "search_catch_up_s": search_s.zip(admission_s).map(|(s,a)| s-a),
                     "publisher_catch_up_s": publication_s.zip(admission_s).map(|(p,a)| p-a),
-                    "acknowledged_events": expected.events, "confirmed_messages": messages,
+                    "positions": positions, "search_population": search, "acknowledged_events": expected.events, "last_confirmed_sequence": last,"retained_messages":retained,
                     "expected_messages": expected_messages,
-                    "additional_messages": messages.map(|messages| messages - expected_messages),
+                    "additional_messages": last - expected_messages,
                     "position_resolution_s": 0.2}}),
                 );
             }
@@ -940,7 +949,7 @@ pub(super) fn summarize_batches(batches: &[Value]) -> Value {
                         stage,
                         json!({"samples": samples.len(), "total_ms": samples.iter().sum::<f64>(),
                 "mean_ms": samples.iter().sum::<f64>() / samples.len() as f64,
-                "p50_ms": percentile(0.5), "p95_ms": percentile(0.95)}),
+                "p50_ms": percentile(0.5), "p95_ms": percentile(0.95), "p99_ms": percentile(0.99)}),
                     )
                 })
                 .collect();
@@ -1061,6 +1070,46 @@ pub(super) fn stored_bytes(before: &Value, after: &Value, events: u64) -> Value 
     json!({"bytes": total, "per_event": per_event(total), "tables": tables})
 }
 
+// Count decimal suffixes from the generator, independently of PostgreSQL
+// tokenization and indexing. Only timed commands start with "echo synthetic".
+pub(super) fn verify_probes(
+    probes: &Value,
+    commands: u64,
+    journals: u64,
+    prefill: u64,
+    mixed: bool,
+) -> Result<(), String> {
+    let mut expected = [0_u64; 4];
+    for n in 0..commands {
+        let text = n.to_string();
+        if (!mixed || n % 2 == 1) && text.starts_with("1234") {
+            expected[0] += 1;
+        }
+        if text.len() > 2 && (text.starts_with("12") || text.starts_with("34")) {
+            expected[2] += 1;
+        }
+    }
+    for n in (0..journals).chain(0..prefill) {
+        if n.to_string().starts_with("1234") {
+            expected[1] += 1;
+        }
+    }
+    let observations = probes["observations"]
+        .as_array()
+        .ok_or("missing query observations")?;
+    if observations.len() != expected.len()
+        || observations
+            .iter()
+            .zip(expected)
+            .any(|(row, n)| row["matches"]["count"].as_u64() != Some(n))
+    {
+        return Err(format!(
+            "protected query counts differ from the generator, expected {expected:?}"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn query_probes(cluster: &Cluster, out: &Path) -> Result<Value, String> {
     let mut observations = Vec::new();
     for (kind, shape, pattern) in [
@@ -1070,7 +1119,7 @@ pub(super) fn query_probes(cluster: &Cluster, out: &Path) -> Result<Value, Strin
             "prefix",
             "synthetic <-> café <-> record <-> 1234:*",
         ),
-        ("command", "regex", "synthetic (12|34)[0-9]+$"),
+        ("command", "regex", "synthetic (12|34)[0-9]+( |$)"),
         ("journal", "regex", "café record (12|34)[0-9]+ "),
     ] {
         let predicate = if shape == "prefix" {

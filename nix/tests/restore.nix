@@ -30,6 +30,7 @@ self: {
     services.sinex = {
       enable = true;
       database.sharedBuffers = "128MB";
+      discovery.inputRoots.realm = [ "/synthetic" ];
       nats.daemonPasswordFile = "/etc/sinex-test/nats-daemon";
       # Only explicit synthetic stages enter this fixture. Acquiring unrelated
       # VM telemetry is not part of the independent restore oracle.
@@ -160,6 +161,9 @@ self: {
         assert check["result"] == "ok" and check["hold"] == pair["hold"], check
         assert check["main"] == pair["main"]["id"] and check["keys"] == pair["keys"]["id"], check
         assert check["files"] == len(manifest["files"]), check
+        inventory = "/var/lib/sinex/backups/capture-files.jsonl"
+        assert check["inventory_sha256"] == machine.succeed(f"sha256sum {inventory}").split()[0]
+        machine.succeed(f"test ! -s {inventory} && test $(stat -c %a {inventory}) = 600")
         assert check["commit_position"] == manifest["boundary"]["commit_position"], check
         assert check["producer_count"] == len(manifest["producer_snapshots"]), check
         machine.succeed("test -z \"$(ls -A /var/lib/sinex/backup-restore-check)\"")

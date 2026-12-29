@@ -85,7 +85,7 @@ impl Api {
         let mut conn = self.acquire(caller).await?;
         let mut tx = conn.begin().await?;
         sinex_store::query::read_one_snapshot(&mut tx).await?;
-        if !caller.grants.split(',').any(|g| g == "guarded") {
+        if !caller.holds("guarded") {
             return Err(Error::bad_request(
                 "forecast authoring requires the guarded grant",
             ));

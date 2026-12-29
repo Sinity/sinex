@@ -74,7 +74,7 @@ impl Api {
             .recall_answer(caller, &text, page, self.context(), budget)
             .await
             .map_err(|error| error.in_query(&text))?;
-        if caller.grants.split(',').any(|grant| grant == "sealed") {
+        if caller.holds("sealed") {
             self.unseal_values(
                 population
                     .rows

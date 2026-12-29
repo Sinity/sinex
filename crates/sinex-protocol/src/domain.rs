@@ -131,6 +131,9 @@ request!(Replay, "replay", {
     /// event kind, such as command.executed (repeatable)
     #[serde(default)]
     pub kind: Vec<String>,
+    /// operator only: allow this exact additional kind outside a material's recorded grant (repeatable)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_kind: Vec<String>,
     /// parsed events at or after this time (RFC 3339)
     pub since: Option<String>,
     /// parsed events before this time (RFC 3339)

@@ -119,7 +119,7 @@ pub(super) fn commands(table: &mut DeclarationsBuilder, paginate: bool) {
     );
     commands.declare::<Replay>(
         Direct(Write),
-        "Read saved source files again with current parsers and rules; earlier parsed events are archived. With no scope, read every saved file.",
+        "Read saved source files with current parsers and privacy rules. With no scope, read every saved file. Archive replaced readings. Use --kind to narrow the replay. Only the operator can extend a recorded grant with --allow-kind.",
     );
     commands.declare::<Recompute>(
         Direct(Write),

@@ -14,7 +14,9 @@ use crate::registry::{Source, SourceSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sinex_model::json::JsonExt;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 /// The zone named `name` (an IANA name such as `Europe/Warsaw`), or this
 /// system's zone.
@@ -305,6 +307,16 @@ pub trait Reader: Send {
     }
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError>;
+
+    /// One live turn. A stream may leave a small tail in its durable spool
+    /// until the given deadline. Explicit reads and drains always use poll.
+    fn poll_live(
+        &mut self,
+        cursor: &Value,
+        _now: Instant,
+    ) -> Result<ControlFlow<Instant, Acquired>, DriverError> {
+        self.poll(cursor).map(ControlFlow::Continue)
+    }
 
     /// Whether the last poll looked at its input. A reader that held off (a
     /// provider's backoff, its own interval between requests) made no

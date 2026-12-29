@@ -22,6 +22,22 @@ pub(crate) struct Counts {
 }
 
 impl Counts {
+    pub(super) fn written(
+        &mut self,
+        attempted: usize,
+        failed: usize,
+        out: &sinex_store::Outcome,
+        elapsed: Duration,
+    ) {
+        self.write += elapsed;
+        self.outputs += attempted;
+        self.failed += failed;
+        self.admitted += out.admitted;
+        self.repeats += out.repeats;
+        self.replaced += out.replaced;
+        self.superseded_input += out.superseded_input;
+    }
+
     pub(crate) fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "keys": self.keys,

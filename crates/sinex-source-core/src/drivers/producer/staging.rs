@@ -2,19 +2,18 @@
 //! the bytes until acknowledgment, and placing it in the frame makes its copy durable.
 use super::*;
 use hashed_blobs::{EncodedBlob, Preparation};
-use std::io::{Read, Write};
+use std::collections::HashMap;
+use std::sync::Mutex;
 
-pub(super) struct Snapshots(tempfile::TempDir);
+/// The encoded bytes stay in a temporary file until linked. The descriptor
+/// is only needed by this poll, never by a restarted producer.
+#[derive(Default)]
+pub(super) struct Snapshots(Mutex<HashMap<String, (tempfile::TempPath, EncodedBlob)>>);
+
 impl Snapshots {
-    pub(crate) fn new() -> Result<Self, Error> {
-        tempfile::tempdir()
-            .map(Self)
-            .map_err(|error| Error::Local(error.to_string()))
-    }
     pub(super) fn put_reader(&self, reader: impl Read) -> Result<String, String> {
-        let temporary =
-            tempfile::NamedTempFile::new_in(self.0.path()).map_err(|error| error.to_string())?;
-        let prepared = Preparation::new(self.0.path())
+        let temporary = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+        let prepared = Preparation::new(temporary.path().parent().expect("temporary directory"))
             .map_err(|error| error.to_string())?
             .plain_into_checked(
                 temporary.reopen().map_err(|error| error.to_string())?,
@@ -24,30 +23,14 @@ impl Snapshots {
             )
             .map_err(|error| error.to_string())?;
         let descriptor = prepared.descriptor();
-        drop(prepared);
-        let name = descriptor.hash.hex();
-        let mut receipt =
-            tempfile::NamedTempFile::new_in(self.0.path()).map_err(|error| error.to_string())?;
-        receipt
-            .write_all(&descriptor.encode())
-            .map_err(|error| error.to_string())?;
-        temporary
-            .persist(self.0.path().join(&name))
-            .map_err(|error| error.to_string())?;
-        receipt
-            .persist(self.0.path().join(format!("{name}.descriptor")))
-            .map_err(|error| error.to_string())?;
-        Ok(descriptor.hash.to_string())
+        let name = descriptor.hash.to_string();
+        self.0
+            .lock()
+            .unwrap()
+            .insert(name.clone(), (temporary.into_temp_path(), descriptor));
+        Ok(name)
     }
-    fn descriptor(&self, name: &str) -> Result<EncodedBlob, Error> {
-        let name = name
-            .strip_prefix("blake3:")
-            .ok_or_else(|| Error::Local("invalid snapshot name".into()))?;
-        blake3::Hash::from_hex(name).map_err(|error| Error::Local(error.to_string()))?;
-        let bytes = std::fs::read(self.0.path().join(format!("{name}.descriptor")))
-            .map_err(|error| Error::Local(error.to_string()))?;
-        EncodedBlob::decode(&bytes).map_err(|error| Error::Local(error.to_string()))
-    }
+
     pub(super) fn place_in_frame(
         &self,
         root: &Path,
@@ -55,15 +38,12 @@ impl Snapshots {
         frame: &str,
         name: &str,
     ) -> Result<(), Error> {
-        let descriptor = self.descriptor(name)?;
-        frame_bytes::link_encoded(
-            root,
-            producer,
-            frame,
-            &descriptor,
-            &self.0.path().join(descriptor.hash.hex()),
-        )
-        .map_err(|error| Error::Local(error.to_string()))
+        let snapshots = self.0.lock().unwrap();
+        let (file, descriptor) = snapshots
+            .get(name)
+            .ok_or_else(|| Error::Local("no snapshot for this material".into()))?;
+        frame_bytes::link_encoded(root, producer, frame, descriptor, file)
+            .map_err(|error| Error::Local(error.to_string()))
     }
 }
 impl MaterialSink for Snapshots {

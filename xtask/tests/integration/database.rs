@@ -3,7 +3,9 @@ use std::process::Command;
 
 #[test]
 fn readiness_survives_an_unbuildable_schema_tool() {
-    let dir = tempfile::tempdir().unwrap();
+    // The socket below it must fit the 107 bytes of a Unix socket path,
+    // which a job's scratch directory can exceed.
+    let dir = tempfile::tempdir_in("/dev/shm").unwrap();
     let root = dir.path();
     let server = Server::start(&ClusterOptions::default()).unwrap();
     std::fs::create_dir(root.join("devkit")).unwrap();

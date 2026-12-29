@@ -168,6 +168,19 @@ async fn read_models_get_every_event_once_across_restarts(db: devkit::pg::TestDa
     stop.send(true).unwrap();
     reader.await.unwrap().unwrap();
 
+    // A power loss takes back the last pages, each with its position.
+    sqlx::raw_sql(
+        "BEGIN; DELETE FROM test_counter WHERE seq > 3;
+         UPDATE core.consumer_positions SET commit_seq = 3 WHERE consumer = 'test.counter'; COMMIT",
+    )
+    .execute(&mut check)
+    .await
+    .unwrap();
+    let (stop, reader) = start_reader(commits.clone());
+    wait_until(&mut check, 6).await;
+    stop.send(true).unwrap();
+    reader.await.unwrap().unwrap();
+
     assert_eq!(counted(&mut check).await, 6);
     let position = commit_log::consumer_position(&mut check, "test.counter")
         .await

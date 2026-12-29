@@ -14,6 +14,7 @@ use sinex_model::json::JsonExt;
 use sinex_model::{InputRef, MaterialId, RevisionChange, Timestamp};
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -294,6 +295,7 @@ pub struct Segments {
     more: bool,
     staged: Option<InputAccess>,
     read: Option<SpoolRead>,
+    next_offer: Option<Instant>,
 }
 
 impl Segments {
@@ -304,6 +306,7 @@ impl Segments {
             more: false,
             staged: None,
             read: None,
+            next_offer: None,
         }
     }
 }
@@ -336,6 +339,26 @@ impl Reader for Segments {
 
     fn has_more(&self) -> bool {
         self.more
+    }
+
+    fn poll_live(
+        &mut self,
+        cursor: &Value,
+        now: Instant,
+    ) -> Result<ControlFlow<Instant, Acquired>, DriverError> {
+        if let Some(deadline) = self.next_offer
+            && now < deadline
+            && let Some(segment) = cursor.u64("segment")
+            && let Some(next) = segment.checked_add(1)
+            && !self.spool.join(marker(segment)).exists()
+            && !self.spool.join(name(next)).exists()
+            && live_stream::small_tail(&self.spool.join(name(segment)), cursor)
+        {
+            return Ok(ControlFlow::Break(deadline));
+        }
+        let acquired = self.poll(cursor)?;
+        self.next_offer = live_stream::next_offer(now, &acquired, self.more);
+        Ok(ControlFlow::Continue(acquired))
     }
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {

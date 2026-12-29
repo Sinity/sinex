@@ -445,22 +445,28 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
         run,
     };
     let mut deadlines = BTreeMap::new();
+    let mut held = None;
     for (index, pulse) in [FIRST, FIRST + 20_000].into_iter().enumerate() {
         pulse_event(conn, &context.writer, SOURCE, pulse).await;
         let cut = sinex_store::query::current_seq(conn).await.unwrap();
         assert!(matches!(
-            step(&host, index > 0, false, &mut deadlines, || timestamp(pulse)
-                .unwrap())
+            step(&host, index > 0, false, &mut deadlines, &mut held, || {
+                timestamp(pulse).unwrap()
+            })
             .await
             .unwrap(),
             Step::Committed
         ));
+        // The recovery is saved at once: a kill here loses nothing, and the
+        // relapse below still gives its own notice.
+        held = None;
         if index == 0 {
             // Restart at the same writer position, with an empty memory schedule.
             deadlines.clear();
             assert!(matches!(
-                step(&host, false, true, &mut deadlines, || timestamp(pulse + 1)
-                    .unwrap())
+                step(&host, false, true, &mut deadlines, &mut held, || {
+                    timestamp(pulse + 1).unwrap()
+                })
                 .await
                 .unwrap(),
                 Step::Committed
@@ -468,14 +474,18 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
         }
         let equal = pulse + SILENT_AFTER;
         assert!(matches!(
-            step(&host, true, false, &mut deadlines, || timestamp(equal).unwrap())
-                .await.unwrap(),
+            step(&host, true, false, &mut deadlines, &mut held, || {
+                timestamp(equal).unwrap()
+            })
+            .await
+            .unwrap(),
             Step::Wait { due: Some(due), incomplete: false } if due == equal + 1
         ));
         assert_eq!(sinex_store::query::current_seq(conn).await.unwrap(), cut);
         assert!(matches!(
-            step(&host, true, false, &mut deadlines, || timestamp(equal + 1)
-                .unwrap())
+            step(&host, true, false, &mut deadlines, &mut held, || {
+                timestamp(equal + 1).unwrap()
+            })
             .await
             .unwrap(),
             Step::Committed
@@ -489,6 +499,64 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
         .unwrap();
         assert_eq!(deliveries, [FIRST + SILENT_AFTER + 1, equal + 1][..=index]);
     }
+    // A commit no rule answers to is evaluated without a write.
+    let later = FIRST + 40_000;
+    pulse_event(conn, &context.writer, "test.load", later).await;
+    let saved = sinex_store::signals::revision(conn, &api.host)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        step(&host, true, false, &mut deadlines, &mut held, || {
+            timestamp(later).unwrap()
+        })
+        .await
+        .unwrap(),
+        Step::Held
+    ));
+    let revision = sinex_store::signals::revision(conn, &api.host)
+        .await
+        .unwrap();
+    assert_eq!(revision, Some(saved));
+    // A kill drops the state in memory. The restarted deliverer evaluates the
+    // same commits again and repeats no delivery.
+    held = None;
+    assert!(matches!(
+        step(&host, false, true, &mut BTreeMap::new(), &mut held, || {
+            timestamp(later + 1).unwrap()
+        })
+        .await
+        .unwrap(),
+        Step::Committed
+    ));
+    let delivered: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.events WHERE event_type = 'signal.delivery'")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(delivered, 2);
+    // What is kept is saved later, as it stands.
+    pulse_event(conn, &context.writer, "test.load", later + 2_000).await;
+    let seq = sinex_store::query::current_seq(conn).await.unwrap();
+    let saved = sinex_store::signals::revision(conn, &api.host)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        step(&host, true, false, &mut deadlines, &mut held, || {
+            timestamp(later + 2_000).unwrap()
+        })
+        .await
+        .unwrap(),
+        Step::Held
+    ));
+    save_held(&host, &mut held).await.unwrap();
+    let stored = sinex_store::signals::load(conn, &api.host)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.revision, saved + 1);
+    assert_eq!(stored.checkpoint.observed_seq, seq);
     drop(api);
     context.close().await.unwrap();
 }
@@ -1336,7 +1404,7 @@ async fn restart_with_changed_away_command(api: &Api, conn: &mut sqlx::PgConnect
         };
         let now = Timestamp(Timestamp::now().0 + time::Duration::seconds(offset));
         assert!(matches!(
-            step(&host, false, false, &mut BTreeMap::new(), || now)
+            step(&host, false, false, &mut BTreeMap::new(), &mut None, || now)
                 .await
                 .unwrap(),
             Step::Committed

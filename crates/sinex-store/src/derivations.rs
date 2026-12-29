@@ -1770,12 +1770,63 @@ pub async fn comparisons(
             added: r.added,
             changed: r.changed,
             removed: r.removed,
-            examples: r.examples,
+            examples: r
+                .examples
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(comparison_example)
+                .collect(),
             context: r.context,
         })
         .collect();
     resolve_old_payloads(conn, &mut kept).await?;
     Ok(kept)
+}
+
+/// A preview may name declared top-level properties. Map keys taken from
+/// the payload can themselves contain protected data.
+pub fn comparison_properties(kind: &str) -> Option<&'static serde_json::Map<String, Value>> {
+    let kind = sinex_model::event_types::find(kind)?;
+    (kind.declaration)()
+        .payload_schema
+        .as_ref()?
+        .get("properties")?
+        .as_object()
+}
+
+/// Retained examples can predate the current writer. Project the reference
+/// anew so no producer key, unkeyed hash or stale payload copy escapes.
+fn comparison_example(example: &Value) -> Option<Value> {
+    let kind = example["kind"].as_str()?;
+    if !matches!(kind, "added" | "changed" | "removed") {
+        return None;
+    }
+    let event_type = example["event_type"]
+        .as_str()
+        .and_then(sinex_model::event_types::find)
+        .map(|k| k.event_type);
+    let properties = event_type.and_then(comparison_properties);
+    let fields: Vec<_> = example["changed_fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|field| properties.is_some_and(|p| p.contains_key(*field)))
+        .collect();
+    let side = |value: &Value| {
+        value.as_object().map(|_| {
+            let event = value["event"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok());
+            let class = serde_json::from_value::<sinex_model::Class>(value["class"].clone()).ok();
+            serde_json::json!({ "event": event, "class": class })
+        })
+    };
+    Some(serde_json::json!({
+        "kind": kind, "event_type": event_type, "changed_fields": fields,
+        "old": side(&example["old"]), "new": side(&example["new"]),
+    }))
 }
 
 /// A comparison keeps references to its old outputs. Their payloads are read

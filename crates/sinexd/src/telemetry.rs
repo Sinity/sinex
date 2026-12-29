@@ -127,7 +127,7 @@ impl DerivationWork {
                 vec![
                     ("keys_computed", count(c.keys, before.keys)),
                     ("inputs_read", count(c.inputs, before.inputs)),
-                    ("outputs_written", count(c.outputs, before.outputs)),
+                    ("outputs_written", count(c.admitted, before.admitted)),
                     ("read_s", seconds(c.read, before.read)),
                     ("compute_s", seconds(c.compute, before.compute)),
                     ("write_s", seconds(c.write, before.write)),
@@ -272,7 +272,10 @@ pub(crate) async fn run(
             Err(error) => {
                 eprintln!("sinexd: telemetry: {error}");
                 status.update(|state| {
-                    state.last_error = Some(error.to_string());
+                    state.last_error = Some(match &error {
+                        Error::Read(_) => "telemetry read failed".to_owned(),
+                        Error::Spool(io) => format!("telemetry spool: {}", io.kind()),
+                    });
                     state.last_error_at = Some(Timestamp::now());
                 });
             }

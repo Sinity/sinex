@@ -8,7 +8,7 @@
 //! derivations, the commit-log reader for read models, the confirmed-stream
 //! publisher, the NATS ingress with its have responder, and the telemetry
 //! sampler, whose spool the binding runner reads with the configured sources. Every commit wakes
-//! the runner, the reader and the publisher, and the API serves reads from its
+//! the reader; the runner, the publisher and signals wake at most once a second. The API serves reads from its
 //! own pool and writes through the writer. The source tasks and signals are
 //! added here by their lanes.
 //!
@@ -22,7 +22,7 @@ use crate::{Error, Result};
 use crate::{binding_runner, derivation_runner, ingress, publisher, telemetry, writer};
 use sinex_protocol::Subjects;
 use sinex_store::Blobs;
-use sqlx::{Connection, PgConnection};
+use sqlx::{Connection, PgConnection, postgres::PgConnectOptions};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -220,12 +220,35 @@ pub(crate) struct ApiOptions {
 }
 
 pub(crate) async fn connect(url: &str, task: &str) -> Result<PgConnection> {
-    let options = url
-        .parse::<sqlx::postgres::PgConnectOptions>()?
-        .application_name(task);
+    open_connection(url.parse::<PgConnectOptions>()?.application_name(task)).await
+}
+
+async fn open_connection(options: PgConnectOptions) -> Result<PgConnection> {
     PgConnection::connect_with(&options)
         .await
         .map_err(|e| Error::from(e).within("database"))
+}
+
+/// Connect a task that follows the commit log and saves its position with
+/// what it wrote. A power loss takes both back together and the task reads
+/// the same commits again, so its own commits need no disk flush each.
+async fn connect_follower(url: &str, task: &str) -> Result<PgConnection> {
+    let options = url.parse::<PgConnectOptions>()?.application_name(task);
+    open_connection(options.options([("synchronous_commit", "off")])).await
+}
+
+/// Commits as the derivation runner, the publisher and signals see them. The first after a pause
+/// wakes them at once, those of the next second together, so what these tasks
+/// write grows with the time that passes and not with the number of commits.
+fn gathered(mut commits: watch::Receiver<u64>) -> watch::Receiver<u64> {
+    let (sender, gathered) = watch::channel(*commits.borrow());
+    tokio::spawn(async move {
+        while commits.changed().await.is_ok() {
+            sender.send_replace(*commits.borrow_and_update());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    gathered
 }
 
 pub(crate) async fn run(o: Options) -> Result<()> {
@@ -268,6 +291,7 @@ async fn serve(
 
     let (commits_tx, commits) = watch::channel(0u64);
     let (read_models_tx, read_models) = watch::channel(());
+    let followed = gathered(commits.clone());
     let (mut handle, queues) = writer::channels();
     handle.class_recipient = o.class_recipient.clone();
     crate::notify::phase(o.notify.as_ref(), "claiming and recovering the writer");
@@ -382,11 +406,10 @@ async fn serve(
     .with_blobs(blobs.clone());
     let derivation_counts = runner.counts_feed();
     let wake = Arc::new(Notify::new());
-    let (w, mut c, s) = (wake.clone(), commits.clone(), stop.clone());
+    let (w, mut c, s) = (wake.clone(), followed.clone(), stop.clone());
     tasks.spawn("derivation runner", async move {
         tokio::select! {
             result = runner.run(w.clone(), RUNNER_IDLE, s) => result,
-            // Every commit wakes the runner.
             () = async move {
                 while c.changed().await.is_ok() {
                     w.notify_one();
@@ -395,18 +418,20 @@ async fn serve(
         }
     });
 
-    let reader_conn = connect(&o.database, "sinex.read_models").await?;
+    let reader_conn = connect_follower(&o.database, "sinex.read_models").await?;
     let reader = commit_reader::Reader::open(reader_conn, commit_reader::read_models())
         .await
         .map_err(|error| error.within("opening read models"))?
         .reporting_timings(o.report_timings);
+    // Not gathered: a search right after a write should find it, and a page
+    // of a read model asks for no disk flush.
     let (c, s) = (commits.clone(), stop.clone());
     tasks.spawn("commit-log reader", reader.run(c, read_models_tx, s));
 
     let telemetry_js = js.clone();
     let confirmed = subjects.confirmed_stream();
-    let publisher_conn = connect(&o.database, "sinex.publisher").await?;
-    let (c, s, sj) = (commits.clone(), stop.clone(), subjects.clone());
+    let publisher_conn = connect_follower(&o.database, "sinex.publisher").await?;
+    let (c, s, sj) = (followed.clone(), stop.clone(), subjects.clone());
     let report_timings = o.report_timings;
     tasks.spawn_with_outcome("publisher", async move {
         let in_flight = publisher::run(
@@ -494,7 +519,7 @@ async fn serve(
     };
     let operations = Arc::new(api::operation_table(reader_api.clone()));
     if let Some(settings_identity) = reader_api.public_context()?.settings_identity {
-        let (signals_api, c, s) = (reader_api.clone(), commits.clone(), stop.clone());
+        let (signals_api, c, s) = (reader_api.clone(), followed, stop.clone());
         tasks.spawn(
             "signals",
             crate::signals::run(signals_api, settings_identity, c, read_models.clone(), s),

@@ -1,5 +1,6 @@
 //! Replay through the real writer and source drivers, on a real database.
 mod preparation;
+mod session;
 use super::*;
 use crate::material_access::Sink;
 use crate::reader_context::ReaderContext;
@@ -26,7 +27,10 @@ impl SequenceReader {
                 .record_replay(self.operation, actor.clone(), scope, vec![])
                 .await?;
         }
-        self.replace(conn, writer, actor, compare).await
+        self.prepare(conn, None)
+            .await?
+            .replace(conn, writer, actor, compare)
+            .await
     }
 }
 
@@ -165,6 +169,85 @@ fn options(scope: Scope, compare: bool) -> Options {
         resume: None,
         actor: "t".into(),
         unlock: None,
+    }
+}
+
+#[devkit::test]
+async fn replay_cites_stored_sides_and_previews_only_what_the_caller_can_read(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_store::privacy::{self, Action, NewRule};
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 1:0;synthetic-private-command\n");
+    let ctx = &mut f.ctx;
+    ingest(ctx, &path, &mut AppendState::default()).await;
+    let (old, key): (Uuid, String) = sqlx::query_as(
+        "SELECT id, equivalence_key FROM core.events WHERE event_type='command.imported'",
+    )
+    .fetch_one(&mut ctx.read_conn)
+    .await
+    .unwrap();
+    privacy::add_rule(
+        &mut ctx.read_conn,
+        &NewRule {
+            name: "hide command".into(),
+            source: zsh::SPEC.name.into(),
+            event_type: None,
+            field: Some("/command".into()),
+            matcher: "all".into(),
+            matcher_arg: None,
+            class: sinex_model::Class::Guarded,
+            action: Action::Mask,
+            author: "operator".into(),
+        },
+    )
+    .await
+    .unwrap();
+    for (grant, preview) in [
+        ("", true),
+        ("guarded", true),
+        ("", true),
+        ("guarded", false),
+    ] {
+        sinex_store::query::set_grants(&mut ctx.read_conn, grant)
+            .await
+            .unwrap();
+        let report = run(
+            &mut ctx.read_conn,
+            &ctx.blobs,
+            &ctx.writer,
+            options(whole_binding(), preview),
+        )
+        .await
+        .unwrap();
+        let answer = report.to_json(preview, true);
+        let changes = answer["changes"].to_string();
+        assert!(
+            !changes.contains("synthetic-private-command") && !changes.contains(&key),
+            "{changes}"
+        );
+        assert!(changes.contains(&format!("sinex:ev/{old}")), "{changes}");
+        assert_eq!(
+            changes.contains(privacy::MASK),
+            preview && grant == "guarded",
+            "{changes}"
+        );
+        assert_eq!(
+            changes.contains(r#"{"withheld":"guarded"}"#),
+            preview && grant.is_empty(),
+            "{changes}"
+        );
+        let ids = live_ids(&mut ctx.read_conn).await;
+        if preview {
+            assert_eq!(ids, [old]);
+            assert_eq!(changes.matches("sinex:ev/").count(), 1);
+        } else {
+            assert_ne!(ids, [old]);
+            assert!(
+                changes.contains(&format!("sinex:ev/{}", ids[0])),
+                "{changes}"
+            );
+        }
     }
 }
 

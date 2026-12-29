@@ -181,10 +181,10 @@ pub async fn scope_of(conn: &mut PgConnection, operation: OperationId) -> Result
 pub struct Change {
     pub archived_id: Option<Uuid>,
     pub event_type: String,
-    /// The equivalence key, or `material:record_offset:output_index` for keyless types.
-    pub record: String,
-    pub before: Option<Value>,
-    pub after: Option<Value>,
+    pub admitted_id: Option<Uuid>,
+    /// Proposed readings disappear on rollback. Only the visibility view
+    /// on the caller's grants may supply their payload.
+    pub preview: Option<Value>,
 }
 
 /// What a replay changes in the live set.
@@ -208,8 +208,16 @@ pub async fn diff(
     operation: OperationId,
     after: i64,
     admitted: &[Uuid],
+    preview_grants: Option<&str>,
 ) -> Result<Diff> {
-    let rows = sqlx::query_as!(Change,
+    if let Some(grants) = preview_grants {
+        // The writer is shared. Rollback ends this caller's grants with
+        // the proposed readings, even if comparison fails.
+        sqlx::query_scalar!("SELECT set_config('sinex.grants', $1, true)", grants)
+            .fetch_one(&mut *conn)
+            .await?;
+    }
+    let rows = sqlx::query!(
         r#"WITH old AS (
              SELECT e.id, e.source, e.event_type,
                coalesce(e.equivalence_key, e.material_id::text || ':' || e.record_offset || ':' || e.output_index) AS record,
@@ -217,7 +225,7 @@ pub async fn diff(
              FROM audit.archived a JOIN core.events e ON e.id = a.event_id
              WHERE a.operation_id = $1 AND a.reason = 'replay' AND a.change_seq > $3),
            new AS (
-             SELECT e.source, e.event_type,
+             SELECT e.id, e.source, e.event_type,
                coalesce(e.equivalence_key, e.material_id::text || ':' || e.record_offset || ':' || e.output_index) AS record,
                e.payload
              FROM core.events e
@@ -225,25 +233,37 @@ pub async fn diff(
                AND (EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
                  OR EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)))
            SELECT o.id AS "archived_id?", coalesce(o.event_type, n.event_type) AS "event_type!",
-                  coalesce(o.record, n.record) AS "record!",
-                  o.payload AS "before?", n.payload AS "after?"
+                  n.id AS "admitted_id?", (o.payload IS NOT DISTINCT FROM n.payload) AS "unchanged!",
+                  CASE WHEN $4 AND o.payload IS DISTINCT FROM n.payload THEN
+                    (SELECT v.payload FROM core.visible_events v WHERE v.id=n.id)
+                  END AS "preview?"
            FROM old o FULL JOIN new n
              ON o.source = n.source AND o.event_type = n.event_type AND o.record = n.record
-           ORDER BY 2, 3"#,
+           ORDER BY 2, coalesce(o.record, n.record)"#,
         operation.0,
         admitted,
         after,
+        preview_grants.is_some(),
     )
     .fetch_all(&mut *conn)
     .await?;
     let mut diff = Diff::default();
-    for change in rows {
-        match (&change.before, &change.after) {
-            (Some(a), Some(b)) if a == b => diff.unchanged += 1,
+    for row in rows {
+        if row.unchanged {
+            diff.unchanged += 1;
+            continue;
+        }
+        let change = Change {
+            archived_id: row.archived_id,
+            admitted_id: row.admitted_id,
+            event_type: row.event_type,
+            preview: row.preview,
+        };
+        match (change.archived_id, change.admitted_id) {
             (Some(_), Some(_)) => diff.changed.push(change),
             (None, Some(_)) => diff.added.push(change),
             (Some(_), None) => diff.removed.push(change),
-            (None, None) => {}
+            (None, None) => unreachable!("a joined record has at least one side"),
         }
     }
     Ok(diff)
@@ -278,11 +298,17 @@ pub struct Stored {
 /// Who sent a material through the ingress, and as which source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sent {
+    /// Absent on receipts predating recorded write grants.
+    pub kind_prefixes: Option<Vec<String>>,
     pub producer: String,
     pub source: String,
 }
 
 impl Stored {
+    pub fn prefixes(&self) -> Option<&[String]> {
+        self.sent.as_ref()?.kind_prefixes.as_deref()
+    }
+
     /// The parser the material was read with and its version.
     pub fn parsed_with(&self) -> std::result::Result<(&str, i32), String> {
         match (&self.parser, self.parser_version) {
@@ -346,11 +372,11 @@ pub async fn materials_of(
                             ELSE jsonb_build_array(m.manifest->'records'-> -1) END END
                   )) AS "overview!",
                   i.binding AS "binding?", i.host AS "host?", m.status AS "status!",
-                  f.producer AS "producer?", f.source_name AS "producer_source?"
+                  f.producer AS "producer?", f.source_name AS "producer_source?", f.write_kind_prefixes AS "prefixes?"
            FROM raw.material_state m LEFT JOIN raw.inputs i ON i.id = m.input_id
            LEFT JOIN LATERAL (
-             SELECT producer, source_name FROM core.ingress_frames
-             WHERE material_id = m.id ORDER BY number LIMIT 1
+             SELECT producer, source_name, write_kind_prefixes FROM core.ingress_frames
+             WHERE material_id = m.id AND refusal IS NULL ORDER BY number LIMIT 1
            ) f ON true
            WHERE m.input_id = ANY($1) OR m.id = ANY($2)
            ORDER BY m.input_id, m.part_index, m.id"#,
@@ -376,6 +402,7 @@ pub async fn materials_of(
         binding: r.binding,
         host: r.host,
         sent: r.producer.map(|producer| Sent {
+            kind_prefixes: r.prefixes,
             producer,
             source: r.producer_source.unwrap_or_default(),
         }),

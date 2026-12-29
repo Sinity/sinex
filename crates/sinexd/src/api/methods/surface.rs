@@ -159,7 +159,7 @@ impl Api {
         }
         let mut context = self.context();
         let mut conn = self.acquire(caller).await?;
-        if authors && !caller.grants.split(',').any(|grant| grant == "guarded") {
+        if authors && !caller.holds("guarded") {
             return Err(Error::refused("query authoring requires the guarded grant"));
         }
         let writer = if writes {
@@ -631,7 +631,7 @@ impl Api {
                 .collect(),
             steps: reports,
         };
-        if caller.grants.split(',').any(|grant| grant == "sealed") {
+        if caller.holds("sealed") {
             let mut values = Vec::new();
             if let Some(page) = &mut reply.population {
                 values.extend(page.rows.iter_mut());

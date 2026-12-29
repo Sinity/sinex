@@ -61,6 +61,13 @@ pub(crate) enum Admin {
         database: String,
         #[arg(long)]
         from: PathBuf,
+        /// Write closed capture digests to a new private JSONL file.
+        #[arg(long, requires_all = ["realm_root", "capture_host"])]
+        capture_inventory: Option<PathBuf>,
+        #[arg(long, requires = "capture_inventory")]
+        realm_root: Option<PathBuf>,
+        #[arg(long, requires = "capture_inventory")]
+        capture_host: Option<String>,
     },
     /// With sinexd and the producer stopped, drain one local line spool
     /// and verify it is ready for rollback to the previous capture format.
@@ -224,8 +231,34 @@ pub(crate) async fn run(
                 }
             }
         }
-        Admin::RestoreDatabase { database, from } => {
-            crate::backup::restore_database(&database, &from).await
+        Admin::RestoreDatabase {
+            database,
+            from,
+            capture_inventory,
+            realm_root,
+            capture_host,
+        } => {
+            let Some(path) = capture_inventory else {
+                return crate::backup::restore_database(&database, &from, None).await;
+            };
+            let mut output = tempfile::NamedTempFile::new_in(
+                path.parent().unwrap_or(std::path::Path::new(".")),
+            )?;
+            let inventory = sinex_store::backup::CaptureInventory {
+                realm: realm_root
+                    .as_deref()
+                    .expect("required with capture inventory"),
+                host: capture_host
+                    .as_deref()
+                    .expect("required with capture inventory"),
+                output: output.as_file_mut(),
+            };
+            crate::backup::restore_database(&database, &from, Some(inventory)).await?;
+            output.as_file().sync_all()?;
+            output
+                .persist_noclobber(path)
+                .map_err(|error| error.error)?;
+            Ok(())
         }
         Admin::NatsAuthorization {
             producer_grants,

@@ -70,6 +70,19 @@ impl World {
         assert_eq!(staged["result"], "ok", "{staged}");
     }
 
+    fn library_items(&self) -> [String; 2] {
+        use sinex_model::event_types::library::{item_id, item_key};
+        let root = self.daemon.root().join("media");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("note.txt"), "synthetic note").unwrap();
+        std::fs::write(root.join("other.txt"), "another item").unwrap();
+        let added = self
+            .daemon
+            .call(OPERATOR, "library_add", json!({"path":root}));
+        ["note.txt", "other.txt"]
+            .map(|name| item_id(&item_key("fixture", added["root"].as_str().unwrap(), name)))
+    }
+
     fn cli(&self, token: &str) -> Command {
         let mut command = Command::new(&self.cli);
         command
@@ -100,6 +113,20 @@ impl World {
     /// The structured answers of `sinex_*` tool calls made by one
     /// `sinexctl mcp` server, in order.
     fn mcp(&self, token: &str, calls: &[(&str, Value)]) -> Vec<Value> {
+        self.mcp_session(token, |_, call| {
+            calls
+                .iter()
+                .map(|(tool, args)| answer(tool, &call(tool, args)))
+                .collect()
+        })
+    }
+
+    /// Discover first, then let the client choose calls from the listing and the replies.
+    fn mcp_session<T>(
+        &self,
+        token: &str,
+        session: impl FnOnce(&[Value], &mut dyn FnMut(&str, &Value) -> Value) -> T,
+    ) -> T {
         let mut child = devkit::daemon::Daemon::spawn(
             self.cli(token)
                 .arg("mcp")
@@ -129,22 +156,28 @@ impl World {
         );
         receive(1);
         send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
-        let mut answers = Vec::new();
-        for (index, (tool, arguments)) in calls.iter().enumerate() {
-            let id = index as u64 + 2;
+        send(json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}));
+        let listed = receive(0);
+        let result = &listed["result"];
+        let tools = result["tools"].as_array().unwrap();
+        let bytes = |value: &Value| serde_json::to_vec(value).unwrap().len();
+        for tool in tools {
+            eprintln!(
+                "tools/list {} is {} bytes",
+                tool["name"].as_str().unwrap(),
+                bytes(tool)
+            );
+        }
+        eprintln!("tools/list is {} bytes", bytes(result));
+        let mut id = 1;
+        session(tools, &mut |tool, arguments| {
+            id += 1;
             send(
                 json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
                 "name":tool,"arguments":arguments}}),
             );
-            let reply = receive(id);
-            answers.push(answer(tool, &reply));
-        }
-        send(json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}));
-        let listed = receive(0);
-        let bytes = serde_json::to_vec(&listed["result"]).unwrap().len();
-        eprintln!("tools/list is {bytes} bytes");
-        answers.push(listed["result"]["tools"].clone());
-        answers
+            receive(id)
+        })
     }
 }
 
@@ -327,39 +360,6 @@ async fn every_moved_read_command_has_a_line() {
         assert_eq!(gap["state"], "unknown");
     }
 
-    // Check discovery as it arrives over stdio, including the schema and
-    // descriptions that contribute to every client's context.
-    let description = |name: &str| {
-        answers[9]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|tool| tool["name"] == name)
-            .unwrap()["description"]
-            .as_str()
-            .unwrap()
-    };
-    let read = description("sinex_read");
-    let write = description("sinex_write");
-    assert!(read.contains("library_collection(collection?)"), "{read}");
-    assert!(!read.contains("library_curate"));
-    assert!(write.contains("library_curate(writes)"), "{write}");
-    for act in ["untag", "define_property", "uncollect", "withdraw", "undo"] {
-        assert!(
-            write.split([',', ' ', '.']).any(|word| word == act),
-            "{act}"
-        );
-    }
-    // No command has an independent tool or a second schema.
-    let mut tools: Vec<_> = answers[9]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|tool| tool["name"].as_str().unwrap())
-        .collect();
-    tools.sort_unstable();
-    assert_eq!(tools, ["sinex_act", "sinex_read", "sinex_write"]);
-
     // `follow` is `read --follow`: a later matching row arrives once.
     let mut follow = devkit::daemon::Daemon::spawn(
         world
@@ -412,6 +412,117 @@ async fn every_moved_read_command_has_a_line() {
     assert!(row["row"]["payload"].get("command").is_none(), "{row}");
     let when: jiff::Timestamp = row["row"]["when"].as_str().unwrap().parse().unwrap();
     assert_eq!(when.as_second(), FIRST + 180, "{row}");
+}
+
+/// Pick a call by operation, step or selection from the examples a client
+/// sees at startup. Substitute only the values in our synthetic history.
+fn example(description: &str, key: &str) -> Value {
+    description
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|call| {
+            call["operation"] == key
+                || call["arguments"]["steps"][0]["verb"] == key
+                || call["arguments"]["selection"] == key
+        })
+        .unwrap_or_else(|| panic!("missing {key} example: {description}"))
+}
+
+#[devkit::test]
+async fn compact_descriptions_support_first_calls_and_one_help_read() {
+    let world = World::start().await;
+    // Either side of the logical day boundary, one of these is yesterday.
+    let now = jiff::Timestamp::now().as_second() - FIRST;
+    world.stage(
+        "terms",
+        &[
+            (now - 36 * 3600, "rate limit one"),
+            (now - 12 * 3600, "rate limit two"),
+        ],
+    );
+    world.mcp_session(OPERATOR, |tools, call| {
+        let mut names: Vec<_> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["sinex_act", "sinex_read", "sinex_write"]);
+        let description = |name: &str| {
+            tools.iter().find(|tool| tool["name"] == name).unwrap()["description"].as_str().unwrap()
+        };
+        let read = description("sinex_read");
+        let write = description("sinex_write");
+        for signature in ["status()", "kinds()", "fields()", "sql(sql)", "library_collection()"] {
+            assert!(read.split_ascii_whitespace().any(|s| s == signature), "{signature}: {read}");
+        }
+        assert!(!read.contains("library_curate"));
+        assert!(write.contains("library_curate(writes)"), "{write}");
+        let acts = "tag untag reject set note rate collect uncollect move judge \
+                    define_scale define_property define_tag relate dismiss withdraw undo";
+        for act in acts.split_ascii_whitespace() {
+            assert!(write.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| word == act), "{act}: {write}");
+        }
+
+        // A recall's default rendering is the pack itself.
+        let pack = call("sinex_read", &example(read, "recall"));
+        assert_eq!(pack["result"]["isError"], false, "{pack}");
+        assert!(pack["result"]["content"][0]["text"].as_str().unwrap().contains("rate limit"), "{pack}");
+
+        // All of these calls precede the first help read. Use the advertised
+        // signatures directly where the call needs no nested syntax.
+        let mut ask = |tool: &str, request: Value| {
+            let result = answer(tool, &call(tool, &request));
+            assert_eq!(result["outcome"], "ok", "{request}: {result}");
+            result["value"].clone()
+        };
+        let full = ask("sinex_read", json!({"operation":"status","arguments":{}}));
+        let brief = ask("sinex_read", example(read, "status"));
+        assert!(full["consumers"].is_array());
+        assert!(brief["verdict"]["state"].is_string() && brief.get("consumers").is_none());
+        let window = example(read, "events where event_type = command.imported AND when in last 7d");
+        let page = ask("sinex_read", window);
+        let topic = ask("sinex_read", example(read, "rate limit"));
+        let hits = topic["population"]["rows"].as_array().unwrap();
+        let id = page["population"]["rows"].as_array().unwrap().iter()
+            .find(|row| hits.iter().any(|hit| hit["id"] == row["id"]))
+            .expect("the time window and text search should find the same command")["id"]
+            .as_str().unwrap();
+        let reference = format!("sinex:ev/{id}");
+        let event = ask("sinex_read", example(&read.replace("sinex:ev/ID", &reference), "read"));
+        assert_eq!(event["steps"][0]["outcome"]["reply"]["reply"][0]["id"], id);
+        let kinds = ask("sinex_read", json!({"operation":"kinds","arguments":{}}));
+        assert!(kinds["kinds"][0]["declaration"].is_object());
+        let fields = ask("sinex_read", example(read, "fields"));
+        assert_eq!(fields["fields"][0]["kind"]["name"], "command.imported");
+        let sql = ask("sinex_read", json!({"operation":"sql","arguments":{"sql":"SELECT 1 AS number"}}));
+        assert_eq!(sql["rows"], json!([{"number":1}]));
+
+        let [item, _] = world.library_items();
+        let tag = example(&write.replace("item-id", &item), "library_curate");
+        let receipt = ask("sinex_write", tag.clone());
+        assert_eq!(receipt["written"].as_array().unwrap().len(), 1);
+        let shown = world.daemon.call(OPERATOR, "library_item", json!({"item":item}));
+        assert_eq!(shown["tags"][0]["tag"], tag["arguments"]["writes"][0]["tag"]);
+        assert_eq!(shown["tags"][0]["state"], "applies", "{shown}");
+        let saved = ask("sinex_write", example(write, "save"));
+        assert!(saved["steps"][0]["outcome"]["reply"]["reply"]["event"].is_string());
+        let archived = ask("sinex_write", example(&write.replace("sinex:ev/ID", &reference), "archive"));
+        let receipt = &archived["steps"][0]["outcome"]["reply"]["reply"];
+        assert_eq!(receipt["cascade"]["archived"]["command.imported"], 1);
+        let operation = receipt["operation"].as_str().unwrap();
+        let undone = ask("sinex_write", example(&write.replace("op:ID", &format!("op:{operation}")), "undo"));
+        assert_eq!(undone["steps"][0]["outcome"]["reply"]["reply"]["cascade"]["restored"]["command.imported"], 1);
+
+        // Follow the correction verbatim, without a second discovery request.
+        let refused = call("sinex_write", &json!({"operation":"library_curate","arguments":{},"format":"json"}));
+        let failure = answer("sinex_write", &refused);
+        assert_eq!(failure["outcome"], "error", "{failure}");
+        let hint = failure["error"]["hint"].as_str().unwrap();
+        let help: Value = serde_json::from_str(hint.rsplit_once("sinex_read ").unwrap().1).unwrap();
+        assert_eq!(help, json!({"operation":"help","arguments":{"operation":"library_curate"}}));
+        let reply = call("sinex_read", &help);
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let guide = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(example(guide, "library_curate")["arguments"]["writes"][0]["act"], "tag");
+    });
 }
 
 /// Compare the application data. The two calls can have distinct request
@@ -493,7 +604,7 @@ async fn mcp_retry_without_request_id_writes_once() {
     let mut edit = save.clone();
     edit["arguments"]["selection"] = json!("events where event_type = command.imported");
     let answers = world.mcp(OPERATOR, &[("sinex_write", edit), ("sinex_write", save)]);
-    for answer in &answers[..2] {
+    for answer in &answers {
         let outcome = &answer["value"]["steps"][0]["outcome"];
         assert_eq!(outcome["status"], "done", "{answer}");
         assert_ne!(
@@ -815,21 +926,8 @@ async fn topic_recall_keeps_search_order_and_grants() {
 /// makes a later call a retry after the item has changed.
 #[devkit::test]
 async fn mcp_curation_repeats_a_receipt_only_for_an_explicit_request_id() {
-    use sinex_model::event_types::library::{item_id, item_key};
-
     let world = World::start().await;
-    let root = world.daemon.root().join("media");
-    std::fs::create_dir(&root).unwrap();
-    std::fs::write(root.join("note.txt"), "synthetic note").unwrap();
-    std::fs::write(root.join("other.txt"), "another item").unwrap();
-    let added = world
-        .daemon
-        .call(OPERATOR, "library_add", json!({"path":root}));
-    let item = item_id(&item_key(
-        "fixture",
-        added["root"].as_str().unwrap(),
-        "note.txt",
-    ));
+    let [item, other] = world.library_items();
     let curate = |act: &str| {
         json!({
             "operation": "library_curate", "format": "json", "deadline": null,
@@ -849,7 +947,7 @@ async fn mcp_curation_repeats_a_receipt_only_for_an_explicit_request_id() {
             ("sinex_write", tag),
         ],
     );
-    for answer in &answers[..5] {
+    for answer in &answers {
         assert_eq!(answer["outcome"], "ok", "{answer}");
         assert_ne!(answer["value"]["repeat"], true, "{answer}");
         assert_eq!(answer["value"]["written"].as_array().unwrap().len(), 1);
@@ -887,7 +985,7 @@ async fn mcp_curation_repeats_a_receipt_only_for_an_explicit_request_id() {
             ("sinex_write", curate("tag")),
         ],
     );
-    for pair in answers[..6].as_chunks::<2>().0 {
+    for pair in answers.as_chunks::<2>().0 {
         let first = &pair[0]["value"];
         let again = &pair[1]["value"];
         assert!(!first["written"].as_array().unwrap().is_empty(), "{pair:?}");
@@ -895,11 +993,6 @@ async fn mcp_curation_repeats_a_receipt_only_for_an_explicit_request_id() {
         assert_eq!(again["written"], json!([]), "{pair:?}");
     }
 
-    let other = item_id(&item_key(
-        "fixture",
-        added["root"].as_str().unwrap(),
-        "other.txt",
-    ));
     let batch = |act: &str| {
         json!({
             "operation":"library_curate", "format":"json", "deadline":null,
@@ -918,7 +1011,7 @@ async fn mcp_curation_repeats_a_receipt_only_for_an_explicit_request_id() {
             ("sinex_write", batch("tag")),
         ],
     );
-    for (answer, count) in answers[..4].iter().zip([2, 2, 2, 0]) {
+    for (answer, count) in answers.iter().zip([2, 2, 2, 0]) {
         assert_eq!(answer["outcome"], "ok", "{answer}");
         assert_ne!(answer["value"]["repeat"], true, "{answer}");
         assert_eq!(answer["value"]["written"].as_array().unwrap().len(), count);

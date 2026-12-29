@@ -3,19 +3,28 @@ use serde_json::json;
 
 #[test]
 fn published_tool_examples_parse_with_their_own_access() {
-    let table = sinex_commands::declarations();
+    let table = declarations();
     let mut selections = Vec::new();
     let mut curation = None;
-    for tool in tools() {
-        let description = tool.description.as_deref().unwrap();
-        for line in description.lines().filter(|line| line.starts_with('{')) {
+    let request = table
+        .parse_mcp_call("sinex_read", json!({"operation":"help","arguments":{}}))
+        .unwrap();
+    let guide = help(&request).unwrap();
+    for family in table.tools() {
+        assert!(guide.contains(&family.description));
+        let tool = format!("sinex_{}", family.name);
+        for line in family
+            .description
+            .lines()
+            .filter(|line| line.starts_with('{'))
+        {
             let call = serde_json::from_str(line).unwrap();
-            let request = table.parse_mcp_call(&tool.name, call).unwrap();
+            let request = table.parse_mcp_call(&tool, call).unwrap();
             if let Some(selection) = request.arguments["selection"].as_str() {
                 selections.push(selection.to_owned());
             }
             if request.operation == "library_curate" {
-                assert_eq!(tool.name, "sinex_write");
+                assert_eq!(tool, "sinex_write");
                 curation = Some(
                     serde_json::from_value::<sinex_protocol::domain::LibraryCurate>(
                         request.arguments,
@@ -28,6 +37,71 @@ fn published_tool_examples_parse_with_their_own_access() {
     assert_eq!(curation.unwrap().writes.len(), 1);
     for &(example, _) in sinex_commands::QUERY_EXAMPLES {
         assert!(selections.iter().any(|s| s == example), "{example}");
+    }
+}
+
+#[test]
+fn required_arguments_and_action_help_are_available_from_discovery() {
+    let offered = tools();
+    let read = offered[0].description.as_deref().unwrap();
+    let write = offered[1].description.as_deref().unwrap();
+    let act = offered[2].description.as_deref().unwrap();
+    assert!(read.contains("coverage(first,last)"), "{read}");
+    assert!(read.contains("library_collection()"), "{read}");
+    assert!(
+        write.contains("forecast_issue(target,probability,criteria,horizon,cutoff)"),
+        "{write}"
+    );
+    assert!(act.contains("note(text)"), "{act}");
+    for tool in &offered {
+        for line in tool
+            .description
+            .as_deref()
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with('{'))
+        {
+            let call = serde_json::from_str(line).unwrap();
+            let request = declarations().parse_mcp_call(&tool.name, call).unwrap();
+            if request.operation == "rows" {
+                serde_json::from_value::<sinex_protocol::rows::Rows>(request.arguments)
+                    .unwrap()
+                    .validate()
+                    .unwrap();
+            }
+        }
+    }
+
+    let mut error =
+        Failure::new(FailureKind::BadRequest, "missing argument").with_hint("keep this");
+    suggest_help(&mut error, Some("library_collection"));
+    let hint = error.hint.unwrap();
+    assert!(hint.starts_with("keep this "));
+    let request = serde_json::from_str(hint.split_once("sinex_read ").unwrap().1).unwrap();
+    let call = declarations()
+        .parse_mcp_call("sinex_read", request)
+        .unwrap();
+    assert!(
+        help(&call)
+            .unwrap()
+            .contains("library_collection(collection?)")
+    );
+}
+
+#[test]
+fn local_help_rejects_misspelled_and_private_operations() {
+    for arguments in [
+        json!({"operatoin":"status"}),
+        json!({"operation":"backup"}),
+        json!({"operation":"unknown"}),
+    ] {
+        let request = declarations()
+            .parse_mcp_call(
+                "sinex_read",
+                json!({"operation":"help", "arguments":arguments}),
+            )
+            .unwrap();
+        assert!(help(&request).is_err());
     }
 }
 
@@ -47,6 +121,7 @@ fn only_the_three_shared_tools_offer_commands() {
     };
     for name in [
         "rows",
+        "help",
         "status",
         "sql",
         "kinds",
@@ -87,7 +162,7 @@ fn only_the_three_shared_tools_offer_commands() {
     ] {
         assert!(!offered("sinex_act", name), "{name}");
     }
-    let table = sinex_commands::declarations();
+    let table = declarations();
     assert!(
         table
             .parse_mcp_call("sinex_stage", json!({"path":["/synthetic"]}))
@@ -166,7 +241,7 @@ fn tool_effects_match_backend_command_access() {
 
 #[devkit::test]
 fn domain_results_are_text_with_the_data_notice() {
-    let table = sinex_commands::declarations();
+    let table = declarations();
     let request = table
         .parse_mcp_call(
             "sinex_read",
@@ -286,7 +361,7 @@ fn tool_refuses_step_above_its_access() {
 
 #[devkit::test]
 fn raw_view_refused_over_mcp() {
-    let table = sinex_commands::declarations();
+    let table = declarations();
     let id = sinex_model::MaterialId::new();
     for request in [
         json!({"arguments":{"selection":format!("sinex:material/{id}"),"steps":[{"verb":"read","view":"raw"}]}}),

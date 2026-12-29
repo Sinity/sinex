@@ -1870,6 +1870,9 @@ async fn a_refused_event_between_good_frames_is_queryable_and_requires_producer_
         jiff::tz::TimeZone::get("UTC").unwrap(),
         jiff::civil::Time::constant(4, 0, 0, 0),
     );
+    sinex_store::query::set_grants(&mut conn, "guarded")
+        .await
+        .unwrap();
     let answer = sinex_store::query::run(
         &mut conn,
         "failures",
@@ -2350,13 +2353,10 @@ async fn daemon_status_counts_refusals_by_producer_source_and_event_type(
         }],
         failures: vec![],
     };
-    assert_eq!(
-        h.send("other-node", &malformed)
-            .await
-            .refusal()
-            .map(|(kind, _)| kind),
-        Some(FrameRefusal::Malformed)
-    );
+    let acknowledgement = h.send("other-node", &malformed).await;
+    let (kind, reason) = acknowledgement.refusal().unwrap();
+    assert_eq!(kind, FrameRefusal::Malformed);
+    assert!(reason.contains("needs a record location"));
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
     sinex_store::privacy::set_source_class(&mut conn, "node", sinex_model::Class::Sealed, "test")
         .await
@@ -2408,13 +2408,14 @@ async fn daemon_status_counts_refusals_by_producer_source_and_event_type(
         ])
     );
     assert_eq!(result["producer_errors"][0]["producer"], "other-node");
-    assert_eq!(result["producer_errors"][0]["frame"], "c/events/invalid");
-    assert!(
-        result["producer_errors"][0]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("needs a record location")
-    );
+    let number: i64 = sqlx::query_scalar(
+        "SELECT number FROM core.ingress_frames WHERE producer='other-node' AND frame='c/events/invalid'"
+    ).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(result["producer_errors"][0]["number"], number);
+    // Neither the producer-supplied frame name nor a parser error quoting
+    // input belongs in the status answer or its summary.
+    let public = result.to_string();
+    assert!(!public.contains("c/events/invalid") && !public.contains("needs a record location"));
     assert_eq!(result["producer_errors"].as_array().unwrap().len(), 2);
     sqlx::query("UPDATE core.ingress_frames SET received_at = now() - interval '48 hours' WHERE producer = 'unknown-node'").execute(&mut conn).await.unwrap();
     let result = status().await;

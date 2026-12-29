@@ -29,7 +29,7 @@ fn artifact_roots_are_private_before_producers_write() {
 
 // Replace only this devkit-owned fixture, like a logical restore into a
 // newly created database on the same cluster.
-async fn recreate_restore_target(db: &devkit::pg::TestDatabase) {
+pub(crate) async fn recreate_restore_target(db: &devkit::pg::TestDatabase) {
     let url = db.url(None);
     let mut admin_url = url::Url::parse(&url).unwrap();
     admin_url.set_path("/postgres");
@@ -464,7 +464,7 @@ async fn stopping_preparation_never_publishes_an_artifact(db: devkit::pg::TestDa
     );
 }
 
-fn live_batch(blobs: &sinex_store::Blobs, text: &str) -> sinex_model::Batch {
+pub(crate) fn live_batch(blobs: &sinex_store::Blobs, text: &str) -> sinex_model::Batch {
     blobs.put(text.as_bytes()).unwrap();
     use sinex_model::{
         Batch, BatchKind, Class, Event, MaterialId, Origin, ReadingOrder, RecordLocation,
@@ -622,17 +622,17 @@ async fn legacy_restore_refuses_a_cursor_from_a_divergent_history(db: devkit::pg
             .await
             .unwrap()
     );
-    let busy = restore_database(&url, &artifact).await.unwrap_err();
+    let busy = restore_database(&url, &artifact, None).await.unwrap_err();
     assert!(busy.to_string().contains("stop the Sinex writer"), "{busy}");
     conn.close().await.unwrap();
 
-    let populated = restore_database(&url, &artifact).await.unwrap_err();
+    let populated = restore_database(&url, &artifact, None).await.unwrap_err();
     assert!(
         populated.to_string().contains("newly created database"),
         "{populated}"
     );
     recreate_restore_target(&db).await;
-    restore_database(&url, &artifact).await.unwrap();
+    restore_database(&url, &artifact, None).await.unwrap();
     let mut conn = PgConnection::connect(&url).await.unwrap();
     assert_eq!(StreamStart::establish(&mut conn).await.unwrap(), identity);
     let wrapped: Vec<u8> = sqlx::query_scalar(
@@ -923,7 +923,7 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
     drop(sink);
     context.close().await.unwrap();
     recreate_restore_target(&db).await;
-    restore_database(&url, &artifact).await.unwrap();
+    restore_database(&url, &artifact, None).await.unwrap();
     std::fs::remove_dir_all(&spool).unwrap();
     capture_tree(
         &artifact.join("main/local-sources/spool/0"),
@@ -1187,6 +1187,38 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
             .unwrap();
         assert_eq!(outcome.admitted, 1);
     }
+    // Three captures with identical bytes. Only one was complete at
+    // this cut under the selected root. Even the partial one will have
+    // its entire stored extent checked.
+    let bytes = b"{\"seq\":1}\n";
+    for (path, pending) in [
+        ("/synthetic/activity/clipboard-20000101.jsonl", 0),
+        ("/synthetic/activity/clipboard-20000102.jsonl", 1),
+        ("/other/activity/clipboard-20000101.jsonl", 0),
+    ] {
+        let id = sinex_model::MaterialId::new();
+        let mut progress = crate::fixture_source::progress(id, bytes);
+        progress.binding = path.into();
+        progress.input.locator = path.into();
+        let material = progress.material.as_mut().unwrap();
+        material.parser = "sinnix-lake:desktop.clipboard".into();
+        material.manifest.path = Some(path.into());
+        material.manifest.file_offset = Some(0);
+        material.blob = blobs.put(bytes).unwrap();
+        progress.cursor = serde_json::json!({
+            "material":id, "offset":bytes.len(), "size":bytes.len()+pending, "through":bytes.len()
+        });
+        let batch = sinex_model::Batch {
+            run: sinex_model::RunId::new(),
+            kind: sinex_model::BatchKind::Source(Box::new(progress)),
+            records: vec![],
+            archive: vec![],
+        };
+        writer
+            .submit(crate::writer::Priority::Live, batch)
+            .await
+            .unwrap();
+    }
     // Index before the fixed position, so the dump has search rows to leave
     // out and a position that covered them.
     index_search(&mut conn).await;
@@ -1279,7 +1311,7 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
     let mut other: Manifest = serde_json::from_slice(&original).unwrap();
     other.boundary.id = OperationId::new();
     std::fs::write(&pair, serde_json::to_vec_pretty(&other).unwrap()).unwrap();
-    let error = restore_database(&url, &artifact).await.unwrap_err();
+    let error = restore_database(&url, &artifact, None).await.unwrap_err();
     assert!(error.to_string().contains("manifests differ"), "{error}");
     std::fs::write(&pair, original).unwrap();
     for archive in ["main/sinex.dump", "keys/data-keys.dump"] {
@@ -1287,7 +1319,7 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
         let mut bytes = std::fs::read(&path).unwrap();
         bytes[0] ^= 1;
         std::fs::write(&path, &bytes).unwrap();
-        let error = restore_database(&url, &artifact).await.unwrap_err();
+        let error = restore_database(&url, &artifact, None).await.unwrap_err();
         assert!(
             error.to_string().contains(&format!("{archive} differs")),
             "{error}"
@@ -1295,7 +1327,25 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
         bytes[0] ^= 1;
         std::fs::write(&path, bytes).unwrap();
     }
-    restore_database(&url, &artifact).await.unwrap();
+    let mut inventory = Vec::new();
+    restore_database(
+        &url,
+        &artifact,
+        Some(sinex_store::backup::CaptureInventory {
+            realm: Path::new("/synthetic"),
+            host: "synthetic",
+            output: &mut inventory,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&inventory).unwrap(),
+        serde_json::json!({
+            "path":"activity/clipboard-20000101.jsonl", "closed":true,
+            "bytes":bytes.len(), "blake3":blake3::hash(bytes).to_hex().as_str(),
+        })
+    );
     let mut restored = PgConnection::connect(&url).await.unwrap();
     assert!(
         sinex_store::query::continuation::seal_key(&mut restored)

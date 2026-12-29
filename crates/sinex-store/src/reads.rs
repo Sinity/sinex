@@ -19,7 +19,9 @@ fn floor(at: Timestamp) -> OffsetDateTime {
     at.0 - time::Duration::nanoseconds(fraction)
 }
 
-/// Replace the reads of `keys` of `derivation` with the ones given.
+/// Replace the reads of `keys` of `derivation` with the ones given. A key
+/// computed again mostly reads the same spans, so only the rows that differ
+/// are deleted and inserted.
 pub(crate) async fn replace(
     conn: &mut PgConnection,
     derivation: &str,
@@ -29,13 +31,6 @@ pub(crate) async fn replace(
         return Ok(());
     }
     let replaced: Vec<Value> = keys.iter().map(|(key, _)| (*key).clone()).collect();
-    sqlx::query!(
-        "DELETE FROM derivation.reads WHERE derivation = $1 AND key = ANY($2)",
-        derivation,
-        &replaced,
-    )
-    .execute(&mut *conn)
-    .await?;
     let mut key = Vec::new();
     let mut event_type = Vec::new();
     let mut narrowing = Vec::new();
@@ -71,15 +66,30 @@ pub(crate) async fn replace(
         }
     }
     sqlx::query!(
-        r#"INSERT INTO derivation.reads (derivation, key, event_type, narrowing, span, overlap)
-           SELECT DISTINCT $1, r.key, r.event_type, r.narrowing,
-                  CASE WHEN r.unknown THEN NULL
-                       ELSE tstzrange(CASE WHEN r.f > r.u THEN r.u ELSE r.f END,
-                                      CASE WHEN r.f > r.u THEN r.f ELSE r.u END, '[]') END,
-                  r.overlap
-           FROM unnest($2::jsonb[], $3::text[], $4::jsonb[], $5::timestamptz[], $6::timestamptz[],
-                       $7::bool[], $8::bool[]) AS r(key, event_type, narrowing, f, u, unknown, overlap)"#,
+        r#"WITH wanted AS MATERIALIZED (
+             SELECT DISTINCT r.key, r.event_type, r.narrowing,
+                    CASE WHEN r.unknown THEN NULL
+                         ELSE tstzrange(CASE WHEN r.f > r.u THEN r.u ELSE r.f END,
+                                        CASE WHEN r.f > r.u THEN r.f ELSE r.u END, '[]') END AS span,
+                    r.overlap
+             FROM unnest($3::jsonb[], $4::text[], $5::jsonb[], $6::timestamptz[], $7::timestamptz[],
+                         $8::bool[], $9::bool[]) AS r(key, event_type, narrowing, f, u, unknown, overlap)
+           ), held AS MATERIALIZED (
+             SELECT key, event_type, narrowing, span, overlap
+             FROM derivation.reads WHERE derivation = $1 AND key = ANY($2)
+           ), dropped AS (
+             DELETE FROM derivation.reads r WHERE r.derivation = $1 AND r.key = ANY($2)
+             AND NOT EXISTS (SELECT FROM wanted w WHERE w.key = r.key
+               AND w.event_type = r.event_type AND w.narrowing = r.narrowing
+               AND w.overlap = r.overlap AND w.span IS NOT DISTINCT FROM r.span)
+           )
+           INSERT INTO derivation.reads (derivation, key, event_type, narrowing, span, overlap)
+           SELECT $1, w.key, w.event_type, w.narrowing, w.span, w.overlap
+           FROM wanted w WHERE NOT EXISTS (SELECT FROM held h WHERE h.key = w.key
+             AND h.event_type = w.event_type AND h.narrowing = w.narrowing
+             AND h.overlap = w.overlap AND h.span IS NOT DISTINCT FROM w.span)"#,
         derivation,
+        &replaced,
         &key,
         &event_type,
         &narrowing,

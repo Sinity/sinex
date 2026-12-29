@@ -23,9 +23,9 @@ use sinex_source_core::{DrainInput, Limits, Source, drivers};
 use sinex_sources::sources;
 use sinex_store::Blobs;
 use sinex_store::bindings;
-use sinex_store::replay::{self, Change, Diff, Stored};
+use sinex_store::replay::{self, Diff, Stored};
 use sqlx::PgConnection;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
 pub(crate) mod prepared;
 
@@ -56,6 +56,8 @@ pub(crate) struct Scope {
     pub materials: Vec<Uuid>,
     pub binding: Option<String>,
     pub event_types: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_kind: Vec<String>,
     pub from: Option<Timestamp>,
     pub until: Option<Timestamp>,
     /// Explicit readings per admission batch. Otherwise adapt the number of chunks per writer turn.
@@ -177,6 +179,21 @@ pub(crate) async fn run(
         }
         None => (OperationId::new(), o.scope, BTreeSet::new(), None),
     };
+    if !scope.allow_kind.is_empty() {
+        if o.actor != "operator" {
+            return Err(Error::refused(
+                "only the operator can extend a material grant for replay",
+            ));
+        }
+        let known = sinex_model::event_types::declarations();
+        for name in &scope.allow_kind {
+            if name.contains('*') || !known.iter().any(|d| d.kind.name == *name) {
+                return Err(Error::bad_request(
+                    "--allow-kind requires an exact declared event kind",
+                ));
+            }
+        }
+    }
     let in_scope: BTreeSet<Uuid> = match &prior_scope {
         Some(saved) => BTreeSet::deserialize(&saved["selected_materials"]).map_err(|e| {
             Error::internal(format!(
@@ -290,13 +307,12 @@ pub(crate) async fn run(
         operation,
         ..Report::default()
     };
-    for AcceptedSequence { parts, cut_through } in sequences {
-        let root = parts[0].id;
-        if done.contains(&root) {
-            report.sequences_skipped += 1;
-            continue;
-        }
-        let sequence: Vec<Stored> = parts.into_iter().cloned().collect();
+    let prepare = async |read_conn: &mut PgConnection,
+                         item: &AcceptedSequence<'_>,
+                         report: &mut Report,
+                         scratch|
+           -> Result<Option<Replacement>> {
+        let sequence: Vec<Stored> = item.parts.iter().copied().cloned().collect();
         let parsers = match sources_of(read_conn, &sequence).await {
             Ok(parsers) => parsers,
             Err(reason) => {
@@ -316,7 +332,7 @@ pub(crate) async fn run(
                         .await?;
                 }
                 report.refused.extend(refusals);
-                continue;
+                return Ok(None);
             }
         };
         let bytes = crate::material_access::sealing::replay_bytes(
@@ -343,6 +359,7 @@ pub(crate) async fn run(
             parsers,
             scope: Scope {
                 event_types: scope.event_types.clone(),
+                allow_kind: scope.allow_kind.clone(),
                 from: scope.from,
                 until: scope.until,
                 batch_events: scope.batch_events,
@@ -351,11 +368,62 @@ pub(crate) async fn run(
             operation,
             bytes,
             unlock: o.unlock.clone(),
-            cut_through,
+            cut_through: item.cut_through,
         }
-        .replace(read_conn, writer, o.actor.clone(), o.compare)
+        .prepare(read_conn, scratch)
         .await
-        .map_err(|e| e.within(format!("sequence from material {root}")))?;
+        .map_err(|e| e.within(format!("sequence from material {}", item.parts[0].id)))?;
+        Ok(Some(read))
+    };
+
+    // An unapproved output in the last sequence must not let the first
+    // sequence commit. A source admits only the kinds it declares, so only a
+    // sequence that declares one outside its receipt is prepared before the
+    // first commit, and that preparation is kept. The others commit one by
+    // one, and a restart loses nothing of them.
+    let mut pending = HashMap::new();
+    let mut grants = GrantCheck::default();
+    let mut scratch = None;
+    for item in &sequences {
+        let root = item.parts[0].id;
+        let receipts: Vec<_> = item
+            .parts
+            .iter()
+            .filter(|m| in_scope.contains(&m.id))
+            .filter_map(|m| m.prefixes())
+            .collect();
+        if !done.contains(&root)
+            && !receipts.is_empty()
+            && may_exceed(read_conn, item, &receipts, &scope).await?
+        {
+            let file = match &scratch {
+                Some(file) => std::sync::Arc::clone(file),
+                None => scratch.insert(prepared::scratch(blobs.root())?).clone(),
+            };
+            let ready = prepare(read_conn, item, &mut report, Some(file)).await?;
+            if let Some(ready) = &ready {
+                grants.include(&ready.read.grants);
+            }
+            pending.insert(root, ready);
+        }
+    }
+    grants.check()?;
+
+    for item in &sequences {
+        let root = item.parts[0].id;
+        if done.contains(&root) {
+            report.sequences_skipped += 1;
+            continue;
+        }
+        let ready = match pending.remove(&root) {
+            Some(ready) => ready,
+            None => prepare(read_conn, item, &mut report, None).await?,
+        };
+        let Some(ready) = ready else { continue };
+        let read = ready
+            .replace(read_conn, writer, o.actor.clone(), o.compare)
+            .await
+            .map_err(|e| e.within(format!("sequence from material {root}")))?;
         report.materials += read.materials;
         report
             .materials_without_events
@@ -368,6 +436,36 @@ pub(crate) async fn run(
         merge(&mut report.diff, read.diff);
     }
     Ok(report)
+}
+
+/// Whether a source of the sequence declares a selected kind that a receipt
+/// does not allow and the operator did not name.
+async fn may_exceed(
+    read_conn: &mut PgConnection,
+    item: &AcceptedSequence<'_>,
+    receipts: &[&[String]],
+    scope: &Scope,
+) -> Result<bool> {
+    let sequence: Vec<Stored> = item.parts.iter().copied().cloned().collect();
+    // Without a parser nothing is read; its turn records why.
+    let Ok(sources) = sources_of(read_conn, &sequence).await else {
+        return Ok(false);
+    };
+    Ok(sources
+        .iter()
+        .flat_map(|local| local.source.spec().event_types)
+        .filter(|kind| {
+            scope
+                .event_types
+                .as_ref()
+                .is_none_or(|selected| selected.iter().any(|name| name == *kind))
+        })
+        .any(|kind| {
+            !scope.allow_kind.iter().any(|allowed| allowed == kind)
+                && receipts
+                    .iter()
+                    .any(|prefixes| !crate::ingress::write_access::matches(prefixes, kind))
+        }))
 }
 
 /// Daemon replay uses the saved local binding or its named parser. A material
@@ -566,7 +664,9 @@ fn context_identity(sequences: &[AcceptedSequence<'_>]) -> Result<Value> {
                     &m.manifest_hash,
                     &m.binding,
                     &m.host,
-                    m.sent.as_ref().map(|sent| (&sent.producer, &sent.source)),
+                    m.sent
+                        .as_ref()
+                        .map(|sent| (&sent.producer, &sent.source, &sent.kind_prefixes)),
                 ),
             )?;
         }
@@ -574,9 +674,61 @@ fn context_identity(sequences: &[AcceptedSequence<'_>]) -> Result<Value> {
     Ok(json!(digest.finalize().to_hex().to_string()))
 }
 
-/// What reading one sequence counted.
+/// A selection filters both the old and new readings. An exception adds
+/// only the named new kind to the permission check, never to the selection.
+#[derive(Debug, Default)]
+struct GrantCheck {
+    allowed: BTreeSet<String>,
+    denied: BTreeMap<String, usize>,
+}
+
+impl GrantCheck {
+    fn include(&mut self, other: &Self) {
+        self.allowed.extend(other.allowed.iter().cloned());
+        for (kind, n) in &other.denied {
+            *self.denied.entry(kind.clone()).or_default() += n;
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.denied.is_empty() {
+            return Ok(());
+        }
+        let denied = self
+            .denied
+            .iter()
+            .map(|(kind, n)| format!("{kind} ({n})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let keep = self
+            .allowed
+            .iter()
+            .filter(|k| !self.denied.contains_key(*k))
+            .map(|k| format!("--kind {k}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let keep = if keep.is_empty() {
+            "no offered kind is allowed on every selected material".to_owned()
+        } else {
+            format!(
+                "restrict the same replay with {keep}, which leaves out every other kind it would read"
+            )
+        };
+        let allow = self
+            .denied
+            .keys()
+            .map(|k| format!("--allow-kind {k}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Err(Error::refused(format!(
+            "material write grant excludes {denied}. No readings replaced. {keep}, or as operator explicitly extend this replay with {allow}"
+        )))
+    }
+}
+
 #[derive(Debug, Default)]
 struct Read {
+    grants: GrantCheck,
     materials: usize,
     materials_without_events: Vec<MaterialId>,
     events_read: usize,
@@ -599,10 +751,30 @@ struct SequenceReader {
     cut_through: Option<u64>,
 }
 
+struct Replacement {
+    plan: prepared::Plan,
+    read: Read,
+    root: Uuid,
+    operation: OperationId,
+    unlock: Option<crate::material_access::sealing::Unlock>,
+    explicit_limit: bool,
+}
+
 impl SequenceReader {
-    async fn prepare(self, conn: &mut PgConnection) -> Result<(prepared::Plan, Read)> {
+    async fn prepare(
+        self,
+        conn: &mut PgConnection,
+        scratch: Option<std::sync::Arc<std::fs::File>>,
+    ) -> Result<Replacement> {
         let root = self.sequence[0].id;
+        let operation = self.operation;
+        let unlock = self.unlock.clone();
+        let explicit_limit = self.scope.batch_events.is_some();
         let keys = sinex_store::privacy::StorageKeys::read(conn).await?;
+        let file = match scratch {
+            Some(file) => file,
+            None => prepared::scratch(self.blobs.root())?,
+        };
         // Dropping the request closes this receiver, including while the
         // blocking parser is waiting on stored input. Its reader checks it at
         // each read and each prepared batch.
@@ -624,7 +796,7 @@ impl SequenceReader {
                     Ok(())
                 }
             });
-            self.read(&check, keys, &mut manifests)
+            self.read(&check, prepared::Builder::new(file, keys), &mut manifests)
         });
         for (id, hash) in parts {
             let Ok(slot) = send.reserve().await else {
@@ -636,9 +808,18 @@ impl SequenceReader {
         let (mut plan, read) = reading.await??;
         drop(pending);
         plan.prepare(conn, root).await?;
-        Ok((plan, read))
+        Ok(Replacement {
+            plan,
+            read,
+            root,
+            operation,
+            unlock,
+            explicit_limit,
+        })
     }
+}
 
+impl Replacement {
     async fn replace(
         self,
         conn: &mut PgConnection,
@@ -646,17 +827,25 @@ impl SequenceReader {
         actor: String,
         compare: bool,
     ) -> Result<Read> {
-        let root = self.sequence[0].id;
-        let operation = self.operation;
-        let unlock = self.unlock.clone();
-        let explicit_limit = self.scope.batch_events.is_some();
-        let (mut plan, mut read) = self.prepare(conn).await?;
+        let Self {
+            mut plan,
+            mut read,
+            root,
+            operation,
+            unlock,
+            explicit_limit,
+        } = self;
         let check: crate::writer::AdmissionCheck = std::sync::Arc::new(move || {
             if let Some(unlock) = &unlock {
                 unlock.check()?;
             }
             Ok(())
         });
+        let preview_grants = if compare {
+            Some(sinex_store::query::current_grants(conn).await?)
+        } else {
+            None
+        };
         let mut removed = BTreeSet::new();
         let mut size = 1;
         while let Some(batches) = plan.next(size)? {
@@ -666,8 +855,8 @@ impl SequenceReader {
                     operation,
                     actor: actor.clone(),
                     root,
-                    mode: if compare {
-                        crate::writer::ReplayMode::Compare
+                    mode: if let Some(grants) = &preview_grants {
+                        crate::writer::ReplayMode::Compare(grants.clone())
                     } else {
                         crate::writer::ReplayMode::Apply
                     },
@@ -712,13 +901,15 @@ impl SequenceReader {
         }
         Ok(read)
     }
+}
 
+impl SequenceReader {
     /// Drain materials in order, carrying parser state. A read failure
     /// discards preparation before any replacement reaches admission.
     fn read(
         &self,
         check: &crate::writer::AdmissionCheck,
-        keys: sinex_store::privacy::StorageKeys,
+        mut prepared: prepared::Builder,
         manifests: &mut tokio::sync::mpsc::Receiver<sinex_store::Result<sinex_model::Manifest>>,
     ) -> Result<(prepared::Plan, Read)> {
         let Self {
@@ -734,7 +925,6 @@ impl SequenceReader {
         } = self;
         let unlock = unlock.as_ref();
         let mut report = Read::default();
-        let mut prepared = prepared::Builder::new(blobs.root(), keys)?;
         let mut send = |batch, start, bytes| {
             check()?;
             if let Some(unlock) = unlock {
@@ -860,6 +1050,22 @@ impl SequenceReader {
                             let events: Vec<_> = events
                                 .into_iter()
                                 .filter(|e| narrowing.includes(e))
+                                .inspect(|event| {
+                                    if let Some(prefixes) = m.prefixes() {
+                                        let kind = &event.event_type;
+                                        if crate::ingress::write_access::matches(prefixes, kind) {
+                                            if !report.grants.allowed.contains(kind) {
+                                                report.grants.allowed.insert(kind.clone());
+                                            }
+                                        } else if !scope.allow_kind.contains(kind) {
+                                            *report
+                                                .grants
+                                                .denied
+                                                .entry(kind.clone())
+                                                .or_default() += 1;
+                                        }
+                                    }
+                                })
                                 .collect();
                             if rows_generation.is_some()
                                 && !events.is_empty()
@@ -958,38 +1164,27 @@ fn merge(into: &mut Diff, from: Diff) {
     into.removed.extend(from.removed);
 }
 
-/// The changes, for printing: every one when `all`, otherwise the first few
-/// of each kind and how many more there are.
-pub(crate) fn describe(diff: &Diff, all: bool) -> String {
-    let mut out = String::new();
+/// Keep proposed values structured for the same final unlock transform
+/// as other API reads. Committed sides are always citable.
+fn describe(diff: &Diff, all: bool) -> Vec<Value> {
     let shown = if all { usize::MAX } else { 10 };
+    let reference = |id: Uuid| format!("sinex:ev/{id}");
+    let mut out = Vec::new();
     for (label, changes) in [
         ("changed", &diff.changed),
         ("added", &diff.added),
         ("removed", &diff.removed),
     ] {
         for c in changes.iter().take(shown) {
-            out.push_str(&line(label, c));
-        }
-        if changes.len() > shown {
-            out.push_str(&format!(
-                "{label}: {} more (--every-change shows every one)\n",
-                changes.len() - shown
-            ));
+            let after = c
+                .preview
+                .as_ref()
+                .map_or_else(|| json!(c.admitted_id.map(reference)), Clone::clone);
+            out.push(json!({"change": label, "kind": c.event_type,
+                "before": c.archived_id.map(reference), "after": after}));
         }
     }
     out
-}
-
-fn line(label: &str, c: &Change) -> String {
-    let show = |v: &Option<Value>| v.as_ref().map_or("-".into(), Value::to_string);
-    format!(
-        "{label} {} {}: {} -> {}\n",
-        c.event_type,
-        c.record,
-        show(&c.before),
-        show(&c.after)
-    )
 }
 
 #[cfg(test)]
