@@ -102,12 +102,12 @@ pub(super) fn bind(table: &mut OperationTable, api: &Api) {
     bind!(Watch, |api, caller, args, meta| api
         .watch_request(&caller, args, meta.cursor)
         .await);
-    bind!(ForecastIssue, |api, caller, args, _meta| api
-        .forecast(Forecast::Issue(args), &caller)
+    bind!(ForecastIssue, |api, caller, args, meta| api
+        .forecast(Forecast::Issue(args), &caller, meta.request_id)
         .await
         .map(data));
-    bind!(ForecastResolve, |api, caller, args, _meta| api
-        .forecast(Forecast::Resolve(args), &caller)
+    bind!(ForecastResolve, |api, caller, args, meta| api
+        .forecast(Forecast::Resolve(args), &caller, meta.request_id)
         .await
         .map(data));
     bind!(ForecastReport, |api, caller, _args, _meta| api

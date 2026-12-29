@@ -1,5 +1,6 @@
 //! Forecast command adapters. Reads share event visibility with every other read.
 use super::*;
+use crate::writer::{NewRequest, RequestStep, StepRequest};
 use crate::{Error, Result};
 use sinex_model::Timestamp;
 use sinex_model::event_types::forecast::{ForecastRecord, Issued, Resolved};
@@ -66,9 +67,34 @@ async fn available_evidence(conn: &mut PgConnection, refs: &[String]) -> Result<
     Ok(true)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Forecast {
     Issue(domain::ForecastIssue),
     Resolve(domain::ForecastResolve),
+}
+
+/// The retry namespace of forecasts in the log of requests.
+const REQUESTS: &str = "forecast.request";
+
+/// What this request committed before, under the same ID, caller and
+/// arguments.
+async fn committed(conn: &mut PgConnection, request: &NewRequest) -> Result<Option<Value>> {
+    let accepted = sinex_store::requests::lookup(
+        conn,
+        &sinex_store::requests::Request {
+            caller: &request.caller,
+            id: &request.id,
+            actor: &request.actor,
+            arguments: &request.arguments,
+        },
+    )
+    .await?;
+    let Some(step) = accepted.as_ref().and_then(|accepted| accepted.step(0)) else {
+        return Ok(None);
+    };
+    let step: sinex_store::requests::CommittedStep = serde_json::from_value(step.clone())?;
+    Ok(Some(step.reply))
 }
 
 impl Api {
@@ -81,15 +107,34 @@ impl Api {
         Ok(answer)
     }
 
-    pub(super) async fn forecast(&self, request: Forecast, caller: &Caller) -> Result<Value> {
-        let mut conn = self.acquire(caller).await?;
-        let mut tx = conn.begin().await?;
-        sinex_store::query::read_one_snapshot(&mut tx).await?;
+    pub(super) async fn forecast(
+        &self,
+        request: Forecast,
+        caller: &Caller,
+        request_id: String,
+    ) -> Result<Value> {
         if !caller.holds("guarded") {
             return Err(Error::bad_request(
                 "forecast authoring requires the guarded grant",
             ));
         }
+        // The log of requests keeps a digest: the forecast can be erased.
+        let digest = canonical_json::canonical_hash("sinex-forecast-request", &request)
+            .map_err(|error| Error::internal(error.to_string()))?;
+        let accepted = NewRequest {
+            caller: REQUESTS.into(),
+            id: request_id,
+            actor: caller.actor.to_owned(),
+            arguments: json!({"operation": "forecast", "digest": digest.to_string()}),
+        };
+        let mut conn = self.acquire(caller).await?;
+        // Before any check of the arguments: time has passed since, and a
+        // resolution conflicts with itself.
+        if let Some(reply) = committed(&mut conn, &accepted).await? {
+            return Ok(reply);
+        }
+        let mut tx = conn.begin().await?;
+        sinex_store::query::read_one_snapshot(&mut tx).await?;
         let now = Timestamp::now();
         let (record, forecast) = match request {
             Forecast::Issue(domain::ForecastIssue {
@@ -208,7 +253,22 @@ impl Api {
             &self.host,
             now,
         );
-        let done = crate::submit::request(
+        let material = json!(acquired.material.as_ref().map(|material| material.id));
+        let step = RequestStep {
+            request: StepRequest::Whole(accepted),
+            index: 0,
+            response: std::sync::Arc::new(move |outcome| match outcome.admitted_ids[..] {
+                [event] if outcome.failures == 0 => Ok(json!({
+                    "forecast": forecast, "event": event,
+                    "citation": format!("sinex:ev/{event}"), "material": material,
+                })),
+                _ => Err(Error::bad_request(format!(
+                    "the forecast was not admitted as one event (admitted {}, failures {})",
+                    outcome.admitted, outcome.failures
+                ))),
+            }),
+        };
+        crate::submit::request(
             &mut conn,
             writer,
             &self.blobs,
@@ -216,33 +276,11 @@ impl Api {
             &binding,
             &self.host,
             acquired,
-            crate::submit::Admission::Plain(None),
+            crate::submit::Admission::Step(step, None),
         )
-        .await?;
-        if done.outcome.admitted != 1 || done.outcome.failures != 0 {
-            return Err(Error::bad_request(format!(
-                "the forecast was not admitted as one event (admitted {}, failures {})",
-                done.outcome.admitted, done.outcome.failures
-            )));
-        }
-        let material = done
-            .material
-            .ok_or_else(|| Error::bad_request("forecast admission has no material"))?;
-        let id = sinex_store::live::at(
-            &mut conn,
-            sinex_model::RecordLocation {
-                material,
-                record_offset: 0,
-            },
-            0,
-        )
-        .await?;
-        let id = id.ok_or_else(|| {
-            Error::bad_request("forecast event was withdrawn before its response")
-        })?;
-        Ok(
-            json!({"forecast":forecast, "event":id, "citation":format!("sinex:ev/{id}"), "material":material}),
-        )
+        .await?
+        .reply
+        .ok_or_else(|| Error::internal("a forecast request has no reply"))
     }
 }
 

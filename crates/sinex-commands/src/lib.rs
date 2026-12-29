@@ -20,6 +20,9 @@ type ReceiptPolicy = (&'static str, fn(&serde_json::Value) -> bool);
 const RECEIPTS: &[ReceiptPolicy] = &[
     ("rows", steps::fixed_subject),
     ("library_curate", domain::sets_state),
+    // The same words on another day are another forecast.
+    ("forecast_issue", |_| true),
+    ("forecast_resolve", |_| true),
     ("lifecycle", |args| {
         matches!(args["act"].as_str(), Some("archive" | "restore" | "undo"))
             && matches!(

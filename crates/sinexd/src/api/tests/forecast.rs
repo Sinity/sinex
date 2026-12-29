@@ -242,3 +242,60 @@ async fn a_relative_horizon_counts_forward_and_a_relative_cutoff_back(
     let (_, body) = domain(&w, Some(OPERATOR), "forecast_issue", request).await;
     assert_eq!(body["outcome"], "ok", "{body}");
 }
+
+/// A client that lost the answer sends the same request again. It gets the
+/// first receipt, though time has passed and the forecast is now resolved.
+#[devkit::test]
+async fn a_retried_forecast_returns_its_first_receipt(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let evidence = command("synthetic forecast evidence", 0);
+    let evidence_id = evidence.id.0.to_string();
+    admit_events(&w, vec![evidence]).await;
+    let send = async |token: &str, id: &str, operation: &str, arguments: Value| {
+        let request = command_surface::RunnableRequest::new(operation, arguments, id.to_owned());
+        declared(&w, Some(token), request).await.1
+    };
+    let count = async || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM core.events WHERE event_type LIKE 'forecast.%'",
+        )
+        .fetch_one(&w.reads)
+        .await
+        .unwrap()
+    };
+    let issued = send(OPERATOR, "issue-1", "forecast_issue", forecast(0.8)).await;
+    assert_eq!(issued["outcome"], "ok", "{issued}");
+    let resolution = |outcome: &str| json!({"forecast": issued["value"]["citation"], "outcome": outcome, "evidence": [evidence_id]});
+    let unknown = send(
+        OPERATOR,
+        "unknown-1",
+        "forecast_resolve",
+        resolution("unknown"),
+    )
+    .await;
+    let known = send(OPERATOR, "known-1", "forecast_resolve", resolution("true")).await;
+    assert_eq!(known["outcome"], "ok", "{known}");
+    assert_eq!(count().await, 3);
+    for (id, operation, arguments, first) in [
+        ("issue-1", "forecast_issue", forecast(0.8), &issued),
+        (
+            "unknown-1",
+            "forecast_resolve",
+            resolution("unknown"),
+            &unknown,
+        ),
+        ("known-1", "forecast_resolve", resolution("true"), &known),
+    ] {
+        let again = send(OPERATOR, id, operation, arguments.clone()).await;
+        assert_eq!(again["value"], first["value"], "{again}");
+        // The receipt needs the grant the write needed.
+        let refused = send(AGENT, id, operation, arguments).await;
+        assert_eq!(refused["outcome"], "error", "{refused}");
+    }
+    let changed = send(OPERATOR, "issue-1", "forecast_issue", forecast(0.3)).await;
+    assert_eq!(changed["error"]["kind"], "conflict", "{changed}");
+    assert_eq!(count().await, 3);
+    let distinct = send(OPERATOR, "issue-2", "forecast_issue", forecast(0.8)).await;
+    assert_ne!(distinct["value"]["event"], issued["value"]["event"]);
+    assert_eq!(count().await, 4);
+}
