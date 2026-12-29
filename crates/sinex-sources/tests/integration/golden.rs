@@ -106,6 +106,96 @@ fn run_case(parser: &str, dir: &Path) -> (Value, sinex_model::Accounting) {
     )
 }
 
+// The journal fixtures describe the JSON view of the same fields that the
+// native feed supplies in export format. Byte arrays use binary framing.
+fn journal_export(line: &str) -> Vec<u8> {
+    let mut entry = Vec::new();
+    if !line.is_empty() {
+        let fields: serde_json::Map<String, Value> = serde_json::from_str(line).unwrap();
+        for (name, value) in fields {
+            entry.extend(name.as_bytes());
+            if let Some(text) = value.as_str() {
+                entry.push(b'=');
+                entry.extend(text.as_bytes());
+            } else {
+                let bytes: Vec<u8> = serde_json::from_value(value).unwrap();
+                entry.push(b'\n');
+                entry.extend((bytes.len() as u64).to_le_bytes());
+                entry.extend(bytes);
+            }
+            entry.push(b'\n');
+        }
+    }
+    entry.push(b'\n');
+    entry
+}
+
+#[devkit::test]
+fn native_capture_preserves_the_golden_readings_at_their_new_byte_offsets() {
+    use sinex_source_core::Reader;
+    use sinex_source_core::drivers::live_stream::{LiveStream, SpoolWriter};
+    for parser in ["journald-json", "hyprland-socket2"] {
+        let binding = sinex_sources::sources::binding_for_parser(parser, HOST).unwrap();
+        let source = sinex_sources::sources::source_for(&binding).unwrap();
+        for case in entries(&cases_root().join(parser)).unwrap() {
+            let dir = case.path();
+            let spool = tempfile::tempdir().unwrap();
+            let mut writer = SpoolWriter::open(spool.path(), Default::default()).unwrap();
+            let mut expected: Vec<Value> =
+                serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
+            let mut offset = 0;
+            for (i, row) in std::fs::read_to_string(dir.join("input"))
+                .unwrap()
+                .lines()
+                .enumerate()
+            {
+                let record: Value = serde_json::from_str(row).unwrap();
+                let ns = record["received_ns"].as_str().unwrap().parse().unwrap();
+                let line = record["line"].as_str().unwrap();
+                let bytes = if parser == "journald-json" {
+                    journal_export(line)
+                } else {
+                    format!("{line}\n").into_bytes()
+                };
+                expected[i]["record_offset"] = json!(offset);
+                writer
+                    .append(sinex_model::Timestamp::from_unix_ns(ns).unwrap(), &bytes)
+                    .unwrap();
+                offset += bytes.len();
+            }
+            writer.sync().unwrap();
+            let input = sinex_model::InputRef {
+                kind: "stream".into(),
+                locator: parser.into(),
+                host: HOST.into(),
+            };
+            let material = LiveStream::new(spool.path().to_owned(), input)
+                .poll(&Value::Null)
+                .unwrap()
+                .material
+                .unwrap();
+            let chunks = source
+                .drain(DrainInput {
+                    source: source.spec().name,
+                    class: source.spec().class,
+                    material: material.id,
+                    bytes: material.record_bytes(),
+                    records: &material.records,
+                    carry: Value::Null,
+                    reading_order: &|at| ReadingOrder(at as i64),
+                    limits: Limits::default(),
+                    manifest: &material.manifest,
+                })
+                .unwrap();
+            let got: Vec<_> = chunks
+                .iter()
+                .flat_map(|c| c.outcomes.iter().map(render))
+                .collect();
+            assert_eq!(got, expected, "{}", dir.display());
+        }
+    }
+}
+
 #[devkit::test]
 fn golden_cases() {
     let root = cases_root();

@@ -301,7 +301,9 @@ fn read_export(
             let len = u64::from_le_bytes(size);
             let data = raw.len();
             // Read only available bytes rather than allocating a declared size.
-            if input.by_ref().take(len).read_to_end(raw)? != len {
+            let mut field = input.by_ref().take(len);
+            field.read_to_end(raw)?;
+            if field.limit() != 0 {
                 return Err(truncated());
             }
             let mut separator = [0];

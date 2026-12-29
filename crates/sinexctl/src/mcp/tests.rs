@@ -1,6 +1,25 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn published_tool_examples_parse_with_their_own_access() {
+    let table = sinex_commands::declarations();
+    let mut selections = Vec::new();
+    for tool in tools() {
+        let description = tool.description.as_deref().unwrap();
+        for line in description.lines().filter(|line| line.starts_with('{')) {
+            let call = serde_json::from_str(line).unwrap();
+            let request = table.parse_mcp_call(&tool.name, call).unwrap();
+            if let Some(selection) = request.arguments["selection"].as_str() {
+                selections.push(selection.to_owned());
+            }
+        }
+    }
+    for &(example, _) in sinex_commands::QUERY_EXAMPLES {
+        assert!(selections.iter().any(|s| s == example), "{example}");
+    }
+}
+
 #[devkit::test]
 fn only_the_three_shared_tools_offer_commands() {
     let tools = tools();
