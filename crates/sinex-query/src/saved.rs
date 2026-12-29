@@ -207,6 +207,17 @@ impl Resolved {
     }
 
     fn bind_mode(&self, ctx: &Context, validating: bool) -> Result<Plan, QueryError> {
+        // A stored tree already contains literal data. Check ambiguous
+        // spellings in the original definition, never in substituted values.
+        for saved in self.definitions.values() {
+            if saved.query.contains('*')
+                && let Err(mut error) = template::parse(&saved.query, ctx)
+                && error.kind == QueryErrorKind::Language(query_language::ErrorKind::BadValue)
+            {
+                error.at = None;
+                return Err(error);
+            }
+        }
         let plan = if validating {
             template::validate(&self.template, ctx)
         } else {
@@ -215,18 +226,6 @@ impl Resolved {
         plan.map_err(|mut error| {
             // Definition spans belong to the stored text.
             if !self.definitions.is_empty() {
-                // Stored trees have no source text for a correction. Only
-                // consult the original definition on a matching refusal.
-                for saved in self.definitions.values() {
-                    if let Err(authored) = template::parse(&saved.query, ctx)
-                        && authored.at == error.at
-                        && authored.message == error.message
-                        && authored.suggestion().is_some()
-                    {
-                        error.help = authored.help;
-                        break;
-                    }
-                }
                 error.at = None;
             }
             error
