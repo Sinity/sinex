@@ -52,7 +52,7 @@ pub(super) async fn world(db: devkit::pg::TestDatabase) -> World {
         connection,
         queues,
         Arc::new(crate::dirty_keys::Registered::new(
-            &sinex_derivations::keyed()
+            &sinex_derivations::keyed_with(&Default::default())
                 .into_iter()
                 .map(Arc::from)
                 .collect::<Vec<_>>(),

@@ -300,7 +300,7 @@ async fn recomputing_unchanged_inputs_changes_nothing(db: devkit::pg::TestDataba
     assert!(!before.is_empty());
     let events = w.count("SELECT count(*) FROM core.events").await;
 
-    let names: Vec<&'static str> = sinex_derivations::keyed()
+    let names: Vec<&'static str> = sinex_derivations::keyed_with(&Default::default())
         .iter()
         .map(|k| k.name())
         .collect();

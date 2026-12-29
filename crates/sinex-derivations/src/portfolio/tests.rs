@@ -254,7 +254,7 @@ fn mark_links_wait_for_record_keys_or_host_sessions() {
 
 #[devkit::test]
 fn default_portfolio_registers_the_named_stored_products() {
-    let kinds: std::collections::BTreeSet<_> = crate::keyed()
+    let kinds: std::collections::BTreeSet<_> = crate::keyed_with(&crate::Configuration::default())
         .iter()
         .flat_map(|derivation| derivation.output_types().iter().copied())
         .collect();

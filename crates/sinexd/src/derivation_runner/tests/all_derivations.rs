@@ -727,7 +727,7 @@ fn configuration() -> sinex_derivations::Configuration {
 async fn derive_all(w: &World) {
     let mut d = w
         .driver_with(
-            sinex_derivations::keyed(),
+            sinex_derivations::keyed_with(&Default::default()),
             sinex_derivations::per_event_with(&configuration()).unwrap(),
         )
         .await;
@@ -785,7 +785,7 @@ async fn every_derivation_gives_the_same_outputs_at_once_and_piece_by_piece(
             .fetch_all(&mut conn)
             .await
             .unwrap();
-    let silent: Vec<&str> = sinex_derivations::keyed()
+    let silent: Vec<&str> = sinex_derivations::keyed_with(&Default::default())
         .iter()
         .map(|d| d.name())
         .filter(|name| !producers.iter().any(|p| p == name))
@@ -879,7 +879,7 @@ impl Keyed for ChangedHourlyMetrics {
 }
 
 fn changed_derivations() -> Vec<Box<dyn AnyKeyed>> {
-    sinex_derivations::keyed()
+    sinex_derivations::keyed_with(&Default::default())
         .into_iter()
         .map(|derivation| {
             if derivation.name() == ChangedHourlyMetrics::NAME {

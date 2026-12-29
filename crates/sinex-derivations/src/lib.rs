@@ -448,15 +448,7 @@ impl ScreenTextProfile {
 }
 
 /// Every keyed derivation, in dependency order.
-pub fn keyed() -> Vec<Box<dyn AnyKeyed>> {
-    keyed_with(&Configuration::default())
-}
-
 pub fn keyed_with(configuration: &Configuration) -> Vec<Box<dyn AnyKeyed>> {
-    builtin(configuration)
-}
-
-fn builtin(configuration: &Configuration) -> Vec<Box<dyn AnyKeyed>> {
     let mut all: Vec<Box<dyn AnyKeyed>> = fusion::families()
         .iter()
         .map(|family| Box::new(fusion::Fusion(family)) as Box<dyn AnyKeyed>)
@@ -497,11 +489,6 @@ fn builtin(configuration: &Configuration) -> Vec<Box<dyn AnyKeyed>> {
 
 /// Every pure per-event derivation. Those that need a local tool (screen text
 /// through an OCR engine) are added by `sinexd`, which may run them.
-pub fn per_event() -> Vec<Box<dyn AnyPerEvent>> {
-    per_event_with(&Configuration::default()).expect("empty rules are valid")
-}
-
-/// Pure per-event derivations using the declared rules.
 pub fn per_event_with(configuration: &Configuration) -> Result<Vec<Box<dyn AnyPerEvent>>, String> {
     let mut all: Vec<Box<dyn AnyPerEvent>> = vec![
         Box::new(accessibility::Accessibility),

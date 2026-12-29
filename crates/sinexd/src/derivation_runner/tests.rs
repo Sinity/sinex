@@ -124,7 +124,7 @@ struct World {
 
 impl World {
     async fn new(db: devkit::pg::TestDatabase) -> Self {
-        Self::with_keys(db, sinex_derivations::keyed()).await
+        Self::with_keys(db, sinex_derivations::keyed_with(&Default::default())).await
     }
 
     /// A world whose writer marks the keys of `keyed` dirty.
@@ -223,7 +223,8 @@ impl World {
     }
 
     async fn runner(&self) -> DerivationRunner {
-        self.driver_with(sinex_derivations::keyed(), vec![]).await
+        self.driver_with(sinex_derivations::keyed_with(&Default::default()), vec![])
+            .await
     }
 
     async fn driver_with(
@@ -501,7 +502,7 @@ async fn waiting_key_remains_eligible_for_late_input(db: devkit::pg::TestDatabas
 
 #[devkit::test]
 fn derivations_rank_after_the_derivations_they_read() {
-    let catalog: Vec<Derivation> = sinex_derivations::keyed()
+    let catalog: Vec<Derivation> = sinex_derivations::keyed_with(&Default::default())
         .iter()
         .map(|d| Derivation {
             name: d.name().to_owned(),
@@ -1201,7 +1202,7 @@ async fn an_interrupted_switch_preserves_selection_until_the_next_explicit_switc
     let mut stopped = DerivationRunner::start_for_test(
         read,
         stopped,
-        sinex_derivations::keyed()
+        sinex_derivations::keyed_with(&Default::default())
             .into_iter()
             .map(Arc::from)
             .collect(),
