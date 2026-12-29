@@ -360,7 +360,7 @@ fn the_requested_mix_controls_each_source_and_detects_a_substitution() {
                 assert_eq!(times.len() as u64, count * 16);
                 let mut start = 0;
                 let data = fs::read(path.join(inputs::SPOOL)).unwrap();
-                for (i, pair) in times.chunks_exact(16).enumerate() {
+                for (i, pair) in times.as_chunks::<16>().0.iter().enumerate() {
                     let end = u64::from_le_bytes(pair[..8].try_into().unwrap()) as usize;
                     assert_eq!(
                         u64::from_le_bytes(pair[8..].try_into().unwrap()),
