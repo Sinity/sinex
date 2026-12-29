@@ -6,7 +6,7 @@ use crate::ingress::{
 };
 use sinex_model::{Class, DbCheck, EventId};
 use sinex_protocol::{
-    FetchEvents, FetchRefusal as Refusal, FetchRefusalKind, FetchedEvent, nats::ExecutionLookup,
+    FetchRefusal as Refusal, FetchRefusalKind, FetchedEvent, nats::ExecutionLookup,
 };
 use std::collections::BTreeMap;
 
@@ -70,60 +70,12 @@ impl Scope {
     }
 }
 
-pub(super) struct EventPage(pub Api);
-impl Operation for EventPage {
-    type Request = FetchEvents;
-    type Response = Vec<FetchedEvent>;
-    fn execute(
-        &self,
-        request: Self::Request,
-        context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Self::Response>> {
-        Box::pin(async move {
-            let api = self.0.clone();
-            let scope = Scope::authenticated(&context);
-            reads::answered(
-                "event_page",
-                &context,
-                &context.request().arguments,
-                async move {
-                    let events = api.events_for(&scope?, &request.events).await?;
-                    Ok((events, None))
-                },
-            )
-            .await
-        })
-    }
-}
-
-pub(super) struct Execution(pub Api);
-impl Operation for Execution {
-    type Request = ExecutionLookup;
-    type Response = Value;
-    fn execute(
-        &self,
-        request: Self::Request,
-        context: RequestContext,
-    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
-        Box::pin(async move {
-            let api = self.0.clone();
-            let scope = Scope::authenticated(&context);
-            reads::answered(
-                "execution",
-                &context,
-                &context.request().arguments,
-                async move {
-                    let result = api.fetch_execution(&scope?, request).await?;
-                    Ok((result, None))
-                },
-            )
-            .await
-        })
-    }
-}
-
 impl Api {
-    async fn fetch_execution(&self, grant: &Scope, request: ExecutionLookup) -> Result<Value> {
+    pub(super) async fn fetch_execution(
+        &self,
+        grant: &Scope,
+        request: ExecutionLookup,
+    ) -> Result<Value> {
         use sinex_commands::execution::{KINDS, MAX_OBSERVATIONS, SOURCE, project};
         use sinex_store::query;
         if !grant.class(Class::Guarded) || !KINDS.iter().all(|kind| grant.kind(kind)) {
@@ -170,7 +122,11 @@ impl Api {
     /// Read a page of events at one snapshot. A refusal of the whole page
     /// means the caller has no read grant or the store is unavailable; each
     /// event the grant does not allow is refused on its own.
-    async fn events_for(&self, grant: &Scope, ids: &[EventId]) -> Result<Vec<FetchedEvent>> {
+    pub(super) async fn events_for(
+        &self,
+        grant: &Scope,
+        ids: &[EventId],
+    ) -> Result<Vec<FetchedEvent>> {
         let mut connection = self.reads.acquire().await?;
         let mut conn = connection.begin().await?;
         sinex_store::query::read_one_snapshot(&mut conn).await?;

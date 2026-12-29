@@ -130,3 +130,21 @@ fn operation_deadline_distinguishes_omission_null_and_milliseconds() {
         assert!(parse(call.clone()).is_err());
     }
 }
+
+#[test]
+fn only_independent_curation_assignments_can_take_a_fresh_identity() {
+    let a = json!({"act":"set","target":{"item":"a"},"property":"colour","value":"red"});
+    let b = json!({"act":"set","target":{"item":"b"},"property":"colour","value":"blue"});
+    assert!(super::sets_state(&json!({"writes":[a,b]})));
+    for conflict in [
+        json!({"act":"set","target":{"item":"a","part":null},"property":" colour ","value":"black"}),
+        json!({"act":"tag","target":{"item":"b"},"tag":"x","expects":"root@rev"}),
+        json!({"act":"note","target":{"item":"b"},"text":"more"}),
+    ] {
+        assert!(!super::sets_state(&json!({"writes":[a,conflict]})));
+    }
+    assert!(!super::sets_state(&json!({"writes":[
+        {"act":"tag","target":{"item":"a"},"tag":"blue"},
+        {"act":"untag","target":{"item":"a"},"tag":"blue"}
+    ]})));
+}

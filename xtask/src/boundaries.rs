@@ -62,7 +62,8 @@ fn allowed(name: &str) -> Result<&'static [&'static str], String> {
         "sinex-model" => Ok(&["sinex-macros"]),
         "sinex-query" => Ok(&["sinex-model"]),
         "sinex-protocol" | "sinex-schema" | "sinex-derivations" => Ok(&["sinex-model"]),
-        "sinex-commands" => Ok(&["sinex-protocol"]),
+        // Retry identity depends on whether the reference names a fixed event.
+        "sinex-commands" => Ok(&["sinex-protocol", "sinex-query"]),
         "sinex-client" => Ok(&["sinex-commands", "sinex-model", "sinex-protocol"]),
         // Statistics over derived events read the metric declarations.
         "sinex-analysis" => Ok(&["sinex-model", "sinex-derivations"]),

@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 sinex-protocol.workspace = true
+sinex-query.workspace = true
 command-surface = { workspace = true, features = ["runtime"] }
 schemars.workspace = true
 serde.workspace = true

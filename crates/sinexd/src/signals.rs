@@ -718,43 +718,47 @@ async fn persist(
     Ok(())
 }
 
-/// Persist one desktop deliverer update: its state, and the outcomes its
-/// receipts append to their deliveries.
-async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -> Result<()> {
+/// A missing outbox entry needs no write. An empty record list still
+/// commits the checkpoint under the revision that was read.
+async fn update_outlet(
+    host: &Host<'_>,
+    change: impl FnOnce(&mut Checkpoint, Timestamp) -> Result<Option<Vec<SignalRecord>>>,
+) -> Result<bool> {
     let api = host.api;
     let mut conn = api.reads.acquire().await?;
     let at = Timestamp::now();
-    let (revision, mut state) = load(host, &mut conn, at).await?;
-    state.notifications = update.state;
-    let now = millis(at)?;
-    // Desktop acts are the operator's acts through the host policy: a snooze
-    // holds the notice again and its end wakes the deliverer. They reach only
-    // notices already shown, so they dispatch nothing new here.
-    let records = update
-        .receipts
-        .iter()
-        .flat_map(|receipt| state.host.apply_receipt(receipt, now).outcomes)
-        .map(|record| {
-            Ok(outcome(
-                &record.delivery,
-                record.outcome,
-                timestamp(record.at)?,
-            ))
-        })
-        .collect::<Result<_>>()?;
-    persist(
-        api,
-        &mut conn,
-        records,
-        Commit {
-            host: api.host.clone(),
-            class: Class::Guarded,
-            deliveries: None,
-            expected_revision: revision,
-            checkpoint: state,
-        },
-        at,
-    )
+    let (expected_revision, mut checkpoint) = load(host, &mut conn, at).await?;
+    let Some(records) = change(&mut checkpoint, at)? else {
+        return Ok(false);
+    };
+    let commit = Commit {
+        host: api.host.clone(),
+        class: Class::Guarded,
+        deliveries: None,
+        expected_revision,
+        checkpoint,
+    };
+    persist(api, &mut conn, records, commit, at).await?;
+    Ok(true)
+}
+
+async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -> Result<()> {
+    update_outlet(host, |state, at| {
+        state.notifications = update.state;
+        let now = millis(at)?;
+        // A snooze holds the notice again. Its end wakes the deliverer.
+        let mut records = Vec::new();
+        for receipt in &update.receipts {
+            for record in state.host.apply_receipt(receipt, now).outcomes {
+                records.push(outcome(
+                    &record.delivery,
+                    record.outcome,
+                    timestamp(record.at)?,
+                ));
+            }
+        }
+        Ok(Some(records))
+    })
     .await?;
     // The commit survives cancellation of its waiter.
     update.persisted.send(()).ok();
@@ -794,7 +798,10 @@ async fn dispatch(
                         request.starts_with("show ") && request.split(' ').nth(1) == Some(&id)
                     })
                 {
-                    forget(host, &id).await?;
+                    update_outlet(host, |state, _| {
+                        Ok(state.outbox.remove(&id).map(|_| vec![]))
+                    })
+                    .await?;
                     continue;
                 }
                 if requested.insert(format!("clear {id}")) {
@@ -816,30 +823,6 @@ async fn dispatch(
     Ok(())
 }
 
-/// Drop an outbox entry that owes nothing any more.
-async fn forget(host: &Host<'_>, id: &str) -> Result<()> {
-    let api = host.api;
-    let mut conn = api.reads.acquire().await?;
-    let (revision, mut state) = load(host, &mut conn, Timestamp::now()).await?;
-    if state.outbox.remove(id).is_none() {
-        return Ok(());
-    }
-    persist(
-        api,
-        &mut conn,
-        vec![],
-        Commit {
-            host: api.host.clone(),
-            class: Class::Guarded,
-            deliveries: None,
-            expected_revision: revision,
-            checkpoint: state,
-        },
-        Timestamp::now(),
-    )
-    .await
-}
-
 /// Record one outlet attempt for a value or action. The first record, the
 /// unknown before the effect, also removes it from the outbox; it returns
 /// false when another step already took it.
@@ -848,28 +831,17 @@ async fn record_effect(
     id: &str,
     result: ::signals::AttemptResult,
 ) -> Result<bool> {
-    let api = host.api;
-    let mut conn = api.reads.acquire().await?;
-    let at = Timestamp::now();
-    let (revision, mut state) = load(host, &mut conn, at).await?;
-    if result == ::signals::AttemptResult::Unknown && state.outbox.remove(id).is_none() {
-        return Ok(false);
-    }
-    persist(
-        api,
-        &mut conn,
-        vec![outcome(id, ::signals::Outcome::Attempt { result }, at)],
-        Commit {
-            host: api.host.clone(),
-            class: Class::Guarded,
-            deliveries: None,
-            expected_revision: revision,
-            checkpoint: state,
-        },
-        at,
-    )
-    .await?;
-    Ok(true)
+    update_outlet(host, |state, at| {
+        if result == ::signals::AttemptResult::Unknown && state.outbox.remove(id).is_none() {
+            return Ok(None);
+        }
+        Ok(Some(vec![outcome(
+            id,
+            ::signals::Outcome::Attempt { result },
+            at,
+        )]))
+    })
+    .await
 }
 
 async fn wait_until(due: Option<i64>) {

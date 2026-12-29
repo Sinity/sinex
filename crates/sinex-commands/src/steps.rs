@@ -153,9 +153,12 @@ pub(super) fn fixed_subject(arguments: &serde_json::Value) -> bool {
     }
     let fixed = |reference: &serde_json::Value| {
         reference.as_str().is_some_and(|text| {
-            text.starts_with("sinex:ev/")
-                || text.starts_with("op:")
-                || uuid::Uuid::try_parse(text).is_ok()
+            matches!(
+                sinex_query::parse_reference(text),
+                Ok(sinex_query::Reference::Event(_))
+            ) || text
+                .strip_prefix("op:")
+                .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
         })
     };
     fixed(&arguments["selection"])

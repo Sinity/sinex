@@ -354,10 +354,12 @@ request!(LibraryItem, "library_item", {
     pub item: String,
 });
 
+pub use sinex_model::event_types::library::Act as CurationAct;
+
 request!(LibraryCurate, "library_curate", {
     /// one JSON object per --writes, applied in order, e.g.
     /// {"act":"tag","target":{"item":"item-id"},"tag":"sky"}
-    pub writes: Vec<sinex_model::event_types::library::Act>,
+    pub writes: Vec<CurationAct>,
 });
 
 request!(LibraryCollection, "library_collection", {

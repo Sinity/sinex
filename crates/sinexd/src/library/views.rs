@@ -3,9 +3,9 @@
 use super::R;
 use crate::Error;
 use serde_json::{Value, json};
-use sinex_library::curation::Snapshot;
-use sinex_library::plan::{Scale, entry_position};
-use sinex_library::{rank, reads, shown, shown_view};
+use sinex_library::curation::{Snapshot, target_text};
+use sinex_library::plan::Scale;
+use sinex_library::{rank, reads, shown};
 use sinex_model::event_types::library::{Curation, CurationKind, Target};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +24,7 @@ pub(crate) async fn item_view(conn: &mut PgConnection, item: &str) -> R<Value> {
     snapshot
         .load_where(conn, &["target", "item"], &[item.to_owned()])
         .await?;
-    let mut current_entries = Vec::new();
+    let mut current = Vec::new();
     let mut history = Vec::new();
     let about: Vec<Curation> = snapshot
         .records()
@@ -32,7 +32,7 @@ pub(crate) async fn item_view(conn: &mut PgConnection, item: &str) -> R<Value> {
         .filter(|record| record.target.as_ref().is_some_and(|t| t.item == item))
         .cloned()
         .collect();
-    for record in &about {
+    for record in about {
         let state = snapshot.state(&record.root)?;
         let revision = state
             .revisions
@@ -53,24 +53,29 @@ pub(crate) async fn item_view(conn: &mut PgConnection, item: &str) -> R<Value> {
             "current": revision.current,
             "withdrawn": revision.withdrawn,
         }));
-        if record.kind == CurationKind::Entry && revision.current {
-            current_entries.push(record.clone());
+        if revision.current {
+            current.push(record);
         }
     }
     history.reverse();
-    let current: Vec<Curation> = snapshot
-        .current()?
-        .into_iter()
-        .filter(|record| record.target.as_ref().is_some_and(|t| t.item == item))
-        .collect();
     let whole = Target {
         item: item.to_owned(),
         ..Target::default()
     };
     let values = shown::values(&current);
     let own = values.iter().find(|v| v.target == whole);
-    let (own_tags, own_properties, parts) = shown_by_target(&whole, &values);
-    let collections = entries_with_names(conn, &mut snapshot, current_entries).await?;
+    // The part list includes only targets with shown tags or properties,
+    // ordered by their citation text.
+    let mut parts: Vec<_> = values
+        .iter()
+        .filter(|v| v.target != whole && (!v.tags.is_empty() || !v.properties.is_empty()))
+        .collect();
+    parts.sort_by_cached_key(|v| target_text(&v.target));
+    let entries = current
+        .into_iter()
+        .filter(|r| r.kind == CurationKind::Entry)
+        .collect();
+    let collections = entries_with_names(conn, &mut snapshot, entries).await?;
 
     let available: Vec<Value> = copies
         .iter()
@@ -97,11 +102,13 @@ pub(crate) async fn item_view(conn: &mut PgConnection, item: &str) -> R<Value> {
             "rendition": r.rendition, "revision": r.revision, "role": r.role, "media_type": r.media_type,
             "width": r.width, "height": r.height, "duration_ms": r.duration_ms, "content": r.content})).collect::<Vec<_>>(),
         "copies": available,
-        "tags": own_tags,
-        "properties": own_properties,
+        "tags": own.map(|v| json!(v.tags)).unwrap_or(json!([])),
+        "properties": own.map(|v| json!(v.properties)).unwrap_or(json!({})),
         "ratings": own.map(|v| json!(v.ratings)).unwrap_or(json!([])),
         "notes": own.map(|v| json!(v.notes)).unwrap_or(json!([])),
-        "parts": parts,
+        "parts": parts.iter().map(|v| json!({
+            "target": v.target, "tags": v.tags, "properties": v.properties
+        })).collect::<Vec<_>>(),
         "views": {
             "count": views.iter().map(|v| u64::from(v.count)).sum::<u64>(),
             // Unknown durations are not zero: the sum is a lower bound
@@ -113,55 +120,6 @@ pub(crate) async fn item_view(conn: &mut PgConnection, item: &str) -> R<Value> {
         "collections": collections,
         "history": history,
     }))
-}
-
-/// The item's tags and properties as shown: those of the whole item, and
-/// those of each of its parts, from the shown values of its current records.
-/// Ratings and notes are each author's own and are listed separately.
-pub(crate) fn shown_by_target(
-    whole: &Target,
-    values: &[shown::Values],
-) -> (Vec<Value>, serde_json::Map<String, Value>, Vec<Value>) {
-    let mut targets: BTreeMap<String, (Vec<Value>, serde_json::Map<String, Value>)> =
-        BTreeMap::new();
-    for row in shown_view::rows(values) {
-        let (tags, properties) = targets.entry(row.target.clone()).or_default();
-        match row.kind.as_str() {
-            "tag" => tags.push(json!({
-                "tag": row.key,
-                "state": row.state,
-                "level": row.level,
-                "applied_by": row.supporting_records["applied_by"],
-                "rejected_by": row.supporting_records["rejected_by"],
-            })),
-            _ => {
-                let mut shown = json!({ "state": row.state, "level": row.level });
-                if row.state == "conflict" {
-                    shown["values"] = row.supporting_records;
-                } else {
-                    shown["supporting_records"] = row.supporting_records;
-                }
-                if let Some(value) = row.value {
-                    shown["value"] = value;
-                }
-                properties.insert(row.key, shown);
-            }
-        }
-    }
-    let (own_tags, own_properties) = targets
-        .remove(&sinex_library::curation::target_text(whole))
-        .unwrap_or_default();
-    let parts = targets
-        .into_iter()
-        .map(|(target, (tags, properties))| {
-            json!({
-                "target": serde_json::from_str::<Value>(&target).unwrap_or(Value::String(target)),
-                "tags": tags,
-                "properties": properties,
-            })
-        })
-        .collect();
-    (own_tags, own_properties, parts)
 }
 
 /// Each current entry of the item, with its collection's current name.
@@ -211,33 +169,6 @@ async fn collection_named(
     }
 }
 
-/// A collection's current entries, by position.
-async fn entries(
-    conn: &mut PgConnection,
-    snapshot: &mut Snapshot,
-    collection: &str,
-) -> R<Vec<Curation>> {
-    snapshot
-        .load_where(conn, &["key"], &[collection.to_owned()])
-        .await?;
-    let mut out: Vec<(authored::SortKey, Curation)> = snapshot
-        .current()?
-        .into_iter()
-        .filter(|r| r.kind == CurationKind::Entry && r.key.as_deref() == Some(collection))
-        .filter_map(|r| {
-            Some((
-                authored::SortKey {
-                    key: entry_position(&r)?,
-                    root: r.root.clone(),
-                },
-                r,
-            ))
-        })
-        .collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out.into_iter().map(|(_, r)| r).collect())
-}
-
 /// A collection's entries in order, or every collection.
 pub(crate) async fn collection_view(conn: &mut PgConnection, name: Option<&str>) -> R<Value> {
     let mut snapshot = Snapshot::new();
@@ -251,7 +182,7 @@ pub(crate) async fn collection_view(conn: &mut PgConnection, name: Option<&str>)
                 .collect();
             let mut rows = Vec::new();
             for c in collections {
-                let n = entries(conn, &mut snapshot, &c.root).await?.len();
+                let n = snapshot.ordered_entries(conn, &c.root).await?.len();
                 rows.push(json!({
                     "name": c.key,
                     "collection": c.root,
@@ -263,13 +194,13 @@ pub(crate) async fn collection_view(conn: &mut PgConnection, name: Option<&str>)
         }
         Some(name) => {
             let root = collection_named(conn, &mut snapshot, name).await?;
-            let entries = entries(conn, &mut snapshot, &root).await?;
+            let entries = snapshot.ordered_entries(conn, &root).await?;
             let heads = snapshot.heads(&root)?;
             Ok(json!({
                 "name": name,
                 "collection": root,
                 "revisions": heads.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                "entries": entries.iter().map(|en| {
+                "entries": entries.iter().map(|(position, en)| {
                     let target = en.target.clone().unwrap_or_default();
                     json!({
                         "entry": en.root,
@@ -278,7 +209,7 @@ pub(crate) async fn collection_view(conn: &mut PgConnection, name: Option<&str>)
                         "revision": target.revision,
                         "rendition": target.rendition,
                         "part": target.part,
-                        "position": entry_position(en),
+                        "position": position,
                         "author": en.author,
                     })
                 }).collect::<Vec<_>>(),
@@ -323,7 +254,7 @@ pub(crate) async fn rank_view(
     let mut candidates: BTreeSet<String> = BTreeSet::new();
     if let Some(name) = collection {
         let root = collection_named(conn, &mut snapshot, name).await?;
-        for entry in entries(conn, &mut snapshot, &root).await? {
+        for (_, entry) in snapshot.ordered_entries(conn, &root).await? {
             if let Some(target) = entry.target {
                 candidates.insert(target.item);
             }

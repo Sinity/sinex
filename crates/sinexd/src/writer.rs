@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 use sinex_model::event_types::library::FileCopy;
 use sinex_model::{Batch, EventId, EventPayload, OperationId};
-use sinex_store::lifecycle::{self, Progress, Refusal, Step};
+use sinex_store::lifecycle::{self, Refusal, Step};
 use sinex_store::replay::{self, Diff};
 use sinex_store::{AdmissionContext, Blobs, DirtyKeys, Outcome};
 use sqlx::{Connection, PgConnection};
@@ -173,13 +173,7 @@ type Reply<T> = oneshot::Sender<Result<T, WriteError>>;
 
 enum WriterJob {
     Admit(Box<Admit>, Reply<Admitted>),
-    BeginRequest {
-        caller: String,
-        id: String,
-        actor: String,
-        arguments: Value,
-        reply: Reply<sinex_store::requests::Accepted>,
-    },
+    BeginRequest(NewRequest, Reply<sinex_store::requests::Accepted>),
     FinishRequest(OperationId, bool, Reply<()>),
     Replay(Box<ReplaySequence>, Reply<(Vec<Outcome>, Diff)>),
     Lifecycle {
@@ -285,6 +279,30 @@ pub(crate) struct RequestStep {
     pub response: ResponseBuilder,
 }
 
+/// The original request crosses the writer queue before acceptance.
+#[derive(Clone)]
+pub(crate) struct NewRequest {
+    pub caller: String,
+    pub id: String,
+    pub actor: String,
+    pub arguments: Value,
+}
+
+impl NewRequest {
+    async fn begin(
+        &self,
+        conn: &mut PgConnection,
+    ) -> sinex_store::Result<sinex_store::requests::Accepted> {
+        let request = sinex_store::requests::Request {
+            caller: &self.caller,
+            id: &self.id,
+            actor: &self.actor,
+            arguments: &self.arguments,
+        };
+        sinex_store::requests::begin(conn, &request).await
+    }
+}
+
 /// The request whose step this is.
 #[derive(Clone)]
 pub(crate) enum StepRequest {
@@ -292,36 +310,7 @@ pub(crate) enum StepRequest {
     Accepted(OperationId),
     /// Accepted and finished with this one step, so a refusal leaves no
     /// request behind and its ID stays free.
-    Whole {
-        caller: String,
-        id: String,
-        actor: String,
-        arguments: Value,
-    },
-}
-
-impl StepRequest {
-    async fn operation(&self, conn: &mut PgConnection) -> Result<OperationId, sinex_store::Error> {
-        match self {
-            Self::Accepted(operation) => Ok(*operation),
-            Self::Whole {
-                caller,
-                id,
-                actor,
-                arguments,
-            } => {
-                let request = sinex_store::requests::Request {
-                    caller,
-                    id,
-                    actor,
-                    arguments,
-                };
-                Ok(sinex_store::requests::begin(conn, &request)
-                    .await?
-                    .operation)
-            }
-        }
-    }
+    Whole(NewRequest),
 }
 
 pub(crate) struct Admitted {
@@ -547,12 +536,14 @@ impl WriterHandle {
         actor: String,
         arguments: Value,
     ) -> Result<sinex_store::requests::Accepted, WriteError> {
-        self.ask(Priority::Live, |reply| WriterJob::BeginRequest {
+        let request = NewRequest {
             caller,
             id,
             actor,
             arguments,
-            reply,
+        };
+        self.ask(Priority::Live, |reply| {
+            WriterJob::BeginRequest(request, reply)
         })
         .await
     }
@@ -786,19 +777,13 @@ impl WriterHandle {
         roots: lifecycle::Roots,
         grants: Option<&str>,
     ) -> Result<LifecycleStep, WriteError> {
-        let priority = if matches!(
-            operation.scope,
-            sinex_model::lifecycle::Scope::MaterialOnly { .. }
-        ) {
-            Priority::Bulk
-        } else {
-            Priority::Derived
-        };
-        self.ask(priority, |reply| WriterJob::Lifecycle {
-            operation: Box::new(operation.clone()),
-            roots,
-            grants: grants.map(str::to_owned),
-            reply,
+        self.ask(lifecycle_priority(operation), |reply| {
+            WriterJob::Lifecycle {
+                operation: Box::new(operation.clone()),
+                roots,
+                grants: grants.map(str::to_owned),
+                reply,
+            }
         })
         .await
     }
@@ -833,18 +818,11 @@ impl WriterHandle {
         &self,
         operation: &lifecycle::Operation,
     ) -> Result<(), WriteError> {
-        let priority = if matches!(
-            operation.scope,
-            sinex_model::lifecycle::Scope::MaterialOnly { .. }
-        ) {
-            Priority::Bulk
-        } else {
-            Priority::Derived
-        };
-        let id = operation.id;
-        self.ask(priority, |reply| WriterJob::LifecycleRelease {
-            operation: id,
-            reply,
+        self.ask(lifecycle_priority(operation), |reply| {
+            WriterJob::LifecycleRelease {
+                operation: operation.id,
+                reply,
+            }
         })
         .await
     }
@@ -866,7 +844,7 @@ impl WriterHandle {
             return Err(WriteError::Stopped);
         };
         let work = make(reply);
-        let deadline = if matches!(&work, WriterJob::BeginRequest { .. }) {
+        let deadline = if matches!(&work, WriterJob::BeginRequest(..)) {
             crate::request_deadline::check_read()
         } else {
             crate::request_deadline::admit()
@@ -1036,25 +1014,10 @@ pub(crate) async fn run_notifying(
                 .await;
                 answer!(reply, result);
             }
-            WriterJob::BeginRequest {
-                caller,
-                id,
-                actor,
-                arguments,
-                reply,
-            } => {
+            WriterJob::BeginRequest(request, reply) => {
                 let result: Result<_, WriteError> = async {
                     let mut tx = connection.begin().await?;
-                    let accepted = sinex_store::requests::begin(
-                        tx.connection(),
-                        &sinex_store::requests::Request {
-                            caller: &caller,
-                            id: &id,
-                            actor: &actor,
-                            arguments: &arguments,
-                        },
-                    )
-                    .await?;
+                    let accepted = request.begin(tx.connection()).await?;
                     tx.commit().await?;
                     Ok(accepted)
                 }
@@ -1090,9 +1053,7 @@ pub(crate) async fn run_notifying(
             } => {
                 answer!(
                     reply,
-                    record_replay(&mut connection, operation, &actor, &scope, &refusals)
-                        .await
-                        .map(drop)
+                    record_replay(&mut connection, operation, &actor, &scope, &refusals).await
                 );
             }
             WriterJob::Lifecycle {
@@ -1121,9 +1082,7 @@ pub(crate) async fn run_notifying(
             } => {
                 answer!(
                     reply,
-                    lifecycle_end(&mut connection, operation, &refusals)
-                        .await
-                        .map(drop)
+                    lifecycle_end(&mut connection, operation, &refusals).await
                 );
             }
             WriterJob::LifecycleRelease { operation, reply } => {
@@ -1190,7 +1149,7 @@ pub(crate) async fn run_notifying(
                 answer!(reply, result);
             }
             WriterJob::Stage(write, reply) => {
-                answer!(reply, stage_write(&mut connection, write).await.map(drop));
+                answer!(reply, stage_write(&mut connection, write).await);
             }
         }
     }
@@ -1343,7 +1302,11 @@ async fn admit_attempt(
     let begin_time = begin_started.elapsed();
     let request = match &admit.side_write {
         Some(SideWrite::Request(step)) => {
-            Some((step.request.operation(tx.connection()).await?, step.index))
+            let operation = match &step.request {
+                StepRequest::Accepted(operation) => *operation,
+                StepRequest::Whole(request) => request.begin(tx.connection()).await?.operation,
+            };
+            Some((operation, step.index))
         }
         _ => None,
     };
@@ -1443,7 +1406,7 @@ async fn save_side_write(
             let recorded = serde_json::to_value(recorded)
                 .map_err(|error| WriteError::Internal(error.to_string()))?;
             sinex_store::requests::save_step(tx.connection(), operation, index, &recorded).await?;
-            if matches!(step.request, StepRequest::Whole { .. }) {
+            if matches!(step.request, StepRequest::Whole(_)) {
                 sinex_store::requests::finish(tx.connection(), operation, false).await?;
             }
             return Ok(Some(reply));
@@ -1829,12 +1792,12 @@ async fn record_replay(
     actor: &str,
     scope: &Value,
     refusals: &[Value],
-) -> Result<Outcome, WriteError> {
+) -> Result<(), WriteError> {
     let mut tx = connection.begin().await?;
     replay::begin(&mut tx, operation, actor, scope).await?;
     replay::record_refusals(&mut tx, operation, refusals).await?;
     tx.commit().await?;
-    Ok(Outcome::default())
+    Ok(())
 }
 
 /// Save a staged binding's accounting, with admission's decisions for the
@@ -1864,7 +1827,7 @@ async fn save_stage(
 async fn stage_write(
     connection: &mut AdmissionContext,
     write: StageWrite,
-) -> Result<Outcome, WriteError> {
+) -> Result<(), WriteError> {
     use sinex_store::stages;
     let mut tx = connection.begin().await?;
     let written = match &write {
@@ -1913,7 +1876,7 @@ async fn stage_write(
             return Err(WriteError::from(error));
         }
     }
-    Ok(Outcome::default())
+    Ok(())
 }
 
 /// Bytes a reading owns, released because an outside copy holds the same
@@ -1981,6 +1944,13 @@ async fn release_owned_blob(
     })
 }
 
+fn lifecycle_priority(operation: &lifecycle::Operation) -> Priority {
+    match operation.scope {
+        sinex_model::lifecycle::Scope::MaterialOnly { .. } => Priority::Bulk,
+        _ => Priority::Derived,
+    }
+}
+
 async fn lifecycle_step(
     connection: &mut AdmissionContext,
     operation: &lifecycle::Operation,
@@ -1991,49 +1961,39 @@ async fn lifecycle_step(
 ) -> Result<LifecycleStep, WriteError> {
     let started = Instant::now();
     let mut tx = connection.begin().await?;
-    let mut progress = Progress::default();
     // A cancelled caller can leave its already-queued batch to commit. The
     // next attempt must observe that commit here, after reaching the writer.
-    if let Some((saved, done)) = lifecycle::saved_progress(tx.connection(), operation.id).await? {
-        progress = saved;
-        if done {
-            tx.rollback().await?;
-            return Ok(LifecycleStep {
-                step: Step::Moved {
-                    progress,
-                    counts: Default::default(),
-                    done: true,
-                    remove: Vec::new(),
-                },
-                held: started.elapsed(),
-            });
-        }
-    }
+    let (progress, done) = lifecycle::saved_progress(tx.connection(), operation.id)
+        .await?
+        .unwrap_or_default();
+    let mut skip = done;
     // Trim only a valid same-operation stream; malformed batches still reach
     // the lifecycle's existing validation and refusal.
-    if let lifecycle::Roots::Source {
-        operation: source_operation,
-        ids,
-        complete,
-    } = &mut roots
+    if !done
+        && let lifecycle::Roots::Source {
+            operation: source_operation,
+            ids,
+            complete,
+        } = &mut roots
         && *source_operation == operation.id
         && operation.scope.streamed_source()
         && operation.act != sinex_model::lifecycle::Act::Undo
         && ids.windows(2).all(|pair| pair[0] < pair[1])
     {
         ids.retain(|id| progress.after.is_none_or(|after| *id > after));
-        if ids.is_empty() && !*complete {
-            tx.rollback().await?;
-            return Ok(LifecycleStep {
-                step: Step::Moved {
-                    progress,
-                    counts: Default::default(),
-                    done: false,
-                    remove: Vec::new(),
-                },
-                held: started.elapsed(),
-            });
-        }
+        skip = ids.is_empty() && !*complete;
+    }
+    if skip {
+        tx.rollback().await?;
+        return Ok(LifecycleStep {
+            step: Step::Moved {
+                progress,
+                counts: Default::default(),
+                done,
+                remove: Vec::new(),
+            },
+            held: started.elapsed(),
+        });
     }
     let material_only = matches!(
         operation.scope,
@@ -2093,7 +2053,7 @@ async fn lifecycle_end(
     connection: &mut AdmissionContext,
     operation: OperationId,
     refusals: &[Refusal],
-) -> Result<Outcome, WriteError> {
+) -> Result<(), WriteError> {
     let mut tx = connection.begin().await?;
     tx.end_operation(
         operation,
@@ -2102,7 +2062,7 @@ async fn lifecycle_end(
     )
     .await?;
     tx.commit().await?;
-    Ok(Outcome::default())
+    Ok(())
 }
 
 #[cfg(test)]

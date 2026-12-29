@@ -16,6 +16,7 @@
 //! reading what it would change.
 use crate::writer::{ReplaySequence, WriterHandle};
 use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sinex_model::{MaterialId, OperationId, RecordLocation, RecordOutcome, ReplayScope, Timestamp};
 use sinex_source_core::{DrainInput, Limits, Source, drivers};
@@ -50,7 +51,7 @@ pub(crate) fn build_identity() -> Result<Value> {
     Ok(json!({"build": build, "declarations": declarations}))
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Scope {
     pub materials: Vec<Uuid>,
     pub binding: Option<String>,
@@ -59,43 +60,6 @@ pub(crate) struct Scope {
     pub until: Option<Timestamp>,
     /// Explicit readings per admission batch. Otherwise adapt the number of chunks per writer turn.
     pub batch_events: Option<u64>,
-}
-
-impl Scope {
-    fn to_json(&self) -> Value {
-        json!({
-            "materials": self.materials,
-            "binding": self.binding,
-            "event_types": self.event_types,
-            "from": self.from,
-            "until": self.until,
-            "batch_events": self.batch_events,
-        })
-    }
-
-    fn from_json(v: &Value) -> Result<Self> {
-        // Serde errors can quote the stored material selectors. Report the
-        // failing field and category without exposing selector values.
-        let bad = |what: &str, error: serde_json::Error| {
-            Error::internal(format!(
-                "stored replay scope: bad {what} ({:?})",
-                error.classify()
-            ))
-        };
-        Ok(Self {
-            materials: serde_json::from_value(v["materials"].clone())
-                .map_err(|error| bad("materials", error))?,
-            binding: serde_json::from_value(v["binding"].clone())
-                .map_err(|error| bad("binding", error))?,
-            event_types: serde_json::from_value(v["event_types"].clone())
-                .map_err(|error| bad("event_types", error))?,
-            from: serde_json::from_value(v["from"].clone()).map_err(|error| bad("from", error))?,
-            until: serde_json::from_value(v["until"].clone())
-                .map_err(|error| bad("until", error))?,
-            batch_events: serde_json::from_value(v["batch_events"].clone())
-                .map_err(|error| bad("batch_events", error))?,
-        })
-    }
 }
 
 /// What a replay did, or in compare mode would do.
@@ -205,13 +169,21 @@ pub(crate) async fn run(
                     "this replay read sealed materials; resuming it needs the operator unlock and --sealed",
                 ));
             }
-            (op, Scope::from_json(&stored)?, done, Some(stored))
+            // Do not quote private material selectors in a decode failure.
+            let scope = Scope::deserialize(&stored).map_err(|error| {
+                Error::internal(format!("stored replay scope: {:?}", error.classify()))
+            })?;
+            (op, scope, done, Some(stored))
         }
         None => (OperationId::new(), o.scope, BTreeSet::new(), None),
     };
     let in_scope: BTreeSet<Uuid> = match &prior_scope {
-        Some(saved) => serde_json::from_value(saved["selected_materials"].clone())
-            .map_err(|e| Error::internal(format!("stored replay material selection: {e}")))?,
+        Some(saved) => BTreeSet::deserialize(&saved["selected_materials"]).map_err(|e| {
+            Error::internal(format!(
+                "stored replay material selection: {:?}",
+                e.classify()
+            ))
+        })?,
         None => replay::select(
             read_conn,
             &scope.materials,
@@ -231,8 +203,9 @@ pub(crate) async fn run(
     {
         // Only the accepted inputs can supply parser carry and withdrawals.
         // In particular a later full pass cannot widen an already committed range.
-        let mut ids: Vec<Uuid> = serde_json::from_value(context.clone())
-            .map_err(|error| Error::conflict(format!("unreadable replay context: {error}")))?;
+        let mut ids: Vec<Uuid> = Vec::deserialize(context).map_err(|error| {
+            Error::conflict(format!("unreadable replay context: {:?}", error.classify()))
+        })?;
         ids.extend_from_slice(&in_scope_list);
         replay::materials_of(read_conn, &[], &ids).await?
     } else {
@@ -271,7 +244,8 @@ pub(crate) async fn run(
         .collect();
 
     let sequences = accepted_sequences(&stored, &in_scope)?;
-    let saved_scope = match &prior_scope {
+    let starting = prior_scope.is_none();
+    let saved_scope = match prior_scope {
         Some(saved) => {
             if sequences.iter().any(|s| !done.contains(&s.parts[0].id)) {
                 if saved["identity"] != build_identity()? {
@@ -289,10 +263,10 @@ pub(crate) async fn run(
                     ));
                 }
             }
-            saved.clone()
+            saved
         }
         None => {
-            let mut saved = scope.to_json();
+            let mut saved = json!(scope);
             saved["identity"] = build_identity()?;
             saved["sealed"] = Value::Bool(o.unlock.is_some());
             saved["selected_materials"] = json!(in_scope_list);
@@ -306,7 +280,7 @@ pub(crate) async fn run(
             saved
         }
     };
-    if !o.compare && prior_scope.is_none() {
+    if !o.compare && starting {
         crate::request_deadline::finish_read(read_conn).await?;
         writer
             .record_replay(operation, o.actor.clone(), saved_scope.clone(), vec![])
