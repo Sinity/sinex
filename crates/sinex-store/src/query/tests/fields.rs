@@ -311,10 +311,6 @@ async fn star_corrections_find_the_intended_rows(db: devkit::pg::TestDatabase) {
             "payload.cwd:/src/tid*",
             r#"glob(payload.cwd, "/src/tid*") = true"#,
         ),
-        (
-            "source:termi* AND command:*deploy",
-            r#"source ^ "termi" AND command ~ "deploy""#,
-        ),
     ] {
         let input = format!("commands where {star} | fields command | sort by command");
         let error = sinex_query::bind(&input, &ctx()).unwrap_err();
@@ -326,6 +322,10 @@ async fn star_corrections_find_the_intended_rows(db: devkit::pg::TestDatabase) {
             "{query}"
         );
     }
+    let error = sinex_query::bind("events where source:termi*", &ctx()).unwrap_err();
+    let query = r#"events where source ^ "termi""#;
+    assert_eq!(error.suggestion(), Some(query));
+    assert_eq!(ask(&mut conn, query).await.total, 3);
 }
 
 #[devkit::test]

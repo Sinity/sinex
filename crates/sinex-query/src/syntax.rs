@@ -32,6 +32,8 @@ pub(super) fn vocabulary(paths: &[(String, bool)]) -> Catalog {
         let mut fields = table
             .fields()
             .iter()
+            // A view's own field hides the event field of that name, as in SQL.
+            .filter(|field| !extra.iter().any(|own| own.name == field.name))
             .chain(extra)
             .map(|f| Field {
                 name: f.name.into(),

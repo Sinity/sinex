@@ -186,6 +186,11 @@ fn every_catalog_field_states_what_an_unquoted_star_does() {
     for unit in &syntax::catalog(&context).units {
         for field in &unit.fields {
             let name = field.name.as_str();
+            // The other units offer the same paths, but refuse those their
+            // kinds do not declare, with a star or without one.
+            if name.starts_with("payload.") && unit.name != "events" {
+                continue;
+            }
             for star in ["pre*", "pre*fix"] {
                 let input = format!("{} where {name}:{star}", unit.name);
                 let inner = star.trim_matches('*');
@@ -243,11 +248,24 @@ fn every_catalog_field_states_what_an_unquoted_star_does() {
 }
 
 #[devkit::test]
+fn an_interval_state_is_not_the_record_state_of_its_event() {
+    for unit in ["intervals", "now"] {
+        q(&format!("{unit} where state = focused"));
+        q(&format!("{unit} where state:focused"));
+    }
+    assert!(
+        err("events where state:focused")
+            .to_string()
+            .contains("is one of")
+    );
+}
+
+#[devkit::test]
 fn a_payload_path_takes_a_pattern_where_every_kind_holds_text() {
-    let error = err("events where payload.branch:feature*");
+    let error = err("events where payload.cwd:feature*");
     assert_eq!(
         error.suggestion(),
-        Some(r#"events where glob(payload.branch, "feature*") = true"#)
+        Some(r#"events where glob(payload.cwd, "feature*") = true"#)
     );
     // A command is text in one kind and a list of words in another.
     for path in ["payload.command", "payload.exit_code", "payload", "parents"] {

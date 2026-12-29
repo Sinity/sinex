@@ -416,9 +416,8 @@ fn a_one_shot_request_uses_one_thread() {
 
 #[devkit::test]
 fn unreachable_names_service_and_endpoint() {
-    let unused = TcpListener::bind("127.0.0.1:0").unwrap();
-    let tcp = format!("http://{}", unused.local_addr().unwrap());
-    drop(unused);
+    // A freed ephemeral port can belong to another test by the time it is asked.
+    let tcp = "http://127.0.0.1:1".to_owned();
     let root = tempfile::tempdir().unwrap();
     let unix = format!("unix:{}", root.path().join("missing.sock").display());
     for endpoint in [tcp, unix] {
