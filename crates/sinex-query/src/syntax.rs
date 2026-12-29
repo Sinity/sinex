@@ -1,6 +1,6 @@
 //! Sinex vocabulary for shared parsing and semantic binding.
 use super::{ALIASES, Context, FieldType, QueryCatalog, QueryError, Table};
-use query_language::catalog::{Catalog, Field, FieldKind, ReferenceForm, Unit};
+use query_language::catalog::{Catalog, Field, FieldKind, Pattern, ReferenceForm, Unit};
 
 pub fn catalog(ctx: &Context) -> &Catalog {
     &ctx.catalog
@@ -9,15 +9,21 @@ pub fn catalog(ctx: &Context) -> &Catalog {
         .syntax
 }
 
-pub(super) fn vocabulary<'a>(names: impl Iterator<Item = &'a String> + Clone) -> Catalog {
+/// The grammar over these payload paths, each with whether it holds text.
+pub(super) fn vocabulary(paths: &[(String, bool)]) -> Catalog {
     let payload = || {
-        names
-            .clone()
-            .map(|name| Field {
+        paths
+            .iter()
+            .map(|(name, is_text)| Field {
                 name: format!("payload.{name}"),
                 // The SQL extraction type depends on the kinds that can reach
                 // the point where this path is used.
                 kind: FieldKind::Json,
+                pattern: if *is_text {
+                    Pattern::Scalar
+                } else {
+                    Pattern::LiteralOnly
+                },
                 ..Field::default()
             })
             .collect::<Vec<_>>()
@@ -43,6 +49,12 @@ pub(super) fn vocabulary<'a>(names: impl Iterator<Item = &'a String> + Clone) ->
                     v.iter().map(|v| (*v).into()).collect()
                 } else {
                     vec![]
+                },
+                // A whole JSON value is compared by its paths.
+                pattern: if f.ty == FieldType::Json {
+                    Pattern::LiteralOnly
+                } else {
+                    Pattern::Scalar
                 },
                 help: f.phrase.into(),
                 ..Field::default()

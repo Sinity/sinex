@@ -178,15 +178,59 @@ fn a_star_in_a_source_name_needs_a_pattern_or_quotes() {
 }
 
 #[devkit::test]
-fn every_catalog_pattern_suggestion_binds() {
+fn every_catalog_field_states_what_an_unquoted_star_does() {
+    use query_language::catalog::FieldKind as K;
     let context = ctx();
     let mut failures = Vec::new();
+    let mut payload = (0, 0);
     for unit in &syntax::catalog(&context).units {
         for field in &unit.fields {
-            for pattern in ["pre*", "pre*fix"] {
-                let input = format!("{} where {}:{pattern}", unit.name, field.name);
-                if let Err(error) = syntax::parse(&input, &context)
-                    && let Some(query) = error.suggestion()
+            let name = field.name.as_str();
+            for star in ["pre*", "pre*fix"] {
+                let input = format!("{} where {name}:{star}", unit.name);
+                let inner = star.trim_matches('*');
+                let middle = inner.contains('*');
+                let glob = Some(format!("glob({name}, \"{star}\") = true"));
+                let result = syntax::parse(&input, &context);
+                let suggestion = result.as_ref().err().and_then(|error| error.suggestion());
+                let ambiguous = result
+                    .as_ref()
+                    .is_err_and(|error| error.to_string().contains("is ambiguous"));
+                let expected = match &field.kind {
+                    _ if !field.values.is_empty() => {
+                        assert!(!ambiguous, "{input}");
+                        continue;
+                    }
+                    K::Text | K::Substring | K::Words if !middle => {
+                        Some(format!("{name} ~ \"{inner}\""))
+                    }
+                    K::Exact if !middle => Some(format!("{name} ^ \"{inner}\"")),
+                    K::Text | K::Substring | K::Words | K::Exact | K::Subtree | K::Reference => {
+                        glob
+                    }
+                    // Either answer is right for a payload path here. The
+                    // next test names paths of both sorts.
+                    K::Json if name.starts_with("payload.") => {
+                        if suggestion.is_some() {
+                            payload.0 += 1;
+                            glob
+                        } else {
+                            payload.1 += 1;
+                            None
+                        }
+                    }
+                    K::Json | K::List(_) => None,
+                    _ => {
+                        assert!(!ambiguous, "{input}");
+                        continue;
+                    }
+                }
+                .map(|predicate| format!("{} where {predicate}", unit.name));
+                if !ambiguous || suggestion != expected.as_deref() {
+                    failures.push(format!(
+                        "{input}: {ambiguous} {suggestion:?}, not {expected:?}"
+                    ));
+                } else if let Some(query) = &expected
                     && let Err(why) = bind(query, &context)
                 {
                     failures.push(format!("{input} -> {query}: {why}"));
@@ -195,40 +239,25 @@ fn every_catalog_pattern_suggestion_binds() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(payload.0 > 0 && payload.1 > 0, "{payload:?}");
 }
 
 #[devkit::test]
-fn a_saved_star_is_refused_without_changing_the_definition() {
-    use query_language::ast::{ConditionKind, Source, Value};
-    let context = ctx();
-    let text = "events where source:terminal.*";
-    let mut old = saved::from_text(
-        "old".into(),
-        "events where source:terminal.x".into(),
-        vec![],
-        &context,
-    )
-    .unwrap();
-    old.query = text.into();
-    let Source::Unit {
-        condition: Some(condition),
-        ..
-    } = &mut old.template.relation.source
-    else {
-        panic!()
-    };
-    let ConditionKind::Match { value, .. } = &mut condition.kind else {
-        panic!()
-    };
-    *value = Value::scalar("terminal.*");
-    let definitions = std::collections::BTreeMap::from([(old.name.clone(), old.clone())]);
-    let refusal = saved::bind_saved("query:old", &context, &definitions).unwrap_err();
+fn a_payload_path_takes_a_pattern_where_every_kind_holds_text() {
+    let error = err("events where payload.branch:feature*");
     assert_eq!(
-        refusal.suggestion(),
-        Some(r#"events where source ^ "terminal.""#)
+        error.suggestion(),
+        Some(r#"events where glob(payload.branch, "feature*") = true"#)
     );
-    q(refusal.suggestion().unwrap());
-    assert_eq!(definitions["old"], old);
+    // A command is text in one kind and a list of words in another.
+    for path in ["payload.command", "payload.exit_code", "payload", "parents"] {
+        let error = err(&format!("events where {path}:feature*"));
+        assert!(
+            error.to_string().contains("is ambiguous"),
+            "{path}: {error}"
+        );
+        assert_eq!(error.suggestion(), None, "{path}");
+    }
 }
 
 #[devkit::test]

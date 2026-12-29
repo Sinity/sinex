@@ -608,6 +608,38 @@ fn mcp_failed_step_keeps_prior_output_and_reports_failure() {
 }
 
 #[devkit::test]
+fn read_tool_preserves_the_save_request_in_its_mcp_refusal() {
+    let arguments = json!({"selection":"events", "steps":[{"verb":"save","name":"fixture"}]});
+    let reply = mcp_call(
+        "http://127.0.0.1:1",
+        "sinex_read",
+        json!({"arguments":arguments, "format":"json"}),
+    );
+    let result = &reply["result"];
+    assert_eq!(result["isError"], true, "{reply}");
+    let answer = &result["structuredContent"];
+    assert_eq!(answer["outcome"], "error");
+    let error = &answer["error"];
+    assert_eq!(error["kind"], "refused");
+    assert_eq!(
+        error["message"],
+        "rows with these arguments needs sinex_write"
+    );
+    assert_eq!(error["hint"], "call sinex_write with the same request");
+    let corrected = &error["suggestion"]["request"];
+    assert_eq!(corrected["operation"], "rows");
+    assert_eq!(corrected["arguments"], arguments);
+    assert_eq!(corrected["format"], "json");
+    assert!(
+        corrected["request_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), *answer);
+}
+
+#[devkit::test]
 fn mcp_save_sets_state_and_uses_write_tool() {
     let arguments = json!({"arguments":{"selection":"events where source = $source", "steps":[{"verb":"save","name":"fixture","parameter":["source:text"]}]}, "format":"json", "deadline":null});
     let denied = mcp_call("http://127.0.0.1:1", "sinex_read", arguments.clone());

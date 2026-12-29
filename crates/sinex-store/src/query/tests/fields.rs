@@ -291,6 +291,44 @@ async fn glob_preserves_case_and_literal_sql_metacharacters_with_dynamic_pattern
 }
 
 #[devkit::test]
+async fn star_corrections_find_the_intended_rows(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    admit_commands(
+        &mut conn,
+        &[
+            ("Deploy now", "/src/tide"),
+            ("redeploy", "/src/tidal/x"),
+            ("ls", "/tmp"),
+        ],
+    )
+    .await;
+    for (star, correction) in [
+        ("command:deploy*", r#"command ~ "deploy""#),
+        ("cwd:/src/tid*", r#"glob(cwd, "/src/tid*") = true"#),
+        (
+            "payload.cwd:/src/tid*",
+            r#"glob(payload.cwd, "/src/tid*") = true"#,
+        ),
+        (
+            "source:termi* AND command:*deploy",
+            r#"source ^ "termi" AND command ~ "deploy""#,
+        ),
+    ] {
+        let input = format!("commands where {star} | fields command | sort by command");
+        let error = sinex_query::bind(&input, &ctx()).unwrap_err();
+        let query = format!("commands where {correction} | fields command | sort by command");
+        assert_eq!(error.suggestion(), Some(query.as_str()));
+        assert_eq!(
+            column(&ask(&mut conn, &query).await, "command"),
+            [json!("Deploy now"), json!("redeploy")],
+            "{query}"
+        );
+    }
+}
+
+#[devkit::test]
 async fn first_in_each_group_keeps_original_rows_order_and_page_identity(
     db: devkit::pg::TestDatabase,
 ) {

@@ -43,6 +43,16 @@ pub(super) struct PathFields {
     pub alternatives: Vec<PayloadField>,
 }
 
+impl PathFields {
+    /// Whether every kind that declares the path holds text there, so a
+    /// pattern can test it whichever kinds a query selects.
+    fn is_text(&self) -> bool {
+        self.alternatives
+            .iter()
+            .all(|field| field.ty == super::FieldType::Text)
+    }
+}
+
 /// The grammar and physical payload types belong to one immutable snapshot.
 #[derive(Clone, Debug)]
 pub struct QueryCatalog(Arc<CatalogData>);
@@ -155,10 +165,18 @@ impl QueryCatalog {
                 Arc::make_mut(path).description.nullable = true;
             }
         }
-        // A superset changes the grammar only if it adds field names.
+        // A superset changes the grammar only if it adds field names or gives
+        // a known path another type.
+        let grammar = |fields: &BTreeMap<String, Arc<PathFields>>| {
+            fields
+                .iter()
+                .map(|(name, field)| (name.clone(), field.is_text()))
+                .collect::<Vec<_>>()
+        };
+        let payload = grammar(&fields);
         let syntax = match base {
-            Some(base) if fields.len() == base.fields.len() => base.syntax.clone(),
-            _ => Arc::new(super::syntax::vocabulary(fields.keys())),
+            Some(base) if payload == grammar(&base.fields) => base.syntax.clone(),
+            _ => Arc::new(super::syntax::vocabulary(&payload)),
         };
         Self(Arc::new(CatalogData {
             declarations,
