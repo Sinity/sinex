@@ -23,6 +23,16 @@ const HOUR: i64 = 3_600_000_000;
 /// Half-open `[start, end)` spans in microseconds.
 type Spans = Vec<(i64, i64)>;
 
+/// The default status comparison covers sources with recorded events.
+/// A catalog entry alone does not mean this store captures the source.
+pub async fn recorded_sources(conn: &mut PgConnection) -> Result<BTreeSet<String>> {
+    Ok(sqlx::query_scalar!("SELECT source FROM core.source_counts")
+        .fetch_all(conn)
+        .await?
+        .into_iter()
+        .collect())
+}
+
 /// Count the readings at positions `(after, up_to]` into their hours, inside
 /// the caller's transaction. A recorded gap is a reading of what was not
 /// captured, so it never makes its own hour captured. One statement reads each position's event or,

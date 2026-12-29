@@ -25,7 +25,10 @@ pub(crate) async fn gaps(
         from: jiff::Timestamp::from_microsecond(range.start)?,
         to: jiff::Timestamp::from_microsecond(range.end)?,
         kinds: None,
-        sources: sources.map(|names| names.iter().cloned().collect()),
+        sources: Some(match sources {
+            Some(names) => names.iter().cloned().collect(),
+            None => sinex_store::coverage::recorded_sources(conn).await?,
+        }),
     };
     let seq = sinex_store::query::current_seq(conn).await?;
     let coverage = sinex_store::coverage::facet(conn, &scope, seq, now).await?;

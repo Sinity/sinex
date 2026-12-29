@@ -339,12 +339,14 @@ through the reader role while the daemon is down.
 - `sources` is the one source status relation and `sources NAME` its detail view.
   Gaps, inputs and payload shapes are the query tables `gaps`, `inputs` and `shapes`
   ([tables](query.md#tables)). The `status coverage FIRST LAST` view compares recorded
-  gaps with observed coverage over inclusive logical days. Repeat `--source` to select
-  sources. The same `coverage` read is available through `sinex_read` and `/v1/coverage`.
+  gaps with observed coverage over inclusive logical days. By default it includes
+  sources with recorded events. Repeat `--source` to select specific sources,
+  including ones with no events. The same `coverage` read is available through `sinex_read` and `/v1/coverage`.
   The hourly coverage facet is the same as on a timed event query. It distinguishes
   quiet hours of a live source from unknown hours. The gap list separately compares
-  the requested days with the spans the source reports reading. Both use the same
-  recorded outages and read position.
+  the requested days with the spans the source reports reading. A missed deadline
+  marks the stalled part of a gap from the first overdue instant. Both views use
+  the same recorded outages and read position.
 - A historical `sources` query returns visible readings, gap records and coverage at
   its cut; current health is unknown there. A zero gap count only says no gap record is
   visible.
