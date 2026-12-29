@@ -1,11 +1,11 @@
-//! A record's end in the native byte stream and its receive time, in order.
-//! Reading the index never requires scanning the data or allocating a segment.
+//! One append per record: payload length, receive time, BLAKE3 of both
+//! fields and the payload, then the original source bytes.
 use super::*;
 use crate::{RecordError, RecordShape};
 use serde_json::Map;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read};
 
-const WIDTH: u64 = 16;
+pub const HEADER_LEN: usize = 48;
 
 #[derive(Debug)]
 pub struct Captured {
@@ -32,148 +32,178 @@ impl<'a> RecordShape<'a> for Captured {
     }
 }
 
-pub(super) fn entry(end: u64, received: Timestamp) -> io::Result<[u8; 16]> {
+fn digest(fields: &[u8], payload: &[u8]) -> blake3::Hash {
+    blake3::Hasher::new()
+        .update(fields)
+        .update(payload)
+        .finalize()
+}
+
+pub(super) fn header(received: Timestamp, bytes: &[u8]) -> io::Result<[u8; HEADER_LEN]> {
     let at = i64::try_from(received.unix_ns()).map_err(io::Error::other)?;
-    let mut bytes = [0; 16];
-    bytes[..8].copy_from_slice(&end.to_le_bytes());
-    bytes[8..].copy_from_slice(&at.to_le_bytes());
-    Ok(bytes)
+    let mut header = [0; HEADER_LEN];
+    header[..8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+    header[8..16].copy_from_slice(&at.to_le_bytes());
+    let hash = digest(&header[..16], bytes);
+    header[16..].copy_from_slice(hash.as_bytes());
+    Ok(header)
 }
 
-fn end(bytes: &[u8; 16]) -> u64 {
-    u64::from_le_bytes(bytes[..8].try_into().unwrap())
+fn length(header: &[u8]) -> u64 {
+    u64::from_le_bytes(header[..8].try_into().unwrap())
 }
 
-fn time(bytes: &[u8; 16]) -> i64 {
-    i64::from_le_bytes(bytes[8..].try_into().unwrap())
+fn time(header: &[u8]) -> i64 {
+    i64::from_le_bytes(header[8..16].try_into().unwrap())
 }
 
-fn at(file: &File, index: u64) -> io::Result<[u8; 16]> {
-    let mut bytes = [0; 16];
-    file.read_exact_at(&mut bytes, index * WIDTH)?;
-    Ok(bytes)
+fn valid(header: &[u8], payload: &[u8]) -> bool {
+    !payload.is_empty() && digest(&header[..16], payload).as_bytes() == &header[16..]
 }
 
-pub(crate) struct Index {
-    pub file: File,
-    pub closed: bool,
-    pub times: Vec<Option<i64>>,
+/// A damaged length is never an allocation request. Stop at the first
+/// invalid frame, even when its suffix contains another plausible header.
+fn complete(bytes: &[u8]) -> Option<usize> {
+    let header = bytes.get(..HEADER_LEN)?;
+    let end = HEADER_LEN.checked_add(usize::try_from(length(header)).ok()?)?;
+    valid(header, bytes.get(HEADER_LEN..end)?).then_some(end)
 }
 
-impl Index {
-    /// Find a saved byte boundary without rescanning a growing stream's prefix.
-    pub(crate) fn ranges(
-        &mut self,
-        start: u64,
-        size: u64,
-        limit: u64,
-    ) -> io::Result<Vec<(usize, usize)>> {
-        let count = self.file.metadata()?.len() / WIDTH;
-        let (mut lo, mut hi) = (0, count);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if end(&at(&self.file, mid)?) <= start {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        // A closed segment's unindexed suffix is a retained failure. Its
-        // committed cursor can therefore be beyond the final index entry.
-        if start == size {
-            return Ok(Vec::new());
-        }
-        if start != 0 && (lo == 0 || end(&at(&self.file, lo - 1)?) != start) {
-            return Err(io::Error::other("spool cursor is not a recorded boundary"));
-        }
-        self.file.seek(SeekFrom::Start(lo * WIDTH))?;
-        let mut reader = BufReader::new(&self.file);
-        let mut records = Vec::new();
-        let mut offset = 0;
-        // Bound the manifest as well as the data, even for empty lines.
-        let max_records = crate::Limits::default().max_events;
-        for _ in lo..count {
-            if records.len() >= max_records {
-                return Ok(records);
-            }
-            let mut bytes = [0; 16];
-            reader.read_exact(&mut bytes)?;
-            let next = end(&bytes);
-            if next > size {
-                break;
-            }
-            if next <= start + offset as u64 {
-                return Err(io::Error::other("spool record ends out of order"));
-            }
-            if offset > 0 && next - start > limit {
-                return Ok(records);
-            }
-            let through = usize::try_from(next - start).map_err(io::Error::other)?;
-            records.push((offset, through));
-            self.times.push(Some(time(&bytes)));
-            offset = through;
-        }
-        if self.closed && start + (offset as u64) < size {
-            records.push((
-                offset,
-                usize::try_from(size - start).map_err(io::Error::other)?,
-            ));
-            self.times.push(None);
-        }
-        Ok(records)
+pub(super) fn frames(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
+    let mut ranges = Vec::new();
+    let mut end = 0;
+    let limit = crate::Limits::default().max_events;
+    while ranges.len() < limit
+        && let Some(n) = complete(&bytes[end..])
+    {
+        ranges.push((end, end + n));
+        end += n;
     }
+    (ranges, end)
 }
 
-/// Latch the index first. Any record it names has already been written
-/// into the data file. Bytes of a subsequent append belong to a later cut.
-pub fn backup_prefixes(path: &Path) -> io::Result<(u64, u64)> {
-    let times = File::open(path.with_extension("times"))?;
-    let count = times.metadata()?.len() / WIDTH;
-    let size = path.metadata()?.len();
-    let data = if count == 0 {
-        0
-    } else {
-        end(&at(&times, count - 1)?)
+pub(super) fn closed_frames(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
+    let (mut ranges, end) = frames(bytes);
+    if end < bytes.len() && ranges.len() < crate::Limits::default().max_events {
+        ranges.push((end, bytes.len()));
+        return (ranges, bytes.len());
+    }
+    (ranges, end)
+}
+
+/// The append cursor hashes and counts physical bytes. Citations, through
+/// offsets and record boundaries in a material refer only to source bytes.
+/// Keep a damaged suffix verbatim as one record without a receive time.
+pub(super) fn unpack(material: &mut crate::drivers::NewMaterial) -> Result<(), DriverError> {
+    use crate::drivers::StoredBytes;
+    let Some(StoredBytes::FramedMemory(data)) = material.stored.take() else {
+        return Err(DriverError::Read(
+            "expected an in-memory stream segment".into(),
+        ));
     };
-    if data > size {
-        return Err(io::Error::other("spool time index extends beyond data"));
+    let mut body = Vec::with_capacity(data.len());
+    let mut times = Vec::with_capacity(material.records.len());
+    let mut ends = Vec::with_capacity(material.records.len());
+    let last = material.records.len() - 1;
+    for (i, range) in material.records.iter_mut().enumerate() {
+        let bytes = &data[range.0..range.1];
+        let start = body.len();
+        if i == last && complete(bytes).is_none() {
+            times.push(None);
+            body.extend_from_slice(bytes);
+        } else {
+            times.push(Some(time(bytes)));
+            body.extend_from_slice(&bytes[HEADER_LEN..]);
+        }
+        ends.push((body.len(), range.1));
+        *range = (start, body.len());
     }
-    Ok((data, count * WIDTH))
+    material.stored = Some(StoredBytes::FramedMemory(std::sync::Arc::new(body)));
+    material
+        .manifest
+        .details
+        .insert("received_ns".into(), json!(times));
+    let physical = std::mem::replace(&mut material.cursor_at, Box::new(|_| Ok(Value::Null)));
+    material.cursor_at = Box::new(move |end| {
+        let offset = if end == 0 {
+            0
+        } else {
+            let i = ends
+                .binary_search_by_key(&end, |pair| pair.0)
+                .map_err(|_| DriverError::Cursor("stream cursor inside a record".into()))?;
+            ends[i].1
+        };
+        let mut cursor = physical(offset)?;
+        cursor["through"] = json!(end);
+        Ok(cursor)
+    });
+    Ok(())
 }
 
-/// Read complete native records in either direction, for a capture's resume
-/// cursor. A historical segment or a gap has no native records.
+/// Rebuild a refused material from its exact physical range in the spool.
+pub(crate) fn material_bytes(mut input: impl Read) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    input.read_to_end(&mut data)?;
+    let (mut src, mut dest) = (0, 0);
+    while let Some(n) = complete(&data[src..]) {
+        data.copy_within(src + HEADER_LEN..src + n, dest);
+        src += n;
+        dest += n - HEADER_LEN;
+    }
+    data.copy_within(src.., dest);
+    data.truncate(dest + data.len() - src);
+    Ok(data)
+}
+
+/// Visit only complete frames in a fixed prefix, holding at most one
+/// payload while checking its integrity.
+fn scan(file: &File, mut visit: impl FnMut(u64, usize, i64)) -> io::Result<u64> {
+    let size = file.metadata()?.len();
+    let mut reader = BufReader::new(file.take(size));
+    let mut start = 0;
+    let mut header = [0; HEADER_LEN];
+    let mut bytes = Vec::new();
+    while size - start >= HEADER_LEN as u64 {
+        reader.read_exact(&mut header)?;
+        let offset = start + HEADER_LEN as u64;
+        let len = length(&header);
+        if len > size - offset {
+            break;
+        }
+        bytes.clear();
+        reader.by_ref().take(len).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != len || !valid(&header, &bytes) {
+            break;
+        }
+        visit(offset, bytes.len(), time(&header));
+        start = offset + len;
+    }
+    Ok(start)
+}
+
+pub fn backup_prefix(path: &Path) -> io::Result<u64> {
+    scan(&File::open(path)?, |_, _, _| {})
+}
+
+/// A journal resume cursor comes from the newest intact entry. Historical
+/// segments and gap controls have no native frames.
 pub fn segment_records(
     dir: &Path,
     index: u64,
 ) -> io::Result<impl DoubleEndedIterator<Item = io::Result<Captured>>> {
-    let files = if segment_path(dir, index).try_exists()? {
+    let mut frames = Vec::new();
+    let file = if segment_path(dir, index).try_exists()? {
         None
     } else {
-        let times = File::open(dir.join(format!("{index:012}.times")))?;
-        let data = File::open(dir.join(format!("{index:012}.stream")))?;
-        Some((times, data))
+        let file = File::open(dir.join(format!("{index:012}.stream")))?;
+        scan(&file, |offset, len, at| frames.push((offset, len, at)))?;
+        Some(file)
     };
-    let mut count = 0;
-    if let Some((times, data)) = &files {
-        count = times.metadata()?.len() / WIDTH;
-        let len = data.metadata()?.len();
-        while count > 0 && end(&at(times, count - 1)?) > len {
-            count -= 1;
-        }
-    }
-    Ok((0..count).map(move |i| {
-        let (times, data) = files.as_ref().unwrap();
-        let start = if i == 0 { 0 } else { end(&at(times, i - 1)?) };
-        let row = at(times, i)?;
-        let len = end(&row)
-            .checked_sub(start)
-            .filter(|len| *len > 0)
-            .ok_or_else(|| io::Error::other("spool record ends out of order"))?;
-        let mut bytes = vec![0; usize::try_from(len).map_err(io::Error::other)?];
-        data.read_exact_at(&mut bytes, start)?;
+    Ok(frames.into_iter().map(move |(offset, len, at)| {
+        let mut bytes = vec![0; len];
+        file.as_ref().unwrap().read_exact_at(&mut bytes, offset)?;
         Ok(Captured {
-            received: Timestamp::from_unix_ns(time(&row) as i128).map_err(io::Error::other)?,
+            received: Timestamp::from_unix_ns(at as i128).map_err(io::Error::other)?,
             bytes,
         })
     }))

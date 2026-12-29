@@ -95,7 +95,7 @@ async fn reader_for(context: &mut ReaderContext, mut scope: Scope) -> (SequenceR
         &context.blobs,
         sequence
             .iter()
-            .filter(|material| material.manifest.role != sinex_model::MaterialRole::OriginalArchive)
+            .filter(|material| material.overview.role != sinex_model::MaterialRole::OriginalArchive)
             .map(|material| (material.id, material.blob.clone()))
             .collect(),
         None,
@@ -270,12 +270,16 @@ async fn start_replay(
     let (mut plan, _) = reader.prepare(&mut context.read_conn).await.unwrap();
     let batches = plan.next(1).unwrap().unwrap();
     let next = batches.range().end.unwrap();
+    context
+        .writer
+        .record_replay(operation, "t".into(), scope, vec![])
+        .await
+        .unwrap();
     let (results, diff) = context
         .writer
         .replay(ReplaySequence {
             operation,
             root,
-            scope,
             actor: "t".into(),
             batches,
             mode: crate::writer::ReplayMode::Apply,
@@ -303,6 +307,125 @@ async fn resume_replay(context: &mut ReaderContext, operation: OperationId) -> R
         },
     )
     .await
+}
+
+#[devkit::test]
+async fn a_different_actor_cannot_advance_an_accepted_replay(db: devkit::pg::TestDatabase) {
+    let (_directory, mut context) = context(&db).await;
+    let (operation, root, next, _) = start_replay(&mut context, whole_binding()).await;
+    let before = live_ids(&mut context.read_conn).await;
+    let mut request = options(whole_binding(), false);
+    request.resume = Some(operation);
+    request.actor = "different".into();
+    let error = run(
+        &mut context.read_conn,
+        &context.blobs,
+        &context.writer,
+        request,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("actor"), "{error}");
+    assert_eq!(live_ids(&mut context.read_conn).await, before);
+    assert_eq!(
+        replay::next_record(&mut context.read_conn, operation, root)
+            .await
+            .unwrap(),
+        Some(next)
+    );
+    context.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn unfinished_replay_without_accepted_context_leaves_the_prefix_alone(
+    db: devkit::pg::TestDatabase,
+) {
+    let (_directory, mut context) = context(&db).await;
+    let (operation, root, next, _) = start_replay(&mut context, whole_binding()).await;
+    let before = live_ids(&mut context.read_conn).await;
+    sqlx::query("UPDATE core.operations SET scope = scope - 'context_materials' - 'context_identity' WHERE id=$1")
+        .bind(operation.0).execute(&mut context.read_conn).await.unwrap();
+    let error = resume_replay(&mut context, operation).await.unwrap_err();
+    assert!(error.to_string().contains("replay context"), "{error}");
+    assert_eq!(live_ids(&mut context.read_conn).await, before);
+    assert_eq!(
+        replay::next_record(&mut context.read_conn, operation, root)
+            .await
+            .unwrap(),
+        Some(next)
+    );
+    context.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn restored_reading_between_ranges_is_replaced_once(db: devkit::pg::TestDatabase) {
+    let (_directory, mut context) = context(&db).await;
+    let id: Uuid =
+        sqlx::query_scalar("SELECT id FROM core.events ORDER BY record_offset DESC LIMIT 1")
+            .fetch_one(&mut context.read_conn)
+            .await
+            .unwrap();
+    archive(&mut context, sinex_model::EventId(id)).await;
+    let (operation, _, _, first) = start_replay(&mut context, whole_binding()).await;
+    let restored = lifecycle::run(
+        &mut context.read_conn,
+        &context.writer,
+        Act::Restore,
+        "agent:test",
+        LifecycleScope::Events {
+            events: vec![sinex_model::EventId(id)],
+            query: None,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(restored, Answer::Done(_)), "{restored:?}");
+    assert!(live_ids(&mut context.read_conn).await.contains(&id));
+    let report = resume_replay(&mut context, operation).await.unwrap();
+    assert_eq!((report.archived, report.admitted), (9, 9));
+    let live = live_ids(&mut context.read_conn).await;
+    assert_eq!(live.len(), 10);
+    assert!(live.contains(&first));
+    assert!(!live.contains(&id));
+    context.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn replay_fetches_capture_ranges_and_times_only_for_the_accepted_manifest(
+    db: devkit::pg::TestDatabase,
+) {
+    let (_directory, mut context) = context(&db).await;
+    let (id, _) = material_scope(&mut context).await;
+    let times: Vec<_> = (0..4096).map(|i| (100 + i).to_string()).collect();
+    let records: Vec<(usize, usize)> = (0..4096).map(|i| (i, i + 1)).collect();
+    sqlx::query("UPDATE raw.materials SET manifest=manifest || $2 WHERE id=$1")
+        .bind(id)
+        .bind(json!({"records":records, "received_ns":times}))
+        .execute(&mut context.read_conn)
+        .await
+        .unwrap();
+    let parts = replay::materials_of(&mut context.read_conn, &[], &[id])
+        .await
+        .unwrap();
+    assert!(parts[0].overview.records.is_none());
+    assert!(parts[0].overview.detail("received_ns").is_null());
+    let full = replay::manifest(&mut context.read_conn, id, &parts[0].manifest_hash)
+        .await
+        .unwrap();
+    assert_eq!(full.records.as_deref(), Some(records.as_slice()));
+    assert_eq!(full.detail("received_ns"), &json!(times));
+    sqlx::query("UPDATE raw.materials SET manifest = manifest - 'received_ns' WHERE id=$1")
+        .bind(id)
+        .execute(&mut context.read_conn)
+        .await
+        .unwrap();
+    assert!(
+        replay::manifest(&mut context.read_conn, id, &parts[0].manifest_hash)
+            .await
+            .is_err()
+    );
+    context.close().await.unwrap();
 }
 
 #[devkit::test]
@@ -551,7 +674,7 @@ async fn live_admission_commits_while_replay_parser_is_paused_then_replay_resume
         .unwrap();
     let replaying = tokio::spawn(async move {
         reader
-            .replace(&mut reading, &writer, "test".into(), scope, false)
+            .accept_and_replace(&mut reading, &writer, "test".into(), scope, false)
             .await
     });
     reached.await.unwrap();
@@ -616,7 +739,7 @@ async fn cancelled_replay_preparation_keeps_all_old_readings_and_can_retry(
         .unwrap();
     let replaying = tokio::spawn(async move {
         reader
-            .replace(&mut reading, &writer, "test".into(), scope, false)
+            .accept_and_replace(&mut reading, &writer, "test".into(), scope, false)
             .await
     });
     reached.await.unwrap();
@@ -664,7 +787,7 @@ async fn archiving_a_material_during_preparation_refuses_the_late_replacement(
         .unwrap();
     let replaying = tokio::spawn(async move {
         reader
-            .replace(&mut reading, &writer, "test".into(), scope, false)
+            .accept_and_replace(&mut reading, &writer, "test".into(), scope, false)
             .await
     });
     reached.await.unwrap();
@@ -853,7 +976,7 @@ async fn replay_during_material_archive_preserves_its_committed_prefix_and_grant
     reader.parsers[0].source = Box::new(source);
     let replay_operation = reader.operation;
     let read = reader
-        .replace(
+        .accept_and_replace(
             &mut context.read_conn,
             &context.writer,
             "test".into(),

@@ -381,7 +381,7 @@ impl Reader for Segments {
             } else {
                 file.framer
             };
-            let mut acquired = file.acquire_spooled(&inner, &mut self.read, access, eof, None)?;
+            let mut acquired = file.acquire_spooled(&inner, &mut self.read, access, eof, closed)?;
             acquired.input = self.input.clone();
             let Some(material) = acquired.material.as_mut() else {
                 if acquired.observation.unavailable.is_none() && later {

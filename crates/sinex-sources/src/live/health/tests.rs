@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter};
+use sinex_source_core::drivers::live_stream::{HEADER_LEN, Rotation, SpoolWriter};
 
 fn initialize_binding(positions: &Path, binding: &Binding) -> Result<Counter, String> {
     let format = sources::format_of_source(&binding.source, &binding.parser).unwrap();
@@ -31,8 +31,14 @@ fn counters_follow_capture_and_acknowledgments_without_reading_the_spool() {
     let total_bytes = std::fs::metadata(spool.join("000000000000.stream"))
         .unwrap()
         .len();
+    // The durable cursor and backlog count physical bytes, including framing.
+    let record_size = (HEADER_LEN + b"workspacev2>>2,b\n".len()) as u64;
+    assert_eq!(first_bytes, record_size);
+    assert_eq!(total_bytes, 2 * record_size);
     let cursor = json!({"segment":0,"inner":{"offset":first_bytes}});
     counter.lock().unwrap().acknowledged(&cursor);
+    let reopened = Spool::Lines.backlog(&spool, &cursor).unwrap();
+    assert_eq!(reopened.bytes, counter.lock().unwrap().bytes);
     // Health reads only counters, even if the spool cannot be opened.
     std::fs::rename(&spool, dir.path().join("moved-spool")).unwrap();
     snapshot(&positions, &[(binding, counter)]).unwrap();

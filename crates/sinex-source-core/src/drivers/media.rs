@@ -267,6 +267,80 @@ fn reserved(dir: &Path) -> io::Result<String> {
     }
 }
 
+/// Interrupted data, diagnostics and any published sidecar stay together.
+/// The regular reader and old releases ignore this hidden directory.
+pub const ABANDONED: &str = ".abandoned-media-";
+
+/// Called only under the recorder lock. A partial can no longer become a
+/// completed recording. Preserve the bytes without claiming a successful take.
+fn set_aside(dir: &Path, owner: &File, last: &str) -> io::Result<()> {
+    let mut partials = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        // A partial restore must not reuse a number that still names data.
+        if last == "m00000000000000000000"
+            && name
+                .to_str()
+                .and_then(|n| n.split_once('.'))
+                .is_some_and(|(stem, _)| numbered(stem))
+        {
+            return Err(io::Error::other(
+                "media sequence missing from a numbered spool",
+            ));
+        }
+        if name.as_bytes().ends_with(b".partial") {
+            if !entry.file_type()?.is_file() {
+                return Err(io::Error::other("unsupported partial media entry"));
+            }
+            partials.push(entry.path());
+        }
+    }
+    if partials.is_empty() {
+        return Ok(());
+    }
+    // A new directory avoids replacing evidence even if an old recorder
+    // reused a timestamp. Never let a temporary guard unlink source files.
+    let saved = tempfile::Builder::new()
+        .prefix(ABANDONED)
+        .tempdir_in(dir)?
+        .keep();
+    owner.sync_all()?;
+    for path in partials {
+        let side = path.with_extension("").with_extension("json");
+        let copy = saved.join(side.file_name().expect("spool sidecar"));
+        if !copy.try_exists()? {
+            match std::fs::hard_link(&side, &copy) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        File::open(&path)?.sync_all()?;
+        std::fs::rename(&path, saved.join(path.file_name().expect("spool entry")))?;
+    }
+    File::open(saved)?.sync_all()?;
+    owner.sync_all()
+}
+
+/// The previous recorder produces timestamp names, all of which sort below
+/// a numbered cursor. Clear only its filename once the spool is drained.
+/// Keep the material link and part index for the next admission.
+pub fn prepare_rollback(dir: &Path, cursor: &mut Value) -> io::Result<()> {
+    let owner = File::open(dir)?;
+    owner.try_lock()?;
+    if !complete(dir)?.is_empty() {
+        return Err(io::Error::other("drain all media pairs before rollback"));
+    }
+    set_aside(dir, &owner, &reserved(dir)?)?;
+    owner.sync_all()?;
+    if !cursor.is_null() {
+        serde_json::from_value::<Cursor>(cursor.clone()).map_err(io::Error::other)?;
+        cursor["last"] = Value::Null;
+    }
+    Ok(())
+}
+
 /// One recording, including encoding or reporting a capture failure. Holding
 /// the directory lock through the final rename prevents out-of-order publication.
 pub struct Recording<'a> {
@@ -280,21 +354,7 @@ impl<'a> Recording<'a> {
         let owner = File::open(dir)?;
         owner.lock()?;
         let last = reserved(dir)?;
-        if last == "m00000000000000000000" {
-            // A partial restore must not reuse a number that still names data.
-            for entry in std::fs::read_dir(dir)? {
-                let name = entry?.file_name();
-                if name
-                    .to_str()
-                    .and_then(|n| n.split_once('.'))
-                    .is_some_and(|(stem, _)| numbered(stem))
-                {
-                    return Err(io::Error::other(
-                        "media sequence missing from a numbered spool",
-                    ));
-                }
-            }
-        }
+        set_aside(dir, &owner, &last)?;
         let next = last[1..]
             .parse::<u64>()
             .ok()

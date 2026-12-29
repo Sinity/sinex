@@ -323,10 +323,7 @@ enum SameFile<'a> {
     /// so the check of those bytes is carried on from the last look and they
     /// are read again only by a new reader or in a new file. A segment cut or
     /// changed in place, which capture never does, leaves no gap.
-    Content(
-        &'a mut Option<SpoolRead>,
-        Option<&'a mut super::live_stream::Index>,
-    ),
+    Content(&'a mut Option<SpoolRead>, bool),
     /// Nothing: the record the cursor rests at is gone, so the file is read
     /// as a new revision.
     Rewritten,
@@ -542,13 +539,13 @@ impl AppendFile {
         read: &mut Option<SpoolRead>,
         access: &InputAccess,
         eof: Framer,
-        index: Option<&mut super::live_stream::Index>,
+        closed: bool,
     ) -> Result<Acquired, DriverError> {
         self.read(
             cursor,
             &mut AppendState::default(),
             PART,
-            SameFile::Content(read, index),
+            SameFile::Content(read, closed),
             access,
             eof,
         )
@@ -611,13 +608,19 @@ impl AppendFile {
         let ctime = facts.ctime_ns.unwrap_or(0);
         let inode = facts.inode.unwrap_or(0);
         let looked = facts.observed_at.map_or(0, |t| t.unix_ns());
-        if previous.size == size
-            && previous.mtime_ns == mtime
-            && previous.ctime_ns == ctime
+        // A crash can discard unsynced bytes after their readings were
+        // committed. A closed segment cannot grow again. Replaying its
+        // surviving prefix would store those readings twice. A replacement
+        // inode still needs the ordinary content check after a restore.
+        let exhausted = matches!(same, SameFile::Content(_, true)) && size <= previous.offset;
+        if !cursor.is_null()
             && previous.inode == inode
-            && previous.offset <= size
-            && previous.looked_ns >= mtime.max(ctime) + RACY_NS
-            && !cursor.is_null()
+            && (exhausted
+                || (previous.size == size
+                    && previous.mtime_ns == mtime
+                    && previous.ctime_ns == ctime
+                    && previous.offset <= size
+                    && previous.looked_ns >= mtime.max(ctime) + RACY_NS))
         {
             return Ok(Acquired {
                 memory: None,
@@ -711,13 +714,6 @@ impl AppendFile {
         } else {
             available.min(part.max(1))
         };
-        let indexed = if let SameFile::Content(_, Some(index)) = &mut same {
-            let ranges = index.ranges(start, size, part)?;
-            want = ranges.last().map_or(0, |&(_, end)| end as u64);
-            Some(ranges)
-        } else {
-            None
-        };
         let mut data = Vec::new();
         let (mut records, mut consumed) = loop {
             data.clear();
@@ -726,14 +722,6 @@ impl AppendFile {
             data.reserve_exact(usize::try_from(want).unwrap_or(usize::MAX));
             file.seek(SeekFrom::Start(start))?;
             (&mut file).take(want).read_to_end(&mut data)?;
-            if let Some(records) = indexed {
-                if data.len() as u64 != want {
-                    return Err(DriverError::Read(
-                        "indexed spool shortened while reading".into(),
-                    ));
-                }
-                break (records, data.len());
-            }
             if want >= available {
                 break eof.frame(&data);
             }

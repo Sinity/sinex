@@ -361,18 +361,11 @@ struct Interval {
     stalled: bool,
 }
 
-/// First native admission at or after this instant. Both ends of a
-/// half-open range round up to a millisecond. TimescaleDB requires a
-/// valid UUIDv7 even for a partition bound.
-fn first_id(t: OffsetDateTime) -> uuid::Uuid {
-    let ms = (t.unix_timestamp_nanos() + 999_999)
-        .div_euclid(1_000_000)
-        .clamp(0, (1 << 48) - 1);
-    uuid::Builder::from_unix_timestamp_millis(ms as u64, &[0; 10]).into_uuid()
-}
-
 /// A single chain of contacts decides both liveness and silence. Keep the
-/// neighbors outside the requested window for a query wholly inside a gap.
+/// frame neighbors outside the window for a query wholly inside a gap.
+/// For native contacts only the last admission has a source-time lookup.
+/// Verify that millisecond at the cut. Never search backward for evidence
+/// if the latest reading is newer than the cut, hidden or archived.
 /// A newer reading preserves its predecessor as historical evidence. An
 /// explicit archive removes that evidence until restored at the read cut.
 async fn evidence(
@@ -405,31 +398,33 @@ async fn evidence(
                AND NOT coalesce((SELECT a.archived AND a.reason <> 'newer_reading'
                   FROM audit.archive_changes a WHERE a.event_id = c.event_id
                     AND a.commit_seq <= $5 ORDER BY a.commit_seq DESC LIMIT 1), false)
-           ), native AS NOT MATERIALIZED (
-             SELECT e.source, e.id, e.ts_coided AS at FROM core.visible_events e
-             WHERE e.commit_seq <= $5 AND e.ts_coided <= $4 AND NOT audit.is_archived_at(e.id, $5)
+           ), native AS (
+             SELECT p.source, sc.last_seen AS at FROM policy p
+             JOIN core.source_counts sc ON sc.source = p.source
+             CROSS JOIN LATERAL (
+                SELECT lpad(to_hex(floor(extract(epoch FROM sc.last_seen) * 1000)::bigint),12,'0') AS prefix
+             ) ms
+             CROSS JOIN LATERAL (
+                SELECT e.id FROM core.visible_events e
+                WHERE e.source = p.source AND core.class_visible(e.class) AND e.commit_seq <= $5
+                  AND e.id BETWEEN (ms.prefix || '70008000000000000000')::uuid
+                               AND (ms.prefix || '7fffbfffffffffffffff')::uuid
+                  AND NOT audit.is_archived_at(e.id, $5)
+                ORDER BY e.id DESC LIMIT 1
+             ) witness
+             WHERE p.expectation = 'continuous' AND sc.last_seen <= $4
            ), frames AS NOT MATERIALIZED (
              SELECT source_name AS source, received_at AS at FROM core.ingress_frames
              WHERE refusal IS NULL AND received_at <= $4 AND (commit_seq <= $5 OR
                (commit_seq IS NULL AND $5 >= (SELECT value FROM core.counters WHERE name='commit_seq')))
            ), deliveries AS (
              SELECT p.source, d.at FROM policy p
-             LEFT JOIN core.source_counts sc ON sc.source = p.source
              CROSS JOIN LATERAL (
                 (SELECT at FROM frames WHERE source = p.source AND at < $2 ORDER BY at DESC LIMIT 1)
                 UNION ALL SELECT at FROM frames WHERE source = p.source AND at >= $2 AND at < $3
                 UNION ALL (SELECT at FROM frames WHERE source = p.source AND at >= $3 ORDER BY at LIMIT 1)
-                UNION ALL
-                (SELECT at FROM native WHERE source = p.source AND id < $6
-                   AND (sc.last_seen IS NOT NULL OR $5 < (SELECT value FROM core.counters WHERE name='commit_seq'))
-                   ORDER BY id DESC LIMIT 1)
-                UNION ALL (SELECT at FROM native WHERE source = p.source AND id >= $7
-                   AND (sc.last_seen >= $3 OR $5 < (SELECT value FROM core.counters WHERE name='commit_seq'))
-                   ORDER BY id LIMIT 1)
              ) d WHERE p.expectation = 'continuous'
-             UNION ALL
-             SELECT source, at FROM native JOIN policy USING(source)
-             WHERE expectation = 'continuous' AND id >= $6 AND id < $7
+             UNION ALL SELECT source, at FROM native
            ), contacts AS (
              SELECT source, at FROM deliveries
              UNION
@@ -469,7 +464,7 @@ async fn evidence(
              CASE WHEN bool_and(ended IS NOT NULL) THEN max(ended) END AS "end?",
              stalled AS "stalled!"
            FROM islands GROUP BY source, stalled, island ORDER BY source, min(started)"#,
-        sources, from, to, now, seq, first_id(from), first_id(to),
+        sources, from, to, now, seq,
     )
     .fetch_all(conn)
     .await?)

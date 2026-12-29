@@ -351,7 +351,7 @@ pub(crate) async fn run(
             sequence
                 .iter()
                 .filter(|material| {
-                    material.manifest.role != sinex_model::MaterialRole::OriginalArchive
+                    material.overview.role != sinex_model::MaterialRole::OriginalArchive
                 })
                 .map(|material| (material.id, material.blob.clone()))
                 .collect(),
@@ -360,22 +360,26 @@ pub(crate) async fn run(
         .await?;
         let read = SequenceReader {
             blobs: blobs.clone(),
+            in_scope: sequence
+                .iter()
+                .map(|m| m.id)
+                .filter(|id| in_scope.contains(id))
+                .collect(),
             sequence,
             parsers,
-            in_scope: in_scope.clone(),
-            scope: scope.clone(),
+            scope: Scope {
+                event_types: scope.event_types.clone(),
+                from: scope.from,
+                until: scope.until,
+                batch_events: scope.batch_events,
+                ..Scope::default()
+            },
             operation,
             bytes,
             unlock: o.unlock.clone(),
             cut_through,
         }
-        .replace(
-            read_conn,
-            writer,
-            o.actor.clone(),
-            saved_scope.clone(),
-            o.compare,
-        )
+        .replace(read_conn, writer, o.actor.clone(), o.compare)
         .await
         .map_err(|e| e.within(format!("sequence from material {root}")))?;
         report.materials += read.materials;
@@ -528,14 +532,14 @@ fn accepted_sequences<'a>(
         };
         if parts.iter().any(|m| {
             u64::try_from(m.length)
-                .is_ok_and(|length| drivers::sqlite_rows::records_removals(&m.manifest, length))
+                .is_ok_and(|length| drivers::sqlite_rows::records_removals(&m.overview, length))
         }) {
             // Later parts can establish removal of an earlier offered row.
             last = parts.len() - 1;
         }
         let cut_through = parts
             .get(last + 1)
-            .and_then(|m| m.manifest.previous_through);
+            .and_then(|m| m.overview.previous_through);
         parts.truncate(last + 1);
         for m in &parts {
             pending.remove(&m.id);
@@ -585,7 +589,7 @@ fn context_identity(sequences: &[AcceptedSequence<'_>]) -> Result<Value> {
                     m.length,
                     &m.parser,
                     m.parser_version,
-                    &m.manifest,
+                    &m.manifest_hash,
                     &m.binding,
                     &m.host,
                     m.sent.as_ref().map(|sent| (&sent.producer, &sent.source)),
@@ -629,6 +633,15 @@ impl SequenceReader {
         // blocking parser is waiting on stored input. Its reader checks it at
         // each read and each prepared batch.
         let (caller, pending) = tokio::sync::oneshot::channel::<()>();
+        // Keep only the current manifest and one part of lookahead. A
+        // material may have a timestamp and two offsets for every record.
+        let parts: Vec<_> = self
+            .sequence
+            .iter()
+            .filter(|m| m.overview.role != sinex_model::MaterialRole::OriginalArchive)
+            .map(|m| (m.id, m.manifest_hash.clone()))
+            .collect();
+        let (send, mut manifests) = tokio::sync::mpsc::channel(1);
         let reading = tokio::task::spawn_blocking(move || -> Result<_> {
             let check: crate::writer::AdmissionCheck = std::sync::Arc::new(move || {
                 if caller.is_closed() {
@@ -637,8 +650,15 @@ impl SequenceReader {
                     Ok(())
                 }
             });
-            self.read(&check, keys)
+            self.read(&check, keys, &mut manifests)
         });
+        for (id, hash) in parts {
+            let Ok(slot) = send.reserve().await else {
+                break;
+            };
+            slot.send(replay::manifest(conn, id, &hash).await);
+        }
+        drop(send);
         let (mut plan, read) = reading.await??;
         drop(pending);
         plan.prepare(conn, root).await?;
@@ -650,7 +670,6 @@ impl SequenceReader {
         conn: &mut PgConnection,
         writer: &WriterHandle,
         actor: String,
-        scope: Value,
         compare: bool,
     ) -> Result<Read> {
         let root = self.sequence[0].id;
@@ -672,7 +691,6 @@ impl SequenceReader {
                 .replay(ReplaySequence {
                     operation,
                     actor: actor.clone(),
-                    scope: scope.clone(),
                     root,
                     mode: if compare {
                         crate::writer::ReplayMode::Compare
@@ -727,6 +745,7 @@ impl SequenceReader {
         &self,
         check: &crate::writer::AdmissionCheck,
         keys: sinex_store::privacy::StorageKeys,
+        manifests: &mut tokio::sync::mpsc::Receiver<sinex_store::Result<sinex_model::Manifest>>,
     ) -> Result<(prepared::Plan, Read)> {
         let Self {
             blobs,
@@ -766,11 +785,11 @@ impl SequenceReader {
             // A later part read again what the reader had not admitted of this one.
             let admitted = match sequence.get(position + 1) {
                 Some(next) => (next.previous == Some(m.id))
-                    .then_some(next.manifest.previous_through)
+                    .then_some(next.overview.previous_through)
                     .flatten(),
                 None => *cut_through,
             };
-            if m.manifest.role == sinex_model::MaterialRole::OriginalArchive {
+            if m.overview.role == sinex_model::MaterialRole::OriginalArchive {
                 continue;
             }
             let bytes = bytes
@@ -796,19 +815,22 @@ impl SequenceReader {
                         ))
                     },
                 )?,
-                manifest: m.manifest.clone(),
+                manifest: manifests
+                    .blocking_recv()
+                    .ok_or_else(|| Error::refused("replay preparation was cancelled"))??,
             };
-            let stored = crate::material_access::open_checked(
+            let opened = crate::material_access::open_checked(
                 blobs,
                 &bytes.located,
                 reference,
                 bytes.key.clone(),
                 unlock,
                 check.clone(),
-            )?
-            .body;
-            let mut records = stored.records(&m.manifest, source.spec().framer)?;
-            let rows_generation = drivers::sqlite_rows::generation(&m.manifest);
+            )?;
+            let manifest = &opened.reference.manifest;
+            let stored = opened.body;
+            let mut records = stored.records(manifest, source.spec().framer)?;
+            let rows_generation = drivers::sqlite_rows::generation(manifest);
             if rows_generation != generation.as_deref() {
                 // A row ID names a row only within one database file.
                 removals = drivers::sqlite_rows::ReplayRemovals::default();
@@ -818,7 +840,7 @@ impl SequenceReader {
                 records.retain(|&(_, end)| end as u64 <= admitted);
             }
             let records_at = &records;
-            let order = drivers::reading_order(&m.manifest);
+            let order = drivers::reading_order(manifest);
             // Chunks are drained one at a time, so a material's events are never
             // all in memory at once. A material out of scope is still read for
             // the carry it passes on.
@@ -838,7 +860,7 @@ impl SequenceReader {
                             .unwrap_or(usize::MAX),
                         max_bytes: 1 << 20,
                     },
-                    manifest: &m.manifest,
+                    manifest,
                 })
                 .map_err(|e| Error::internal(format!("material {}: {e}", m.id)))?;
             let scoped = in_scope.contains(&m.id);
@@ -920,7 +942,7 @@ impl SequenceReader {
                 )?;
             }
             let locations = if rows_generation.is_some() {
-                removals.withdraw(&m.manifest, &*stored, admitted)?
+                removals.withdraw(manifest, &*stored, admitted)?
             } else {
                 Vec::new()
             };
@@ -977,7 +999,7 @@ pub(crate) fn describe(diff: &Diff, all: bool) -> String {
         }
         if changes.len() > shown {
             out.push_str(&format!(
-                "{label}: {} more (--all shows every one)\n",
+                "{label}: {} more (--every-change shows every one)\n",
                 changes.len() - shown
             ));
         }

@@ -105,6 +105,52 @@ fn space_taken_and_given_back_is_not_growth_but_a_steady_fill_is() {
 }
 
 #[test]
+fn a_rapid_fill_after_three_quiet_days_warns_with_six_hours_still_free() {
+    let mut history = History::default();
+    for hour in 0..=72 {
+        disk(&mut history, hour * HOUR, 114 * GIB);
+    }
+    // At 10 GiB/hour, after five hours 64 GiB will last only 6.4 more.
+    // The full three-day trend alone would still predict over two weeks.
+    for hour in 1..5 {
+        disk(
+            &mut history,
+            (72 + hour) * HOUR,
+            (114 - 10 * hour as u64) * GIB,
+        );
+    }
+    let fill = disk(&mut history, 77 * HOUR, 64 * GIB);
+    assert_eq!(fill.warning(), Some("interrupt"));
+    assert_eq!(fill.first_sample, Some(at(53 * HOUR)));
+    let reading = fill.reading().unwrap();
+    assert_eq!(reading.measures["window_seconds"], 86400.);
+    assert_eq!(
+        reading.measures["seconds_left"],
+        fill.seconds_left.unwrap() as f64
+    );
+}
+
+#[test]
+fn a_quiet_last_day_does_not_hide_a_longer_decline() {
+    let mut history = History::default();
+    for hour in 0..72 {
+        let free = 25 + 2 * (48 - hour).max(0);
+        disk(&mut history, hour * HOUR, free as u64 * GIB);
+    }
+    let paused = disk(&mut history, 72 * HOUR, 25 * GIB);
+    // Earlier 48 hourly samples average 74 GiB, the last 25 average 25 GiB.
+    // Their mean times are 36.5 hours apart.
+    assert_eq!(paused.first_sample, Some(at(0)));
+    assert_eq!(paused.warning(), Some("interrupt"));
+    assert_eq!(
+        paused.runway(),
+        "disk: 18 h 37 min until the filesystem of store is full"
+    );
+    let full = disk(&mut history, 73 * HOUR, 0);
+    assert_eq!(full.runway(), "disk: the filesystem of store is full");
+}
+
+#[test]
 fn a_restart_continues_from_the_stored_samples() {
     let mut running = History::default();
     let samples: Vec<(u64, Timestamp, u64)> = (0..12)

@@ -46,15 +46,22 @@ impl Volume {
         value["warning"] = serde_json::json!(self.warning());
         value
     }
-    /// The runway as a sentence, days rounded down to a tenth.
+    /// Keep a short runway visible even when it would round down to 0.0 days.
     pub(crate) fn runway(&self) -> String {
-        let tenths = self.seconds_left.unwrap_or(0) / 8640;
-        format!(
-            "disk: {}.{} days until the filesystem of {} is full",
-            tenths / 10,
-            tenths % 10,
-            self.components.join(", ")
-        )
+        let components = self.components.join(", ");
+        let Some(seconds) = self.seconds_left else {
+            return format!("disk: time to full unknown for {components}");
+        };
+        let left = match seconds {
+            0 if self.available_bytes == Some(0) => {
+                return format!("disk: the filesystem of {components} is full");
+            }
+            0..60 => "less than a minute".to_owned(),
+            60..3600 => format!("{} min", seconds / 60),
+            3600..86400 => format!("{} h {} min", seconds / 3600, seconds / 60 % 60),
+            _ => format!("{}.{} days", seconds / 86400, seconds / 8640 % 10),
+        };
+        format!("disk: {left} until the filesystem of {components} is full")
     }
     pub(super) fn reading(&self) -> Option<sinex_store::telemetry::Reading> {
         let mut measures = BTreeMap::from([
@@ -66,6 +73,8 @@ impl Volume {
         ]);
         if let Some(bytes) = self.consumed_bytes {
             measures.insert("consumed_bytes".into(), bytes as f64);
+            let span = self.last_sample?.unix_ns() - self.first_sample?.unix_ns();
+            measures.insert("window_seconds".into(), span as f64 / 1e9);
         }
         if let Some(seconds) = self.seconds_left {
             measures.insert("seconds_left".into(), seconds as f64);
@@ -90,9 +99,9 @@ pub(super) fn capacity(path: &Path) -> Result<(u64, u64), String> {
     Ok((fs.f_fsid, available))
 }
 
-/// Compare the latest day with the two preceding days so an overnight build
-/// and its cleanup can both contribute to the estimate.
-pub(crate) const WINDOW: Duration = Duration::from_secs(3 * 86400);
+/// Retain the full baseline even when recent growth gives a shorter runway.
+const DAY: Duration = Duration::from_secs(86400);
+pub(crate) const WINDOW: Duration = Duration::from_secs(3 * DAY.as_secs());
 const MIN_HISTORY: Duration = Duration::from_secs(6 * 3600);
 
 fn nanos(duration: Duration) -> i128 {
@@ -102,6 +111,7 @@ fn nanos(duration: Duration) -> i128 {
 /// Rate between the mean observations of two periods. A brief dip affects
 /// only a few samples even when it coincides with the edge of a period.
 struct Trend {
+    first: Timestamp,
     consumed_bytes: u64,
     bytes_per_second: f64,
 }
@@ -116,15 +126,11 @@ impl Trend {
     }
 }
 
-/// During warmup use the same proportions of the available history.
+/// A recent burst may be diluted by days of flat samples. Conversely, a
+/// pause today can hide a sustained decline. Use the higher rate and keep
+/// its own start and consumption together.
 fn trend(samples: &VecDeque<(Timestamp, u64)>, at: Timestamp) -> Option<Trend> {
     let age = |t: Timestamp| at.unix_ns() - t.unix_ns();
-    let first = samples.front()?.0;
-    let covered = age(first);
-    if covered < nanos(MIN_HISTORY) {
-        return None;
-    }
-    let split = samples.partition_point(|(t, _)| age(*t) > covered / 3);
     let mean = |period: std::ops::Range<usize>| {
         let n = period.len() as f64;
         let (ages, free) = samples
@@ -134,12 +140,31 @@ fn trend(samples: &VecDeque<(Timestamp, u64)>, at: Timestamp) -> Option<Trend> {
             });
         (ages / n, free / n)
     };
-    let (earlier, later) = (mean(0..split), mean(split..samples.len()));
-    let bytes_per_second = (earlier.1 - later.1) / (earlier.0 - later.0);
-    Some(Trend {
-        consumed_bytes: (bytes_per_second * (covered as f64 / 1e9)).round().max(0.) as u64,
-        bytes_per_second,
-    })
+    let estimate = |start: usize, parts: i128| {
+        let first = samples.get(start)?.0;
+        let covered = age(first);
+        if covered < nanos(MIN_HISTORY) {
+            return None;
+        }
+        let split = samples.partition_point(|(t, _)| age(*t) > covered / parts);
+        let (earlier, later) = (mean(start..split), mean(split..samples.len()));
+        let bytes_per_second = ((earlier.1 - later.1) / (earlier.0 - later.0)).max(0.);
+        Some(Trend {
+            first,
+            consumed_bytes: (bytes_per_second * (covered as f64 / 1e9)).round() as u64,
+            bytes_per_second,
+        })
+    };
+    let day = samples.partition_point(|(t, _)| age(*t) > nanos(DAY));
+    let recent = estimate(day, 2);
+    if day == 0 {
+        return recent;
+    }
+    let baseline = estimate(0, 3)?;
+    match recent {
+        Some(short) if short.bytes_per_second > baseline.bytes_per_second => Some(short),
+        _ => Some(baseline),
+    }
 }
 
 /// Free space by filesystem, oldest first.
@@ -194,6 +219,7 @@ impl History {
                 _ if free == 0 => volume.seconds_left = Some(0),
                 None => volume.reason = Some("insufficient history".into()),
                 Some(trend) => {
+                    volume.first_sample = Some(trend.first);
                     volume.consumed_bytes = Some(trend.consumed_bytes);
                     let seconds = trend.seconds_left(free);
                     if trend.consumed_bytes == 0 {

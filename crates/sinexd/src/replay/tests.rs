@@ -11,6 +11,25 @@ use sinex_store::positions;
 use sqlx::PgConnection;
 use std::path::{Path, PathBuf};
 
+impl SequenceReader {
+    /// Tests with a substituted parser start below run's acceptance step.
+    async fn accept_and_replace(
+        self,
+        conn: &mut PgConnection,
+        writer: &WriterHandle,
+        actor: String,
+        scope: Value,
+        compare: bool,
+    ) -> Result<Read> {
+        if !compare {
+            writer
+                .record_replay(self.operation, actor.clone(), scope, vec![])
+                .await?;
+        }
+        self.replace(conn, writer, actor, compare).await
+    }
+}
+
 /// Archive the reading `target`, as the API's `archive` does.
 async fn archive(ctx: &mut ReaderContext, target: sinex_model::EventId) {
     let scope = sinex_model::lifecycle::Scope::Events {
@@ -1056,7 +1075,7 @@ async fn a_record_that_fails_on_replay_keeps_its_old_reading(db: devkit::pg::Tes
     let second = *before.iter().find(|id| **id != first).unwrap();
     let (reader, scope) = changed_parser(&mut f.ctx, false).await;
     let read = reader
-        .replace(
+        .accept_and_replace(
             &mut f.ctx.read_conn,
             &f.ctx.writer,
             "test".into(),
@@ -1091,7 +1110,7 @@ async fn a_material_that_yields_nothing_keeps_its_readings(db: devkit::pg::TestD
     let (reader, scope) = changed_parser(&mut f.ctx, true).await;
     let materials: Vec<_> = reader.in_scope.iter().copied().map(MaterialId).collect();
     let read = reader
-        .replace(
+        .accept_and_replace(
             &mut f.ctx.read_conn,
             &f.ctx.writer,
             "test".into(),
@@ -1124,7 +1143,7 @@ async fn undo_after_a_partly_failed_replay_restores_the_prior_readings(
     let (reader, scope) = changed_parser(&mut f.ctx, false).await;
     let operation = reader.operation;
     reader
-        .replace(
+        .accept_and_replace(
             &mut f.ctx.read_conn,
             &f.ctx.writer,
             "test".into(),
@@ -1206,7 +1225,7 @@ async fn a_replay_under_a_changed_parser_equals_a_new_store_read_with_it(
         host: Some("h".into()),
     }];
     reader
-        .replace(
+        .accept_and_replace(
             &mut replayed.ctx.read_conn,
             &replayed.ctx.writer,
             "t".into(),
@@ -1246,7 +1265,7 @@ async fn two_runs_of_one_operation_replace_a_sequence_once(db: devkit::pg::TestD
     let (mut second, _) = preparation::reader(&mut f.ctx).await;
     second.operation = operation;
     let read = first
-        .replace(
+        .accept_and_replace(
             &mut f.ctx.read_conn,
             &f.ctx.writer,
             "t".into(),
@@ -1258,7 +1277,7 @@ async fn two_runs_of_one_operation_replace_a_sequence_once(db: devkit::pg::TestD
     assert_eq!(read.archived, 2);
     let live = live_ids(&mut f.ctx.read_conn).await;
     let read = second
-        .replace(
+        .accept_and_replace(
             &mut f.ctx.read_conn,
             &f.ctx.writer,
             "t".into(),

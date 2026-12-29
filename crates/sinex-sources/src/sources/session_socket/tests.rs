@@ -300,10 +300,14 @@ fn a_burst_of_lines_is_synced_once() {
 }
 
 #[devkit::test]
-fn the_socket_spools_what_connections_write() {
+fn the_socket_skips_empty_lines_and_keeps_each_report_with_its_terminator() {
     let (socket, spool, stop, handle) = start_capture();
     let mut client = UnixStream::connect(&socket).unwrap();
-    client.write_all(b"{\"source\":\"kitty\",\"event\":\"focus\"}\n{\"source\":\"neovim\",\"event\":\"BufEnter\"}\n").unwrap();
+    let first = b"{\"source\":\"kitty\",\"event\":\"focus\"}\n";
+    let second = b"{\"source\":\"neovim\",\"event\":\"BufEnter\"}\n";
+    for line in [b"\n".as_slice(), first, b"\n", second, b"\n"] {
+        client.write_all(line).unwrap();
+    }
     drop(client);
     stop.send(()).unwrap();
     assert_eq!(handle.join().unwrap().unwrap(), 2);
@@ -312,6 +316,10 @@ fn the_socket_spools_what_connections_write() {
         .unwrap()
         .material
         .unwrap();
+    assert_eq!(
+        crate::test_support::body(&material),
+        [first.as_slice(), second.as_slice()].concat()
+    );
     assert_eq!(material.records.len(), 2);
     std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
 }

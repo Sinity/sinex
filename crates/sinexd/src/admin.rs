@@ -6,6 +6,8 @@ use clap::Subcommand;
 use sinex_protocol::domain::{DomainRequest, Replay, Stage, Unlock};
 use std::path::PathBuf;
 
+mod drain;
+
 pub(crate) fn emit(text: &str) {
     sinex_commands::emit("sinexd", text);
 }
@@ -60,6 +62,9 @@ pub(crate) enum Admin {
         #[arg(long)]
         from: PathBuf,
     },
+    /// With sinexd and the producer stopped, drain one local line spool
+    /// and verify it is ready for rollback to the previous capture format.
+    DrainSpool(drain::Args),
     /// With sinexd stopped, accept all existing records and future activity
     /// for one exact binding listed as following=false by status.
     AcceptWholeHistory {
@@ -154,6 +159,7 @@ pub(crate) async fn run(
             database,
             kind_prefixes,
         } => schema(&database, kind_prefixes, true).await,
+        Admin::DrainSpool(args) => args.run(class_recipient, report_timings).await,
         Admin::AcceptWholeHistory { database, binding } => {
             use sqlx::Connection;
             let mut writer =

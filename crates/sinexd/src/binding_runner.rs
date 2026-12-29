@@ -317,7 +317,11 @@ pub(crate) async fn backup_bindings(
 
 /// A saved name belongs to the source and input, independent of which current
 /// parser discovers it. Reconciliation compares only the proposed parser.
-async fn saved(conn: &mut PgConnection, database: &str, host: &str) -> Result<Vec<Binding>> {
+pub(crate) async fn saved(
+    conn: &mut PgConnection,
+    database: &str,
+    host: &str,
+) -> Result<Vec<Binding>> {
     let rows = match sinex_store::bindings::all(conn).await {
         Ok(rows) => rows,
         Err(_) => {

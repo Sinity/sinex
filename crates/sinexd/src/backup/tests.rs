@@ -777,8 +777,8 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
     .unwrap();
     assert_eq!(original_ids.len(), 1);
     append(&mut capture, "pending-cursor", "pending-before-hold");
-    let generation = ["000000000000.stream", "000000000000.times"];
-    let pending = generation.map(|name| std::fs::read(spool.join(name)).unwrap());
+    let segment = spool.join("000000000000.stream");
+    let pending = std::fs::read(&segment).unwrap();
     // Keep a real binding round in acquisition while backup fixes its position.
     // Only the wrapper's first poll is stopped; the real spool driver,
     // admission, cursor and spool file removal paths stay in use.
@@ -907,12 +907,10 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
     {
         result.unwrap();
     }
-    for name in generation {
-        assert!(
-            !spool.join(name).try_exists().unwrap(),
-            "spool removal left {name}"
-        );
-    }
+    assert!(
+        !segment.try_exists().unwrap(),
+        "acknowledged segment remains"
+    );
     let current: i64 =
         sqlx::query_scalar("SELECT count(*) FROM core.events WHERE source='machine.journald'")
             .fetch_one(&mut context.read_conn)
@@ -933,10 +931,7 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
         &std::sync::atomic::AtomicBool::new(false),
     )
     .unwrap();
-    assert_eq!(
-        generation.map(|name| std::fs::read(spool.join(name)).unwrap()),
-        pending
-    );
+    assert_eq!(std::fs::read(&segment).unwrap(), pending);
     capture_tree(
         &artifact.join("main/segments"),
         &restored_store.join("segments"),

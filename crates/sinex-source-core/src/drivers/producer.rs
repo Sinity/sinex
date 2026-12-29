@@ -173,6 +173,38 @@ pub struct CapturedRange {
     pub blob: String,
 }
 
+impl CapturedRange {
+    fn for_material(spool: &Path, material: &MaterialFrame) -> Self {
+        let manifest = &material.manifest;
+        let mut length = material.length;
+        let path = if let Some(segment) = manifest.detail("spool_segment").as_u64() {
+            if let Some(times) = manifest.detail("received_ns").as_array() {
+                // A failed tail is stored verbatim. Only intact records had
+                // their headers removed when constructing the material.
+                let frames = times.iter().filter(|time| !time.is_null()).count();
+                length += (drivers::live_stream::HEADER_LEN * frames) as u64;
+                spool.join(format!("{segment:012}.stream"))
+            } else {
+                spool.join(format!("{segment:012}.ndjson"))
+            }
+        } else if let Some(file) = manifest.detail("file").as_str() {
+            spool.join(file)
+        } else {
+            manifest
+                .path
+                .as_ref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| spool.to_owned())
+        };
+        Self {
+            path,
+            offset: manifest.file_offset.unwrap_or(0),
+            length,
+            blob: material.blob.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CaptureFailure {
     pub ranges: Vec<CapturedRange>,
@@ -621,22 +653,50 @@ impl Producer {
         store: &Store,
     ) -> Result<Ingress, Error> {
         let snapshots = Snapshots::new()?;
-        for source in sources.iter().filter(|source| matches!(frame, Ingress::Material { material, .. } if material.blob == source.blob)) {
-            let file = match std::fs::File::open(&source.path) {
+        let Ingress::Material { material, .. } = frame else {
+            return self.prepare(frame.clone(), &snapshots, store);
+        };
+        let mismatch = || Error::Refused {
+            frame: frame.frame().into(),
+            reason: "spool bytes differ from the captured range".into(),
+            recorded: false,
+            kind: FrameRefusal::Bytes,
+        };
+        for source in sources.iter().filter(|source| source.blob == material.blob) {
+            let blob = match std::fs::File::open(&source.path) {
                 Ok(mut file) => {
-                    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(source.offset)).map_err(|e| Error::Local(e.to_string()))?;
-                    Box::new(file) as Box<dyn Read>
+                    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(source.offset))
+                        .map_err(|e| Error::Local(e.to_string()))?;
+                    let mut bytes = file.take(source.length);
+                    if source.length == material.length {
+                        snapshots.put_reader(bytes)
+                    } else {
+                        let decoded = drivers::live_stream::material_bytes(&mut bytes)
+                            .map_err(|e| Error::Local(e.to_string()))?;
+                        if bytes.limit() != 0 {
+                            return Err(mismatch());
+                        }
+                        snapshots.put_reader(decoded.as_slice())
+                    }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     let body = serde_json::to_vec(frame).expect("frame serializes");
                     let prepared = self.frame_for_message(frame.clone(), &body);
-                    Box::new(frame_bytes::reader(self.frame_root(store), &self.name, prepared.frame(), &source.blob, source.length).map_err(|e| Error::Local(e.to_string()))?) as Box<dyn Read>
+                    let bytes = frame_bytes::reader(
+                        self.frame_root(store),
+                        &self.name,
+                        prepared.frame(),
+                        &source.blob,
+                        material.length,
+                    )
+                    .map_err(|e| Error::Local(e.to_string()))?;
+                    snapshots.put_reader(bytes)
                 }
                 Err(error) => return Err(Error::Local(error.to_string())),
-            };
-            let blob = snapshots.put_reader(file.take(source.length)).map_err(Error::Local)?;
+            }
+            .map_err(Error::Local)?;
             if blob != source.blob {
-                return Err(Error::Refused { frame: frame.frame().into(), reason: "spool bytes differ from the captured range".into(), recorded: false, kind: FrameRefusal::Bytes });
+                return Err(mismatch());
             }
         }
         self.prepare(frame.clone(), &snapshots, store)
@@ -817,53 +877,28 @@ impl Producer {
                 unreachable!("drivers build source batches")
             };
             if let Some(m) = &progress.material {
-                let path = m
-                    .manifest
-                    .detail("spool_segment")
-                    .as_u64()
-                    .map(|segment| {
-                        let extension = if m.manifest.details.contains_key("received_ns") {
-                            "stream"
-                        } else {
-                            "ndjson"
-                        };
-                        spool.join(format!("{segment:012}.{extension}"))
-                    })
-                    .or_else(|| {
-                        m.manifest
-                            .detail("file")
-                            .as_str()
-                            .map(|file| spool.join(file))
-                    })
-                    .or_else(|| m.manifest.path.as_ref().map(PathBuf::from))
-                    .unwrap_or_else(|| spool.to_owned());
                 material = m.id.to_string();
-                sources.push(CapturedRange {
-                    path,
-                    offset: m.manifest.file_offset.unwrap_or(0),
-                    length: m.length,
+                let frame = Box::new(MaterialFrame {
+                    source: sinex_model::SourceRef {
+                        name: source.spec().name.to_owned(),
+                        version: source.spec().parser_version,
+                    },
+                    id: m.id,
+                    input: progress.input.clone(),
                     blob: m.blob.clone(),
+                    length: m.length,
+                    chunks: Vec::new(),
+                    parser: m.parser.clone(),
+                    parser_version: m.parser_version,
+                    part_index: m.part_index,
+                    previous_part: m.previous_part,
+                    manifest: m.manifest.clone(),
                 });
+                sources.push(CapturedRange::for_material(spool, &frame));
                 frames.push(Ingress::Material {
                     frame: format!("{binding}/material/{}", m.id),
-                    material: Box::new(MaterialFrame {
-                        source: sinex_model::SourceRef {
-                            name: source.spec().name.to_owned(),
-                            version: source.spec().parser_version,
-                        },
-                        id: m.id,
-                        input: progress.input.clone(),
-                        blob: m.blob.clone(),
-                        length: m.length,
-                        chunks: Vec::new(),
-                        parser: m.parser.clone(),
-                        parser_version: m.parser_version,
-                        part_index: m.part_index,
-                        previous_part: m.previous_part,
-                        manifest: m.manifest.clone(),
-                    }),
+                    material: frame,
                 });
-                sent.materials += 1;
             }
             let mut events = Vec::new();
             let mut failures = Vec::new();

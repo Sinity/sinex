@@ -164,8 +164,8 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     writer.sync().unwrap();
     drop(writer);
     let segment = spool.join("000000000000.stream");
-    let captured = std::fs::read(&segment).unwrap();
-    assert_eq!(captured, [first.as_slice(), second.as_slice()].concat());
+    let physical = std::fs::read(&segment).unwrap();
+    let captured = [first.as_slice(), second.as_slice()].concat();
     let metadata = std::fs::metadata(&segment).unwrap();
     let changed = (i128::from(metadata.mtime()) * 1_000_000_000
         + i128::from(metadata.mtime_nsec()))
@@ -208,8 +208,8 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     assert_eq!(first_cursor.segment, 0);
     assert_eq!(first_cursor.part_base, 0);
     assert_eq!(first_inner.part_index, 0);
-    assert_eq!(first_inner.offset, captured.len() as u64);
-    assert_eq!(first_inner.size, captured.len() as u64);
+    assert_eq!(first_inner.offset, physical.len() as u64);
+    assert_eq!(first_inner.size, physical.len() as u64);
     assert_eq!(first_inner.through, captured.len());
     assert_eq!(first_inner.inode, metadata.ino());
     assert_eq!(
@@ -222,7 +222,7 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     );
     assert_eq!(
         first_inner.window,
-        Some(blake3::hash(&captured).to_hex().to_string())
+        Some(blake3::hash(&physical).to_hex().to_string())
     );
     assert_eq!(first_cursor.last_material, first_inner.material);
 
@@ -318,7 +318,7 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     .unwrap()
     .read_to_end(&mut decoded)
     .unwrap();
-    assert_eq!(decoded, captured, "receiver kept the captured spool bytes");
+    assert_eq!(decoded, captured, "receiver kept the original source bytes");
     let second_record = first.len();
     let events: Vec<_> = offered
         .iter()
@@ -388,7 +388,7 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     let expected = serde_json::to_value(admitted).unwrap();
     actual["cursor"]["inner"]["looked_ns"] = expected["cursor"]["inner"]["looked_ns"].clone();
     assert_eq!(actual, expected);
-    assert_eq!(std::fs::read(&segment).unwrap(), captured);
+    assert_eq!(std::fs::read(&segment).unwrap(), physical);
 
     assert!(destination.join("positions").is_dir());
 }
@@ -644,5 +644,6 @@ async fn session_drain_declares_the_profile_and_retains_a_refused_mixed_spool() 
             .unwrap()
             .is_none()
     );
-    assert!(!Position::load(&positions, &name).unwrap().cursor.is_null());
+    let admitted = Position::load(&positions, &name).unwrap();
+    assert_eq!(admitted.cursor["inner"]["offset"], original.len() as u64);
 }

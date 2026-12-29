@@ -88,18 +88,13 @@ fn capture_spools_one_record_per_block() {
     let count = spool_blocks(stream.as_bytes(), &mut writer, Duration::from_secs(60)).unwrap();
     assert_eq!(count, 3, "the last block ends with the stream");
     let segment = live_stream::segments(&spool).unwrap()[0];
-    let text = std::fs::read_to_string(spool.join(format!("{segment:012}.stream"))).unwrap();
-    assert_eq!(text, stream);
     let blocks: Vec<String> = live_stream::segment_records(&spool, segment)
         .unwrap()
-        .map(|record| {
-            String::from_utf8(record.unwrap().bytes)
-                .unwrap()
-                .trim_matches('\n')
-                .to_owned()
-        })
+        .map(|record| String::from_utf8(record.unwrap().bytes).unwrap())
         .collect();
-    assert_eq!(blocks[1], MONITOR_ADD);
-    assert_eq!(blocks[2], "P: /devices/x\nE: SUBSYSTEM=y");
+    assert_eq!(blocks.concat(), stream);
+    assert_eq!(blocks[0], "header line\n\n");
+    assert_eq!(blocks[1], format!("{MONITOR_ADD}\n\n"));
+    assert_eq!(blocks[2], "\nP: /devices/x\nE: SUBSYSTEM=y");
     std::fs::remove_dir_all(&spool).unwrap();
 }

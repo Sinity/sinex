@@ -172,6 +172,7 @@ pub(super) fn capture(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
+        let watch = pin_watch(&binding.input, pinned.path()).map_err(|e| e.to_string())?;
         if binding.source == "session.media" {
             for (stem, path) in media::complete(&binding.input).map_err(|e| e.to_string())? {
                 if cancelled.load(Ordering::Acquire) {
@@ -190,6 +191,18 @@ pub(super) fn capture(
                 )
                 .map_err(|e| e.to_string())?;
             }
+            // The recorder never changes an abandoned take after setting
+            // it aside. Back it up without treating it as finished media.
+            for entry in std::fs::read_dir(&binding.input).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name();
+                if let Some(name) = name.to_str().filter(|s| s.starts_with(media::ABANDONED)) {
+                    if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                        return Err("unsupported abandoned media entry".into());
+                    }
+                    add(&entry.path(), &format!("spool/{index}/{name}"), &mut files)?;
+                }
+            }
             // Pin the latest reservation after the pairs. A restored recorder
             // must never reuse a number included in this copy.
             match std::fs::hard_link(
@@ -201,7 +214,6 @@ pub(super) fn capture(
                 Err(e) => return Err(e.to_string()),
             }
         } else {
-            let watch = pin_watch(&binding.input, pinned.path()).map_err(|e| e.to_string())?;
             let segments = if binding.source == sources::bus::SPEC.name {
                 Vec::new()
             } else {
@@ -233,9 +245,6 @@ pub(super) fn capture(
                 .map_err(|e| e.to_string())
             };
             for path in &segments {
-                if path.extension().is_some_and(|ext| ext == "stream") {
-                    pin(&path.with_extension("times"))?;
-                }
                 pin(path)?;
             }
             for entry in std::fs::read_dir(&binding.input).map_err(|e| e.to_string())? {
@@ -246,7 +255,7 @@ pub(super) fn capture(
                     || name == live_stream::UNABLE_FILE
                     || matches!(
                         path.extension().and_then(|ext| ext.to_str()),
-                        Some("tmp" | "stream" | "times" | "ndjson")
+                        Some("tmp" | "stream" | "ndjson")
                     )
                     || path == pinned.path()
                 {
@@ -255,30 +264,26 @@ pub(super) fn capture(
                 pin(&path)?;
             }
             // Closed segments, including any torn tail, go into the ordinary
-            // tree copy. The open segment needs a single cut of both files.
+            // tree copy. Cut the open segment at the last complete frame.
             if let Some(active) = segments.last()
                 && active.extension().is_some_and(|ext| ext == "stream")
             {
                 let name = active.file_name().ok_or("stream has no name")?;
                 let data = pinned.path().join(name);
-                let (length, times) =
-                    sinex_source_core::drivers::live_stream::backup_prefixes(&data)
-                        .map_err(|e| e.to_string())?;
+                let length = live_stream::backup_prefix(&data).map_err(|e| e.to_string())?;
                 let output = directory.path().join(format!("spool/{index}"));
                 std::fs::create_dir_all(&output).map_err(|e| e.to_string())?;
-                for (path, bytes) in [(data.with_extension("times"), times), (data, length)] {
-                    files.push(sinex_transport::backup::capture_file(
-                        &path,
-                        &output.join(path.file_name().ok_or("stream has no name")?),
-                        directory.path(),
-                        Some(bytes),
-                        cancelled,
-                    )?);
-                    std::fs::remove_file(path).map_err(|e| e.to_string())?;
-                }
+                files.push(sinex_transport::backup::capture_file(
+                    &data,
+                    &output.join(name),
+                    directory.path(),
+                    Some(length),
+                    cancelled,
+                )?);
+                std::fs::remove_file(data).map_err(|e| e.to_string())?;
             }
-            check_watch(&binding.input, watch.as_ref()).map_err(|e| e.to_string())?;
         }
+        check_watch(&binding.input, watch.as_ref()).map_err(|e| e.to_string())?;
         add(pinned.path(), &format!("spool/{index}"), &mut files)?;
     }
     let inventory = serde_json::to_vec(bindings).map_err(|e| e.to_string())?;

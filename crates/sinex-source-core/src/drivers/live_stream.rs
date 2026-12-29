@@ -7,8 +7,8 @@
 //!
 //! Acquisition reads the spool like any growing file: each poll stores the
 //! complete records appended since the cursor as a new part, linked to the
-//! previous one across segments. Each .stream holds the exact input bytes.
-//! Its .times file records the end and receive time of each complete record.
+//! previous one across segments. Each .stream holds the exact input bytes
+//! after a fixed header with length, receive time and integrity digest.
 //!
 //! While a capture watches, its spool holds a mark that is renewed every few
 //! seconds ([`Watch`]), so the end of watching is known after a clean stop
@@ -40,8 +40,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 mod records;
-pub use records::{Captured, backup_prefixes, segment_records};
-pub(crate) use records::{Index, received_at};
+pub use records::{Captured, HEADER_LEN, backup_prefix, segment_records};
+pub(crate) use records::{material_bytes, received_at};
 
 /// Why a stream could not run, as its gap names it ([sources](../../../../docs/sources.md#gaps)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -303,7 +303,6 @@ pub struct SpoolWriter {
     rotation: Rotation,
     index: u64,
     file: File,
-    times: File,
     written: u64,
     opened: Instant,
     unsynced: usize,
@@ -404,27 +403,68 @@ pub fn backup_segments(dir: &Path, from: Option<u64>) -> std::io::Result<Vec<Pat
         .collect())
 }
 
-fn create_pair(dir: &Path, index: u64) -> std::io::Result<(File, File)> {
-    // A crash before publishing the data file can leave an empty index.
-    // Reuse only an empty, unaliased file. Exclusive creation of the
-    // data file still decides which writer owns the pair.
-    use rustix::fs::{Mode, OFlags, open};
-    use std::os::unix::fs::MetadataExt;
-    let times = File::from(open(
-        dir.join(format!("{index:012}.times")),
-        OFlags::CREATE | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o666),
-    )?);
-    let metadata = times.metadata()?;
-    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() != 0 {
-        return Err(std::io::Error::other("unexpected existing spool index"));
+/// Close the last segment of a stopped capture so the ordinary reader
+/// can account for a damaged suffix too. The old release enumerates only
+/// .ndjson files, so leave a number it can continue from after the drain.
+pub fn close_for_drain(dir: &Path) -> std::io::Result<()> {
+    if !dir.try_exists()? {
+        return Ok(());
     }
+    let present = list(dir, &InputAccess::Local)?;
+    let Some((&last, &native)) = present.last_key_value() else {
+        return Ok(());
+    };
+    if native || segment_path(dir, last).symlink_metadata()?.len() != 0 {
+        let next = last
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other("no next spool segment"))?;
+        File::create_new(segment_path(dir, next))?.sync_all()?;
+    }
+    File::open(dir)?.sync_all()
+}
+
+/// Verify the committed drain, including its cleanup. A retained native
+/// failure or an unread segment still needs this release's reader.
+pub fn prepare_rollback(dir: &Path, cursor: &Value) -> std::io::Result<()> {
+    let present = if dir.try_exists()? {
+        list(dir, &InputAccess::Local)?
+    } else {
+        Default::default()
+    };
+    let Some((&last, _)) = present.last_key_value() else {
+        return if cursor.is_null() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(
+                "saved spool position without a segment",
+            ))
+        };
+    };
+    if present.values().any(|&native| native) {
+        return Err(std::io::Error::other(
+            "native spool segments remain after drain",
+        ));
+    }
+    let metadata = segment_path(dir, last).symlink_metadata()?;
+    if !metadata.is_file()
+        || metadata.len() != 0
+        || cursor.u64("segment") != Some(last)
+        || cursor["inner"].u64("offset") != Some(0)
+    {
+        return Err(std::io::Error::other(
+            "spool has not drained to the empty rollback segment",
+        ));
+    }
+    Ok(())
+}
+
+fn create_segment(dir: &Path, index: u64) -> std::io::Result<File> {
     let file = OpenOptions::new()
         .create_new(true)
         .append(true)
         .open(dir.join(format!("{index:012}.stream")))?;
     File::open(dir)?.sync_all()?;
-    Ok((file, times))
+    Ok(file)
 }
 
 pub(super) fn indexes(dir: &Path, suffix: &str, access: &InputAccess) -> std::io::Result<Vec<u64>> {
@@ -515,14 +555,13 @@ impl SpoolWriter {
                 .entry(dir.clone())
                 .or_insert(stored);
         }
-        let (file, times) = create_pair(&dir, index)?;
+        let file = create_segment(&dir, index)?;
         Ok(Self {
             health: super::spool_health::counter(&dir),
             dir,
             rotation,
             index,
             file,
-            times,
             written: 0,
             opened: Instant::now(),
             unsynced: 0,
@@ -615,17 +654,25 @@ impl SpoolWriter {
         if self.lines_prove && self.close_gap(received, self.began)? {
             clear_unable(&self.dir)?;
         }
-        let next = self.written + line.len() as u64;
-        let entry = records::entry(next, received)?;
+        let header = records::header(received, line)?;
+        let length = (HEADER_LEN + line.len()) as u64;
         let mut health = self.health.as_ref().map(|counter| counter.lock().unwrap());
         self.torn = true;
-        self.file.write_all(line)?;
-        self.times.write_all(&entry)?;
+        let mut slices = [std::io::IoSlice::new(&header), std::io::IoSlice::new(line)];
+        let mut remaining = &mut slices[..];
+        while !remaining.is_empty() {
+            match self.file.write_vectored(remaining) {
+                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(n) => std::io::IoSlice::advance_slices(&mut remaining, n),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
         self.torn = false;
         if let Some(health) = &mut health {
-            health.captured_line(self.index, line.len() as u64);
+            health.captured_line(self.index, length);
         }
-        self.written = next;
+        self.written += length;
         self.unsynced += 1;
         Ok(())
     }
@@ -634,7 +681,6 @@ impl SpoolWriter {
     pub fn sync(&mut self) -> std::io::Result<()> {
         if self.unsynced > 0 {
             self.file.sync_data()?;
-            self.times.sync_data()?;
             self.unsynced = 0;
             self.syncs += 1;
         }
@@ -645,14 +691,14 @@ impl SpoolWriter {
     /// must not block its thread on the sync; `None` when nothing is unsynced.
     /// The appends count as synced once the handle is taken: the caller
     /// reports a failed `sync_data` on it.
-    pub fn sync_later(&mut self) -> std::io::Result<Option<(File, File)>> {
+    pub fn sync_later(&mut self) -> std::io::Result<Option<File>> {
         if self.unsynced == 0 {
             return Ok(None);
         }
-        let files = (self.file.try_clone()?, self.times.try_clone()?);
+        let file = self.file.try_clone()?;
         self.unsynced = 0;
         self.syncs += 1;
-        Ok(Some(files))
+        Ok(Some(file))
     }
 
     /// How many data syncs this writer has made.
@@ -662,7 +708,7 @@ impl SpoolWriter {
 
     fn rotate(&mut self) -> std::io::Result<()> {
         self.sync()?;
-        (self.file, self.times) = create_pair(&self.dir, self.index + 1)?;
+        self.file = create_segment(&self.dir, self.index + 1)?;
         self.index += 1;
         self.torn = false;
         self.written = 0;
@@ -765,7 +811,7 @@ pub fn capture_lines(
     )
 }
 
-/// Save progress (such as a journal cursor) only after both files are durable.
+/// Save progress (such as a journal cursor) only after the segment is durable.
 /// A final sync also runs on EOF or a failed read.
 pub fn capture_records(
     mut reader: impl CaptureInput,
@@ -914,15 +960,6 @@ impl Reader for LiveStream {
                 .is_some_and(|last| *last > segment);
             let closed = later || self.staged.is_some();
             let path = segment_path(&self.spool, segment);
-            let mut index = if native {
-                Some(Index {
-                    file: access.open(&path.with_extension("times"))?,
-                    times: Vec::new(),
-                    closed,
-                })
-            } else {
-                None
-            };
             let file = AppendFile {
                 path: if native {
                     path.with_extension("stream")
@@ -930,29 +967,31 @@ impl Reader for LiveStream {
                     path
                 },
                 host: self.input.host.clone(),
-                framer: crate::Framer::incremental(lines),
+                framer: crate::Framer::incremental(if native { records::frames } else { lines }),
             };
-            // The index can grow without another data write. Closing also
-            // changes an incomplete suffix into a final failed record.
+            // Closing turns an incomplete suffix into a final failed record.
+            // A native read can also stop at the manifest's record budget.
             if (native || closed) && state.inner.u64("offset") < state.inner.u64("size") {
                 state.inner["size"] = json!(0);
             }
             let eof = if closed {
-                crate::Framer::incremental(closed_lines)
+                crate::Framer::incremental(if native {
+                    records::closed_frames
+                } else {
+                    closed_lines
+                })
             } else {
                 file.framer
             };
             let mut acquired =
-                file.acquire_spooled(&state.inner, &mut self.read, access, eof, index.as_mut())?;
+                file.acquire_spooled(&state.inner, &mut self.read, access, eof, closed)?;
             acquired.input = self.input.clone();
             if let Some(material) = &mut acquired.material {
-                if let Some(index) = index {
-                    material.manifest.records = Some(material.records.clone());
-                    material
-                        .manifest
-                        .details
-                        .insert("received_ns".into(), json!(index.times));
-                } else if closed {
+                let physical = material.records.last().map_or(0, |r| r.1 as u64);
+                if native {
+                    records::unpack(material)?;
+                }
+                if native || closed {
                     // Replay must also visit the unterminated final record.
                     material.manifest.records = Some(material.records.clone());
                 }
@@ -990,9 +1029,10 @@ impl Reader for LiveStream {
                 acquired.cursor_without_material = Value::Null;
                 self.more = later
                     || closed
-                        && acquired.observation.size.is_some_and(|size| {
-                            offset + material.records.last().map_or(0, |r| r.1 as u64) < size
-                        });
+                        && acquired
+                            .observation
+                            .size
+                            .is_some_and(|size| offset + physical < size);
                 super::note_previous_through(&cursor["inner"], &mut acquired);
                 return Ok(acquired);
             }
@@ -1058,9 +1098,6 @@ impl Reader for LiveStream {
                 });
                 if index < state.segment && !keep {
                     std::fs::remove_file(&path)?;
-                    if native {
-                        std::fs::remove_file(path.with_extension("times"))?;
-                    }
                     removed += 1;
                 }
             }
