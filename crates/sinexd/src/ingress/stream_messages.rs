@@ -66,15 +66,23 @@ async fn read(
     Ok(message)
 }
 
+/// Delivery from the first message, while the stream still holds it.
+pub(super) fn from_first(stream: &Stream) -> std::result::Result<u64, Refusal> {
+    if stream.cached_info().state.first_sequence > 1 {
+        return Err(Refusal::Changed);
+    }
+    Ok(1)
+}
+
 /// The first sequence to deliver after an applied snapshot.
 pub(super) async fn after_snapshot(
     stream: &Stream,
     last: &Option<LastStreamMessage>,
 ) -> std::result::Result<u64, Refusal> {
     match last {
-        // Starting at one skips nothing, even if an empty stream already has
-        // erased sequence numbers or gained messages after the snapshot read.
-        None => Ok(1),
+        // The snapshot found an empty stream; messages that came after it and
+        // have already left cannot be told from none.
+        None => from_first(stream),
         Some(last) => {
             read(stream, last.sequence, &last.fingerprint).await?;
             last.sequence.checked_add(1).ok_or(Refusal::Changed)

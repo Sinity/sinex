@@ -510,17 +510,19 @@ async fn a_session_continues_from_its_cursor(db: devkit::pg::TestDatabase) {
 mod commit_order;
 mod outage;
 
-/// The stream is declared without an age, count or size limit, and keeps that
-/// when the publisher provisions it again or a lost stream is created anew.
+/// The stream is declared with its size as the one limit, and keeps that when
+/// the publisher provisions it again or a lost stream is created anew.
 #[devkit::test]
-async fn confirmed_stream_has_no_age_limit_after_reprovisioning(db: devkit::pg::TestDatabase) {
+async fn confirmed_stream_is_limited_by_size_alone_after_reprovisioning(
+    db: devkit::pg::TestDatabase,
+) {
     let nats = devkit::nats::test_nats().unwrap();
     let subjects = Subjects::new(nats.prefix());
     let js = context(async_nats::connect(nats.url()).await.unwrap());
-    let unlimited = |config: &stream::Config| {
+    let declared = |config: &stream::Config| {
         assert_eq!(config.max_age, Duration::ZERO);
         assert_eq!(config.max_messages, -1);
-        assert_eq!(config.max_bytes, -1);
+        assert_eq!(config.max_bytes, RETAINED_BYTES);
         assert_eq!(config.max_messages_per_subject, -1);
         assert_eq!(config.retention, stream::RetentionPolicy::Limits);
         assert_eq!(config.storage, stream::StorageType::File);
@@ -529,14 +531,14 @@ async fn confirmed_stream_has_no_age_limit_after_reprovisioning(db: devkit::pg::
     for _ in 0..2 {
         ensure_stream(&mut conn, &js, &subjects).await.unwrap();
         let mut found = js.get_stream(subjects.confirmed_stream()).await.unwrap();
-        unlimited(&found.info().await.unwrap().config);
+        declared(&found.info().await.unwrap().config);
     }
     js.delete_stream(subjects.confirmed_stream()).await.unwrap();
     publish_pending(&mut conn, &js, &subjects, false)
         .await
         .unwrap();
     let mut found = js.get_stream(subjects.confirmed_stream()).await.unwrap();
-    unlimited(&found.info().await.unwrap().config);
+    declared(&found.info().await.unwrap().config);
 }
 
 /// A database upgraded from the shape that recorded every published copy
@@ -617,11 +619,11 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
     );
 }
 
-/// The confirmed stream keeps every delivery after its start: a stream that
-/// was edited to expire or cap deliveries gets its limits removed when the
-/// publisher next checks it, and keeps its instance and start position.
+/// A stream that was edited to expire or cap deliveries otherwise gets the
+/// declared limits back when the publisher next checks it, and keeps its
+/// instance and start position.
 #[devkit::test]
-async fn an_edited_confirmed_stream_gets_its_limits_removed(db: devkit::pg::TestDatabase) {
+async fn an_edited_confirmed_stream_gets_its_declared_limits_back(db: devkit::pg::TestDatabase) {
     let nats = devkit::nats::test_nats().unwrap();
     let subjects = Subjects::new(nats.prefix());
     let js = context(async_nats::connect(nats.url()).await.unwrap());
@@ -641,11 +643,34 @@ async fn an_edited_confirmed_stream_gets_its_limits_removed(db: devkit::pg::Test
     let config = &after.cached_info().config;
     assert_eq!(config.max_age, Duration::ZERO);
     assert_eq!(config.max_messages, -1);
-    assert_eq!(config.max_bytes, -1);
+    assert_eq!(config.max_bytes, RETAINED_BYTES);
     assert_eq!(config.max_messages_per_subject, -1);
     assert_eq!(stream_instance(&after), instance);
     assert_eq!(
         read_stream_start(&after).unwrap(),
         read_stream_start(&before).unwrap()
     );
+}
+
+/// Removing every message, markers included, never makes the publisher send
+/// the history again: it continues after its saved position.
+#[devkit::test]
+async fn an_emptied_stream_continues_after_the_saved_position(db: devkit::pg::TestDatabase) {
+    let nats = devkit::nats::test_nats().unwrap();
+    let subjects = Subjects::new(nats.prefix());
+    let js = context(async_nats::connect(nats.url()).await.unwrap());
+    let url = db.url(None);
+    let mut conn = sinex_store::AdmissionContext::connect(&url).await.unwrap();
+    let mut publisher = PgConnection::connect(&url).await.unwrap();
+    admit(&mut conn, batch(vec![executed("1", "pwd", 1, Class::Open)])).await;
+    publish_pending(&mut publisher, &js, &subjects, false)
+        .await
+        .unwrap();
+    let stream = js.get_stream(subjects.confirmed_stream()).await.unwrap();
+    stream.purge().await.unwrap();
+    admit(&mut conn, batch(vec![executed("2", "ls", 2, Class::Open)])).await;
+    let published = publish_pending(&mut publisher, &js, &subjects, false)
+        .await
+        .unwrap();
+    assert_eq!(published.events, 1);
 }

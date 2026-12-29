@@ -446,3 +446,37 @@ async fn a_snapshot_start_follows_its_last_stream_message_and_refuses_an_erased_
         ConfirmedConsumerReply::SnapshotRequired { .. }
     ));
 }
+
+/// A stream limited by size loses its oldest messages first. A consumer that
+/// would start before what it still holds is told to take a snapshot.
+#[devkit::test]
+async fn a_start_before_the_oldest_held_message_requires_a_snapshot(db: devkit::pg::TestDatabase) {
+    let (h, _, _) = setup(db, 1, sinex_model::Class::Open).await;
+    let js = crate::publisher::context(h.client.clone());
+    let stream = js.get_stream(h.subjects.confirmed_stream()).await.unwrap();
+    for commit_seq in [0, 1] {
+        js.publish(
+            h.subjects.confirmed_control(),
+            serde_json::to_vec(&Confirmed::PositionComplete { commit_seq })
+                .unwrap()
+                .into(),
+        )
+        .await
+        .unwrap()
+        .await
+        .unwrap();
+    }
+    assert!(matches!(
+        h.requests
+            .confirmed_consumer("synthetic", &consumer(0, None, false))
+            .await,
+        ConfirmedConsumerReply::Provisioned { .. }
+    ));
+    stream.purge().sequence(2).await.unwrap();
+    assert!(matches!(
+        h.requests
+            .confirmed_consumer("synthetic", &consumer(0, None, false))
+            .await,
+        ConfirmedConsumerReply::SnapshotRequired { .. }
+    ));
+}

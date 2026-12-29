@@ -56,7 +56,9 @@ impl Requests {
             }
             // A completion marker of this stream instance shows the consumer
             // followed this stream; an applied snapshot names where its read
-            // stopped; a stream that starts at position zero can be read whole.
+            // stopped; a stream that starts at position zero can be read whole
+            // until its first message has left. A named message that has left
+            // answers that a snapshot is required.
             let start = if let Some(marker) = &request.completion {
                 super::stream_messages::completion(
                     &stream,
@@ -71,7 +73,7 @@ impl Requests {
                 }
                 super::stream_messages::after_snapshot(&stream, &start.last).await
             } else if request.after == 0 && !stream_start.requires_snapshot {
-                Ok(1)
+                super::stream_messages::from_first(&stream)
             } else {
                 return Ok(snapshot_required());
             };

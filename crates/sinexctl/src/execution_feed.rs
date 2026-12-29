@@ -221,6 +221,13 @@ async fn next(
         } => (position, scope, Some(completion), None),
         Cursor::Snapshot { .. } => unreachable!("snapshot pages use their own command path"),
     };
+    // The message delivery starts from: while the stream still holds it,
+    // nothing after it has left either.
+    let from = match (&completion, &start) {
+        (Some(completion), _) => completion.stream_sequence,
+        (None, Some(start)) => start.last.as_ref().map_or(1, |last| last.sequence),
+        (None, None) => 1,
+    };
     let request = ConfirmedConsumer {
         after,
         completion,
@@ -256,19 +263,33 @@ async fn next(
             && consumer == subjects.consumer_name(&scope) =>
         {
             let js = jetstream::new(client.clone());
-            let consumer = js
+            let mut stream = js
                 .get_stream(stream)
                 .await
-                .map_err(|e| failure(FailureKind::NotRunning, e))?
+                .map_err(|e| failure(FailureKind::NotRunning, e))?;
+            let consumer = stream
                 .get_consumer(&consumer)
                 .await
                 .map_err(|e| failure(FailureKind::NotRunning, e))?;
-            tokio::time::timeout(
+            let answer = tokio::time::timeout(
                 TIMEOUT,
                 read_position(consumer, subjects, after, scope, instance),
             )
             .await
-            .unwrap_or_else(|_| Ok(json!({"state":"idle"})))
+            .unwrap_or_else(|_| Ok(json!({"state":"idle"})))?;
+            let held = stream
+                .info()
+                .await
+                .map_err(|e| failure(FailureKind::NotRunning, e))?
+                .state
+                .first_sequence;
+            if held > from {
+                return Ok(json!({
+                    "state":"snapshot_required",
+                    "reason":"deliveries after the applied position have left the stream",
+                }));
+            }
+            Ok(answer)
         }
         ConfirmedConsumerReply::SnapshotRequired { .. } => Ok(json!({"state":"snapshot_required"})),
         ConfirmedConsumerReply::Gap { reason, .. } => Ok(json!({"state":"gap","reason":reason})),

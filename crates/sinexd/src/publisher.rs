@@ -62,19 +62,19 @@ async fn confirmed_stream(
     match js.get_stream(subjects.confirmed_stream()).await {
         Ok(found) => {
             read_stream_start(&found)?.validate(conn).await?;
-            keep_every_delivery(js, found).await
+            keep_declared_limits(js, found).await
         }
         Err(error) if matches!(error.kind(),jetstream::context::GetStreamErrorKind::JetStream(ref e) if e.error_code()==jetstream::ErrorCode::STREAM_NOT_FOUND) =>
         {
             let stream_start = commit_log::StreamStart::establish(conn).await?;
-            let mut config = stream::Config {
+            let mut config = retained(stream::Config {
                 name: subjects.confirmed_stream(),
                 subjects: vec![subjects.confirmed_all()],
                 storage: stream::StorageType::File,
                 retention: stream::RetentionPolicy::Limits,
                 duplicate_window: Duration::from_secs(120),
                 ..Default::default()
-            };
+            });
             config.metadata.insert(CONTRACT_KEY.into(), CONTRACT.into());
             config.metadata.insert(
                 STREAM_START_KEY.into(),
@@ -87,36 +87,45 @@ async fn confirmed_stream(
         Err(error) => Err(Error::from(error).within("confirmed stream")),
     }
 }
-/// The confirmed stream keeps every delivery after its start: no age,
-/// count or size limit removes one. A stream provisioned or edited with such
-/// a limit has it removed, keeping its instance, start and messages.
-async fn keep_every_delivery(
+/// The bytes of deliveries the confirmed stream holds: about 30 million
+/// references. The oldest leave first. A reference only repeats what
+/// PostgreSQL keeps, and a consumer whose completion marker has left takes a
+/// new snapshot ([`crate::ingress`]), so the limit costs a consumer that was
+/// away for long a snapshot and never a change.
+const RETAINED_BYTES: i64 = 8 << 30;
+
+fn retained(config: stream::Config) -> stream::Config {
+    stream::Config {
+        max_age: Duration::ZERO,
+        max_messages: -1,
+        max_messages_per_subject: -1,
+        max_bytes: RETAINED_BYTES,
+        ..config
+    }
+}
+
+/// Give a stream provisioned or edited with other limits the declared ones,
+/// keeping its instance and start.
+async fn keep_declared_limits(
     js: &jetstream::Context,
-    mut found: stream::Stream,
+    found: stream::Stream,
 ) -> Result<stream::Stream> {
     let config = &found.cached_info().config;
     if config.max_age.is_zero()
         && config.max_messages < 0
-        && config.max_bytes < 0
         && config.max_messages_per_subject < 0
+        && config.max_bytes == RETAINED_BYTES
     {
         return Ok(found);
     }
-    let mut config = config.clone();
-    config.max_age = Duration::ZERO;
-    config.max_messages = -1;
-    config.max_bytes = -1;
-    config.max_messages_per_subject = -1;
     let name = config.name.clone();
-    js.update_stream(config)
+    js.update_stream(retained(config.clone()))
         .await
         .map_err(|e| Error::from(e).within("confirmed stream limits"))?;
-    eprintln!("sinexd: removed delivery limits from confirmed stream {name}");
-    found = js
-        .get_stream(name)
+    eprintln!("sinexd: set the declared limits of confirmed stream {name}");
+    js.get_stream(name)
         .await
-        .map_err(|e| Error::from(e).within("confirmed stream"))?;
-    Ok(found)
+        .map_err(|e| Error::from(e).within("confirmed stream"))
 }
 
 /// Create the stream at a fresh start position, or check the existing stream
@@ -450,7 +459,9 @@ impl Session {
 /// positions they already applied.
 ///
 /// Normally the newest message is the marker itself; the walk covers at most
-/// the messages of the one page published after it.
+/// the messages of the one page published after it. A stream that no longer
+/// holds a marker (its messages were removed) keeps the saved position: no
+/// consumer can resume across the removal, and each takes a new snapshot.
 async fn position_on_stream(
     conn: &mut PgConnection,
     stream: &stream::Stream,
@@ -458,13 +469,24 @@ async fn position_on_stream(
     saved: i64,
     stream_start: i64,
 ) -> Result<i64> {
-    let last = stream.cached_info().state.last_sequence;
+    let state = &stream.cached_info().state;
+    let last = state.last_sequence;
+    let first = state.first_sequence.max(1);
     let mut marker = None;
     let mut seq = last;
-    while seq > 0 {
-        let message = stream.get_raw_message(seq).await.map_err(|error| {
-            Error::internal(format!("read confirmed stream message {seq}: {error}"))
-        })?;
+    while seq >= first {
+        let message = match stream.get_raw_message(seq).await {
+            Ok(message) => message,
+            Err(error) if error.kind() == stream::RawMessageErrorKind::NoMessageFound => {
+                seq -= 1;
+                continue;
+            }
+            Err(error) => {
+                return Err(Error::internal(format!(
+                    "read confirmed stream message {seq}: {error}"
+                )));
+            }
+        };
         if let Ok(Confirmed::PositionComplete { commit_seq }) =
             serde_json::from_slice::<Confirmed>(&message.payload)
             && commit_seq <= saved
@@ -473,6 +495,9 @@ async fn position_on_stream(
             break;
         }
         seq -= 1;
+    }
+    if marker.is_none() && first > 1 {
+        return Ok(saved.max(stream_start));
     }
     let held = marker.unwrap_or(stream_start).max(stream_start);
     if held < saved {
