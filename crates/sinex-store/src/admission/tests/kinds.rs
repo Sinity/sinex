@@ -219,7 +219,12 @@ async fn external_validation_and_rules_apply_on_every_writer_route(db: devkit::p
         },
         BatchKind::Derived {
             derivation: "test".into(),
-            scope: json!({}),
+            scope: DerivedScope::Position {
+                inputs: vec![],
+                position: 0,
+                after: None,
+                read: Default::default(),
+            },
         },
     ] {
         let event = Event::submitted(

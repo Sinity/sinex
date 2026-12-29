@@ -9,6 +9,7 @@ mod outlets;
 use crate::api::Api;
 use crate::writer::WriteError;
 pub(crate) use config::Config;
+use sinex_model::batch::ReadMark;
 use sinex_model::event_types::signal::{
     DeliveryRecorded, OutcomeRecorded, ReportReceived, SignalRecord,
 };
@@ -256,7 +257,7 @@ async fn step(
             incomplete: false,
         });
     }
-    let read_mark = sinex_store::ReadMark::now(&mut tx).await?;
+    let read_mark = sinex_store::admission::read_mark(&mut tx).await?;
     let due_sources = if reselect {
         BTreeSet::new()
     } else {
@@ -397,12 +398,9 @@ fn record_output(
     config: &Config,
     state: &mut Checkpoint,
     output: ::signals::AdvanceOutput,
-    read_mark: sinex_store::ReadMark,
+    read_mark: ReadMark,
     now: Timestamp,
-) -> Result<(
-    Vec<(sinex_model::Event, sinex_store::ReadMark)>,
-    Vec<SignalRecord>,
-)> {
+) -> Result<(Vec<(sinex_model::Event, ReadMark)>, Vec<SignalRecord>)> {
     let mut deliveries = Vec::new();
     let mut records = Vec::new();
     let desktop = config.notifications.is_some();
@@ -424,7 +422,7 @@ fn record_output(
         };
         // Strip private inputs before building the event, keeping an open
         // delivery or constructing any outlet. Forwarded evidence is opaque.
-        let mut oldest: Option<sinex_store::ReadMark> = None;
+        let mut oldest: Option<ReadMark> = None;
         if own.is_some() {
             for row in &mut delivery.fired.basis {
                 let Evidence { result, inputs } = serde_json::from_value(row.evidence.take())?;
@@ -585,15 +583,15 @@ fn record_output(
 /// were selected.
 async fn changed_basis(
     conn: &mut sqlx::PgConnection,
-    deliveries: &[(sinex_model::Event, sinex_store::ReadMark)],
+    deliveries: &[(sinex_model::Event, ReadMark)],
 ) -> Result<BTreeSet<String>> {
     let mut changed = BTreeSet::new();
-    for (event, read) in deliveries {
+    for (event, _) in deliveries {
         let parents: Vec<uuid::Uuid> = match &event.origin {
             sinex_model::Origin::Derived { parents } => parents.iter().map(|id| id.0).collect(),
             sinex_model::Origin::Record { .. } => Vec::new(),
         };
-        if !read.holds(conn, &parents).await? {
+        if !sinex_store::admission::readings_live(conn, &parents).await? {
             changed.insert(delivery_id(event)?);
         }
     }
@@ -611,10 +609,10 @@ fn delivery_id(event: &sinex_model::Event) -> Result<String> {
 /// checkpoint makes the next step read the rules again before retraction.
 fn cancel(
     state: &mut Checkpoint,
-    deliveries: Vec<(sinex_model::Event, sinex_store::ReadMark)>,
+    deliveries: Vec<(sinex_model::Event, ReadMark)>,
     records: &mut Vec<SignalRecord>,
     now: Timestamp,
-) -> Result<Vec<(sinex_model::Event, sinex_store::ReadMark)>> {
+) -> Result<Vec<(sinex_model::Event, ReadMark)>> {
     if state.cancelled.is_empty() {
         return Ok(deliveries);
     }

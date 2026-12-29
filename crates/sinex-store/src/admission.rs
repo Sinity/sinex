@@ -20,6 +20,7 @@
 //! The caller commits; events and progress are then saved together.
 use crate::{Result, privacy};
 use serde_json::Value;
+use sinex_model::batch::DerivedScope;
 use sinex_model::{ArchiveRequest, Batch, BatchKind, Event, EventId, Origin, ReadingOrder};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -36,8 +37,8 @@ mod write;
 
 pub(crate) use archive::{archive_at, live_chain, position, remove_live, restore_at};
 pub use citations::producer_replay_materials;
-pub use derived::{ComputedKey, DerivedScope, ReadMark, RefusedInput, RefusedWork};
 pub(crate) use derived::{KEY_INPUTS_PER_READ, mark_dirty, mark_selected_dirty};
+pub use derived::{read_mark, readings_live};
 pub(crate) use register::observed;
 
 /// What a keyed derivation's key function sees of an admitted or archived event.
@@ -287,7 +288,6 @@ pub(crate) async fn admit(
         | BatchKind::Replay { .. }
         | BatchKind::ProducerReplay(_) => None,
     };
-    let derived = derived::batch_scope(batch)?;
     let new = if let Some(progress) = registered {
         if let Some(material) = &progress.material {
             required_blobs.insert(material.blob.clone());
@@ -361,11 +361,11 @@ pub(crate) async fn admit(
     );
     if !events.is_empty() {
         let select_outputs = matches!(
-            (&batch.kind, &derived),
-            (
-                BatchKind::Derived { .. },
-                Some((_, DerivedScope::Keys { .. }))
-            )
+            &batch.kind,
+            BatchKind::Derived {
+                scope: DerivedScope::Keys { .. },
+                ..
+            }
         );
         let classified = classify::stage_and_classify(
             conn,
@@ -414,7 +414,7 @@ pub(crate) async fn admit(
             )
             .await?;
         }
-        if derived.is_some() {
+        if matches!(&batch.kind, BatchKind::Derived { .. }) {
             admitted_reading_order = classified
                 .admit
                 .iter()
@@ -429,18 +429,20 @@ pub(crate) async fn admit(
     }
 
     let started = std::time::Instant::now();
-    if let Some((derivation, mut scope)) = derived {
+    let replacement;
+    let derived = match &batch.kind {
+        BatchKind::Derived { derivation, scope } => Some((derivation, scope)),
+        BatchKind::Ingress(frame) => match &frame.replace {
+            Some(r) => {
+                replacement = derived::replacement_scope(r, outcome.replaced)?;
+                Some((&r.derivation, &replacement))
+            }
+            None => None,
+        },
+        _ => None,
+    };
+    if let Some((derivation, scope)) = derived {
         let public = matches!(&batch.kind, BatchKind::Ingress(_));
-        if public
-            && let DerivedScope::Keys {
-                replaces_at_most: Some(most),
-                ..
-            } = &mut scope
-        {
-            *most = most
-                .checked_sub(outcome.replaced)
-                .ok_or_else(|| replacement::archive_limit(outcome.replaced))?;
-        }
         let applied = derived::apply_derived(
             conn,
             derivation,

@@ -718,26 +718,23 @@ async fn derived_outputs_require_committed_live_parents(db: devkit::pg::TestData
     }
 }
 
-/// A read mark holds while its selected readings remain live; replacing a
-/// reading ends it.
+/// Historical answers can cite readings that have already been replaced.
 #[devkit::test]
-async fn a_read_mark_holds_until_its_readings_are_replaced(db: devkit::pg::TestDatabase) {
+async fn replacement_ends_the_liveness_of_the_old_reading(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
     let first = keyed("source", 1, 1, 1);
     admit_one(&mut conn, &batch(vec![first.clone()])).await;
-    let read = ReadMark::now(&mut conn).await.unwrap();
-    assert!(read.holds(&mut conn, &[first.id.0]).await.unwrap());
+    assert!(readings_live(&mut conn, &[first.id.0]).await.unwrap());
 
     let second = keyed("source", 1, 2, 2);
     admit_one(&mut conn, &batch(vec![second.clone()])).await;
     assert!(
-        !read.holds(&mut conn, &[first.id.0]).await.unwrap(),
+        !readings_live(&mut conn, &[first.id.0]).await.unwrap(),
         "the replaced reading is archived"
     );
-    let current = ReadMark::now(&mut conn).await.unwrap();
-    assert!(current.holds(&mut conn, &[second.id.0]).await.unwrap());
+    assert!(readings_live(&mut conn, &[second.id.0]).await.unwrap());
 }
 
 mod kinds;

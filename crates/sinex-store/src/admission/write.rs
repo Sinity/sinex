@@ -243,7 +243,7 @@ pub(super) async fn insert_admitted(
                 (*id, event.event_type.as_str())
             })
             .collect();
-        let computed = computed_keys(batch)?;
+        let computed = computed_keys(batch);
         outcome.dirty_keys += archive_chains(
             conn,
             &live,

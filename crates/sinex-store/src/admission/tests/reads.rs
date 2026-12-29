@@ -3,6 +3,7 @@
 //! interval reaches, narrowed by payload fields, or among unknown times.
 use super::*;
 use sinex_model::EventPayload;
+use sinex_model::batch::{ComputedKey, ReadMark};
 use sinex_model::derivation::{Kind, Read, Span};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -110,8 +111,7 @@ fn computed(derivation: &str, keys: Vec<(Value, Vec<Event>, Vec<Read>)>) -> Batc
                 keys: scopes,
                 read: ReadMark::default(),
                 replaces_at_most: None,
-            }
-            .to_value(),
+            },
         },
         records,
         archive: vec![],
@@ -513,8 +513,7 @@ async fn a_shared_output_retires_only_after_its_last_key_leaves(db: devkit::pg::
                         outputs: vec![reading.0],
                         replacing: vec![(b.clone(), 0)],
                         switch: None,
-                    }
-                    .to_value(),
+                    },
                 },
                 records: vec![],
                 archive: vec![],

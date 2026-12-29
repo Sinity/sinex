@@ -25,13 +25,12 @@ fn derived(parent: &Event, events: Vec<Event>, position: i64) -> Batch {
         run: RunId::new(),
         kind: BatchKind::Derived {
             derivation: "synthetic.orders".into(),
-            scope: crate::DerivedScope::Position {
+            scope: sinex_model::batch::DerivedScope::Position {
                 inputs: vec![parent.id.0],
                 position,
                 after: None,
                 read: Default::default(),
-            }
-            .to_value(),
+            },
         },
         records: vec![RecordOutcome::Events {
             location: None,

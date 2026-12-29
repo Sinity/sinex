@@ -650,7 +650,7 @@ impl Keyed for MissingPrior {
 
 #[devkit::test]
 async fn explicit_key_recompute_preserves_history_and_other_keys(db: devkit::pg::TestDatabase) {
-    use sinex_store::admission::DerivedScope;
+    use sinex_model::batch::DerivedScope;
     let w = World::with_keys(db, vec![Box::new(MissingPrior)]).await;
     let prior = observation("history", "same", -7 * 3600, 1, "fixture.history");
     let current = observation("history", "same", 0, 2, "fixture.history");
@@ -691,8 +691,7 @@ async fn explicit_key_recompute_preserves_history_and_other_keys(db: devkit::pg:
                     scope: DerivedScope::Recompute {
                         keys: vec![target.clone()],
                         settles: None,
-                    }
-                    .to_value(),
+                    },
                 },
                 records: vec![],
                 archive: vec![],

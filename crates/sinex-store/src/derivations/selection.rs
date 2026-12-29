@@ -11,24 +11,8 @@
 //! keys. The transaction ending the switch runs while no per-event pass is in
 //! flight, since a saved position only moves forward.
 use crate::{Error, Result};
-use serde::{Deserialize, Serialize};
+use sinex_model::batch::Selection;
 use sqlx::PgConnection;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Selection {
-    pub comparison: i64,
-    pub operation: uuid::Uuid,
-    pub actor: String,
-    pub history: sinex_model::DerivationHistory,
-    pub version: i64,
-    /// The build that switches. It made the comparison, and the switch
-    /// operation records it; the selection itself is the version.
-    pub build: String,
-    pub settings: String,
-    pub inputs: Vec<String>,
-    pub outputs: Vec<String>,
-    pub kind: String,
-}
 
 pub(crate) async fn validate(
     conn: &mut PgConnection,

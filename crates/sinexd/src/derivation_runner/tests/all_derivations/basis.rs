@@ -10,7 +10,7 @@ use sinex_store::query::{self, Page};
 /// stored Events, never fabricated metadata or a raw-payload fallback.
 pub(super) async fn validate(w: &World) {
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
-    let read = ReadMark::now(&mut conn).await.unwrap();
+    let read = sinex_store::admission::read_mark(&mut conn).await.unwrap();
     // Internal ContextPacks reads stored events, rather than a public caller's
     // narrower grants. This synthetic full-access scope sees all fixture classes for
     // the independent compiler reconstruction.
@@ -160,7 +160,7 @@ pub(super) async fn validate(w: &World) {
         );
     }
     assert_eq!(
-        ReadMark::now(&mut conn).await.unwrap(),
+        sinex_store::admission::read_mark(&mut conn).await.unwrap(),
         read,
         "the independent reconstruction saw one quiescent lifecycle/policy basis"
     );
