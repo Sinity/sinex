@@ -111,7 +111,20 @@ fn schema_hash(root: &Path, tool: &Path) -> Result<String> {
     let version = String::from_utf8(version.stdout).map_err(|e| e.to_string())?;
     let output = run_schema_tool(root, tool, &["hash"])?;
     let declarations = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
-    devkit::pg::schema_hash(&[], &[version.trim(), declarations.trim()])
+    Ok(schema_identity(version.trim(), declarations.trim()))
+}
+
+/// Retain the database names shared by existing checkouts. The encoding
+/// starts with zero file inputs, then three length-prefixed strings.
+fn schema_identity(version: &str, declarations: &str) -> String {
+    let mut hash = blake3::Hasher::new();
+    hash.update(&0_u64.to_le_bytes());
+    hash.update(&3_u64.to_le_bytes());
+    for input in [version, declarations, "encoding=UTF8"] {
+        hash.update(&(input.len() as u64).to_le_bytes());
+        hash.update(input.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
 }
 
 /// Build the query-free schema tool with the dependency features the tests
