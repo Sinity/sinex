@@ -77,7 +77,7 @@ fn failed_or_cancelled_latched_media_remains_unavailable() {
 }
 
 #[devkit::test]
-fn a_restart_and_rollback_refuse_to_skip_interrupted_recordings() {
+fn capture_continues_after_an_interruption_but_backup_and_rollback_refuse() {
     let root = tempfile::tempdir().unwrap();
     let spool = root.path();
     let lost = media::Recording::begin(spool).unwrap();
@@ -88,11 +88,15 @@ fn a_restart_and_rollback_refuse_to_skip_interrupted_recordings() {
     std::fs::write(&ogg, b"partial encoding").unwrap();
     std::fs::write(&side, br#"{"kind":"audio"}"#).unwrap();
     drop(lost);
-    let Err(error) = media::Recording::begin(spool) else {
-        panic!("recorder skipped interrupted files")
-    };
+    let next = media::Recording::begin(spool).unwrap();
+    std::fs::write(next.partial("wav"), b"next recording").unwrap();
+    let published = next.publish("wav", json!({"kind":"audio"})).unwrap();
+    assert!(published.ends_with("m00000000000000000002.wav"));
+    assert_eq!(std::fs::read(&published).unwrap(), b"next recording");
+    std::fs::remove_file(published).unwrap();
+    std::fs::remove_file(spool.join("m00000000000000000002.json")).unwrap();
+    let error = media::prepare_rollback(spool, &mut serde_json::Value::Null).unwrap_err();
     assert!(error.to_string().contains("recover the partial files"));
-    assert!(media::prepare_rollback(spool, &mut serde_json::Value::Null).is_err());
     assert!(capture(None, &[media_binding(spool)], &AtomicBool::new(false)).is_err());
     assert_eq!(std::fs::read(wav).unwrap(), b"original audio");
     assert_eq!(std::fs::read(ogg).unwrap(), b"partial encoding");

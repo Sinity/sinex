@@ -45,7 +45,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "icalendar",
     parser_version: 5,
     event_types: &["calendar.event"],
-    framer: Framer::export(frame, FRAMING),
+    framer: Framer::export(FRAMING),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -734,10 +734,6 @@ fn duration(raw: &str) -> Result<(i64, i64), RecordError> {
         return Err(RecordError::new(bad()));
     }
     Ok((sign * days, sign * seconds))
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    frame_events(bytes, true)
 }
 
 /// Each `BEGIN:VEVENT` starts a record; the first record starts at the first

@@ -26,7 +26,7 @@
 use serde_json::{Value, json};
 use sinex_model::Class;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{Framing, frame_lines};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::input::InputAccess;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, binding};
@@ -68,7 +68,7 @@ pub const SCAN: SourceSpec = SourceSpec {
     parser: "library-scan",
     parser_version: 3,
     event_types: &["library.copy", "document.captured"],
-    framer: Framer::export(frame_lines, Framing::Lines),
+    framer: Framer::export(Framing::Lines),
     ..SourceSpec::of_class(Class::Open)
 };
 
@@ -80,7 +80,7 @@ pub const REQUEST: SourceSpec = SourceSpec {
     parser: "library-request",
     parser_version: 2,
     event_types: sinex_model::event_types::library::REQUEST_TYPES,
-    framer: Framer::export(frame_lines, Framing::Lines),
+    framer: Framer::export(Framing::Lines),
     ..SourceSpec::of_class(Class::Open)
 };
 

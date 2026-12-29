@@ -511,8 +511,10 @@ async fn bundle_checkpoint_roundtrip(db: devkit::pg::TestDatabase, removed_at_so
                     "members":[{"path":path,"stream_offset":1,"length":text.len(),"mtime_ns":"-17",
                         "hash":blake3::hash(text.as_bytes()).to_hex().to_string()}],"records":[[1,length]]}),
                 ),
-                reading_order: Box::new(move |_| sinex_model::ReadingOrder(index as i64)),
-                cursor_at: Box::new(move |_| Ok(cursor.clone())),
+                reading_order: std::sync::Arc::new(move |_| {
+                    sinex_model::ReadingOrder(index as i64)
+                }),
+                cursor_at: std::sync::Arc::new(move |_| Ok(cursor.clone())),
                 aligned: false,
                 removed: Vec::new(),
                 owned_files: Vec::new(),

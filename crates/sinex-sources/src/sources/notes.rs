@@ -14,7 +14,7 @@ use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
 use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
-use sinex_source_core::drivers::export_archive::{Framing, frame_whole};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
 use std::path::PathBuf;
@@ -29,7 +29,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "notes-vault",
     parser_version: 7,
     event_types: &["note.document"],
-    framer: Framer::export(frame_whole, Framing::Whole),
+    framer: Framer::export(Framing::Whole),
     ..SourceSpec::of_class(Class::Guarded)
 };
 

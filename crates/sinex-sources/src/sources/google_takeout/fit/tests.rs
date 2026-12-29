@@ -64,7 +64,7 @@ fn outcomes(file: &[u8]) -> Vec<(usize, Result<String, String>)> {
     use sinex_model::{MaterialId, ReadingOrder, RecordOutcome};
     let manifest =
         sinex_model::Manifest::from_json(json!({"path":"Takeout/Fit/All Data/synthetic.json"}));
-    let (records, covered) = frame(file);
+    let (records, covered) = SPEC.framer.frame(file);
     assert_eq!(covered, file.len());
     let chunks = sinex_source_core::drain(
         &source().parser,

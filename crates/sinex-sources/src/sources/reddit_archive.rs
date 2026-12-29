@@ -10,7 +10,7 @@ use sinex_model::Class;
 use sinex_model::event_types::social::PostPublished;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES, frame_lines};
+use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser, binding};
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     purpose: "what the operator wrote at Reddit, including what the GDPR export lacks",
     parser: "reddit-archive",
     event_types: &["post.published"],
-    framer: Framer::export(frame_lines, Framing::Lines),
+    framer: Framer::export(Framing::Lines),
     ..SourceSpec::of_class(Class::Guarded)
 };
 

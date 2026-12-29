@@ -4,27 +4,12 @@
 //! this; what it remembers once the material is admitted stays its own.
 use super::{Acquired, DriverError, NewMaterial, StoredBytes, cursor_material};
 use serde_json::Value;
-use sinex_model::{InputRef, MaterialId, ObservationFacts, RecordLocation, RevisionChange};
+use sinex_model::RevisionChange;
 use std::sync::Arc;
 
-type CursorAt = Arc<dyn Fn(usize) -> Result<Value, DriverError> + Send + Sync>;
-
 pub struct HeldMaterial {
-    id: MaterialId,
-    stored: StoredBytes,
+    acquired: Acquired,
     length: usize,
-    records: Vec<(usize, usize)>,
-    part_index: u32,
-    previous_part: Option<MaterialId>,
-    manifest: sinex_model::Manifest,
-    cursor_at: CursorAt,
-    aligned: bool,
-    removed: Vec<RecordLocation>,
-    memory: Option<sinex_model::ReaderMemory>,
-    owned_files: Vec<super::OwnedFile>,
-    input: InputRef,
-    observation: ObservationFacts,
-    revision: RevisionChange,
     /// The cursor the material was read after.
     base: Value,
     /// The cursor once all of it is admitted.
@@ -34,9 +19,9 @@ pub struct HeldMaterial {
 impl std::fmt::Debug for HeldMaterial {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HeldMaterial")
-            .field("id", &self.id)
+            .field("id", &self.material().id)
             .field("length", &self.length)
-            .field("records", &self.records.len())
+            .field("records", &self.material().records.len())
             .finish_non_exhaustive()
     }
 }
@@ -47,46 +32,31 @@ fn invalid(reason: &str) -> DriverError {
 
 impl HeldMaterial {
     /// Keep `acquired`'s material, read after the cursor `base`.
-    pub fn hold(acquired: Acquired, base: &Value) -> Result<Self, DriverError> {
+    pub fn hold(mut acquired: Acquired, base: &Value) -> Result<Self, DriverError> {
         let m = acquired
             .material
+            .as_mut()
             .ok_or_else(|| invalid("only a material can be held"))?;
-        let (stored, length) = match m.stored {
-            None => {
-                let length = m.bytes.len();
-                (StoredBytes::FramedMemory(Arc::new(m.bytes)), length)
-            }
-            Some(StoredBytes::FramedFile(file)) => {
-                let length = file.metadata()?.len() as usize;
-                (StoredBytes::FramedFile(file), length)
-            }
-            Some(StoredBytes::FramedMemory(bytes)) => {
-                let length = bytes.len();
-                (StoredBytes::FramedMemory(bytes), length)
-            }
-            Some(_) => return Err(invalid("only framed bytes can be held")),
+        // Cloning a retry shares the body, even for an in-memory acquisition.
+        let stored = m.stored.get_or_insert_with(|| {
+            StoredBytes::FramedMemory(Arc::new(std::mem::take(&mut m.bytes)))
+        });
+        let length = match stored {
+            StoredBytes::FramedMemory(bytes) => bytes.len(),
+            StoredBytes::FramedFile(file) => file.metadata()?.len() as usize,
+            StoredBytes::Blob { .. } => return Err(invalid("only framed bytes can be held")),
         };
-        let cursor_at: CursorAt = Arc::from(m.cursor_at);
-        let end = cursor_at(length)?;
+        let end = (m.cursor_at)(length)?;
         Ok(Self {
-            id: m.id,
-            stored,
+            acquired,
             length,
-            records: m.records,
-            part_index: m.part_index,
-            previous_part: m.previous_part,
-            manifest: m.manifest,
-            cursor_at,
-            aligned: m.aligned,
-            removed: m.removed,
-            memory: acquired.memory,
-            owned_files: m.owned_files,
-            input: acquired.input,
-            observation: acquired.observation,
-            revision: acquired.revision,
             base: base.clone(),
             end,
         })
+    }
+
+    fn material(&self) -> &NewMaterial {
+        self.acquired.material.as_ref().expect("held material")
     }
 
     /// Whether `cursor` is the material's final cursor: all of it admitted.
@@ -102,20 +72,21 @@ impl HeldMaterial {
             return Ok(0);
         }
         let through = match cursor_material(cursor) {
-            Some((id, Some(through))) if id == self.id => through as usize,
+            Some((id, Some(through))) if id == self.material().id => through as usize,
             _ => return Err(invalid("the cursor does not belong to the held material")),
         };
         if through > self.length {
             return Err(invalid("the cursor is past the held material's end"));
         }
         if self
+            .material()
             .records
             .iter()
             .any(|&(start, end)| start < through && through < end)
         {
             return Err(invalid("the cursor falls inside a record"));
         }
-        if cursor != &(self.cursor_at)(through)? {
+        if cursor != &(self.material().cursor_at)(through)? {
             return Err(invalid(
                 "the cursor differs from the one the held material gives there",
             ));
@@ -126,54 +97,17 @@ impl HeldMaterial {
     /// The held material again, from where `cursor` says admission stopped.
     pub fn acquired(&self, cursor: &Value) -> Result<Acquired, DriverError> {
         let through = self.through(cursor)?;
-        // A retry after the material's first batch was admitted continues the
-        // revision that batch opened.
-        let (observation, revision) = if through == 0 {
-            (self.observation.clone(), self.revision)
-        } else {
-            (
-                ObservationFacts {
-                    changed: false,
-                    ..self.observation.clone()
-                },
-                RevisionChange::Same,
-            )
-        };
-        let at = self.cursor_at.clone();
-        Ok(Acquired {
-            memory: self.memory.clone(),
-            input: self.input.clone(),
-            observation,
-            revision,
-            cursor_without_material: Value::Null,
-            material: Some(NewMaterial {
-                id: self.id,
-                bytes: Vec::new(),
-                stored: Some(self.stored.clone()),
-                records: self
-                    .records
-                    .iter()
-                    .copied()
-                    .filter(|&(_, end)| end > through)
-                    .collect(),
-                part_index: self.part_index,
-                previous_part: self.previous_part,
-                manifest: self.manifest.clone(),
-                reading_order: super::reading_order(&self.manifest),
-                cursor_at: Box::new(move |end| at(end)),
-                aligned: self.aligned,
-                removed: if through == 0 {
-                    self.removed.clone()
-                } else {
-                    Vec::new()
-                },
-                owned_files: if through == 0 {
-                    self.owned_files.clone()
-                } else {
-                    Vec::new()
-                },
-            }),
-        })
+        let mut acquired = self.acquired.clone();
+        let m = acquired.material.as_mut().expect("held material");
+        m.records.retain(|&(_, end)| end > through);
+        if through != 0 {
+            // Continue the revision opened by the already admitted first batch.
+            acquired.observation.changed = false;
+            acquired.revision = RevisionChange::Same;
+            m.removed.clear();
+            m.owned_files.clear();
+        }
+        Ok(acquired)
     }
 }
 

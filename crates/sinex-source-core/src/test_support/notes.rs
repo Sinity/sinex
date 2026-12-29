@@ -1,5 +1,5 @@
 use crate::RecordResult;
-use crate::drivers::export_archive::{Framing, frame_whole};
+use crate::drivers::export_archive::Framing;
 use crate::{
     DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, Shape, SourceSpec,
 };
@@ -62,7 +62,7 @@ pub fn source() -> DeclaredSource<Stateless<NotesParser>> {
             purpose: "test",
             class: Class::Open,
             event_types: &["note.document"],
-            framer: Framer::export(frame_whole, Framing::Whole),
+            framer: Framer::export(Framing::Whole),
         },
     }
 }

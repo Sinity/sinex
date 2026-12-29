@@ -1,11 +1,11 @@
 //! One append per record: payload length, receive time, BLAKE3 of both
-//! fields and the payload, then the original source bytes.
+//! fields and the payload, complemented length, then the original bytes.
 use super::*;
 use crate::{RecordError, RecordShape};
 use serde_json::Map;
 use std::io::{self, BufReader, Read};
 
-pub const HEADER_LEN: usize = 48;
+pub const HEADER_LEN: usize = 56;
 
 #[derive(Debug)]
 pub struct Captured {
@@ -45,12 +45,16 @@ pub(super) fn header(received: Timestamp, bytes: &[u8]) -> io::Result<[u8; HEADE
     header[..8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
     header[8..16].copy_from_slice(&at.to_le_bytes());
     let hash = digest(&header[..16], bytes);
-    header[16..].copy_from_slice(hash.as_bytes());
+    header[16..48].copy_from_slice(hash.as_bytes());
+    header[48..].copy_from_slice(&(!(bytes.len() as u64)).to_le_bytes());
     Ok(header)
 }
 
-fn length(header: &[u8]) -> u64 {
-    u64::from_le_bytes(header[..8].try_into().unwrap())
+// Even a fully verified suffix can be a nested spool inside this payload.
+// Trust a damaged frame's boundary only if both length fields agree.
+fn length(header: &[u8]) -> Option<u64> {
+    let len = u64::from_le_bytes(header[..8].try_into().unwrap());
+    (header[48..] == (!len).to_le_bytes()).then_some(len)
 }
 
 fn time(header: &[u8]) -> i64 {
@@ -58,12 +62,12 @@ fn time(header: &[u8]) -> i64 {
 }
 
 fn valid(header: &[u8], payload: &[u8]) -> bool {
-    !payload.is_empty() && digest(&header[..16], payload).as_bytes() == &header[16..]
+    !payload.is_empty() && digest(&header[..16], payload).as_bytes() == &header[16..48]
 }
 
 /// A damaged length is never an allocation request.
 fn declared_end(bytes: &[u8]) -> Option<usize> {
-    let len = usize::try_from(length(bytes.get(..HEADER_LEN)?)).ok()?;
+    let len = usize::try_from(length(bytes.get(..HEADER_LEN)?)?).ok()?;
     HEADER_LEN.checked_add(len)
 }
 
@@ -144,8 +148,8 @@ pub(super) fn unpack(material: &mut crate::drivers::NewMaterial) -> Result<(), D
         .manifest
         .details
         .insert("received_ns".into(), json!(times));
-    let physical = std::mem::replace(&mut material.cursor_at, Box::new(|_| Ok(Value::Null)));
-    material.cursor_at = Box::new(move |end| {
+    let physical = material.cursor_at.clone();
+    material.cursor_at = std::sync::Arc::new(move |end| {
         let offset = if end == 0 {
             0
         } else {
@@ -190,7 +194,9 @@ fn scan(file: &File, mut visit: impl FnMut(u64, usize, i64)) -> io::Result<Optio
     while size - start >= HEADER_LEN as u64 {
         reader.read_exact(&mut header)?;
         let offset = start + HEADER_LEN as u64;
-        let len = length(&header);
+        let Some(len) = length(&header) else {
+            return Ok(None);
+        };
         if len > size - offset {
             break;
         }

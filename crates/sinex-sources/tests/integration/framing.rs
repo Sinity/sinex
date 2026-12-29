@@ -1,7 +1,6 @@
 use sinex_source_core::Framer;
 use sinex_source_core::drivers::export_archive::Framing;
 use std::io::{Cursor, Read};
-type SliceFramer = fn(&[u8]) -> (Vec<(usize, usize)>, usize);
 
 struct Tiny<R>(R, usize);
 impl<R: Read> Read for Tiny<R> {
@@ -13,19 +12,15 @@ impl<R: Read> Read for Tiny<R> {
 
 #[devkit::test]
 fn reader_framing_keeps_exact_ranges_across_boundaries() {
-    use sinex_source_core::drivers::export_archive::{frame_csv, frame_lines, frame_mbox};
     use sinex_sources::sources::{asciinema, operator, zsh};
     let examples: Vec<(Framer, &[u8])> = vec![
+        (Framer::export(Framing::Lines), b"first\r\n\nlast"),
         (
-            Framer::export(frame_lines, Framing::Lines),
-            b"first\r\n\nlast",
-        ),
-        (
-            Framer::export(frame_csv, Framing::Csv),
+            Framer::export(Framing::Csv),
             b"a,b\r\n1,\"line\nline\"\r\n2,last",
         ),
         (
-            Framer::export(frame_mbox, Framing::Mbox),
+            Framer::export(Framing::Mbox),
             b"From a\nBody A\nFrom b\nBody B\n",
         ),
         (
@@ -58,45 +53,32 @@ fn reader_framing_keeps_exact_ranges_across_boundaries() {
 
 #[devkit::test]
 fn streamed_json_ranges_keep_raw_offsets_and_malformed_document_fallback() {
-    use sinex_source_core::drivers::export_archive::frame_json_array;
     use sinex_sources::sources::takeout_chrome;
     let cases: Vec<(Framer, &[u8])> = vec![
         (
-            Framer::export(frame_json_array, Framing::JsonArray("")),
+            Framer::export(Framing::JsonArray("")),
             r#" [ 12, -3.5e2,true,false,null,"hello",{"unicode":"ż😀","nested":[1,2]}, [ ] ] "#
                 .as_bytes(),
         ),
         (
-            Framer::export(
-                takeout_chrome::frame,
-                Framing::JsonArray("/Browser History"),
-            ),
+            takeout_chrome::SPEC.framer,
             br#"{"ignore":[1,2],"Browser History": [ {"url":"a"}, {"url":"a"} ]}"#,
         ),
         (
-            Framer::export(frame_json_array, Framing::JsonArray("")),
+            Framer::export(Framing::JsonArray("")),
             b"[{\"a\":1},2,broken tail",
         ),
         (
-            Framer::export(
-                takeout_chrome::frame,
-                Framing::JsonArray("/Browser History"),
-            ),
+            takeout_chrome::SPEC.framer,
             b"{\"Browser History\":[1],\"Browser History\":[2,3]}",
         ),
         (
-            Framer::export(
-                takeout_chrome::frame,
-                Framing::JsonArray("/Browser History"),
-            ),
+            takeout_chrome::SPEC.framer,
             b"{\"Browser History\":{\"wrong\":1},\"Browser History\":[2,3]}",
         ),
     ];
     let extra = (
-        Framer::export(
-            takeout_chrome::frame,
-            Framing::JsonArray("/Browser History"),
-        ),
+        takeout_chrome::SPEC.framer,
         b"{\"Browser History\":1e400,\"Browser History\":[2,3]}".as_slice(),
     );
     let cases = cases.into_iter().chain([extra]);
@@ -131,14 +113,16 @@ fn custom_append_framing_keeps_only_an_undecided_record_window() {
 
 #[devkit::test]
 fn whole_reader_keeps_each_declarations_empty_record_semantics() {
-    use sinex_source_core::drivers::{export_archive::frame_whole, media};
-    for slice in [frame_whole as SliceFramer, media::whole] {
-        let framer = Framer::export(slice, Framing::Whole);
-        for bytes in [b"".as_slice(), b"one record".as_slice()] {
-            assert_eq!(
-                framer.ranges(&mut Cursor::new(bytes)).unwrap(),
-                framer.frame(bytes).0
-            );
+    for (framer, empty) in [
+        (Framer::export(Framing::Whole), vec![]),
+        (Framer::MEDIA, vec![(0, 0)]),
+    ] {
+        for (bytes, expected) in [
+            (b"".as_slice(), empty),
+            (b"one record".as_slice(), vec![(0, 10)]),
+        ] {
+            assert_eq!(framer.ranges(&mut Cursor::new(bytes)).unwrap(), expected);
+            assert_eq!(framer.frame(bytes), (expected, bytes.len()));
         }
     }
 }

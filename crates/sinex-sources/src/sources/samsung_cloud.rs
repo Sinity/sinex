@@ -52,7 +52,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         "task.revised",
         "account.row",
     ],
-    framer: Framer::export(frame, Framing::Csv),
+    framer: Framer::export(Framing::Csv),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -365,10 +365,6 @@ fn is_table(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("csv"));
     let s = path.to_string_lossy();
     csv && !s.contains("Samsung Pass") && !s.contains("/SMS/")
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Csv.frame(bytes, true)
 }
 
 pub fn driver(path: PathBuf, host: String) -> ExportArchive {

@@ -48,7 +48,7 @@ fn read_with(
 }
 
 fn read(file: &[u8]) -> Vec<(String, Result<Vec<TaskRevised>, String>)> {
-    let (records, covered) = frame(file);
+    let (records, covered) = SPEC.framer.frame(file);
     assert_eq!(covered, file.len());
     read_with(
         file,
@@ -220,7 +220,7 @@ fn a_document_stored_as_one_record_keeps_its_location() {
 #[devkit::test]
 fn a_document_that_is_not_task_lists_is_one_failed_record() {
     let file = br#"{"items": "none"}"#;
-    assert_eq!(frame(file), (vec![(0, file.len())], file.len()));
+    assert_eq!(SPEC.framer.frame(file), (vec![(0, file.len())], file.len()));
     let manifest = sinex_model::Manifest::from_json(
         json!({"path": "Takeout/Tasks/Tasks.json", "file_framing_failed": true}),
     );

@@ -112,7 +112,7 @@ fn frames_one_record_per_event() {
         "BEGIN:VCALENDAR\nX-WR-CALNAME:Me\n{ICS}{}",
         ICS.replace("a1@", "a2@")
     );
-    let (records, _) = frame(doc.as_bytes());
+    let (records, _) = SPEC.framer.frame(doc.as_bytes());
     assert_eq!(records.len(), 2);
 }
 
@@ -259,7 +259,7 @@ fn read_file(path: &str, ics: &str) -> Vec<Result<CalendarEvent, String>> {
     let parser = CalendarParser {
         zone: jiff::tz::TimeZone::UTC,
     };
-    let (records, covered) = frame(ics.as_bytes());
+    let (records, covered) = SPEC.framer.frame(ics.as_bytes());
     assert_eq!(covered, ics.len());
     let mut carry = Carry::default();
     records
@@ -396,7 +396,7 @@ fn a_calendar_is_carried_per_file() {
     let parser = CalendarParser {
         zone: jiff::tz::TimeZone::UTC,
     };
-    let (records, _) = frame(NAMED.as_bytes());
+    let (records, _) = SPEC.framer.frame(NAMED.as_bytes());
     let header = VEvent::decode(&NAMED.as_bytes()[records[0].0..records[0].1]).unwrap();
     let ctx_for = |path: &str| sinex_model::Manifest::from_json(json!({ "path": path }));
     let a = ctx_for("a.ics");

@@ -52,8 +52,8 @@ pub(super) async fn store_original(
             part_index: 0,
             previous_part: None,
             manifest: acquisition.manifest,
-            reading_order: Box::new(|_| ReadingOrder(0)),
-            cursor_at: Box::new(move |_| Ok(next.clone())),
+            reading_order: std::sync::Arc::new(|_| ReadingOrder(0)),
+            cursor_at: std::sync::Arc::new(move |_| Ok(next.clone())),
             aligned: false,
             removed: Vec::new(),
 

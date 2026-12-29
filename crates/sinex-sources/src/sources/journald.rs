@@ -442,7 +442,6 @@ pub const EXPORT_SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     parser: "journald-json-export",
     framer: sinex_source_core::Framer::export(
-        frame_export,
         sinex_source_core::drivers::export_archive::Framing::Lines,
     ),
     purpose: SPEC.purpose,
@@ -450,11 +449,6 @@ pub const EXPORT_SPEC: SourceSpec = SourceSpec {
     parser_version: SPEC.parser_version,
     ..SourceSpec::of_class(SPEC.class)
 };
-
-#[cfg(feature = "full")]
-fn frame_export(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    sinex_source_core::drivers::export_archive::Framing::Lines.frame(bytes, true)
-}
 
 #[cfg(feature = "full")]
 pub struct JournalExportParser;

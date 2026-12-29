@@ -340,12 +340,7 @@ impl Reader for Segments {
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
         self.more = false;
-        let previous = if cursor.is_null() {
-            Cursor::default()
-        } else {
-            serde_json::from_value(cursor.clone())
-                .map_err(|e| DriverError::Cursor(e.to_string()))?
-        };
+        let previous: Cursor = super::decode_cursor(cursor)?;
         let access = self.staged.as_ref().unwrap_or(&InputAccess::Local);
         let present = match live_stream::indexes(&self.spool, ".pcapng", access) {
             Ok(indexes) => indexes,
@@ -416,11 +411,10 @@ impl Reader for Segments {
             let offset = material.manifest.file_offset.unwrap_or(0);
             material.manifest.order_base = Some(((segment << 40) | offset) as i64);
             material.reading_order = super::reading_order(&material.manifest);
-            let inner_cursor =
-                std::mem::replace(&mut material.cursor_at, Box::new(|_| Ok(Value::Null)));
+            let inner_cursor = material.cursor_at.clone();
             let id = material.id;
             let part_index = material.part_index;
-            material.cursor_at = Box::new(move |end| {
+            material.cursor_at = std::sync::Arc::new(move |end| {
                 Ok(serde_json::to_value(Cursor {
                     segment,
                     inner: inner_cursor(end)?,
@@ -440,18 +434,15 @@ impl Reader for Segments {
                     }));
             return Ok(acquired);
         }
-        Ok(Acquired {
-            input: self.input.clone(),
-            memory: None,
-            observation: sinex_model::ObservationFacts {
+        Ok(Acquired::without_material(
+            self.input.clone(),
+            sinex_model::ObservationFacts {
                 observed_at: Some(Timestamp::now()),
                 changed: false,
                 ..Default::default()
             },
-            revision: RevisionChange::Same,
-            material: None,
-            cursor_without_material: cursor.clone(),
-        })
+            cursor.clone(),
+        ))
     }
 
     fn committed(&mut self, committed: &Value) -> Result<usize, DriverError> {

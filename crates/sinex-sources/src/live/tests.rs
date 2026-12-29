@@ -1718,6 +1718,33 @@ fn streams_a_plan_cannot_run_are_marked_until_they_run_or_leave_the_plan() {
 }
 
 #[devkit::test]
+fn a_refused_capture_leaves_the_writers_watch_mark_in_place() {
+    use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter};
+    use std::os::unix::fs::MetadataExt;
+    let spool = tempfile::tempdir().unwrap();
+    let (_, input) = binding("journald", spool.path(), "host", Value::Null).unwrap();
+    let mut writer = SpoolWriter::open_unwatched(spool.path(), Rotation::default()).unwrap();
+    writer.watching().unwrap();
+    let mark = spool.path().join("unable.json");
+    let inode = mark.metadata().unwrap().ino();
+    let error = capture_once(
+        CaptureMode::Supervised,
+        false,
+        |input, _, _| {
+            SpoolWriter::open(&input.input, Rotation::default())
+                .map(|_| 0)
+                .map_err(|e| e.to_string())
+        },
+        &input,
+        &DiscoveryContext::default(),
+        &CaptureStop::new(None),
+    )
+    .unwrap_err();
+    assert!(error.contains("another writer or drain"), "{error}");
+    assert_eq!(mark.metadata().unwrap().ino(), inode);
+}
+
+#[devkit::test]
 fn consecutive_finite_captures_do_not_report_an_outage() {
     use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter, segments};
     let spool = tempfile::tempdir().unwrap();

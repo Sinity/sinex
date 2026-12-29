@@ -28,7 +28,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "facebook-messenger",
     parser_version: 4,
     event_types: &["conversation.message"],
-    framer: Framer::export(frame, Framing::Whole),
+    framer: Framer::export(Framing::Whole),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -156,10 +156,6 @@ fn repair(s: &str) -> String {
         }
     }
     s.to_owned()
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Whole.frame(bytes, true)
 }
 
 pub fn select(member: &str) -> bool {

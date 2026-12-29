@@ -30,7 +30,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         "bookmark.saved",
         "conversation.message",
     ],
-    framer: Framer::export(frame, Framing::Csv),
+    framer: Framer::export(Framing::Csv),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -234,10 +234,6 @@ fn utc(raw: &str) -> Result<sinex_model::Timestamp, RecordError> {
         .to_zoned(jiff::tz::TimeZone::UTC)
         .record("invalid time")?;
     sinex_model::Timestamp::from_unix_ns(ts.timestamp().as_nanosecond()).record("time out of range")
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Csv.frame(bytes, true)
 }
 
 pub fn select(member: &str) -> bool {

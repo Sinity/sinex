@@ -3,7 +3,7 @@ use crate::Framer;
 use crate::binding::{Reader, StoredMaterial};
 use crate::drain::RecordRead;
 use crate::drivers::append_file::{AppendFile, lines};
-use sinex_model::MaterialRef;
+use sinex_model::{MaterialRef, RecordLocation};
 use std::path::Path;
 
 struct Body(Vec<u8>);

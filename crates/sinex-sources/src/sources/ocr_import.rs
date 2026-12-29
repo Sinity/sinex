@@ -17,9 +17,8 @@ pub struct OcrParser {
     pub input: String,
     pub format: Format,
 }
-type Frame = fn(&[u8]) -> (Vec<(usize, usize)>, usize);
 
-pub const fn spec(parser: &'static str, framing: Framing, frame: Frame) -> SourceSpec {
+pub const fn spec(parser: &'static str, framing: Framing) -> SourceSpec {
     SourceSpec {
         name: "media.ocr-imports",
         intake: Intake::Input(Shape::ExportArchive),
@@ -27,25 +26,13 @@ pub const fn spec(parser: &'static str, framing: Framing, frame: Frame) -> Sourc
         purpose: "imported OCR text and geometry",
         parser,
         event_types: &["ocr.text"],
-        framer: sinex_source_core::Framer::export(frame, framing),
+        framer: sinex_source_core::Framer::export(framing),
         ..SourceSpec::of_class(Class::Guarded)
     }
 }
-pub const JSON: SourceSpec = spec(
-    "ocr-json",
-    Framing::Whole,
-    sinex_source_core::drivers::export_archive::frame_whole,
-);
-pub const TSV: SourceSpec = spec(
-    "ocr-tsv",
-    Framing::Lines,
-    sinex_source_core::drivers::export_archive::frame_lines,
-);
-pub const TEXT: SourceSpec = spec(
-    "ocr-text",
-    Framing::Lines,
-    sinex_source_core::drivers::export_archive::frame_lines,
-);
+pub const JSON: SourceSpec = spec("ocr-json", Framing::Whole);
+pub const TSV: SourceSpec = spec("ocr-tsv", Framing::Lines);
+pub const TEXT: SourceSpec = spec("ocr-text", Framing::Lines);
 
 impl OcrParser {
     fn parse_item(

@@ -19,7 +19,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     purpose: "browsing recall before live capture",
     parser: "takeout-chrome-history",
     event_types: &["browser.history_entry"],
-    framer: Framer::export(frame, Framing::JsonArray("/Browser History")),
+    framer: Framer::export(Framing::JsonArray("/Browser History")),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -54,11 +54,6 @@ impl StatelessParser for TakeoutChromeParser {
         };
         Ok(vec![payload])
     }
-}
-
-/// The entries of a stored `BrowserHistory.json`.
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::JsonArray("/Browser History").frame(bytes, true)
 }
 
 pub fn select(member: &str) -> bool {

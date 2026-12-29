@@ -19,9 +19,7 @@ use sinex_model::Timestamp;
 use sinex_model::event_types::media::MusicPlayed;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{
-    ExportArchive, Framing, PART_BYTES, frame_json_array,
-};
+use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::stage::Structure;
 use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult};
@@ -36,7 +34,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "spotify-streaming-history",
     parser_version: 3,
     event_types: &["music.played"],
-    framer: Framer::export(frame_json_array, Framing::JsonArray("")),
+    framer: Framer::export(Framing::JsonArray("")),
     ..SourceSpec::of_class(Class::Guarded)
 };
 

@@ -78,7 +78,7 @@ fn read_parts(parts: &[(&str, &[u8])]) -> Vec<MessageParts> {
     let mut out = Vec::new();
     for (member, bytes) in parts {
         let manifest = sinex_model::Manifest::from_json(serde_json::json!({"path": member}));
-        let (records, covered) = frame_csv(bytes);
+        let (records, covered) = CSV.framer.frame(bytes);
         assert_eq!(covered, bytes.len());
         for chunk in sinex_source_core::drain(
             &CsvParser,

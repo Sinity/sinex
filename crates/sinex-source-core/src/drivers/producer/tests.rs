@@ -141,7 +141,8 @@ async fn an_unacknowledged_batch_is_resent_with_uploaded_bytes() {
     .await
     .unwrap()
     .upload_bytes(Store::open(&dir.join("store")).unwrap());
-    let position = producer.position("b", &state, &store).await.unwrap();
+    let (position, recovered) = producer.position("b", &state, &store).await.unwrap();
+    assert!(recovered);
     assert_eq!(position.cursor, json!({"segment": 7}));
     assert!(position.capture_failures.is_empty());
     assert!(UnacknowledgedFrames::load(&state, "b").unwrap().is_none());
@@ -548,6 +549,7 @@ async fn a_recorded_invalid_frame_is_skipped_and_the_next_frame_is_sent() {
             .position("binding", &state, &store)
             .await
             .unwrap()
+            .0
             .cursor,
         json!({"segment":3})
     );
@@ -632,7 +634,8 @@ frame: "dependent".into(), events: vec![event(1)], failures: vec![] }],
         reporting_failure: false,
         sources: vec![CapturedRange { path: path.clone(), offset: 0, length: bytes.len() as u64, blob }], mismatch: None,
     }.save(&state, "binding").unwrap();
-    let position = producer.position("binding", &state, &store).await.unwrap();
+    let (position, recovered) = producer.position("binding", &state, &store).await.unwrap();
+    assert!(recovered);
     assert_eq!(position.capture_failures.len(), 1);
     assert_eq!(position.capture_failures[0].ranges[0].path, path);
     assert_eq!(position.cursor["inner"]["offset"], bytes.len());
@@ -709,7 +712,8 @@ async fn a_byte_refusal_rebuilds_a_large_frame_and_succeeds_on_the_next_attempt(
     }
     .save(&state, "binding")
     .unwrap();
-    let position = producer.position("binding", &state, &store).await.unwrap();
+    let (position, recovered) = producer.position("binding", &state, &store).await.unwrap();
+    assert!(recovered);
     assert!(position.capture_failures.is_empty());
     let wire = received.lock().unwrap();
     assert_large_frame_transfers(&wire);
@@ -840,7 +844,8 @@ async fn a_restart_after_a_fix_retries_malformed_and_material_content_refusals()
         if large {
             producer.max_message = 1;
         }
-        let position = producer.position("binding", &state, &store).await.unwrap();
+        let (position, recovered) = producer.position("binding", &state, &store).await.unwrap();
+        assert!(recovered);
         assert_eq!(position.cursor, json!({"segment":1}));
         assert!(
             UnacknowledgedFrames::load(&state, "binding")
@@ -1064,7 +1069,8 @@ async fn byte_mismatch_count_survives_a_producer_restart() {
     )
     .await
     .unwrap();
-    let position = producer.position("binding", &state, &store).await.unwrap();
+    let (position, recovered) = producer.position("binding", &state, &store).await.unwrap();
+    assert!(recovered);
     let received = received.lock().unwrap();
     assert_eq!(received.len(), 5);
     let Ingress::Events {
@@ -1128,7 +1134,8 @@ async fn a_saved_invalid_name_restarts_under_a_valid_attempt_name() {
     )
     .await
     .unwrap();
-    let position = producer.position("binding", &state, &store).await.unwrap();
+    let (position, recovered) = producer.position("binding", &state, &store).await.unwrap();
+    assert!(recovered);
     assert_eq!(position.cursor, json!({"segment":1}));
     let received = received.lock().unwrap();
     assert_eq!(received.len(), 1);

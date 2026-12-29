@@ -128,7 +128,7 @@ fn page(times: &[&str]) -> String {
 
 /// The events and failure reasons of one export page, drained.
 fn drained(html: &str) -> (Vec<(sinex_model::Timestamp, String)>, Vec<String>) {
-    let (records, _) = frame(html.as_bytes());
+    let (records, _) = MY_ACTIVITY.framer.frame(html.as_bytes());
     let chunks = sinex_source_core::drain::drain(
         &Stateless(MyActivityParser),
         sinex_source_core::drain::DrainInput {

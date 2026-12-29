@@ -25,7 +25,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "taskwarrior-export",
     parser_version: 2,
     event_types: &["task.revised"],
-    framer: sinex_source_core::Framer::export(frame, Framing::JsonArray("")),
+    framer: sinex_source_core::Framer::export(Framing::JsonArray("")),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -103,10 +103,6 @@ impl StatelessParser for TaskwarriorParser {
             extra: fields::extra(task, KNOWN),
         }])
     }
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::JsonArray("").frame(bytes, true)
 }
 
 pub fn driver(path: PathBuf, host: String) -> ExportArchive {

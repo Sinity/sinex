@@ -8,10 +8,7 @@ use sinex_source_core::{
     DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     SourceSpec, Stateless, StatelessParser,
     discovery::DiscoverySpec,
-    drivers::{
-        Acquired,
-        export_archive::{Framing, frame_lines},
-    },
+    drivers::{Acquired, export_archive::Framing},
 };
 
 pub const OBSERVATION: SourceSpec = SourceSpec {
@@ -21,7 +18,7 @@ pub const OBSERVATION: SourceSpec = SourceSpec {
     purpose: "source read outcomes and coverage observations",
     parser: "source-observation",
     event_types: &["source.coverage"],
-    framer: Framer::export(frame_lines, Framing::Lines),
+    framer: Framer::export(Framing::Lines),
     ..SourceSpec::of_class(Class::Open)
 };
 

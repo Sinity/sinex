@@ -191,15 +191,32 @@ pub fn capture_once(
 ) -> Result<u64, String> {
     use sinex_source_core::drivers::live_stream;
     let result = capture(binding, context, stop);
-    if let Some(at) = stop.stopped_at() {
-        if !catches_up {
-            live_stream::mark_stopped(&binding.input, at)
-                .map_err(|error| format!("{}: cannot record its stop: {error}", binding.name))?;
+    let stopped = stop.stopped_at();
+    if stopped.is_some() && catches_up
+        || stopped.is_none() && result.is_ok() && matches!(mode, CaptureMode::Standalone)
+    {
+        return result;
+    }
+    // A competing writer or a drain owns the mark now if it still holds
+    // the directory, even when our capture returned an error.
+    let _owner = match std::fs::create_dir_all(&binding.input)
+        .and_then(|()| live_stream::lock_spool(&binding.input))
+    {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return result,
+        Err(error) => {
+            return Err(format!(
+                "{}: cannot lock the watch mark: {error}",
+                binding.name
+            ));
         }
+    };
+    if let Some(at) = stopped {
+        live_stream::mark_stopped(&binding.input, at)
+            .map_err(|error| format!("{}: cannot record its stop: {error}", binding.name))?;
         return result;
     }
     let (outage, reason) = match &result {
-        Ok(_) if matches!(mode, CaptureMode::Standalone) => return result,
         Ok(_) => (live_stream::Outage::Disconnected, "source ended"),
         Err(reason) => (live_stream::Outage::CaptureFailed, reason.as_str()),
     };
@@ -792,8 +809,7 @@ async fn produce_spool(
 ) -> Result<bool, Error> {
     let publication = producer.publication();
     let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
-    let recovering = Producer::unacknowledged_position(&live.binding.name, positions)?.is_some();
-    let position = producer
+    let (position, recovering) = producer
         .position(&live.binding.name, positions, store)
         .await?;
     if recovering {
@@ -802,17 +818,16 @@ async fn produce_spool(
     }
     let acquired = live.reader.poll(&position.cursor)?;
     let had_material = acquired.material.is_some();
-    producer
+    let committed = producer
         .produce(
             live.source.as_ref(),
-            &live.binding.name,
+            &live.binding,
+            position,
             acquired,
             store,
             positions,
-            &live.binding.input,
         )
         .await?;
-    let committed = Position::load(positions, &live.binding.name)?;
     remove_passed(live.reader.as_mut(), &live.health, &committed)?;
     Ok(had_material)
 }
@@ -871,7 +886,7 @@ pub async fn drain(
     let publication = producer.publication();
     let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
     for ((format, binding), source) in bindings.into_iter().zip(sources) {
-        let position = producer
+        let (mut position, _) = producer
             .position(&binding.name, positions, store)
             .await
             .map_err(|e| e.to_string())?;
@@ -912,30 +927,26 @@ pub async fn drain(
         let counter = health::initialize(positions, &binding, spool)?;
         producer.monitor(&binding.name, counter.clone());
         loop {
-            let position = producer
-                .position(&binding.name, positions, store)
-                .await
-                .map_err(|e| e.to_string())?;
             let acquired = reader.poll(&position.cursor).map_err(|e| e.to_string())?;
             if let Some(reason) = &acquired.observation.unavailable {
                 return Err(format!("{}: {reason}", binding.name));
             }
             let had_material = acquired.material.is_some();
-            producer
+            let previous = position.cursor.clone();
+            let mut committed = producer
                 .produce(
                     source.as_ref(),
-                    &binding.name,
+                    &binding,
+                    position,
                     acquired,
                     store,
                     positions,
-                    &binding.input,
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            let mut committed =
-                Position::load(positions, &binding.name).map_err(|e| e.to_string())?;
             remove_passed(reader.as_mut(), &counter, &committed).map_err(|e| e.to_string())?;
-            if had_material || committed.cursor != position.cursor {
+            if had_material || committed.cursor != previous {
+                position = committed;
                 continue;
             }
             if !committed.capture_failures.is_empty() {
@@ -950,7 +961,7 @@ pub async fn drain(
                 Spool::Segments => {
                     media::prepare_rollback(&binding.input, &mut committed.cursor)
                         .map_err(fault)?;
-                    if committed.cursor != position.cursor {
+                    if committed.cursor != previous {
                         committed
                             .save(positions, &binding.name)
                             .map_err(|e| e.to_string())?;

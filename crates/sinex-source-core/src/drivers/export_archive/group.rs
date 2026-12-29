@@ -415,7 +415,7 @@ impl Context<'_, '_> {
                 previous_part: None,
                 reading_order: crate::drivers::reading_order(&manifest),
                 manifest,
-                cursor_at: Box::new({
+                cursor_at: std::sync::Arc::new({
                     let cursor = move |_| after.clone();
                     move |end| Ok(cursor(end))
                 }),
@@ -717,7 +717,7 @@ impl Context<'_, '_> {
                     previous_part,
                     reading_order: crate::drivers::reading_order(&manifest),
                     manifest,
-                    cursor_at: Box::new({
+                    cursor_at: std::sync::Arc::new({
                         let cursor = move |end| {
                             let mut cursor = cursor_base.clone();
                             cursor.record =

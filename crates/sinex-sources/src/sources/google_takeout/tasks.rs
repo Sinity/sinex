@@ -39,7 +39,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "google-tasks",
     parser_version: 3,
     event_types: &["task.revised"],
-    framer: Framer::export(frame, FRAMING),
+    framer: Framer::export(FRAMING),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -228,10 +228,6 @@ pub fn source() -> DeclaredSource<TasksParser> {
         spec: SPEC,
         parser: TasksParser,
     }
-}
-
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    FRAMING.frame(bytes, true)
 }
 
 pub fn select(member: &str) -> bool {

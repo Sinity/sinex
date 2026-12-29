@@ -18,7 +18,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     purpose: "domain usage reported by Freedom, for attention analysis",
     parser: "freedom-daily-domains",
     event_types: &["domain.usage"],
-    framer: Framer::export(frame, FRAMING),
+    framer: Framer::export(FRAMING),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -134,10 +134,6 @@ const FRAMING: Framing = Framing::Custom {
     name: "freedom-days",
     frame: day_records,
 };
-
-fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    FRAMING.frame(bytes, true)
-}
 
 super::input_format! { pub FORMAT = "freedom" {
     specs: [SPEC],

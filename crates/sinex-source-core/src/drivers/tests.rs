@@ -94,8 +94,8 @@ fn batches_are_drained_lazily() {
             part_index: 0,
             previous_part: None,
             manifest: sinex_model::Manifest::from_json(serde_json::json!({})),
-            reading_order: Box::new(|a| ReadingOrder(a as i64)),
-            cursor_at: Box::new({
+            reading_order: std::sync::Arc::new(|a| ReadingOrder(a as i64)),
+            cursor_at: std::sync::Arc::new({
                 let cursor = move |end| serde_json::json!({"end": end});
                 move |end| Ok(cursor(end))
             }),
@@ -301,8 +301,8 @@ fn stored_original_length_does_not_replace_decoded_record_coordinates() {
             part_index: 0,
             previous_part: None,
             manifest: sinex_model::Manifest::from_json(serde_json::json!({})),
-            reading_order: Box::new(|a| ReadingOrder(a as i64)),
-            cursor_at: Box::new({
+            reading_order: std::sync::Arc::new(|a| ReadingOrder(a as i64)),
+            cursor_at: std::sync::Arc::new({
                 let cursor = |end| serde_json::json!({"end": end});
                 move |end| Ok(cursor(end))
             }),
@@ -370,8 +370,10 @@ fn cursor_read_failure_is_reported_before_a_batch_and_stops_later_progress() {
             part_index: 0,
             previous_part: None,
             manifest: sinex_model::Manifest::from_json(serde_json::json!({})),
-            reading_order: Box::new(|_| sinex_model::ReadingOrder(1)),
-            cursor_at: Box::new(|_| Err(DriverError::Read("synthetic cursor read failure".into()))),
+            reading_order: std::sync::Arc::new(|_| sinex_model::ReadingOrder(1)),
+            cursor_at: std::sync::Arc::new(|_| {
+                Err(DriverError::Read("synthetic cursor read failure".into()))
+            }),
             aligned: false,
             removed: Vec::new(),
 

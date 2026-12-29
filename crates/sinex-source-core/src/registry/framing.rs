@@ -6,7 +6,6 @@ type SliceFramer = fn(&[u8]) -> (Vec<(usize, usize)>, usize);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Framer {
-    slice: SliceFramer,
     reader: ReaderFraming,
     last_record_grows: bool,
     rewrites_expire: bool,
@@ -15,7 +14,8 @@ pub struct Framer {
 
 #[derive(Clone, Copy, Debug)]
 enum ReaderFraming {
-    Incremental,
+    Incremental(SliceFramer),
+    Media,
     Export(Framing),
     Detected(fn(&[u8]) -> Framing),
 }
@@ -23,16 +23,22 @@ enum ReaderFraming {
 impl Framer {
     pub const LINES: Self = Self::incremental(crate::drivers::append_file::lines);
 
-    /// Append framing whose completed records do not change when later bytes arrive.
-    /// Keep its last record undecided until another record or true EOF is seen.
-    pub const fn incremental(slice: SliceFramer) -> Self {
+    /// Like a whole export, but even an empty recording is a record.
+    pub const MEDIA: Self = Self::new(ReaderFraming::Media);
+
+    const fn new(reader: ReaderFraming) -> Self {
         Self {
-            slice,
-            reader: ReaderFraming::Incremental,
+            reader,
             last_record_grows: false,
             rewrites_expire: false,
             within_records: false,
         }
+    }
+
+    /// Append framing whose completed records do not change when later bytes arrive.
+    /// Keep its last record undecided until another record or true EOF is seen.
+    pub const fn incremental(slice: SliceFramer) -> Self {
+        Self::new(ReaderFraming::Incremental(slice))
     }
 
     /// Append framing whose last record can still grow after it is read: a
@@ -41,11 +47,8 @@ impl Framer {
     /// again when the file grows.
     pub const fn incremental_with_growing_tail(slice: SliceFramer) -> Self {
         Self {
-            slice,
-            reader: ReaderFraming::Incremental,
             last_record_grows: true,
-            rewrites_expire: false,
-            within_records: false,
+            ..Self::incremental(slice)
         }
     }
 
@@ -73,65 +76,61 @@ impl Framer {
         self.rewrites_expire
     }
 
-    pub const fn export(slice: SliceFramer, framing: Framing) -> Self {
-        Self {
-            slice,
-            reader: ReaderFraming::Export(framing),
-            last_record_grows: false,
-            rewrites_expire: false,
-            within_records: false,
-        }
+    pub const fn export(framing: Framing) -> Self {
+        Self::new(ReaderFraming::Export(framing))
     }
 
     /// Choose the export framing from the first bytes of the stream.
-    pub const fn detected(slice: SliceFramer, detect: fn(&[u8]) -> Framing) -> Self {
-        Self {
-            slice,
-            reader: ReaderFraming::Detected(detect),
-            last_record_grows: false,
-            rewrites_expire: false,
-            within_records: false,
-        }
+    pub const fn detected(detect: fn(&[u8]) -> Framing) -> Self {
+        Self::new(ReaderFraming::Detected(detect))
     }
 
     pub fn frame(self, bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-        (self.slice)(bytes)
+        match self.reader {
+            ReaderFraming::Incremental(slice) => slice(bytes),
+            ReaderFraming::Media => crate::drivers::media::whole(bytes),
+            ReaderFraming::Export(framing) => framing.frame(bytes, true),
+            ReaderFraming::Detected(detect) => detect(bytes).frame(bytes, true),
+        }
     }
 
     /// Source byte ranges. Bodies hold only the undecided record and read
     /// buffer; the returned range metadata grows with record count. A whole
     /// record can be large.
     pub fn ranges(self, reader: &mut dyn Read) -> std::io::Result<Vec<(usize, usize)>> {
-        if let ReaderFraming::Export(framing) = self.reader {
-            let records = crate::drivers::export_archive::records::ranges(reader, framing)?;
-            return if framing == Framing::Whole && records.is_empty() {
-                Ok(self.frame(&[]).0)
-            } else {
-                Ok(records)
-            };
-        }
-        if let ReaderFraming::Detected(detect) = self.reader {
-            let mut prefix = Vec::new();
-            let mut block = [0; 65536];
-            loop {
-                let n = reader.read(&mut block)?;
-                prefix.extend_from_slice(&block[..n]);
-                if n == 0 || !prefix.trim_ascii_start().is_empty() {
-                    break;
-                }
+        use crate::drivers::export_archive::records::ranges;
+        match self.reader {
+            ReaderFraming::Export(framing) => ranges(reader, framing),
+            ReaderFraming::Media => {
+                let records = ranges(reader, Framing::Whole)?;
+                Ok(if records.is_empty() {
+                    self.frame(&[]).0
+                } else {
+                    records
+                })
             }
-            let framing = detect(&prefix);
-            return crate::drivers::export_archive::records::ranges(
-                &mut std::io::Cursor::new(prefix).chain(reader),
-                framing,
-            );
+            ReaderFraming::Detected(detect) => {
+                let mut prefix = Vec::new();
+                let mut block = [0; 65536];
+                loop {
+                    let n = reader.read(&mut block)?;
+                    prefix.extend_from_slice(&block[..n]);
+                    if n == 0 || !prefix.trim_ascii_start().is_empty() {
+                        break;
+                    }
+                }
+                let framing = detect(&prefix);
+                ranges(&mut std::io::Cursor::new(prefix).chain(reader), framing)
+            }
+            ReaderFraming::Incremental(_) => {
+                let mut ranges = Vec::new();
+                self.visit_incremental(reader, |range| {
+                    ranges.push(range);
+                    Ok::<_, std::io::Error>(())
+                })?;
+                Ok(ranges)
+            }
         }
-        let mut ranges = Vec::new();
-        self.visit_incremental(reader, |range| {
-            ranges.push(range);
-            Ok::<_, std::io::Error>(())
-        })?;
-        Ok(ranges)
     }
 
     /// The newest completed ranges, bounded by record count and record bytes.
@@ -168,7 +167,7 @@ impl Framer {
             }
             Ok(())
         };
-        if matches!(self.reader, ReaderFraming::Incremental) {
+        if matches!(self.reader, ReaderFraming::Incremental(_)) {
             self.visit_incremental(reader, &mut remember)?;
         } else {
             for range in self.ranges(reader)? {

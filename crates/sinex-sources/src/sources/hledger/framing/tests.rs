@@ -30,13 +30,13 @@ fn a_buffer_end_is_not_a_transaction_end() {
         "a".repeat(200_000)
     );
     assert!(frame(large.as_bytes(), false).0.is_empty());
-    assert_eq!(complete(large.as_bytes()).0, [(0, large.len())]);
+    assert_eq!(frame(large.as_bytes(), true).0, [(0, large.len())]);
 }
 
 #[devkit::test]
 fn multiline_comment_bodies_do_not_turn_into_directives_at_buffer_boundaries() {
     let input = b"comment\nfree text\n\n2030-01-01 is still comment text\nend comment\n2030-01-02 Entry\n  Assets:Example\n";
-    let expected = complete(input).0;
+    let expected = frame(input, true).0;
     assert_eq!(expected.len(), 2);
     for cut in 0..=input.len() {
         let (mut records, through) = frame(&input[..cut], false);
@@ -53,7 +53,7 @@ fn multiline_comment_bodies_do_not_turn_into_directives_at_buffer_boundaries() {
 #[devkit::test]
 fn ignored_python_blocks_keep_blank_lines_and_indented_text_across_every_split() {
     let input = b"!python\n  example()\n\n  example2()\n\n@account Assets:Example\n  type: A\n";
-    let expected = complete(input).0;
+    let expected = frame(input, true).0;
     assert_eq!(expected.len(), 2);
     assert_eq!(
         &input[expected[0].0..expected[0].1],

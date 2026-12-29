@@ -79,12 +79,7 @@ impl Reader for Media {
     }
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
-        let previous: Cursor = if cursor.is_null() {
-            Cursor::default()
-        } else {
-            serde_json::from_value(cursor.clone())
-                .map_err(|e| DriverError::Cursor(e.to_string()))?
-        };
+        let previous: Cursor = super::decode_cursor(cursor)?;
         let io = |e: std::io::Error| DriverError::file(&self.spool, e);
         let inputs = self.staged.as_ref().unwrap_or(&InputAccess::Local);
         // A directory scan may see the next recording without seeing a rename
@@ -116,18 +111,14 @@ impl Reader for Media {
             });
         let now = Timestamp::now();
         let Some((stem, path)) = next else {
-            return Ok(Acquired {
-                memory: None,
-                input: self.input.clone(),
-                observation: ObservationFacts {
+            return Ok(Acquired::without_material(
+                self.input.clone(),
+                ObservationFacts {
                     observed_at: Some(now),
-                    changed: false,
                     ..Default::default()
                 },
-                revision: RevisionChange::Same,
-                material: None,
-                cursor_without_material: cursor.clone(),
-            });
+                cursor.clone(),
+            ));
         };
         let mut bytes = Vec::new();
         inputs
@@ -182,7 +173,7 @@ impl Reader for Media {
                 previous_part: previous.material,
                 reading_order: super::reading_order(&manifest),
                 manifest,
-                cursor_at: Box::new({
+                cursor_at: std::sync::Arc::new({
                     let cursor =
                         move |_| serde_json::to_value(&next_cursor).expect("cursor serializes");
                     move |end| Ok(cursor(end))
@@ -267,8 +258,7 @@ fn reserved(dir: &Path) -> io::Result<String> {
     }
 }
 
-/// A partial left behind after the recorder releases its lock needs recovery.
-fn check_spool(dir: &Path, last: &str) -> io::Result<()> {
+fn check_spool(dir: &Path, last: &str, rollback: bool) -> io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -283,7 +273,7 @@ fn check_spool(dir: &Path, last: &str) -> io::Result<()> {
                 "media sequence missing from a numbered spool",
             ));
         }
-        if name.as_bytes().ends_with(b".partial") {
+        if rollback && name.as_bytes().ends_with(b".partial") {
             return Err(io::Error::other(format!(
                 "interrupted media recording at {}: recover the partial files before continuing",
                 entry.path().display()
@@ -302,7 +292,7 @@ pub fn prepare_rollback(dir: &Path, cursor: &mut Value) -> io::Result<()> {
     if !complete(dir)?.is_empty() {
         return Err(io::Error::other("drain all media pairs before rollback"));
     }
-    check_spool(dir, &reserved(dir)?)?;
+    check_spool(dir, &reserved(dir)?, true)?;
     owner.sync_all()?;
     if !cursor.is_null() {
         serde_json::from_value::<Cursor>(cursor.clone()).map_err(io::Error::other)?;
@@ -324,7 +314,9 @@ impl<'a> Recording<'a> {
         let owner = File::open(dir)?;
         owner.lock()?;
         let last = reserved(dir)?;
-        check_spool(dir, &last)?;
+        if last == "m00000000000000000000" {
+            check_spool(dir, &last, false)?;
+        }
         let next = last[1..]
             .parse::<u64>()
             .ok()
