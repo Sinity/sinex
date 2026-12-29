@@ -166,11 +166,11 @@ fn journal_export_entries_keep_binary_and_repeated_fields() {
     );
     let segments = live_stream::segments(spool).unwrap();
     assert_eq!(segments.len(), 1);
-    let index = segments[0];
-    assert_eq!(
-        std::fs::read(spool.join(format!("{index:012}.stream"))).unwrap(),
-        data
-    );
+    let captured: Vec<_> = live_stream::segment_records(spool, segments[0])
+        .unwrap()
+        .map(|record| record.unwrap().bytes)
+        .collect();
+    assert_eq!(captured, [first.as_slice(), second.as_slice()]);
     use sinex_source_core::Reader;
     let (format, binding) = crate::live::binding("journald", spool, "host", Value::Null).unwrap();
     let source = (format.source)(&binding).unwrap();
@@ -203,6 +203,16 @@ fn journal_export_entries_keep_binary_and_repeated_fields() {
     assert_eq!(
         std::fs::read_to_string(spool.join(RESUME_FILE)).unwrap(),
         "second"
+    );
+}
+
+#[devkit::test]
+fn journal_export_keeps_multiline_text_and_nonprintable_bytes_distinct() {
+    let raw = b"__CURSOR=c\nFIELD\n\x05\0\0\0\0\0\0\0a\t\n\xc5\x82\nFIELD\n\x01\0\0\0\0\0\0\0\r\nFIELD\n\x02\0\0\0\0\0\0\0\xc2\x80\nFIELD\n\x03\0\0\0\0\0\0\0\xef\xb7\x90\n\n";
+    let fields = export_fields(raw).unwrap();
+    assert_eq!(
+        fields["FIELD"],
+        json!(["a\t\nł", [13], [194, 128], [239, 183, 144]])
     );
 }
 
@@ -520,9 +530,7 @@ fn capture_resumes_from_the_resume_file_once_the_segments_are_gone() {
     );
     // The reader stored and removed the segment; a restart opened an empty one.
     for index in live_stream::segments(&spool).unwrap() {
-        for extension in ["stream", "times"] {
-            std::fs::remove_file(spool.join(format!("{index:012}.{extension}"))).unwrap();
-        }
+        std::fs::remove_file(spool.join(format!("{index:012}.stream"))).unwrap();
     }
     SpoolWriter::open(&spool, Rotation::default()).unwrap();
     assert_eq!(resume_cursor(&spool).unwrap().as_deref(), Some("c2"));

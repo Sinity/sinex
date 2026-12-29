@@ -1159,6 +1159,24 @@ async fn missing_spool_needs_verified_stored_material_bytes() {
     .unwrap();
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
+    use drivers::live_stream::SpoolWriter;
+    use std::io::Write;
+    let spool = tempfile::tempdir().unwrap();
+    let mut writer = SpoolWriter::open_unwatched(spool.path(), Default::default()).unwrap();
+    let at = sinex_model::Timestamp::from_unix_secs(3).unwrap();
+    let path = spool.path().join("000000000000.stream");
+    writer.append(at, b"earlier").unwrap();
+    let offset = std::fs::metadata(&path).unwrap().len();
+    writer.append(at, b"synthetic ").unwrap();
+    writer.append(at, b"stored ").unwrap();
+    writer.sync().unwrap();
+    drop(writer);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"bytes")
+        .unwrap();
     let bytes = b"synthetic stored bytes";
     let blob = format!("blake3:{}", blake3::hash(bytes));
     let frame = Ingress::Material {
@@ -1181,24 +1199,40 @@ async fn missing_spool_needs_verified_stored_material_bytes() {
             parser_version: 1,
             part_index: 0,
             previous_part: None,
-            manifest: sinex_model::Manifest::from_json(json!({})),
+            manifest: sinex_model::Manifest::from_json(json!({
+                "file_offset": offset,
+                "spool_segment": 0,
+                "received_ns": [3000000000_i64, 3000000000_i64, null],
+            })),
         }),
     };
-    let ranges = [CapturedRange {
-        path: root.path().join("missing-spool"),
-        offset: 7,
-        length: bytes.len() as u64,
-        blob: blob.clone(),
-    }];
-    frame_bytes::write(
-        &store.0,
-        "stored",
-        frame.frame(),
-        &blob,
-        bytes.len() as u64,
-        bytes.as_slice(),
-    )
-    .unwrap();
+    let Ingress::Material { material, .. } = &frame else {
+        unreachable!()
+    };
+    let ranges = [CapturedRange::for_material(spool.path(), material)];
+    assert_eq!(ranges[0].path, path);
+    assert_eq!(ranges[0].offset, offset);
+    assert_eq!(
+        ranges[0].length,
+        std::fs::metadata(&path).unwrap().len() - offset
+    );
+    // Rebuild from the physical spool, then from the shorter, verified
+    // stored material after its segment disappears.
+    producer.rebuild(&frame, &ranges, &store).unwrap();
+    // A shortened range that only contains the plain payload still has the
+    // expected material hash. It cannot stand in for the captured frames.
+    let mut shortened = std::fs::read(&path).unwrap();
+    shortened.truncate(offset as usize);
+    shortened.extend_from_slice(bytes);
+    std::fs::write(&path, shortened).unwrap();
+    assert!(matches!(
+        producer.rebuild(&frame, &ranges, &store),
+        Err(Error::Refused {
+            kind: FrameRefusal::Bytes,
+            ..
+        })
+    ));
+    std::fs::remove_file(&path).unwrap();
     assert!(producer.rebuild(&frame, &ranges, &store).is_ok());
     let stored = frame_bytes::directory(&store.0, "stored", frame.frame())
         .join(blob.strip_prefix("blake3:").unwrap());

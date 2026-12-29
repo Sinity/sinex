@@ -149,3 +149,46 @@ fn moved_key_repeated_offer_and_withdrawal_form_one_indivisible_range() {
     assert_eq!(last.counts(), (1, 0));
     assert!(plan.next(1).unwrap().is_none());
 }
+
+#[test]
+fn a_large_selection_sends_only_each_ranges_materials_to_admission() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut builder = Builder::new(directory.path(), Default::default()).unwrap();
+    let materials: Vec<_> = (0..4096).map(|_| MaterialId::new()).collect();
+    for &material in &materials {
+        builder
+            .push(
+                ReadBatch {
+                    source: None,
+                    host: None,
+                    records: vec![],
+                    removals: vec![],
+                },
+                RecordLocation {
+                    material,
+                    record_offset: 0,
+                },
+                1,
+            )
+            .unwrap();
+    }
+    let mut plan = builder
+        .finish(
+            OperationId::new(),
+            ReplayScope {
+                materials: materials.clone(),
+                ..Default::default()
+            },
+            vec![],
+        )
+        .unwrap();
+    for expected in materials.chunks(37) {
+        let mut batches = plan.next(37).unwrap().unwrap();
+        let archive = batches.next().unwrap().unwrap();
+        let [ArchiveRequest::Replay { scope, .. }] = archive.archive.as_slice() else {
+            panic!("expected range archive")
+        };
+        assert_eq!(scope.materials, expected);
+    }
+    assert!(plan.next(1).unwrap().is_none());
+}

@@ -454,10 +454,8 @@ fn the_interval_without_an_instance_is_recorded_as_a_gap_when_capture_resumes() 
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(records.len(), 2);
-    assert_eq!(
-        std::fs::read(spool.join("000000000002.stream")).unwrap(),
-        b"workspacev2>>2,two\nopenwindow>>abc,2,kitty,shell\n"
-    );
+    assert_eq!(records[0].bytes, b"workspacev2>>2,two\n");
+    assert_eq!(records[1].bytes, b"openwindow>>abc,2,kitty,shell\n");
     let gap = live_stream::spooled_gap(&raw, SPEC.name).unwrap().unwrap();
     assert_eq!(gap.stream, "desktop.hyprland");
     assert_eq!(gap.reason, "disconnected");

@@ -124,8 +124,6 @@ async fn normal_turn_visits_second_binding_while_first_always_has_more(
     let second = dir.path().join("second");
     let growing = capture(&first, 1);
     let _second: SpoolWriter = capture(&second, 1);
-    let original_first = std::fs::read(first.join("000000000000.stream")).unwrap();
-    let original_second = std::fs::read(second.join("000000000000.stream")).unwrap();
     let first_binding = binding(&first);
     let second_binding = binding(&second);
     let polls = Arc::new(AtomicUsize::new(0));
@@ -189,10 +187,10 @@ async fn normal_turn_visits_second_binding_while_first_always_has_more(
     }
     let saved = originals(&mut ctx, &first_binding.name).await;
     assert_eq!(saved.len(), 3);
-    assert_eq!(saved[0].1, original_first);
+    assert_eq!(saved[0].1, journal_entry(0));
     assert_eq!(
         originals(&mut ctx, &second_binding.name).await[0].1,
-        original_second
+        journal_entry(0)
     );
     rounds.end(&mut ctx.read_conn).await.unwrap();
     ctx.close().await.unwrap();
@@ -213,7 +211,6 @@ async fn normal_turn_retry_and_restart_keep_originals_and_committed_cursor(
     let spool = dir.path().join("spool");
     let _capture: SpoolWriter = capture(&spool, 2);
     let original = std::fs::read(spool.join("000000000000.stream")).unwrap();
-    let times = std::fs::read(spool.join("000000000000.times")).unwrap();
     let b = binding(&spool);
     let store = dir.path().join("store");
     let mut ctx = ReaderContext::open(
@@ -239,10 +236,6 @@ async fn normal_turn_retry_and_restart_keep_originals_and_committed_cursor(
         std::fs::read(spool.join("000000000000.stream")).unwrap(),
         original
     );
-    assert_eq!(
-        std::fs::read(spool.join("000000000000.times")).unwrap(),
-        times
-    );
     ctx.read_conn
         .execute(
             "DROP TRIGGER synthetic_retry ON core.events; DROP FUNCTION core.synthetic_retry()",
@@ -254,7 +247,7 @@ async fn normal_turn_retry_and_restart_keep_originals_and_committed_cursor(
     }
     let first = originals(&mut ctx, &b.name).await;
     assert_eq!(first.len(), 1);
-    assert_eq!(first[0].1, original);
+    assert_eq!(first[0].1, journal_entry(0));
     let before = sinex_store::positions::load(&mut ctx.read_conn, &b.name)
         .await
         .unwrap()
@@ -562,7 +555,7 @@ async fn closed_segment_turn_cancellation_keeps_next_original_unacknowledged(
     }
     let saved = originals(&mut ctx, &binding.name).await;
     assert_eq!(saved.len(), 2);
-    assert_eq!(saved[1].1, retained);
+    assert_eq!(saved[1].1, journal_entry(1));
     rounds.end(&mut ctx.read_conn).await.unwrap();
     ctx.close().await.unwrap();
 }
@@ -584,7 +577,9 @@ async fn a_closed_stream_retains_its_failed_tail_and_waits_at_an_unreadable_segm
         .unwrap()
         .write_all(b"MESSAGE=torn")
         .unwrap();
-    let expected = std::fs::read(&first).unwrap();
+    let physical = std::fs::metadata(&first).unwrap().len();
+    let mut expected = journal_entry(0);
+    expected.extend_from_slice(b"MESSAGE=torn");
     std::fs::rename(&second, &held).unwrap();
     std::os::unix::fs::symlink("missing", &second).unwrap();
     let binding = binding(&spool);
@@ -616,8 +611,9 @@ async fn a_closed_stream_retains_its_failed_tail_and_waits_at_an_unreadable_segm
         .unwrap()
         .0;
     assert_eq!(cursor["segment"], 0);
-    assert_eq!(cursor["inner"]["offset"], expected.len());
-    assert!(first.exists() && second.with_extension("times").exists());
+    assert_eq!(cursor["inner"]["offset"], physical);
+    assert_eq!(cursor["inner"]["through"], expected.len());
+    assert!(first.exists() && second.is_symlink() && held.exists());
     std::fs::rename(&held, &second).unwrap();
     for (_, result) in round(&mut ctx, &mut readers, &mut rounds, mode).await {
         result.unwrap();

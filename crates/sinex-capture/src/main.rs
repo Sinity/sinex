@@ -53,6 +53,9 @@ struct Cli {
     watch: Vec<PathBuf>,
     #[arg(long, default_value_t = 2)]
     every: u64,
+    /// Drain spools and prepare them for rollback. Stop capture first.
+    #[arg(long)]
+    drain: bool,
 }
 
 fn main() -> ExitCode {
@@ -99,6 +102,11 @@ async fn run(
     // Resolved once: the unit restarts when its rendered file changes.
     let context =
         configuration.resolve(&cli.host, cli.state.join("spool"), environment, &cli.watch);
+    if cli.drain {
+        let mut bindings = discovery::spools(&context, CapturedBy::System)?;
+        bindings.extend(discovery::spools(&context, CapturedBy::Session)?);
+        return live::drain(&connection, &store, &positions, &context, bindings).await;
+    }
     live::run(
         connection,
         &store,

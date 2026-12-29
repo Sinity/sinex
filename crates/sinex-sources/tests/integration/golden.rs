@@ -109,28 +109,47 @@ fn run_case(
     )
 }
 
-// The journal fixtures describe the JSON view of the same fields that the
-// native feed supplies in export format. Byte arrays use binary framing.
+// JSON groups repeated values by name. Export writes one field per value
+// and uses a length prefix for multiline text as well as binary data.
 fn journal_export(line: &str) -> Vec<u8> {
     let mut entry = Vec::new();
     if !line.is_empty() {
         let fields: serde_json::Map<String, Value> = serde_json::from_str(line).unwrap();
         for (name, value) in fields {
-            entry.extend(name.as_bytes());
-            if let Some(text) = value.as_str() {
-                entry.push(b'=');
-                entry.extend(text.as_bytes());
-            } else {
-                let bytes: Vec<u8> = serde_json::from_value(value).unwrap();
-                entry.push(b'\n');
-                entry.extend((bytes.len() as u64).to_le_bytes());
+            let values = match value {
+                Value::Array(items) if !items.iter().all(Value::is_u64) => items,
+                one => vec![one],
+            };
+            for value in values {
+                let bytes: Vec<u8> = match value {
+                    Value::String(text) => text.into_bytes(),
+                    bytes => serde_json::from_value(bytes).unwrap(),
+                };
+                entry.extend(name.as_bytes());
+                if std::str::from_utf8(&bytes)
+                    .is_ok_and(|s| s.chars().all(|c| c == '\t' || !c.is_control()))
+                {
+                    entry.push(b'=');
+                } else {
+                    entry.push(b'\n');
+                    entry.extend((bytes.len() as u64).to_le_bytes());
+                }
                 entry.extend(bytes);
+                entry.push(b'\n');
             }
-            entry.push(b'\n');
         }
     }
     entry.push(b'\n');
     entry
+}
+
+#[devkit::test]
+fn journal_fixture_frames_each_occurrence_including_embedded_line_breaks() {
+    let row = json!({"FIELD":["a\tb", "x\n\ny", [0,255], [3,0]]});
+    assert_eq!(
+        journal_export(&row.to_string()),
+        b"FIELD=a\tb\nFIELD\n\x04\0\0\0\0\0\0\0x\n\ny\nFIELD\n\x02\0\0\0\0\0\0\0\0\xff\nFIELD\n\x02\0\0\0\0\0\0\0\x03\0\n\n"
+    );
 }
 
 #[devkit::test]
@@ -163,6 +182,13 @@ fn native_capture_preserves_the_golden_readings_at_their_new_byte_offsets() {
             }
             let (wrapped, _) = run_case(parser, &dir, &manifest);
             assert_eq!(wrapped.as_array().unwrap(), &expected, "{}", dir.display());
+            // This synthetic JSON fixture spells printable ASCII as byte
+            // values. Journal export has no memory of that JSON encoding.
+            if dir.ends_with("journald-json/byte-array-field") {
+                let field = &mut expected[0]["events"][0]["payload"]["fields"]["CUSTOM_FIELD"];
+                assert_eq!(*field, json!([104, 101, 108, 108, 111]));
+                *field = json!("hello");
+            }
             let mut offset = 0;
             for (i, row) in std::fs::read_to_string(dir.join("input"))
                 .unwrap()

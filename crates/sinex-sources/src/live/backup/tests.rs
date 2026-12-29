@@ -77,6 +77,52 @@ fn failed_or_cancelled_latched_media_remains_unavailable() {
 }
 
 #[devkit::test]
+fn a_restarted_recorder_sets_aside_interrupted_bytes_and_backup_keeps_them() {
+    let root = tempfile::tempdir().unwrap();
+    let spool = root.path();
+    let lost = media::Recording::begin(spool).unwrap();
+    let wav = lost.partial("wav");
+    let ogg = lost.partial("ogg");
+    let side = spool.join("m00000000000000000001.json");
+    std::fs::write(&wav, b"original audio").unwrap();
+    std::fs::write(&ogg, b"partial encoding").unwrap();
+    std::fs::write(&side, br#"{"kind":"audio"}"#).unwrap();
+    drop(lost);
+    let next = media::Recording::begin(spool).unwrap();
+    assert!(!wav.exists() && !ogg.exists());
+    assert!(media::complete(spool).unwrap().is_empty());
+    std::fs::write(next.partial("wav"), b"complete audio").unwrap();
+    next.publish("wav", json!({"kind":"audio"})).unwrap();
+    live_stream::mark_stopped(spool, sinex_model::Timestamp::now()).unwrap();
+    let mark = std::fs::read(spool.join(live_stream::UNABLE_FILE)).unwrap();
+    let copy = capture(None, &[media_binding(spool)], &AtomicBool::new(false)).unwrap();
+    for dir in [spool.to_owned(), copy.directory.path().join("spool/0")] {
+        assert_eq!(
+            std::fs::read(dir.join(live_stream::UNABLE_FILE)).unwrap(),
+            mark
+        );
+        let pairs = media::complete(&dir).unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(std::fs::read(&pairs[0].1).unwrap(), b"complete audio");
+        let saved = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(media::ABANDONED)
+            })
+            .unwrap()
+            .path();
+        let bytes = |path: &Path| std::fs::read(saved.join(path.file_name().unwrap())).unwrap();
+        assert_eq!(bytes(&wav), b"original audio");
+        assert_eq!(bytes(&ogg), b"partial encoding");
+        assert_eq!(bytes(&side), br#"{"kind":"audio"}"#);
+    }
+}
+
+#[devkit::test]
 fn backup_copy_restores_position_carry_and_original_spool_bytes() {
     let root = tempfile::tempdir().unwrap();
     let positions = root.path().join("positions");
@@ -133,21 +179,28 @@ fn backup_copy_restores_position_carry_and_original_spool_bytes() {
 }
 
 #[devkit::test]
-fn backup_keeps_closed_torn_bytes_and_the_indexed_prefix_of_an_open_stream() {
+fn backup_keeps_closed_torn_bytes_and_the_complete_prefix_of_an_open_stream() {
     use sinex_source_core::drivers::live_stream::{SpoolWriter, segment_records};
     use std::io::Write;
     let spool = tempfile::tempdir().unwrap();
     let at = sinex_model::Timestamp::from_unix_secs(123).unwrap();
+    let mut expected = Vec::new();
     for i in 0..2 {
-        let mut writer = SpoolWriter::open(spool.path(), Default::default()).unwrap();
+        let mut writer = SpoolWriter::open_unwatched(spool.path(), Default::default()).unwrap();
         writer.append(at, b"record\n").unwrap();
         writer.sync().unwrap();
+        let path = spool.path().join(format!("{i:012}.stream"));
+        let mut complete = std::fs::read(&path).unwrap();
         std::fs::OpenOptions::new()
             .append(true)
-            .open(spool.path().join(format!("{i:012}.stream")))
+            .open(&path)
             .unwrap()
             .write_all(b"pending")
             .unwrap();
+        if i == 0 {
+            complete.extend_from_slice(b"pending");
+        }
+        expected.push(complete);
     }
     let binding = Binding::of(
         &crate::sources::hyprland::SPEC,
@@ -156,15 +209,11 @@ fn backup_keeps_closed_torn_bytes_and_the_indexed_prefix_of_an_open_stream() {
     );
     let cut = capture(None, &[binding], &AtomicBool::new(false)).unwrap();
     let restored = cut.directory.path().join("spool/0");
-    assert_eq!(
-        std::fs::read(restored.join("000000000000.stream")).unwrap(),
-        b"record\npending"
-    );
-    assert_eq!(
-        std::fs::read(restored.join("000000000001.stream")).unwrap(),
-        b"record\n"
-    );
-    for i in 0..2 {
+    for (i, bytes) in (0u64..).zip(expected) {
+        assert_eq!(
+            std::fs::read(restored.join(format!("{i:012}.stream"))).unwrap(),
+            bytes
+        );
         let mut records = segment_records(&restored, i).unwrap();
         let first = records.next().unwrap().unwrap();
         assert_eq!(first.received, at);

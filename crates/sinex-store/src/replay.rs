@@ -8,8 +8,8 @@ use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
-/// Record the replay operation (idempotent: every sequence's transaction calls
-/// it, so the row exists once any sequence commits).
+/// Accept the immutable replay scope once before applying any ranges.
+/// A producer may retry acceptance after a refused replacement.
 pub async fn begin(
     conn: &mut PgConnection,
     operation: OperationId,
@@ -92,6 +92,7 @@ pub async fn next_record(
 pub async fn advance(
     conn: &mut PgConnection,
     operation: OperationId,
+    actor: &str,
     root: Uuid,
     range: std::ops::Range<Option<RecordLocation>>,
 ) -> Result<bool> {
@@ -101,11 +102,22 @@ pub async fn advance(
     let moved = sqlx::query!(
         "UPDATE core.operations SET progress = CASE WHEN $4::jsonb IS NULL
            THEN progress - $2::text ELSE jsonb_set(progress, ARRAY[$2::text], $4) END
-         WHERE id=$1 AND (progress -> $2::text) IS NOT DISTINCT FROM $3::jsonb
+         WHERE id=$1 AND kind='replay' AND actor=$6 AND (progress -> $2::text) IS NOT DISTINCT FROM $3::jsonb
            AND NOT EXISTS (SELECT FROM core.replayed_sequences WHERE operation_id=$1 AND first_part=$5)",
-        operation.0, key, start, end, root,
+        operation.0, key, start, end, root, actor,
     ).execute(&mut *conn).await?.rows_affected();
     if moved == 0 {
+        // Only a concurrent continuation of this same operation can be
+        // stale. An absent operation or a different actor is a refusal.
+        let accepted = sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT FROM core.operations WHERE id=$1 AND kind='replay' AND actor=$2) AS "accepted!""#,
+            operation.0, actor,
+        ).fetch_one(&mut *conn).await?;
+        if !accepted {
+            return Err(crate::Error::Invalid(
+                "replay operation or actor differs".into(),
+            ));
+        }
         return Ok(false);
     }
     if range.end.is_none() {
@@ -249,7 +261,10 @@ pub struct Stored {
     /// `None` for a material stored with no parser, which replay cannot read.
     pub parser: Option<String>,
     pub parser_version: Option<i32>,
-    pub manifest: sinex_model::Manifest,
+    /// Only the role, predecessor cut and facts needed to detect a trailing
+    /// SQLite full pass. The last range alone establishes the end of records.
+    pub overview: sinex_model::Manifest,
+    pub manifest_hash: Vec<u8>,
     pub binding: Option<String>,
     pub host: Option<String>,
     /// The outside producer that sent the material through the ingress, and
@@ -320,7 +335,16 @@ pub async fn materials_of(
 ) -> Result<Vec<Stored>> {
     sqlx::query!(
         r#"SELECT m.id AS "id!", m.input_id, m.previous_part_id, m.part_index AS "part_index!", m.blob AS "blob!",
-                  m.length AS "length!", m.parser, m.parser_version, m.manifest AS "manifest!",
+                  m.length AS "length!", m.parser, m.parser_version,
+                  sha256(convert_to(m.manifest::text, 'UTF8')) AS "manifest_hash!",
+                  jsonb_strip_nulls(jsonb_build_object(
+                    'role', m.manifest->'role',
+                    'previous_through', m.manifest->'previous_through',
+                    'database_generation', m.manifest->'database_generation',
+                    'records', CASE WHEN m.manifest ? 'database_generation' AND m.manifest ? 'records'
+                       THEN CASE WHEN m.manifest->'records' = '[]'::jsonb THEN '[]'::jsonb
+                            ELSE jsonb_build_array(m.manifest->'records'-> -1) END END
+                  )) AS "overview!",
                   i.binding AS "binding?", i.host AS "host?", m.status AS "status!",
                   f.producer AS "producer?", f.source_name AS "producer_source?"
            FROM raw.material_state m LEFT JOIN raw.inputs i ON i.id = m.input_id
@@ -346,7 +370,8 @@ pub async fn materials_of(
         length: r.length,
         parser: r.parser,
         parser_version: r.parser_version,
-        manifest: serde_json::from_value(r.manifest)
+        manifest_hash: r.manifest_hash,
+        overview: serde_json::from_value(r.overview)
             .map_err(|e| crate::Error::Invalid(format!("material {}: manifest: {e}", r.id)))?,
         binding: r.binding,
         host: r.host,
@@ -358,6 +383,28 @@ pub async fn materials_of(
         })
     })
     .collect()
+}
+
+/// Load record ranges and capture times only when the parser needs this
+/// part. Never mix the planning metadata with a changed manifest.
+pub async fn manifest(
+    conn: &mut PgConnection,
+    id: Uuid,
+    expected: &[u8],
+) -> Result<sinex_model::Manifest> {
+    let row = sqlx::query!(
+        r#"SELECT manifest AS "manifest!: sqlx::types::Json<sinex_model::Manifest>"
+           FROM raw.material_state WHERE id=$1 AND status <> 'tombstoned'
+             AND sha256(convert_to(manifest::text, 'UTF8'))=$2"#,
+        id,
+        expected,
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| {
+        crate::Error::Invalid(format!("replay material {id} changed or is unavailable"))
+    })?;
+    Ok(row.manifest.0)
 }
 
 /// The inputs of the given materials.

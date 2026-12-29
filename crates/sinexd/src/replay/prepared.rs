@@ -76,10 +76,10 @@ struct Chunk {
 struct Cuts {
     chunks: Vec<Chunk>,
     by_material: HashMap<MaterialId, std::ops::Range<usize>>,
-    offers: HashMap<blake3::Hash, usize>,
+    offers: HashMap<[u8; 16], usize>,
 }
 
-fn identity(source: &str, kind: &str, key: &str) -> blake3::Hash {
+fn identity(source: &str, kind: &str, key: &str) -> [u8; 16] {
     // A collision only joins two transactions. Admission still uses the
     // complete keys. No payload or plaintext key is saved in this index.
     let mut hash = blake3::Hasher::new();
@@ -88,7 +88,9 @@ fn identity(source: &str, kind: &str, key: &str) -> blake3::Hash {
         .update(kind.as_bytes())
         .update(&[0])
         .update(key.as_bytes());
-    hash.finalize()
+    hash.finalize().as_bytes()[..16]
+        .try_into()
+        .expect("16-byte prefix")
 }
 
 impl Cuts {
@@ -201,9 +203,12 @@ impl Builder {
     pub(super) fn finish(
         mut self,
         operation: sinex_model::OperationId,
-        scope: ReplayScope,
+        mut scope: ReplayScope,
         failed_records: Vec<RecordLocation>,
     ) -> Result<Plan> {
+        scope
+            .materials
+            .retain(|material| self.cuts.by_material.contains_key(material));
         for failed in failed_records {
             let index = self
                 .cuts
@@ -290,13 +295,17 @@ impl Plan {
         let selected = &chunks[begin..end];
         let start = (begin > 0).then(|| chunks[begin].start);
         let next = chunks.get(end).map(|c| c.start);
-        let mut scope = self.scope.clone();
-        scope.materials.retain(|material| {
-            self.cuts
-                .by_material
-                .get(material)
-                .is_some_and(|span| span.start < end && span.end > begin)
-        });
+        // Material spans and the archive selection are in parser order.
+        // Locate this range without cloning or walking the whole selection.
+        let materials = &self.scope.materials;
+        let first = materials.partition_point(|m| self.cuts.by_material[m].end <= begin);
+        let past = materials.partition_point(|m| self.cuts.by_material[m].start < end);
+        let scope = ReplayScope {
+            materials: materials[first..past].to_vec(),
+            event_types: self.scope.event_types.clone(),
+            from: self.scope.from,
+            until: self.scope.until,
+        };
         let lower = start.filter(|s| Some(&s.material) == scope.materials.first());
         let upper = next.filter(|s| Some(&s.material) == scope.materials.last());
         let offset = |at: RecordLocation| {

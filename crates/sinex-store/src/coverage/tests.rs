@@ -10,19 +10,6 @@ use sinex_model::{
 use sqlx::Connection;
 use uuid::Uuid;
 
-#[devkit::test]
-fn native_bounds_round_up_in_absolute_time() {
-    let hour = OffsetDateTime::from_unix_timestamp(1_789_372_800).unwrap();
-    let local = hour.to_offset(time::UtcOffset::from_hms(2, 0, 0).unwrap());
-    assert_eq!(
-        first_id(local),
-        Uuid::from_u128(0x01a0_9eee_1c00_7000_8000_0000_0000_0000)
-    );
-    let next = Uuid::from_u128(0x01a0_9eee_1c01_7000_8000_0000_0000_0000);
-    assert_eq!(first_id(hour + time::Duration::nanoseconds(1)), next);
-    assert_eq!(first_id(hour + time::Duration::milliseconds(1)), next);
-}
-
 /// Take the coverage model from its position to the newest commit.
 async fn catch_up(conn: &mut PgConnection) -> i64 {
     let after = crate::commit_log::consumer_position(conn, CONSUMER)
@@ -475,4 +462,136 @@ async fn an_inclusive_end_includes_the_hour_starting_there(db: devkit::pg::TestD
         "events where event_type = command.executed AND when >= 2026-09-14 07:00 AND when <= 2026-09-14 08:00").await;
     let source = &facet.sources[0];
     assert_eq!((total, source.hours, source.captured_hours), (1, 2, 1));
+}
+
+/// All three sources share a chunk. The old source has just one contact
+/// before the query, the pair has two, and dense reports every other second.
+async fn native_contacts(conn: &mut PgConnection) {
+    sqlx::raw_sql(
+        "SET TIME ZONE 'Europe/Warsaw';
+         INSERT INTO registry.sources(name,shapes,version,event_types,purpose,expectation,silent_after)
+         SELECT name,ARRAY['live-stream'],1,ARRAY['fixture.contact'],'synthetic','continuous',interval '1 hour'
+         FROM unnest(ARRAY['test.old','test.pair','test.dense']) s(name);
+         INSERT INTO core.events(id,event_type,kind_version,source,run_id,material_id,record_offset,
+            ts_quality,commit_seq,payload,reading_order,record_hash,class)
+         SELECT (lpad(to_hex(1789372800000::bigint + n * 1000),12,'0') ||
+                CASE WHEN n = 14400 THEN '7fffbfffffffffffffff' ELSE '70008000000000000000' END)::uuid,
+            'fixture.contact',1,
+            CASE WHEN n IN (0,14400) THEN 'test.pair' WHEN n = 2 THEN 'test.old'
+                 WHEN n % 2 = 0 THEN 'test.dense' ELSE 'test.unrelated' END,
+            uuidv7(),uuidv7(),0,'unknown',n+1,'{}',1,decode(repeat('01',32),'hex'),
+            CASE WHEN n = 14400 THEN 'guarded' ELSE 'open' END
+         FROM generate_series(0,14400) n;
+         INSERT INTO core.source_counts(source, events, last_seen)
+           SELECT source, count(*), max(ts_coided) FROM core.events GROUP BY source;
+         INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason)
+           SELECT id,14402,true,'archive' FROM core.events WHERE commit_seq=14401;
+         INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason)
+           SELECT id,14403,false,'restore' FROM core.events WHERE commit_seq=14401;
+         UPDATE core.counters SET value=14403 WHERE name='commit_seq';
+         ANALYZE core.events; ANALYZE core.source_counts;",
+    )
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+#[devkit::test]
+async fn only_the_last_visible_native_contact_can_start_a_stall(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    native_contacts(&mut conn).await;
+    let scope = CoverageScope {
+        from: "2026-09-14T08:00:00Z".parse().unwrap(),
+        to: "2026-09-14T15:00:00Z".parse().unwrap(),
+        kinds: None,
+        sources: Some(["test.pair".to_owned()].into()),
+    };
+    let before = "2026-09-14T11:00:00Z".parse().unwrap();
+    // Two admissions at 08:00 and 12:00 do not give a history of native
+    // contacts. Never infer a gap between them, even at an older cut.
+    for (cut, grants, now, expected) in [
+        (14_400, "guarded", scope.to, 0),
+        (14_401, "guarded", before, 0),
+        (14_401, "", scope.to, 0),
+        (14_401, "guarded", scope.to, 2),
+        (14_402, "guarded", scope.to, 0),
+        (14_403, "guarded", scope.to, 2),
+    ] {
+        crate::query::set_grants(&mut conn, grants).await.unwrap();
+        let reply = facet(&mut conn, &scope, cut, 14_403, now).await.unwrap();
+        let row = &reply.sources[0];
+        assert_eq!(
+            (row.gap_hours, row.empty_hours, row.unknown_hours),
+            (expected, 0, 7 - expected),
+            "at {cut} with {grants}"
+        );
+        if expected > 0 {
+            assert_eq!(row.gaps.len(), 1);
+            assert_eq!(
+                row.gaps[0].from.as_deref(),
+                Some("2026-09-14T13:00:00.000001Z")
+            );
+            assert!(row.gaps[0].to.is_none());
+        } else {
+            assert!(row.gaps.is_empty());
+        }
+    }
+}
+
+#[devkit::test]
+async fn native_contact_work_does_not_follow_the_size_of_the_window(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    native_contacts(&mut conn).await;
+    let sources = ["test.dense".to_owned(), "test.old".to_owned()];
+    let from = OffsetDateTime::from_unix_timestamp(1_789_372_800 + 3600).unwrap();
+    let to = from + time::Duration::hours(6);
+    let cut = 14_403_i64;
+    let intervals = evidence(&mut conn, &sources, from, to, to, cut)
+        .await
+        .unwrap();
+    assert_eq!(intervals.len(), 2);
+    assert!(intervals.iter().all(|i| i.stalled && i.end.is_none()));
+    assert_eq!(intervals[1].source, "test.old");
+    assert_eq!(
+        text(micros(intervals[1].start)),
+        "2026-09-14T09:00:02.000001Z"
+    );
+
+    // Explain the checked query actually run above with the same bindings.
+    let sql: String = sqlx::query_scalar(
+        "SELECT statement FROM pg_prepared_statements WHERE statement LIKE 'WITH policy AS (%'",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let plan: serde_json::Value = sqlx::query_scalar(&format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON, TIMING OFF) {sql}"
+    ))
+    .bind(sources.as_slice())
+    .bind(from)
+    .bind(to)
+    .bind(to)
+    .bind(cut)
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let mut work = 0.0;
+    let mut nodes = vec![&plan[0]["Plan"]];
+    while let Some(node) = nodes.pop() {
+        if node["Relation Name"]
+            .as_str()
+            .is_some_and(|r| r == "events" || r.starts_with("_hyper_"))
+        {
+            work += (node["Actual Rows"].as_f64().unwrap()
+                + node["Rows Removed by Filter"].as_f64().unwrap_or_default())
+                * node["Actual Loops"].as_f64().unwrap();
+        }
+        if let Some(children) = node["Plans"].as_array() {
+            nodes.extend(children);
+        }
+    }
+    assert!(
+        (1.0..=8.0).contains(&work),
+        "event rows visited: {work}; {plan}"
+    );
 }

@@ -279,7 +279,7 @@ fn state_change(entry: &JournalEntry) -> Option<JournalReading> {
 fn read_export(
     input: &mut impl BufRead,
     raw: &mut Vec<u8>,
-    mut visit: impl FnMut(&str, &[u8], bool),
+    mut visit: impl FnMut(&str, &[u8]),
 ) -> io::Result<bool> {
     let truncated = || io::Error::new(io::ErrorKind::UnexpectedEof, "incomplete journal entry");
     loop {
@@ -291,8 +291,8 @@ fn read_export(
         if header.is_empty() {
             return Ok(true);
         }
-        let (end, value, binary) = if let Some(eq) = header.iter().position(|&b| b == b'=') {
-            (start + eq, &header[eq + 1..], false)
+        let (end, value) = if let Some(eq) = header.iter().position(|&b| b == b'=') {
+            (start + eq, &header[eq + 1..])
         } else {
             let end = raw.len() - 1;
             let mut size = [0; 8];
@@ -315,11 +315,11 @@ fn read_export(
                 ));
             }
             raw.push(b'\n');
-            (end, &raw[data..raw.len() - 1], true)
+            (end, &raw[data..raw.len() - 1])
         };
         let name = std::str::from_utf8(&raw[start..end])
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        visit(name, value, binary);
+        visit(name, value);
     }
 }
 
@@ -327,12 +327,22 @@ fn repeated(value: &Value) -> bool {
     matches!(value, Value::Array(values) if !values.iter().all(Value::is_u64))
 }
 
+/// systemd's JSON view allows LF and TAB, but rejects other control
+/// characters and Unicode noncharacters. Export uses length framing even
+/// for printable text containing a newline.
+fn printable(c: char) -> bool {
+    matches!(c, '\n' | '\t')
+        || (!c.is_control()
+            && !matches!(c, '\u{fdd0}'..='\u{fdef}')
+            && (c as u32 & 0xfffe) != 0xfffe)
+}
+
 fn export_fields(mut bytes: &[u8]) -> Result<Map<String, Value>, RecordError> {
     use serde_json::map::Entry;
     let mut fields = Map::new();
-    let found = read_export(&mut bytes, &mut Vec::new(), |name, data, binary| {
+    let found = read_export(&mut bytes, &mut Vec::new(), |name, data| {
         let value = match std::str::from_utf8(data) {
-            Ok(text) if !binary && !text.contains('\0') => Value::String(text.to_owned()),
+            Ok(text) if text.chars().all(printable) => Value::String(text.to_owned()),
             _ => Value::Array(data.iter().copied().map(Value::from).collect()),
         };
         match fields.entry(name) {
@@ -588,7 +598,7 @@ fn last_spooled_cursor(spool: &Path) -> std::io::Result<Option<String>> {
 
 fn entry_cursor(mut entry: &[u8]) -> io::Result<Option<String>> {
     let mut cursor = None;
-    read_export(&mut entry, &mut Vec::new(), |name, value, _| {
+    read_export(&mut entry, &mut Vec::new(), |name, value| {
         if name == "__CURSOR" && !value.is_empty() {
             cursor = std::str::from_utf8(value).ok().map(str::to_owned);
         }
@@ -717,7 +727,7 @@ fn spool_entries(
         reader,
         writer,
         sync_every,
-        |mut reader, raw| read_export(&mut reader, raw, |_, _, _| {}),
+        |mut reader, raw| read_export(&mut reader, raw, |_, _| {}),
         |raw| {
             if let Some(cursor) = entry_cursor(raw)? {
                 save_resume_cursor(spool, &cursor)?;

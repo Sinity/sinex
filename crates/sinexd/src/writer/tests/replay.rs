@@ -4,7 +4,6 @@ fn sequence(batches: Vec<Batch>) -> ReplaySequence {
     ReplaySequence {
         operation: OperationId::new(),
         actor: "test".into(),
-        scope: serde_json::json!({}),
         root: uuid::Uuid::now_v7(),
         mode: ReplayMode::Apply,
         batches: crate::replay::prepared::Batches::ready(batches),
@@ -19,8 +18,16 @@ async fn disconnected_queued_replay_never_admits_its_prepared_events(db: devkit:
     let [offered] = batches(&mut connection, ["disconnected-replay"]).await;
     let (handle, mut queues) = channels();
     let replay_handle = handle.clone();
-    let replaying =
-        tokio::spawn(async move { replay_handle.replay(sequence(vec![offered])).await });
+    let request = sequence(vec![offered]);
+    sinex_store::replay::begin(
+        &mut connection,
+        request.operation,
+        &request.actor,
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    let replaying = tokio::spawn(async move { replay_handle.replay(request).await });
     // Receive the queued job before disconnecting its caller. Put that
     // same job back, then run the real writer after cancellation is certain.
     let job = queues.derived.recv().await.unwrap();
@@ -77,6 +84,15 @@ async fn a_later_prepared_batch_refusal_rolls_back_the_entire_replay_range(
     }
     let request = sequence(vec![early, refused]);
     let operation = request.operation;
+    handle
+        .record_replay(
+            operation,
+            request.actor.clone(),
+            serde_json::json!({}),
+            vec![],
+        )
+        .await
+        .unwrap();
     assert!(matches!(
         handle.replay(request).await,
         Err(WriteError::InvalidData(code)) if code == "22P05"

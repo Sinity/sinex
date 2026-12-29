@@ -192,8 +192,8 @@ pub(crate) async fn sample(
     }
     // A sample is rare and small; sync it now rather than leaving up to a
     // segment's age of samples in the page cache, off the async workers.
-    if let Some((data, times)) = writer.sync_later()? {
-        tokio::task::spawn_blocking(move || data.sync_data().and_then(|()| times.sync_data()))
+    if let Some(data) = writer.sync_later()? {
+        tokio::task::spawn_blocking(move || data.sync_data())
             .await
             .map_err(std::io::Error::other)??;
     }

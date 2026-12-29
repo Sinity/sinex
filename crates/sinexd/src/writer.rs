@@ -153,7 +153,6 @@ impl From<WriteError> for command_surface::Failure {
 pub(crate) struct ReplaySequence {
     pub operation: OperationId,
     pub actor: String,
-    pub scope: Value,
     /// The sequence's first material, journaled when the sequence commits.
     pub root: uuid::Uuid,
     pub mode: ReplayMode,
@@ -164,7 +163,10 @@ pub(crate) struct ReplaySequence {
 pub(crate) enum ReplayMode {
     Compare,
     Apply,
-    Producer(Box<crate::ingress::replay::CheckedReplay>),
+    Producer {
+        ingress: Box<crate::ingress::replay::CheckedReplay>,
+        scope: Value,
+    },
 }
 
 type Reply<T> = oneshot::Sender<Result<T, WriteError>>;
@@ -1698,7 +1700,7 @@ async fn replay_sequence(
     let started = Instant::now();
     let refuse = |e: &dyn std::fmt::Display| WriteError::Refused(e.to_string());
     (sequence.check)().map_err(|e| refuse(&e))?;
-    if let ReplayMode::Producer(ingress) = &sequence.mode {
+    if let ReplayMode::Producer { ingress, scope } = &sequence.mode {
         let mut scope_tx = connection.begin().await?;
         if let Some(recorded) = crate::ingress::replay::recorded(&mut scope_tx, ingress)
             .await
@@ -1712,17 +1714,11 @@ async fn replay_sequence(
             .map_err(crate::ingress::Check::write_error)?;
         // A refused replacement keeps its authorised scope, so another parse
         // cannot reuse that operation. Event changes still commit together.
-        replay::begin(
-            &mut scope_tx,
-            sequence.operation,
-            &sequence.actor,
-            &sequence.scope,
-        )
-        .await?;
+        replay::begin(&mut scope_tx, sequence.operation, &sequence.actor, scope).await?;
         scope_tx.commit().await?;
     }
     let mut tx = connection.begin().await?;
-    if let ReplayMode::Producer(ingress) = &sequence.mode {
+    if let ReplayMode::Producer { ingress, .. } = &sequence.mode {
         if let Some(recorded) = crate::ingress::replay::recorded(&mut tx, ingress)
             .await
             .map_err(crate::ingress::Check::write_error)?
@@ -1734,22 +1730,27 @@ async fn replay_sequence(
             .await
             .map_err(crate::ingress::Check::write_error)?;
     }
-    let ack_number = if matches!(sequence.mode, ReplayMode::Producer(_)) {
+    let ack_number = if matches!(sequence.mode, ReplayMode::Producer { .. }) {
         Some(sinex_store::commit_log::reserve_frame_number(&mut tx).await?)
     } else {
         None
     };
-    replay::begin(
-        &mut tx,
-        sequence.operation,
-        &sequence.actor,
-        &sequence.scope,
-    )
-    .await?;
+    if matches!(sequence.mode, ReplayMode::Compare) {
+        // The archive references an operation, but a preview never commits
+        // it. Its temporary row needs no selection or parser metadata.
+        replay::begin(
+            &mut tx,
+            sequence.operation,
+            &sequence.actor,
+            &serde_json::json!({}),
+        )
+        .await?;
+    }
     if matches!(sequence.mode, ReplayMode::Apply)
         && !replay::advance(
             &mut tx,
             sequence.operation,
+            &sequence.actor,
             sequence.root,
             sequence.batches.range(),
         )
@@ -1783,7 +1784,7 @@ async fn replay_sequence(
         };
         outcomes.push(outcome);
     }
-    let diff = if matches!(sequence.mode, ReplayMode::Producer(_)) {
+    let diff = if matches!(sequence.mode, ReplayMode::Producer { .. }) {
         Diff::default()
     } else {
         let admitted: Vec<uuid::Uuid> = outcomes
@@ -1792,7 +1793,7 @@ async fn replay_sequence(
             .collect();
         replay::diff(&mut tx, sequence.operation, archived_after, &admitted).await?
     };
-    if let ReplayMode::Producer(ingress) = &sequence.mode {
+    if let ReplayMode::Producer { ingress, .. } = &sequence.mode {
         crate::ingress::replay::finish(
             &mut tx,
             ingress,

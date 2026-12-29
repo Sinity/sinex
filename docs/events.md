@@ -198,7 +198,7 @@ Manifests, runs and [operations](lifecycle.md#operations-and-actors) are three d
 
 ### Parser versions
 
-A new parser version applies to newly staged material. Records that the new version may now read and that have **no live reading** (record failures, materials staged without a parser) are read again automatically; nothing is archived by that, since nothing was live. Reading again records that have live readings is a [replay](lifecycle.md#replay), an operation, compared first with `--dry-run`.
+A new parser version applies to newly staged material. A version change alone never retries failed records or replaces live readings. To read stored material again, use an explicit [replay](lifecycle.md#replay) and compare the result first with `--dry-run`. A material with no recorded parser cannot be replayed.
 
 ### Derivation versions
 

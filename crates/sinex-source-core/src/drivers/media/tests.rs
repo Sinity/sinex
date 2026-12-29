@@ -167,3 +167,66 @@ fn staged_segments_stay_in_the_spool_and_require_regular_paths() {
         std::fs::rename(target, path).unwrap();
     }
 }
+
+#[devkit::test]
+fn rollback_preserves_lineage_and_the_old_reader_accepts_its_first_timestamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path();
+    let mut media = Media {
+        staged: None,
+        spool: spool.to_owned(),
+        input: InputRef {
+            kind: "media".into(),
+            locator: "audio".into(),
+            host: "h".into(),
+        },
+    };
+    let recording = Recording::begin(spool).unwrap();
+    std::fs::write(recording.partial("wav"), b"new").unwrap();
+    let mut cursor = Value::Null;
+    assert!(
+        prepare_rollback(spool, &mut cursor).is_err(),
+        "still recording"
+    );
+    recording.publish("wav", json!({"kind":"audio"})).unwrap();
+    let first = media.poll(&cursor).unwrap().material.unwrap();
+    cursor = (first.cursor_at)(3).unwrap();
+    assert!(
+        prepare_rollback(spool, &mut cursor).is_err(),
+        "pair not drained"
+    );
+    assert_eq!(media.committed(&cursor).unwrap(), 1);
+    prepare_rollback(spool, &mut cursor).unwrap();
+    prepare_rollback(spool, &mut cursor).unwrap();
+    let prior: Cursor = serde_json::from_value(cursor.clone()).unwrap();
+    assert_eq!(prior.material, Some(first.id));
+    assert_eq!(prior.part_index, 0);
+
+    let stem = "01798546512000000000-01798546513000000000.audio";
+    std::fs::write(spool.join(format!("{stem}.json")), "{}").unwrap();
+    std::fs::write(spool.join(format!("{stem}.wav")), b"older binary").unwrap();
+    // The previous reader polls only stems > last and removes everything
+    // <= last. Neither test knows about numbered recordings.
+    let pairs = complete(spool).unwrap();
+    let readable = pairs
+        .iter()
+        .find(|(name, _)| prior.last.as_ref().is_none_or(|last| name > last));
+    assert_eq!(readable.unwrap().0, stem);
+    assert!(
+        !pairs
+            .iter()
+            .any(|(name, _)| prior.last.as_ref().is_some_and(|last| name <= last))
+    );
+    let next = media.poll(&cursor).unwrap().material.unwrap();
+    assert_eq!(next.previous_part, Some(first.id));
+    assert_eq!(next.part_index, 1);
+    assert_eq!(next.bytes, b"older binary");
+    assert_eq!(media.committed(&(next.cursor_at)(12).unwrap()).unwrap(), 1);
+    // Going forward again must not reuse the number of the first segment.
+    let resumed = Recording::begin(spool).unwrap();
+    assert!(
+        resumed
+            .partial("wav")
+            .ends_with("m00000000000000000002.wav.partial")
+    );
+}
