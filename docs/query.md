@@ -218,12 +218,16 @@ sinex 'events where event_type = command.executed | agg sum(payload.duration_ns)
 - An unknown value stays unknown (null), and an unknown list stays unknown.
 - Completion offers field names with their types at each position.
 
-An event query at a past commit position counts captured UTC hours from
-readings admitted through that position, including the retained time and
+The coverage facet reports the earlier of the requested commit position and
+the hourly consumer’s progress in `through`. At an earlier cut it subtracts
+later admissions from the hourly counts, including the retained time and
 kind of a tombstoned reading. A later backfill cannot fill an earlier gap.
 Even for a partial hour, a reading anywhere in that hour establishes capture.
 The time filter still restricts the event rows themselves.
-Current answers use the hourly aggregate and report its progress in `through`.
+Current answers use the hourly aggregate directly.
+When later admissions could account for every live reading of an unregistered
+source and no earlier captured hour remains, historical discovery omits it,
+even if it once had archived gaps or untimed readings alone.
 
 ## Clocks and the logical day
 

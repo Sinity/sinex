@@ -174,6 +174,57 @@ async fn an_empty_answer_over_an_unobserved_interval_is_unknown(db: devkit::pg::
     assert_eq!(named.sources[0].unknown_hours, 1);
 }
 
+#[devkit::test]
+async fn a_continued_page_keeps_its_hours_after_another_commit(db: devkit::pg::TestDatabase) {
+    let mut admit = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let ids = admit_commands(&mut admit, &[("first", "/")]).await;
+    catch_up(&mut conn).await;
+    let query = "events where when >= 2026-09-14 08:00 AND when < 2026-09-14 10:00 | sort by when";
+    let ctx = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
+    let mut page = crate::query::Page {
+        size: Some(1),
+        total: true,
+        cursor: None,
+    };
+    let first = crate::query::run(&mut conn, query, None, &ctx, &page)
+        .await
+        .unwrap();
+    page.cursor = Some(first.page.cursor.unwrap());
+    let before = first.coverage.unwrap();
+    assert_eq!(before.sources.len(), 2);
+    assert!(before.sources.iter().all(|s| s.captured_hours == 1));
+
+    // Keep an occupied hour, add another, then remove its reading's payload.
+    let later = admit_commands_at(&mut admit, &[("same", "/"), ("later", "/")], 1, |i| {
+        Timestamp::from_unix_secs(1_789_372_800 + i as i64 * 3600).unwrap()
+    })
+    .await;
+    catch_up(&mut conn).await;
+    let next = crate::query::run(&mut conn, query, None, &ctx, &page)
+        .await
+        .unwrap();
+    assert_eq!((next.total, next.rows.len()), (2, 1));
+    assert_eq!(next.coverage.unwrap(), before);
+    // Tombstoning invalidates cursors. Check the original cut explicitly.
+    tombstone(&mut conn, later[1].1).await;
+    for act in [Act::Archive, Act::Restore] {
+        let result = crate::lifecycle::tests::move_events(
+            &mut conn,
+            act,
+            vec![EventId(ids[0].1)],
+            &NoDerivations,
+        )
+        .await;
+        assert!(matches!(result, Ended::Ok { .. }));
+    }
+    catch_up(&mut conn).await;
+    let old = format!("{query} | as of seq {}", before.through);
+    assert_eq!(facet_of(&mut conn, &old).await.1, before);
+}
+
 /// A recorded gap keeps its interval and reason after a later read admits
 /// readings from inside it: the hour those readings fill is captured, the
 /// rest of the gap stays a gap, and nothing past it is invented.
@@ -439,11 +490,16 @@ async fn a_later_source_does_not_join_a_historical_answer(db: devkit::pg::TestDa
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     admit_gap(&mut admit).await;
     let position = catch_up(&mut conn).await;
+    let all = "events where when >= 2026-09-14 08:00 AND when < 2026-09-14 12:00";
+    let (_, original) = facet_of(&mut conn, all).await;
+    assert_eq!(original.sources.len(), 1);
     let query = "events where event_type = command.executed AND when >= 2026-09-14 08:00 AND when < 2026-09-14 12:00";
     let (_, before) = facet_of(&mut conn, query).await;
     assert!(before.sources.is_empty());
     admit_commands(&mut admit, &[("later", "/")]).await;
     catch_up(&mut conn).await;
+    let past = format!("{all} | as of seq {position}");
+    assert_eq!(facet_of(&mut conn, &past).await.1, original);
     let (_, earlier) = facet_of(&mut conn, &format!("{query} | as of seq {position}")).await;
     assert_eq!(earlier, before);
     sqlx::query("DELETE FROM core.coverage_hours")
@@ -454,7 +510,58 @@ async fn a_later_source_does_not_join_a_historical_answer(db: devkit::pg::TestDa
         .await
         .unwrap();
     let (_, earlier) = facet_of(&mut conn, &format!("{query} | as of seq {position}")).await;
-    assert_eq!(earlier, before);
+    assert_eq!(
+        earlier,
+        CoverageFacet {
+            through: 0,
+            ..before
+        }
+    );
+    let (_, lagging) = facet_of(&mut conn, &past).await;
+    assert_eq!(
+        lagging,
+        CoverageFacet {
+            through: 0,
+            ..original
+        }
+    );
+}
+
+/// No historical source counter distinguishes an archived gap alone
+/// from a source first observed after the cut. Neither supplies an hour.
+#[devkit::test]
+async fn an_archived_gap_alone_cannot_establish_a_discovered_source(db: devkit::pg::TestDatabase) {
+    let mut admit = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    admit_gap(&mut admit).await;
+    let id: Uuid =
+        sqlx::query_scalar("SELECT id FROM core.events WHERE event_type = 'capture.gap'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    let ended = crate::lifecycle::tests::move_events(
+        &mut conn,
+        Act::Archive,
+        vec![EventId(id)],
+        &NoDerivations,
+    )
+    .await;
+    assert!(matches!(ended, Ended::Ok { .. }));
+    let cut = catch_up(&mut conn).await;
+    admit_commands(&mut admit, &[("later", "/")]).await;
+    catch_up(&mut conn).await;
+    let range = format!("when >= 2026-09-14 08:00 AND when < 2026-09-14 12:00 | as of seq {cut}");
+    let (_, all) = facet_of(&mut conn, &format!("events where {range}")).await;
+    assert!(all.sources.is_empty(), "{all:?}");
+    let (_, named) = facet_of(
+        &mut conn,
+        &format!("events where source = terminal.atuin AND {range}"),
+    )
+    .await;
+    assert_eq!(named.sources.len(), 1);
+    assert_eq!(named.sources[0].unknown_hours, 4);
 }
 
 #[devkit::test]
