@@ -163,7 +163,7 @@ sinex note 'check bench disk' --when here
 The first argument is classified locally from declarations and the cached catalog, in
 order: nothing; `-` for references on standard input; command; verb; saved query name;
 unit; a complete time expression; path or URL; reference; query text; plain-word
-search. A time must consume the whole argument, so `'yesterday | where source:desktop.*'`
+search. A time must consume the whole argument, so `'yesterday | where source ^ "desktop."'`
 is a query. A reserved word can be searched with inner quotes (`sinex '"status"'`).
 
 Each verb takes its declared number of words; required text stays text even when it

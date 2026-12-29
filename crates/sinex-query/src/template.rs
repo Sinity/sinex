@@ -208,7 +208,34 @@ pub fn parse(text: &str, ctx: &Context) -> Result<Template, QueryError> {
     if !is_command(text) {
         return Ok(Template::query(super::syntax::parse(text, ctx)?));
     }
-    if !command.eq_ignore_ascii_case("recall") {
+    let recall = command.eq_ignore_ascii_case("recall");
+    let (subject, tail) = split_subject(arguments.trim());
+    let source = if recall && subject.trim().eq_ignore_ascii_case("latest") {
+        "shell-sessions"
+    } else {
+        "events"
+    };
+    let parse_tail = || {
+        super::syntax::parse(&format!("{source} {tail}"), ctx).map_err(|mut error| {
+            // Diagnostics must refer to the command the caller actually
+            // wrote. A walk cannot accept a relation filter at all.
+            let prefix = &text[..text.len() - tail.len()];
+            error.at = error
+                .at
+                .and_then(|at| at.checked_sub(source.len() + 1))
+                .map(|at| prefix.len() + at);
+            if let Some(help) = &mut error.help {
+                help.suggestion = help
+                    .suggestion
+                    .as_deref()
+                    .filter(|_| recall)
+                    .and_then(|query| query.strip_prefix(source)?.strip_prefix(' '))
+                    .map(|fixed| format!("{prefix}{fixed}"));
+            }
+            error
+        })
+    };
+    if !recall {
         let direction = if command.eq_ignore_ascii_case("trace") {
             Direction::Trace
         } else if command.eq_ignore_ascii_case("parents") {
@@ -216,24 +243,17 @@ pub fn parse(text: &str, ctx: &Context) -> Result<Template, QueryError> {
         } else {
             Direction::Descendants
         };
-        let (reference, tail) = split_subject(arguments.trim());
-        let reference = reference.trim();
+        let reference = subject.trim();
         parse_reference(reference)?;
         return Ok(Template {
-            relation: super::syntax::parse(&format!("events {tail}"), ctx)?,
+            relation: parse_tail()?,
             operation: Some(Operation::Walk {
                 direction,
                 reference: reference.into(),
             }),
         });
     }
-    let (subject, tail) = split_subject(arguments.trim());
-    let source = if subject.trim().eq_ignore_ascii_case("latest") {
-        "shell-sessions"
-    } else {
-        "events"
-    };
-    let mut relation = super::syntax::parse(&format!("{source} {tail}"), ctx)?;
+    let mut relation = parse_tail()?;
     let (subject, radius) = subject
         .split_once('±')
         .map_or((subject.trim(), None), |(subject, radius)| {

@@ -213,6 +213,12 @@ impl Resolved {
             if saved.query.contains('*')
                 && let Err(mut error) = template::parse(&saved.query, ctx)
                 && error.kind == QueryErrorKind::Language(query_language::ErrorKind::BadValue)
+                && let Some(at) = error.at
+                && saved
+                    .query
+                    .trim()
+                    .get(at..at + error.length)
+                    .is_some_and(|span| span.contains('*'))
             {
                 error.at = None;
                 return Err(error);

@@ -162,6 +162,14 @@ fn a_star_in_a_source_name_needs_a_pattern_or_quotes() {
         Some(r#"events where source ^ "terminal.""#)
     );
     q(error.suggestion().unwrap());
+    let recall = "recall mark 2 where source:terminal.*";
+    let error = template_err(recall);
+    assert_eq!(error.at, recall.find("source"));
+    assert_eq!(
+        error.suggestion(),
+        Some(r#"recall mark 2 where source ^ "terminal.""#)
+    );
+    parse_query(error.suggestion().unwrap());
     let query = q(r#"events where source:"terminal.*""#);
     assert!(matches!(
         query.filter,
