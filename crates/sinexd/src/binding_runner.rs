@@ -10,7 +10,7 @@
 //! binding. Live-stream inputs submit on the live lane, other polls and all
 //! staging and replay on the bulk lane. Startup copies configured exclusions
 //! to `registry.sources.exclusion` and clears those no longer excluded.
-use crate::binding_reader::{self, BindingReader, Rounds};
+use crate::binding_reader::{self, BindingReader, Rounds, coverage::Coverage};
 use crate::material_access::Sink;
 use crate::writer::WriterHandle;
 use crate::{Error, Result};
@@ -406,6 +406,16 @@ impl Said {
         }
     }
 
+    fn outcome(&self, status: &SourceStatus, binding: &str, error: Option<&Error>) {
+        let key = format!("binding {binding}");
+        let error = error.map(Error::category);
+        note(status, binding, error.as_deref());
+        match error {
+            Some(error) => self.say(&key, format!("sinexd: binding {binding}: {error}")),
+            None => self.forget(&key),
+        }
+    }
+
     fn forget(&self, key: &str) {
         self.0.lock().unwrap().remove(key);
     }
@@ -427,7 +437,7 @@ impl Bindings {
         host: &str,
         saved: &[Binding],
         first: &FirstSight,
-        coverage: &mut binding_reader::coverage::Coverage,
+        coverage: &mut Coverage,
     ) -> Vec<(&'static InputFormat, Binding)> {
         let mut unseen = Vec::new();
         let inputs: Arc<[DiscoveredInput]> = match discovery::status(&config.context(host)) {
@@ -569,7 +579,7 @@ impl Bindings {
                     continue;
                 }
             };
-            if let Some(mut reader) = self.reader(format, binding) {
+            if let Some(mut reader) = self.reader(format, binding, coverage) {
                 reader.start_from(start);
                 self.readers.push(reader);
             }
@@ -577,24 +587,34 @@ impl Bindings {
         unseen
     }
 
-    /// A reader for `binding`, or the reason it has none, noted and said.
-    fn reader(&self, format: &InputFormat, binding: Binding) -> Option<BindingReader> {
+    /// A reader for `binding`, or the reason it has none: its category in
+    /// status, the whole of it in the binding's coverage, which has a class.
+    fn reader(
+        &self,
+        format: &InputFormat,
+        binding: Binding,
+        coverage: &mut Coverage,
+    ) -> Option<BindingReader> {
         let name = binding.name.clone();
-        match BindingReader::new(format, binding) {
+        match BindingReader::new(format, binding.clone()) {
             Ok(reader) => {
-                self.said.forget(&format!("binding {name}"));
-                note(&self.status, &name, None);
+                self.said.outcome(&self.status, &name, None);
                 Some(reader)
             }
             Err(error) => {
-                note(&self.status, &name, Some(&error.to_string()));
-                self.say(
-                    &format!("binding {name}"),
-                    format!("sinexd: binding {name}: {error}"),
-                );
+                self.unreadable(&binding, error, coverage);
                 None
             }
         }
+    }
+
+    fn unreadable(&self, binding: &Binding, error: Error, coverage: &mut Coverage) {
+        self.said.outcome(&self.status, &binding.name, Some(&error));
+        let at = sinex_model::Timestamp::now();
+        coverage.observe(
+            binding_reader::coverage::outcome(binding, at, &Err(error)),
+            None,
+        );
     }
 
     /// Decide how each binding seen for the first time starts. A spool Sinex
@@ -609,6 +629,7 @@ impl Bindings {
         conn: &mut PgConnection,
         first: &FirstSight,
         unseen: Vec<(&'static InputFormat, Binding)>,
+        coverage: &mut Coverage,
     ) {
         for (format, binding) in unseen {
             let input = binding.input.clone();
@@ -645,7 +666,7 @@ impl Bindings {
                     }
                 },
             };
-            let Some(mut reader) = self.reader(format, binding) else {
+            let Some(mut reader) = self.reader(format, binding.clone(), coverage) else {
                 continue;
             };
             if reader.reads_spool() || new_input {
@@ -665,11 +686,7 @@ impl Bindings {
                         .map_or("source's", |shape| shape.name())
                 )),
                 Err(error) => {
-                    note(&self.status, &name, Some(&error.to_string()));
-                    self.say(
-                        &format!("binding {name}"),
-                        format!("sinexd: binding {name}: {error}"),
-                    );
+                    self.unreadable(&binding, error, coverage);
                     continue;
                 }
             };
@@ -776,26 +793,12 @@ impl Reads {
             crate::stage::ReadMode::normal(),
             &mut |binding, result| {
                 if binding_reader::established(result) {
-                    self.outcome(binding, result.as_ref().err());
+                    self.said
+                        .outcome(&self.status, binding, result.as_ref().err());
                 }
             },
         )
         .await;
-    }
-
-    fn outcome(&self, binding: &str, error: Option<&Error>) {
-        let key = format!("binding {binding}");
-        note(
-            &self.status,
-            binding,
-            error.map(ToString::to_string).as_deref(),
-        );
-        match error {
-            Some(error) => self
-                .said
-                .say(&key, format!("sinexd: binding {binding}: {error}")),
-            None => self.said.forget(&key),
-        }
     }
 }
 
@@ -851,7 +854,9 @@ pub(crate) async fn run(
                     bindings.said.forget("saved");
                     let unseen =
                         bindings.extend(&config, &host, &saved, &first, &mut rounds.coverage);
-                    bindings.first_seen(&mut read_conn, &first, unseen).await;
+                    bindings
+                        .first_seen(&mut read_conn, &first, unseen, &mut rounds.coverage)
+                        .await;
                 }
                 Err(error) => bindings.say(
                     "saved",

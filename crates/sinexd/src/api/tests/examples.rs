@@ -191,5 +191,19 @@ async fn command_examples_run_on_fixture(db: devkit::pg::TestDatabase) {
             failures.push(format!("{example:?}: {body}"));
         }
     }
+    // The same commands for callers without the guarded grant, over inputs
+    // that failed. A refused command is an answer too.
+    disclosure::plant(&world, &root).await;
+    for token in [READ, AGENT] {
+        for example in examples.iter().filter(|example| example[0] != "unlock") {
+            let words: Vec<_> = example.iter().map(|word| word.to_string()).collect();
+            let request = sinex_commands::declarations()
+                .parse_cli(&words, sinex_model::OperationId::new().to_string())
+                .unwrap()
+                .request;
+            let (_, body) = declared(&world, Some(token), request).await;
+            disclosure::assert_clean(token, example[0], &body);
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

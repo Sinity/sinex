@@ -486,6 +486,39 @@ async fn producer_replay_keeps_sequence_order_and_refuses_each_unavailable_targe
         );
         assert_eq!(h.send("example", &frame).await, ack);
     }
+    // A currently authorized producer cannot widen the original receipt.
+    let previous: Vec<String> = sqlx::query_scalar(
+        "SELECT write_kind_prefixes FROM core.ingress_frames WHERE material_id=$1 AND refusal IS NULL ORDER BY number LIMIT 1"
+    ).bind(child.0).fetch_one(&mut conn).await.unwrap();
+    let grant = "UPDATE core.ingress_frames SET write_kind_prefixes=$2 WHERE material_id=$1 AND refusal IS NULL";
+    sqlx::query(grant)
+        .bind(child.0)
+        .bind(vec!["different.kind".to_owned()])
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let mut wider = replacement.clone();
+    wider.operation = sinex_model::OperationId::new();
+    let frame = Ingress::ReplaySequence {
+        frame: "wider-replacement".into(),
+        sequence: Box::new(wider),
+    };
+    let ack = h.send("example", &frame).await;
+    assert!(
+        ack.refusal()
+            .unwrap()
+            .1
+            .contains("material write grant excludes"),
+        "{ack:?}"
+    );
+    sqlx::query(grant)
+        .bind(child.0)
+        .bind(previous)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(h.send("example", &frame).await, ack);
+
     // A catalog row alone is insufficient. The ordinary reader cannot use
     // a descriptor outside the store's committed segment either.
     let name = &replacement.materials[1].blob;

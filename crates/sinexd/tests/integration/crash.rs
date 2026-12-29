@@ -817,6 +817,39 @@ async fn an_unparsed_stage_resumes_with_its_committed_material() {
     );
 }
 
+/// Keep IDs separate so a retry can prove exactly which live readings it
+/// replaced. The expected record boundaries and hashes come from the input.
+async fn zsh_readings(
+    conn: &mut PgConnection,
+    inputs: &Inputs,
+) -> (uuid::Uuid, Vec<uuid::Uuid>, Vec<serde_json::Value>) {
+    let rows = sqlx::query(
+        "SELECT e.id, e.material_id, e.record_offset, e.record_hash,
+                jsonb_build_array(e.source, e.source_version, e.source_fingerprint, e.producer_host,
+                    e.event_type, e.kind_version, e.class, e.equivalence_key, e.reading_order,
+                    e.ts_orig, e.ts_quality, e.record_state, e.output_index, e.payload) AS reading
+         FROM core.events e JOIN core.live_equivalence l ON l.event_id=e.id
+         WHERE e.source='terminal.zsh-history' AND e.event_type='command.imported' ORDER BY e.record_offset"
+    ).fetch_all(conn).await.unwrap();
+    let bytes = inputs.zsh_bytes();
+    let frames = progress::frames(&bytes, true);
+    assert_eq!(rows.len(), frames.len());
+    let root = rows[0].get::<uuid::Uuid, _>("material_id");
+    let mut ids = Vec::new();
+    let mut readings = Vec::new();
+    for (row, (start, end)) in rows.into_iter().zip(frames) {
+        assert_eq!(row.get::<uuid::Uuid, _>("material_id"), root);
+        assert_eq!(row.get::<i64, _>("record_offset"), start as i64);
+        assert_eq!(
+            row.get::<Vec<u8>, _>("record_hash"),
+            blake3::hash(&bytes[start..end]).as_bytes().as_slice()
+        );
+        ids.push(row.get("id"));
+        readings.push(row.get("reading"));
+    }
+    (root, ids, readings)
+}
+
 /// Kill a replay at a step; then run it again and compare with an
 /// uninterrupted replay: the same live readings, every event once.
 async fn replay_survives(lock_sql: &str) {
@@ -838,6 +871,11 @@ async fn replay_survives(lock_sql: &str) {
     note("target stage complete");
     let before = state(&mut target.connect().await).await;
     assert_eq!(before.live, expected.live, "replay changes no content");
+    let staged = if lock_sql == lock("core.replayed_sequences") {
+        Some(zsh_readings(&mut target.connect().await, &inputs).await)
+    } else {
+        None
+    };
     kill_at(
         &target,
         &mut target.replay(&inputs, &["--binding", &inputs.zsh_binding()]),
@@ -847,27 +885,48 @@ async fn replay_survives(lock_sql: &str) {
     .await;
     note("target operation finished");
     consistent(&target).await;
-    if lock_sql == lock("core.replayed_sequences") {
+    if let Some((root, original, staged)) = staged {
         let mut c = target.connect().await;
         let interrupted = state(&mut c).await;
         assert_eq!(interrupted.live, before.live);
         assert_eq!(interrupted.events, before.events + 200);
-        let operation: uuid::Uuid = sqlx::query_scalar(
-            "SELECT id FROM core.operations WHERE kind='replay' AND progress <> '{}'::jsonb",
-        )
-        .fetch_one(&mut c)
-        .await
-        .unwrap();
+        let (operation, progress): (uuid::Uuid, serde_json::Value) = sqlx::query_as(
+            "SELECT id, progress FROM core.operations WHERE kind='replay' AND progress <> '{}'::jsonb",
+        ).fetch_one(&mut c).await.unwrap();
+        let cut = inputs.batch_events.unwrap();
+        let offset = progress::frames(&inputs.zsh_bytes(), true)[cut].0;
+        assert_eq!(
+            progress,
+            serde_json::json!({(root.to_string()): {"material":root, "record_offset":offset}})
+        );
+        let (part, partial, readings) = zsh_readings(&mut c, &inputs).await;
+        assert_eq!((part, &readings), (root, &staged));
+        assert!(
+            partial[..cut]
+                .iter()
+                .zip(&original)
+                .all(|(new, old)| new != old)
+        );
+        assert_eq!(partial[cut..], original[cut..]);
         assert_eq!(
             scalar(&mut c, "SELECT count(*) FROM core.replayed_sequences").await,
             0
         );
         let out = finish(&mut target.lifecycle("resume", &[&operation.to_string()]));
         assert!(out.contains("admitted 150"), "{out}");
-        assert_eq!(
-            scalar(&mut c, "SELECT count(*) FROM core.replayed_sequences").await,
-            1
+        let (part, resumed, readings) = zsh_readings(&mut c, &inputs).await;
+        assert_eq!((part, &readings), (root, &staged));
+        assert_eq!(resumed[..cut], partial[..cut]);
+        assert!(
+            resumed[cut..]
+                .iter()
+                .zip(&original[cut..])
+                .all(|(new, old)| new != old)
         );
+        let receipts: Vec<(uuid::Uuid, uuid::Uuid, serde_json::Value)> = sqlx::query_as(
+            "SELECT o.id, s.first_part, o.progress FROM core.replayed_sequences s JOIN core.operations o ON o.id=s.operation_id"
+        ).fetch_all(&mut c).await.unwrap();
+        assert_eq!(receipts, [(operation, root, serde_json::json!({}))]);
     } else {
         assert_eq!(
             state(&mut target.connect().await).await,

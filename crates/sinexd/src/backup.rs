@@ -522,6 +522,8 @@ pub(crate) async fn prepare(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{live_batch, recreate_restore_target};
 
 pub(super) fn copy_url(database: &str, hold: OperationId) -> crate::Result<String> {
     let mut url = url::Url::parse(database).map_err(|e| crate::Error::bad_value(e.to_string()))?;

@@ -755,6 +755,25 @@ fn read_failures_keep_their_start_until_a_read_succeeds() {
     assert!(status.lock().unwrap().failures.is_empty());
 }
 
+#[devkit::test]
+fn read_failure_status_keeps_the_cause_without_quoting_the_source() {
+    let said = Said::default();
+    let status = SourceStatus::default();
+    let io = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "synthetic input text");
+    said.outcome(
+        &status,
+        "b",
+        Some(&Error::file("synthetic private path", io)),
+    );
+    let denied = status.lock().unwrap().failures["b"].clone();
+    assert_eq!(denied.error, "permission denied");
+    let bad = sinex_source_core::DriverError::Cursor("synthetic input text".into());
+    said.outcome(&status, "b", Some(&Error::from(bad)));
+    let cursor = status.lock().unwrap().failures["b"].clone();
+    assert_eq!(cursor.error, "invalid saved cursor");
+    assert_eq!(cursor.since, denied.since);
+}
+
 /// Plan `configuration` once, admit the coverage it observed, and return the
 /// live spotify coverage readings as binding and state.
 async fn admit(
@@ -989,9 +1008,10 @@ async fn plan_pass(
 ) {
     let saved = saved(&mut context.read_conn, url, "h").await.unwrap();
     let first = FirstSight::load(&mut context.read_conn, "h").await.unwrap();
-    let unseen = bindings.extend(configuration, "h", &saved, &first, &mut Default::default());
+    let mut coverage = Coverage::default();
+    let unseen = bindings.extend(configuration, "h", &saved, &first, &mut coverage);
     bindings
-        .first_seen(&mut context.read_conn, &first, unseen)
+        .first_seen(&mut context.read_conn, &first, unseen, &mut coverage)
         .await;
 }
 

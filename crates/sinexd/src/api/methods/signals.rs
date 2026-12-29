@@ -48,7 +48,7 @@ impl Api {
         let writer = self.writer.as_ref().ok_or_else(Error::no_writer)?;
         // A temporary unlock cannot authorize an unattended query. Resolve
         // its references under the same durable grants the rule records.
-        let guarded = caller.grants.split(',').any(|grant| grant == "guarded");
+        let guarded = caller.holds("guarded");
         let mut grants = vec![Class::Open];
         if guarded {
             grants.push(Class::Guarded);

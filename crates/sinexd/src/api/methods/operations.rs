@@ -162,6 +162,7 @@ impl Api {
             material,
             binding,
             kind,
+            allow_kind,
             since,
             until,
             dry_run,
@@ -181,6 +182,7 @@ impl Api {
                 .collect::<Result<_>>()?,
             binding,
             event_types: (!kind.is_empty()).then_some(kind),
+            allow_kind,
             from: since
                 .as_deref()
                 .map(|text| timestamp(&context, "since", text))
@@ -325,7 +327,12 @@ impl Api {
 
     pub(super) async fn stage_list(&self, caller: &Caller, active: bool) -> Result<Answer<Value>> {
         let mut conn = self.acquire(caller).await?;
-        let stages = sinex_store::stages::list(&mut conn, active).await?;
+        let mut stages = sinex_store::stages::list(&mut conn, active).await?;
+        if !caller.holds("guarded") {
+            for stage in &mut stages {
+                stage.withhold_errors();
+            }
+        }
         Ok(Answer::ok(json!({ "stages": stages })))
     }
 
@@ -391,7 +398,7 @@ impl Api {
         sealed: bool,
     ) -> Result<Answer<Value>> {
         if sealed {
-            if caller.actor != "operator" || !caller.grants.split(',').any(|g| g == "sealed") {
+            if caller.actor != "operator" || !caller.holds("sealed") {
                 return Err(Error::refused(
                     "sealed replay needs the operator unlock and --sealed: run `sinexctl unlock IDENTITY_FILE` first",
                 ));
@@ -559,22 +566,32 @@ impl Api {
             match &outcome {
                 Ok(report) if !report.failures.is_empty() => {
                     eprintln!(
-                        "<3>sinexd: stage {} stopped early: {}",
+                        "<3>sinexd: stage {} stopped early with {} failures; stage-show names them",
                         operation.0,
-                        report.failures.join("; ")
+                        report.failures.len()
                     );
                 }
-                Err(error) => eprintln!("<3>sinexd: stage {} failed: {error}", operation.0),
+                Err(error) => eprintln!(
+                    "<3>sinexd: stage {} failed: {}",
+                    operation.0,
+                    error.category()
+                ),
                 _ => {}
             }
             outcome
         });
-        if !follow && let Ok(started) = started.await {
+        if !follow && let Ok(mut started) = started.await {
+            if !caller.holds("guarded") {
+                started.withhold_errors();
+            }
             return Ok(Answer::ok(
                 serde_json::to_value(started).expect("stage report serializes"),
             ));
         }
-        let outcome = task.await??;
+        let mut outcome = task.await??;
+        if !caller.holds("guarded") {
+            outcome.withhold_errors();
+        }
         let result = serde_json::to_value(&outcome).expect("stage report serializes");
         if outcome.failures.is_empty() {
             return Ok(Answer::ok(result));
@@ -601,9 +618,12 @@ impl Api {
     ) -> Result<Answer<Value>> {
         let operation = OperationId(uuid("operation", operation)?);
         let mut conn = self.acquire(caller).await?;
-        let stage = sinex_store::stages::show(&mut conn, operation)
+        let mut stage = sinex_store::stages::show(&mut conn, operation)
             .await?
             .ok_or_else(|| Error::not_found(format!("no stage operation {}", operation.0)))?;
+        if !caller.holds("guarded") {
+            stage.withhold_errors();
+        }
         Ok(Answer::ok(json!(stage)))
     }
 }

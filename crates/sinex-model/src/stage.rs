@@ -66,6 +66,9 @@ pub struct Product {
     pub state: ProductState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What kind of error it was, for a reader the text is withheld from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     pub accounting: Accounting,
 }
 
@@ -144,6 +147,52 @@ impl From<Inventory> for SavedProgress {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkpoint {
     pub accounting: Accounting,
+}
+
+/// What a caller without the `guarded` grant reads in place of an error.
+pub const WITHHELD: &str = "withheld; the guarded grant shows the text";
+
+/// Take the texts about unread input out of a stage: errors, and the first
+/// failure each of `totals` keeps. They can quote the input, which has no
+/// class to judge them by. States, counts and categories stay.
+pub fn withhold_errors<'a>(
+    inventory: &'a mut Inventory,
+    failures: &'a mut [String],
+    totals: impl Iterator<Item = &'a mut Accounting>,
+) {
+    let hide = |accounting: &mut Accounting| {
+        accounting.first_failure = accounting.first_failure.take().map(|_| WITHHELD.into());
+    };
+    totals.for_each(hide);
+    for text in failures {
+        *text = WITHHELD.into();
+    }
+    for file in &mut inventory.files {
+        for member in &mut file.members {
+            if let Outcome::Failed { reason, .. } = &mut member.outcome {
+                *reason = WITHHELD.into();
+            }
+        }
+        for product in file.products.values_mut() {
+            hide(&mut product.accounting);
+            product.error = product.error.take().map(|_| WITHHELD.into());
+        }
+    }
+}
+
+impl Report {
+    pub fn withhold_errors(&mut self) {
+        let sources = self
+            .sources
+            .values_mut()
+            .map(|source| &mut source.accounting);
+        let counts = self.counts.iter_mut().map(|counts| &mut counts.accounting);
+        withhold_errors(
+            &mut self.inventory,
+            &mut self.failures,
+            sources.chain(counts),
+        );
+    }
 }
 
 /// The stage list returned by the daemon.

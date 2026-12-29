@@ -146,9 +146,21 @@ pub(crate) fn status_fields(
         consumers.push(consumer);
     }
     let mut source_states: BTreeMap<&str, usize> = BTreeMap::new();
+    // Neither state degrades the verdict, but it must not read as healthy
+    // without saying what is not being captured. A source this host has no
+    // input for is only counted in `source_states`.
+    let mut idle: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for source in sources {
         if let Some(state) = source["state"].as_str() {
             *source_states.entry(state).or_default() += 1;
+            if let Some(SourceState::Unavailable | SourceState::Waiting) =
+                SourceState::from_db(state)
+                && source["reason"] != "not_present"
+            {
+                idle.entry(state)
+                    .or_default()
+                    .push(source["binding"].as_str().unwrap_or("source"));
+            }
             if SourceState::from_db(state) == Some(SourceState::Stalled) {
                 degrading.push(format!(
                     "{}: {}",
@@ -158,7 +170,10 @@ pub(crate) fn status_fields(
             }
         }
     }
-    let mut noted = Vec::new();
+    let mut noted: Vec<String> = idle
+        .into_iter()
+        .map(|(state, names)| format!("sources {state}: {}", names.join(", ")))
+        .collect();
     for problem in problems {
         if problem.degrades {
             degrading.push(problem.reason);
@@ -641,8 +656,9 @@ impl Api {
                 None
             }
             Some(Err(error)) => {
+                let error = Error::from(error).category();
                 problems.push(Problem::noted(format!("telemetry live reading: {error}")));
-                Some(error.to_string())
+                Some(error)
             }
             None => None,
         };
@@ -700,8 +716,8 @@ impl Api {
         }
         for error in &producer_errors {
             problems.push(Problem::noted(format!(
-                "producer {}: latest malformed frame {}: {}",
-                error.producer, error.frame, error.reason
+                "producer {}: latest malformed frame at receipt {}",
+                error.producer, error.number
             )));
         }
         let refused_frames: i64 = refusals.iter().map(|refusal| refusal.frames).sum();

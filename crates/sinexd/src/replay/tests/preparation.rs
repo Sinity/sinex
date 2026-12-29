@@ -50,15 +50,19 @@ impl Source for PausedParser {
     }
 }
 
-async fn context(db: &devkit::pg::TestDatabase) -> (tempfile::TempDir, ReaderContext) {
-    let directory = tempfile::tempdir().unwrap();
-    let mut context = ReaderContext::open(
+async fn open_context(db: &devkit::pg::TestDatabase, directory: &Path) -> ReaderContext {
+    ReaderContext::open(
         &db.url(None),
-        &directory.path().join("store"),
+        &directory.join("store"),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+async fn context(db: &devkit::pg::TestDatabase) -> (tempfile::TempDir, ReaderContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut context = open_context(db, directory.path()).await;
     let text: String = (1..=10)
         .map(|i| format!(": {i}:0;original-{i}\n"))
         .collect();
@@ -72,7 +76,7 @@ pub(super) async fn reader(context: &mut ReaderContext) -> (SequenceReader, Valu
 }
 
 async fn reader_for(context: &mut ReaderContext, mut scope: Scope) -> (SequenceReader, Value) {
-    scope.batch_events = Some(1);
+    scope.batch_events.get_or_insert(1);
     let materials = replay::select(
         &mut context.read_conn,
         &scope.materials,
@@ -179,6 +183,78 @@ async fn admit_live(context: &mut ReaderContext, directory: &Path, command: &str
 }
 
 #[devkit::test]
+async fn a_later_receipt_can_refuse_the_whole_replay_before_any_sequence_commits(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 10:0;first\n");
+    ingest(&mut f.ctx, &path, &mut AppendState::default()).await;
+    admit_live(&mut f.ctx, &f.dir, "second").await;
+    let ctx = &mut f.ctx;
+    let old = live_ids(&mut ctx.read_conn).await;
+    let before = live_commands(&mut ctx.read_conn).await;
+    assert_eq!(before, ["first", "second"]);
+    // The earlier sequence may emit this kind. Only the later sequence
+    // needs an exception, even though both use the same parser.
+    let ids = replay::select(&mut ctx.read_conn, &[], None, None, None, None)
+        .await
+        .unwrap();
+    let parts = replay::materials_of(&mut ctx.read_conn, &[], &ids)
+        .await
+        .unwrap();
+    assert_eq!(parts.len(), 2);
+    for (part, prefix) in parts.iter().zip(["command.*", "editor"]) {
+        sqlx::query(
+            "INSERT INTO core.ingress_frames
+            (producer,frame,material_id,outcome,source_name,write_kind_prefixes)
+            VALUES ('fixture',$1,$2,'{}',$3,ARRAY[$4::text])",
+        )
+        .bind(part.id.to_string())
+        .bind(part.id)
+        .bind(zsh::SPEC.name)
+        .bind(prefix)
+        .execute(&mut ctx.read_conn)
+        .await
+        .unwrap();
+    }
+    let error = run(
+        &mut ctx.read_conn,
+        &ctx.blobs,
+        &ctx.writer,
+        options(Scope::default(), false),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("command.imported (1)"), "{error}");
+    assert!(!error.contains("--kind command.imported"), "{error}");
+    assert_eq!(live_ids(&mut ctx.read_conn).await, old);
+
+    let mut request = options(
+        Scope {
+            allow_kind: vec!["command.imported".into()],
+            ..Scope::default()
+        },
+        false,
+    );
+    request.actor = "operator".into();
+    let report = run(&mut ctx.read_conn, &ctx.blobs, &ctx.writer, request)
+        .await
+        .unwrap();
+    assert_eq!(
+        (report.sequences, report.admitted, report.diff.unchanged),
+        (2, 2, 2)
+    );
+    assert_eq!(live_commands(&mut ctx.read_conn).await, before);
+    assert!(
+        live_ids(&mut ctx.read_conn)
+            .await
+            .iter()
+            .all(|id| !old.contains(id))
+    );
+}
+
+#[devkit::test]
 async fn a_masked_key_moving_earlier_is_replaced_with_its_old_location(
     db: devkit::pg::TestDatabase,
 ) {
@@ -267,7 +343,11 @@ async fn start_replay(
     let (reader, scope) = reader_for(context, scope).await;
     let operation = reader.operation;
     let root = reader.sequence[0].id;
-    let (mut plan, _) = reader.prepare(&mut context.read_conn).await.unwrap();
+    let mut plan = reader
+        .prepare(&mut context.read_conn, None)
+        .await
+        .unwrap()
+        .plan;
     let batches = plan.next(1).unwrap().unwrap();
     let next = batches.range().end.unwrap();
     context
@@ -581,6 +661,141 @@ async fn repeated_sqlite_offers_are_withdrawn_at_the_surviving_head(db: devkit::
     );
 }
 
+/// The byte limit alone creates three turns. Reopen after each nonfinal
+/// commit, with a live submission arriving during the indivisible middle one.
+#[devkit::test]
+async fn replay_reopens_at_every_cut_around_an_oversized_record(db: devkit::pg::TestDatabase) {
+    let directory = tempfile::tempdir().unwrap();
+    let line = ": 1:0;repeat\n";
+    // Untimed history uses its location as the key. The matching timed
+    // commands on either side need the original parser carry to stay distinct.
+    let large = format!("{}\n", "x".repeat(1 << 20));
+    let path = history(directory.path(), &format!("{line}{large}{line}"));
+    let scope = Scope {
+        batch_events: Some(10),
+        ..whole_binding()
+    };
+    let mut context = open_context(&db, directory.path()).await;
+    ingest(&mut context, &path, &mut AppendState::default()).await;
+    let (operation, root, next, first) = start_replay(&mut context, scope.clone()).await;
+    let at = |offset: usize| RecordLocation {
+        material: MaterialId(root),
+        record_offset: offset as u64,
+    };
+    assert_eq!(next, at(line.len()));
+    context.close().await.unwrap();
+
+    let mut context = open_context(&db, directory.path()).await;
+    let (mut reader, _) = reader_for(&mut context, scope).await;
+    reader.operation = operation;
+    let mut plan = reader
+        .prepare(&mut context.read_conn, None)
+        .await
+        .unwrap()
+        .plan;
+    let batches = plan.next(1).unwrap().unwrap();
+    drop(plan);
+    let last = at(line.len() + large.len());
+    assert_eq!(batches.range(), Some(next)..Some(last));
+    assert_eq!(batches.bytes(), large.len() as u64);
+    assert_eq!(batches.counts(), (1, 0));
+    let (started, wait) = oneshot::channel();
+    let started = Mutex::new(Some(started));
+    let writer = context.writer.clone();
+    let replacing = writer.replay(ReplaySequence {
+        operation,
+        root,
+        actor: "t".into(),
+        batches,
+        mode: crate::writer::ReplayMode::Apply,
+        check: std::sync::Arc::new(move || {
+            if let Some(started) = started.lock().unwrap().take() {
+                started.send(()).unwrap();
+            }
+            Ok(())
+        }),
+    });
+    let (replaced, ()) = tokio::join!(replacing, async {
+        wait.await.unwrap();
+        admit_live(&mut context, directory.path(), "live").await;
+    });
+    drop(writer);
+    let (outcomes, diff) = replaced.unwrap();
+    assert_eq!(diff.unchanged, 1);
+    let middle = outcomes
+        .iter()
+        .find_map(|o| o.admitted_ids.first())
+        .unwrap()
+        .0;
+    assert_eq!(
+        replay::next_record(&mut context.read_conn, operation, root)
+            .await
+            .unwrap(),
+        Some(last)
+    );
+    assert!(
+        replay::sequences_done(&mut context.read_conn, operation)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    context.close().await.unwrap();
+
+    let mut context = open_context(&db, directory.path()).await;
+    let report = resume_replay(&mut context, operation).await.unwrap();
+    assert_eq!(
+        (
+            report.events_read,
+            report.archived,
+            report.admitted,
+            report.diff.unchanged
+        ),
+        (1, 1, 1, 1)
+    );
+    let rows: Vec<(Uuid, i64, Vec<u8>, String, i64, i64)> = sqlx::query_as(
+        "SELECT id, record_offset, record_hash, payload->>'command', (payload->>'n')::bigint, commit_seq
+         FROM core.events WHERE run_id=$1 AND material_id=$2 ORDER BY record_offset"
+    ).bind(operation.0).bind(root).fetch_all(&mut context.read_conn).await.unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!((rows[0].0, rows[1].0), (first, middle));
+    for ((_, offset, hash, command, n, _), (start, raw, occurrence)) in rows.iter().zip([
+        (0, line, 0),
+        (line.len(), large.as_str(), 0),
+        (line.len() + large.len(), line, 1),
+    ]) {
+        assert_eq!(*offset, start as i64);
+        assert_eq!(hash.as_slice(), blake3::hash(raw.as_bytes()).as_bytes());
+        assert_eq!(*n, occurrence);
+        let expected = raw
+            .trim_end()
+            .strip_prefix(": 1:0;")
+            .unwrap_or(raw.trim_end());
+        assert!(command == expected, "wrong command at {start}");
+    }
+    let live: i64 =
+        sqlx::query_scalar("SELECT commit_seq FROM core.events WHERE payload->>'command'='live'")
+            .fetch_one(&mut context.read_conn)
+            .await
+            .unwrap();
+    assert!(rows[1].5 < live && live < rows[2].5);
+    let ids = live_ids(&mut context.read_conn).await;
+    assert_eq!(ids.len(), 4);
+    assert!(rows.iter().all(|row| ids.contains(&row.0)));
+    assert_eq!(
+        replay::next_record(&mut context.read_conn, operation, root)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        replay::sequences_done(&mut context.read_conn, operation)
+            .await
+            .unwrap(),
+        [root]
+    );
+    context.close().await.unwrap();
+}
+
 #[devkit::test]
 async fn live_admission_between_replay_ranges_survives_restart(db: devkit::pg::TestDatabase) {
     let (directory, mut context) = context(&db).await;
@@ -607,13 +822,7 @@ async fn live_admission_between_replay_ranges_survives_restart(db: devkit::pg::T
     admit_live(&mut context, directory.path(), "between-ranges").await;
     context.close().await.unwrap();
 
-    let mut context = ReaderContext::open(
-        &db.url(None),
-        &directory.path().join("store"),
-        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
-    )
-    .await
-    .unwrap();
+    let mut context = open_context(&db, directory.path()).await;
     let request = || Options {
         resume: Some(operation),
         ..options(whole_binding(), false)
@@ -703,13 +912,7 @@ async fn live_admission_commits_while_replay_parser_is_paused_then_replay_resume
             .contains(&"live-during-replay".to_owned())
     );
     context.close().await.unwrap();
-    let mut context = ReaderContext::open(
-        &db.url(None),
-        &directory.path().join("store"),
-        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
-    )
-    .await
-    .unwrap();
+    let mut context = open_context(&db, directory.path()).await;
     let mut request = options(whole_binding(), false);
     request.resume = Some(operation);
     let resumed = run(
@@ -1309,11 +1512,269 @@ async fn accepted_material_tombstone_keeps_bytes_when_later_readings_survive(
     context.close().await.unwrap();
 }
 
+fn assert_no_private_commands(text: &str) {
+    for secret in ["original-1", "synthetic-mask-target", "synthetic-sealed"] {
+        assert!(!text.contains(secret));
+    }
+}
+
+// Simulate a source offering Open both times, so only the admission rule can
+// raise the ordinary reading. Its host has no other commands that could
+// independently raise the derived session's class.
+async fn offer_command(context: &mut ReaderContext, directory: &Path, binding: &str) -> Uuid {
+    let path = history(&directory.join(binding), ": 20:0;synthetic-mask-target\n");
+    let mut source = zsh::source("isolated".into());
+    source.spec.class = Class::Open;
+    let acquired = zsh::driver(path, "isolated".into())
+        .poll(&Value::Null, &mut AppendState::default())
+        .unwrap();
+    let run = RunId::new();
+    for batch in drivers::batches(
+        &source,
+        binding,
+        run,
+        acquired,
+        Value::Null,
+        &Sink(context.blobs.clone()),
+        Limits::default(),
+    )
+    .unwrap()
+    {
+        context.writer.submit(Priority::Live, batch).await.unwrap();
+    }
+    run.0
+}
+
+async fn stored_command(conn: &mut PgConnection, run: Uuid) -> (Uuid, String, Value) {
+    sqlx::query_as("SELECT id, class, payload FROM core.events WHERE run_id=$1")
+        .bind(run)
+        .fetch_one(conn)
+        .await
+        .unwrap()
+}
+
+async fn mixed_commands(context: &mut ReaderContext, directory: &Path) -> OperationId {
+    use sinex_store::privacy::{self, Action, NewRule};
+    context
+        .writer
+        .submit(
+            Priority::Live,
+            crate::backup::live_batch(&context.blobs, "synthetic-open"),
+        )
+        .await
+        .unwrap();
+    let mut rule = NewRule {
+        name: "mask one command".into(),
+        source: zsh::SPEC.name.into(),
+        event_type: None,
+        field: Some("/command".into()),
+        matcher: "pattern".into(),
+        matcher_arg: Some("synthetic-mask-target".into()),
+        class: Class::Open,
+        action: Action::Mask,
+        author: "operator".into(),
+    };
+    privacy::add_rule(&mut context.read_conn, &rule)
+        .await
+        .unwrap();
+    let original = offer_command(context, directory, "history@isolated").await;
+    let (_, class, payload) = stored_command(&mut context.read_conn, original).await;
+    assert_eq!(class, "open");
+    assert_eq!(payload["command"], privacy::MASK);
+
+    rule.class = Class::Guarded;
+    privacy::add_rule(&mut context.read_conn, &rule)
+        .await
+        .unwrap();
+    let scope = Scope {
+        binding: Some("history@isolated".into()),
+        ..Scope::default()
+    };
+    let replayed = run(
+        &mut context.read_conn,
+        &context.blobs,
+        &context.writer,
+        options(scope, false),
+    )
+    .await
+    .unwrap();
+    assert_eq!((replayed.archived, replayed.admitted), (1, 1));
+    assert_no_private_commands(&replayed.to_json(false, true).to_string());
+    // Only one reading of this command can be live. Compare the replay to
+    // ordinary admission of the same bytes, then restore the replayed row.
+    let (id, class, payload) = stored_command(&mut context.read_conn, replayed.operation.0).await;
+    archive(context, sinex_model::EventId(id)).await;
+    let fresh = offer_command(context, directory, "fresh@isolated").await;
+    let (fresh_id, expected, masked) = stored_command(&mut context.read_conn, fresh).await;
+    assert_eq!(expected, "guarded");
+    assert_eq!(masked["command"], privacy::MASK);
+    assert_eq!(class, expected);
+    assert_eq!(payload, masked);
+    archive(context, sinex_model::EventId(fresh_id)).await;
+    let restored = lifecycle::run(
+        &mut context.read_conn,
+        &context.writer,
+        Act::Restore,
+        "agent:test",
+        LifecycleScope::Events {
+            events: vec![sinex_model::EventId(id)],
+            query: None,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(restored, Answer::Done(_)), "{restored:?}");
+    assert!(live_ids(&mut context.read_conn).await.contains(&id));
+    assert_eq!(
+        stored_command(&mut context.read_conn, replayed.operation.0).await,
+        (id, expected, masked)
+    );
+    replayed.operation
+}
+
+async fn assert_command_visibility(
+    conn: &mut PgConnection,
+    masked: OperationId,
+    sealed: OperationId,
+) {
+    let (_, class, payload) = stored_command(conn, masked.0).await;
+    assert_eq!(class, "guarded");
+    assert_eq!(payload["command"], sinex_store::privacy::MASK);
+    let ctx = sinex_query::Context::utc("2026-01-01T00:00:00Z".parse().unwrap());
+    for grant in ["", "guarded", ""] {
+        query::set_grants(conn, grant).await.unwrap();
+        let answer = query::run(
+            conn,
+            "commands | fields command",
+            None,
+            &ctx,
+            &query::Page::default(),
+        )
+        .await
+        .unwrap();
+        let contains = |text: &str| answer.rows.iter().any(|row| row["command"] == text);
+        assert!(contains("synthetic-open"));
+        assert_eq!(contains("original-1"), grant == "guarded");
+        assert_eq!(contains(sinex_store::privacy::MASK), grant == "guarded");
+        let visible = serde_json::to_string(&answer.rows).unwrap();
+        assert!(!visible.contains("synthetic-mask-target"));
+        assert!(!visible.contains("synthetic-sealed"));
+        let hidden: Vec<Value> =
+            sqlx::query_scalar("SELECT payload FROM core.visible_events WHERE run_id=$1")
+                .bind(sealed.0)
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(hidden, vec![json!({"withheld":"sealed"}); 2]);
+        let session: Value = sqlx::query_scalar(
+            "SELECT s.payload FROM core.visible_events s JOIN core.events parent
+             ON parent.id = ANY(core.event_parent_ids(s.id))
+             WHERE s.event_type='shell.session' AND s.class='guarded' AND parent.run_id=$1",
+        )
+        .bind(masked.0)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        if grant == "guarded" {
+            assert_eq!(session["commands"], 1);
+        } else {
+            assert_eq!(session, json!({"withheld":"guarded"}));
+        }
+    }
+    let log: Vec<String> =
+        sqlx::query_scalar("SELECT to_jsonb(o)::text FROM core.operations o WHERE id=ANY($1)")
+            .bind([masked.0, sealed.0].as_slice())
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(log.len(), 2);
+    for entry in log {
+        assert_no_private_commands(&entry);
+    }
+}
+
+async fn sealed_payloads(conn: &mut PgConnection, operation: OperationId) -> Vec<Value> {
+    sqlx::query_scalar("SELECT payload FROM core.events WHERE run_id=$1 ORDER BY ts_orig,id")
+        .bind(operation.0)
+        .fetch_all(conn)
+        .await
+        .unwrap()
+}
+
+pub(super) async fn session_runner(
+    db: &devkit::pg::TestDatabase,
+    context: &ReaderContext,
+    host: &str,
+) -> crate::derivation_runner::DerivationRunner {
+    use sqlx::Connection;
+    crate::derivation_runner::DerivationRunner::start_for_test(
+        PgConnection::connect(&db.url(None)).await.unwrap(),
+        context.writer.clone(),
+        crate::analysis::tests::keyed()
+            .into_iter()
+            .filter(|d| d.name() == "shell.sessions")
+            .map(std::sync::Arc::from)
+            .collect(),
+        vec![],
+        host,
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+        crate::build_identity::current().unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+pub(super) async fn backup_and_restore(
+    directory: &Path,
+    context: &ReaderContext,
+) -> (
+    devkit::pg::TestDatabase,
+    PathBuf,
+    sinex_model::backup::Manifest,
+) {
+    let artifact = directory.join("artifact");
+    crate::backup::create(&artifact).unwrap();
+    let snapshot = context
+        .writer
+        .backup_snapshot(OperationId::new(), "operator")
+        .await
+        .unwrap();
+    let (_stop, stop) = tokio::sync::watch::channel(false);
+    let manifest = crate::backup::prepare(
+        snapshot,
+        &directory.join("store"),
+        &artifact,
+        stop,
+        "synthetic-revision".into(),
+        Vec::new(),
+        Some(Vec::new()),
+    )
+    .await
+    .unwrap();
+    let target = devkit::pg::test_database().unwrap();
+    crate::backup::recreate_restore_target(&target).await;
+    crate::admin::run(
+        crate::admin::Admin::RestoreDatabase {
+            database: target.url(None),
+            from: artifact.clone(),
+        },
+        None,
+        directory.join("cache"),
+        false,
+    )
+    .await
+    .unwrap();
+    (target, artifact.join("main"), manifest)
+}
+
 #[devkit::test]
 async fn sealed_replay_preparation_preserves_ciphertext_and_requires_its_unlock(
     db: devkit::pg::TestDatabase,
 ) {
+    use sqlx::Connection;
     let (directory, mut context) = context(&db).await;
+    let masked = mixed_commands(&mut context, directory.path()).await;
     let path = history(
         &directory.path().join("sealed"),
         ": 30:0;synthetic-sealed-one\n: 31:0;synthetic-sealed-two\n",
@@ -1397,12 +1858,8 @@ async fn sealed_replay_preparation_preserves_ciphertext_and_requires_its_unlock(
     .await
     .unwrap();
     assert_eq!(replayed.events_read, 2);
-    let payloads: Vec<Value> =
-        sqlx::query_scalar("SELECT payload FROM core.events WHERE run_id=$1 ORDER BY ts_orig,id")
-            .bind(replayed.operation.0)
-            .fetch_all(&mut context.read_conn)
-            .await
-            .unwrap();
+    assert_no_private_commands(&replayed.to_json(false, true).to_string());
+    let payloads = sealed_payloads(&mut context.read_conn, replayed.operation).await;
     assert_eq!(payloads.len(), 2);
     let commands: Vec<_> = payloads
         .iter()
@@ -1416,8 +1873,37 @@ async fn sealed_replay_preparation_preserves_ciphertext_and_requires_its_unlock(
         commands,
         vec![json!("synthetic-sealed-one"), json!("synthetic-sealed-two")]
     );
+    let mut runner = session_runner(&db, &context, "h").await;
+    runner.catch_up().await.unwrap();
+    runner.end_runs().await.unwrap();
+    drop(runner);
+    assert_command_visibility(&mut context.read_conn, masked, replayed.operation).await;
+
+    let (target, _, manifest) = backup_and_restore(directory.path(), &context).await;
+    assert_no_private_commands(&serde_json::to_string(&manifest).unwrap());
+    let mut restored = PgConnection::connect(&target.url(None)).await.unwrap();
+    assert_command_visibility(&mut restored, masked, replayed.operation).await;
+    let restored_key = unlock
+        .data_key(&mut restored, MaterialId(materials[0]))
+        .await
+        .unwrap();
+    let restored_payloads = sealed_payloads(&mut restored, replayed.operation).await;
+    assert_eq!(restored_payloads, payloads);
+    for (payload, command) in restored_payloads.iter().zip(commands) {
+        assert_eq!(
+            sinex_sealing::unseal_payload(payload, &restored_key.key).unwrap()["command"],
+            command
+        );
+    }
     let after = live_ids(&mut context.read_conn).await;
     unlock.revoke();
+    assert!(
+        unlock
+            .data_key(&mut restored, MaterialId(materials[0]))
+            .await
+            .is_err()
+    );
+    restored.close().await.unwrap();
     let mut request = options(scope, false);
     request.unlock = Some(unlock);
     assert!(

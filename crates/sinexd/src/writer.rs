@@ -161,7 +161,7 @@ pub(crate) struct ReplaySequence {
 }
 
 pub(crate) enum ReplayMode {
-    Compare,
+    Compare(String),
     Apply,
     Producer {
         ingress: Box<crate::ingress::replay::CheckedReplay>,
@@ -1694,7 +1694,7 @@ async fn replay_sequence(
     } else {
         None
     };
-    if matches!(sequence.mode, ReplayMode::Compare) {
+    if matches!(sequence.mode, ReplayMode::Compare(_)) {
         // The archive references an operation, but a preview never commits
         // it. Its temporary row needs no selection or parser metadata.
         replay::begin(
@@ -1750,7 +1750,18 @@ async fn replay_sequence(
             .iter()
             .flat_map(|o| o.admitted_ids.iter().map(|id| id.0))
             .collect();
-        replay::diff(&mut tx, sequence.operation, archived_after, &admitted).await?
+        let grants = match &sequence.mode {
+            ReplayMode::Compare(grants) => Some(grants.as_str()),
+            _ => None,
+        };
+        replay::diff(
+            &mut tx,
+            sequence.operation,
+            archived_after,
+            &admitted,
+            grants,
+        )
+        .await?
     };
     if let ReplayMode::Producer { ingress, .. } = &sequence.mode {
         crate::ingress::replay::finish(
@@ -1762,7 +1773,7 @@ async fn replay_sequence(
         .await
         .map_err(crate::ingress::Check::write_error)?;
     }
-    if matches!(sequence.mode, ReplayMode::Compare) {
+    if matches!(sequence.mode, ReplayMode::Compare(_)) {
         tx.rollback().await?;
     } else {
         (sequence.check)().map_err(|e| refuse(&e))?;

@@ -83,11 +83,24 @@ Each producer identity has its own credential and its own frame namespace. A pro
 
 ### Producer replay
 
+The first accepted receipt from this producer fixes the permitted kind
+prefixes for a material when recorded. A replacement must also pass current
+producer authorization. Producers cannot supply operator exceptions.
+[Local replay](lifecycle.md#material-grants-and-reports) checks recorded
+prefixes too. Receipts do not store class grants. Each new reading goes
+through current admission policy.
+
 A producer that re-parsed its own materials (a parser upgrade, a corrected kind) declares the replay scope and sends the new readings. Sinex archives the old readings of that scope and admits the new ones under the [replay](lifecycle.md#replay) rules, in the same transactions, and the replay can be undone like any other. A parse that fails or yields nothing leaves the old readings live.
 
 - **Whole part groups.** A replay scope selects whole part groups registered by that producer: naming any part selects its root and every registered part in the group, returned predecessor before successor. Pages are ordered by root ID and resume after the last root examined, refused groups included.
 - **Refusals are per target.** A request naming one material is refused if its group cannot be replayed. Listings and requests naming several materials report refusals by target beside the available groups, so an unregistered ID, an unowned predecessor, a retired material or missing bytes cannot make another group unavailable.
 - **The replacement is checked again.** It submits the complete group in the returned order, with IDs, decoded digests and lengths, and the live-reading hash Sinex returned; the writer checks these before replacing readings. Replay may use another allowed version of the source and must cover even parts that yield no readings. The material bytes stay intact, and resending an acknowledged frame returns its recorded outcome.
+
+Daemon status names the producer and the receipt number of its latest
+malformed frame. The producer's acknowledgment carries the detailed reason.
+A decoder may quote the input, so status omits that text and the frame name.
+For a failed source read, general status shows the binding, the failure
+category and when it started. Detailed coverage readings retain their class.
 
 ## The producer client
 

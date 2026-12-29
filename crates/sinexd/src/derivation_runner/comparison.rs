@@ -1,50 +1,38 @@
 //! What a recompute would change, computed without admitting outputs.
 //!
-//! A comparison outlives the readings it describes and is read by callers
-//! with fewer grants than the producer, so what it keeps and shows of an
-//! output is a reference: the stored output's ID, the class and a hash of
-//! each payload. An old payload is read through the caller's visibility when
-//! the comparison is read, and is gone once its reading is tombstoned.
+//! Keys and payload digests can identify protected data. The summary and
+//! retained examples share one projection. Only a stored event can later
+//! supply a payload, through the reader's ordinary visibility.
 use super::Computation;
+use serde::Serialize;
 use serde_json::Value;
 use sinex_model::{Class, Event};
 use std::collections::{BTreeMap, VecDeque};
 
-/// One output on either side of a change. The payload stays in memory for
-/// the computation that made it; it is never stored or shown.
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub(crate) struct Side {
-    /// The stored output, for an old one.
     pub event: Option<uuid::Uuid>,
     pub class: Class,
+    #[cfg(test)]
+    #[serde(skip)]
     pub payload: Value,
 }
 
-impl Side {
-    fn reference(&self) -> Value {
-        serde_json::json!({
-            "event": self.event,
-            "class": self.class,
-            "hash": payload_hash(&self.payload),
-        })
-    }
-}
-
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub(crate) struct Example {
+    #[serde(rename = "kind")]
     pub change: Change,
-    pub key: Value,
+    pub event_type: String,
+    pub changed_fields: Vec<&'static str>,
     pub old: Option<Side>,
     pub new: Option<Side>,
+    #[cfg(test)]
+    #[serde(skip)]
+    pub key: Value,
 }
 
-fn payload_hash(payload: &Value) -> String {
-    blake3::hash(&serde_json::to_vec(payload).expect("payloads serialize"))
-        .to_hex()
-        .to_string()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Change {
     Added,
     Changed,
@@ -121,7 +109,7 @@ impl Comparison {
         }
     }
 
-    fn note(&mut self, change: Change, key: &Value, old: Option<Output>, new: Option<Output>) {
+    fn note(&mut self, change: Change, _key: &Value, old: Option<Output>, new: Option<Output>) {
         let count = match change {
             Change::Added => &mut self.added,
             Change::Changed => &mut self.changed,
@@ -129,9 +117,27 @@ impl Comparison {
         };
         *count += 1;
         if *count <= self.limit {
+            let kind = new
+                .as_ref()
+                .or(old.as_ref())
+                .expect("a change has an output")
+                .kind;
+            let mut changed_fields = Vec::new();
+            if let (Some(before), Some(after)) = (&old, &new)
+                && let Some(fields) = sinex_store::derivations::comparison_properties(kind)
+            {
+                for name in fields.keys() {
+                    if before.payload.get(name) != after.payload.get(name) {
+                        changed_fields.push(name.as_str());
+                    }
+                }
+            }
             self.examples.push(Example {
                 change,
-                key: key.clone(),
+                event_type: kind.to_owned(),
+                changed_fields,
+                #[cfg(test)]
+                key: _key.clone(),
                 old: old.map(|output| output.side(true)),
                 new: new.map(|output| output.side(false)),
             });
@@ -140,17 +146,7 @@ impl Comparison {
 
     /// The examples as stored: references, never payloads.
     pub(super) fn stored_examples(&self) -> Value {
-        self.examples
-            .iter()
-            .map(|example| {
-                serde_json::json!({
-                    "kind": format!("{:?}", example.change).to_lowercase(),
-                    "key": example.key,
-                    "old": example.old.as_ref().map(Side::reference),
-                    "new": example.new.as_ref().map(Side::reference),
-                })
-            })
-            .collect()
+        serde_json::to_value(&self.examples).expect("comparison references serialize")
     }
 }
 
@@ -168,6 +164,7 @@ impl Output<'_> {
         Side {
             event: stored.then_some(self.event),
             class: self.class,
+            #[cfg(test)]
             payload: self.payload.clone(),
         }
     }
@@ -196,14 +193,12 @@ impl std::fmt::Display for Comparison {
         for reason in &self.refusal_reasons {
             writeln!(f, "  {reason}")?;
         }
-        for example in &self.examples {
-            writeln!(f, "{:?} at {}", example.change, example.key)?;
-            if let Some(old) = &example.old {
-                writeln!(f, "  old {}", old.reference())?;
-            }
-            if let Some(new) = &example.new {
-                writeln!(f, "  new {}", new.reference())?;
-            }
+        for example in self
+            .stored_examples()
+            .as_array()
+            .expect("examples form a list")
+        {
+            writeln!(f, "  {example}")?;
         }
         Ok(())
     }

@@ -199,6 +199,7 @@ async fn wide_previous_products_keep_read_context_by_membership(db: devkit::pg::
             key: example_key,
             old: Some(comparison::Side { payload: old, .. }),
             new: Some(comparison::Side { payload: new, .. }),
+            ..
         },
     ] = reported.examples.as_slice()
     else {

@@ -562,7 +562,7 @@ impl Staging<'_> {
                                 &mut progress,
                                 index,
                                 &binding.source,
-                                &error.to_string(),
+                                (&error.category(), &error.to_string()),
                                 &mut failures,
                             );
                         }
@@ -593,7 +593,13 @@ impl Staging<'_> {
                             product.accounting.add(&totals.accounting);
                             if let Err(imbalance) = product.accounting.balanced() {
                                 let error = format!("accounting does not balance: {imbalance}");
-                                fail(&mut progress, index, &source, &error, &mut failures);
+                                fail(
+                                    &mut progress,
+                                    index,
+                                    &source,
+                                    ("unbalanced accounting", &error),
+                                    &mut failures,
+                                );
                             }
                             match per_source.iter_mut().find(|(s, _)| *s == source) {
                                 Some((_, t)) => t.add(totals),
@@ -604,7 +610,7 @@ impl Staging<'_> {
                             &mut progress,
                             index,
                             &source,
-                            &error.to_string(),
+                            (&error.category(), &error.to_string()),
                             &mut failures,
                         ),
                     }
@@ -792,12 +798,13 @@ fn prepare_unparsed_file(
     Ok((blobs.put_prepared(prepared)?, length, observation))
 }
 
-/// `source`'s binding of file `index` failed with `error`.
+/// `source`'s binding of file `index` failed: the category of the error and
+/// its text.
 fn fail(
     progress: &mut Progress,
     index: usize,
     source: &str,
-    error: &str,
+    (category, error): (&str, &str),
     failures: &mut Vec<String>,
 ) {
     let file = &mut progress.plan.files[index];
@@ -807,6 +814,7 @@ fn fail(
         .or_default();
     product.state = ProductState::Failed;
     product.error = Some(error.to_owned());
+    product.category = Some(category.to_owned());
     failures.push(format!("{} ({source}): {error}", file.path.display()));
 }
 

@@ -28,10 +28,11 @@
 //! directory until the processes using them stop. Logs and measurements stay.
 //! Every process that reads the sample holds the root's lock.
 //!
-//! `bench synthetic` measures admission alone: it stages a generated shell
-//! history of small events into its own PostgreSQL and records the rate under
-//! `synthetic-admission`.
-mod cases;
+//! Generated scenarios share the same isolated cluster, input generation,
+//! consumer measurements and devkit result history.
+mod catchup;
+mod inputs;
+use inputs::Mix;
 pub(crate) mod measurements;
 mod root;
 
@@ -60,6 +61,9 @@ pub enum Bench {
     },
     /// Stage and derive over the sample, and record it.
     Run {
+        /// Host component of sampled lake paths and identity for the staged inputs.
+        #[arg(long, default_value = "bench")]
+        host: String,
         /// `disk` puts PostgreSQL and the content store under the root;
         /// `memory` puts them in /dev/shm.
         #[arg(long, default_value = "disk", value_parser = ["disk", "memory"])]
@@ -71,42 +75,18 @@ pub enum Bench {
         #[command(flatten)]
         root: RootArg,
     },
-    /// Backfill a synthetic zsh history of `events` commands and record
-    /// admission's rate: a fixed stream of small events, so runs compare
-    /// across commits.
-    Synthetic {
-        #[arg(long, default_value_t = 1_000_000)]
-        events: u64,
-        /// `disk` or `memory`, as for `run`.
-        #[arg(long, default_value = "disk", value_parser = ["disk", "memory"])]
-        storage: String,
-        #[arg(long, default_value = "6G")]
-        memory_max: String,
-        /// A PostgreSQL setting over the deployment's, `name=value`;
-        /// repeatable. Recorded with the run.
-        #[arg(long = "postgres")]
-        settings: Vec<String>,
-        /// Parent directory for kept run artifacts, instead of the root's.
-        #[arg(long)]
-        output: Option<PathBuf>,
+    /// Admit generated inputs, optionally alongside live consumers.
+    Admit {
         #[command(flatten)]
-        root: RootArg,
-        /// Check that an older sinexd refuses the resulting schema.
+        options: Generated,
         #[arg(long)]
-        older_binary: Option<PathBuf>,
-        /// Populate and consume this many live keyed journal events before measurement.
-        #[arg(long, default_value_t = 0)]
-        prefill_keys: u64,
-        /// Measure admission while search and publication consume it.
-        #[arg(long)]
-        consumers: bool,
-        /// Add keyed journal records and variable payload widths.
-        #[arg(long)]
-        mixed: bool,
+        concurrent: bool,
     },
+    /// Measure protected queries after the search reader catches up.
+    Query(Generated),
     /// Exercise repeats, an archived reading read again, known-field replacements and derivations.
-    Cases {
-        #[arg(long, default_value_t = 10_000)]
+    Catchup {
+        #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..))]
         events: u64,
         /// Parent directory for kept run artifacts, instead of the root's.
         #[arg(long)]
@@ -124,36 +104,19 @@ pub fn execute(command: Bench) -> ExitCode {
             .resolve()
             .and_then(|root| sample(&root, mb * 1_000_000, seed)),
         Bench::Run {
+            host,
             storage,
             memory_max,
             root,
         } => root
             .resolve()
-            .and_then(|root| run(&root, &storage, &memory_max)),
-        Bench::Synthetic {
-            events,
-            storage,
-            memory_max,
-            settings,
-            output,
-            root,
-            older_binary,
-            prefill_keys,
-            consumers,
-            mixed,
-        } => synthetic(SyntheticOptions {
-            events,
-            storage,
-            memory_max,
-            settings,
-            output,
-            root,
-            older_binary,
-            prefill_keys,
-            consumers,
-            mixed,
-        }),
-        Bench::Cases {
+            .and_then(|root| run(&root, &storage, &memory_max, &host)),
+        Bench::Admit {
+            options,
+            concurrent,
+        } => generated(options, Scenario::Admit { concurrent }),
+        Bench::Query(options) => generated(options, Scenario::Query),
+        Bench::Catchup {
             events,
             output,
             root,
@@ -161,7 +124,7 @@ pub fn execute(command: Bench) -> ExitCode {
             Some(parent) => Ok(parent),
             None => root.resolve().map(|root| root.results()),
         }
-        .and_then(|parent| cases::run(events, &parent)),
+        .and_then(|parent| catchup::run(events, &parent)),
         Bench::Shared(b) => return devkit::cli::bench("sinex", b),
     };
     match result {
@@ -347,8 +310,9 @@ fn sinexd_binary_measured(out: &Path) -> Result<(PathBuf, Value), String> {
     measurements::save(out, "compiler-schema.json", &compiler_schema)?;
     let schema_setup_s = schema_started.elapsed().as_secs_f64();
     let compile_started = Instant::now();
-    let built = devkit::cargo_command()
-        .args(["build", "--locked", "--release", "-p", "sinexd"])
+    let mut build = devkit::cargo_command();
+    build.args(["build", "--locked", "--release", "-p", "sinexd"]);
+    let built = build
         .env("CARGO_TARGET_DIR", &target)
         .env(
             "DATABASE_URL",
@@ -569,6 +533,36 @@ fn sinexd_recorded(
     sinexd_measured(Process::new(binary), memory_max, args, Some(out))
 }
 
+fn stage_generated(
+    binary: &Path,
+    url: &str,
+    work: &Path,
+    inputs: &[measurements::SyntheticInput],
+    memory_max: &str,
+    out: &Path,
+) -> Result<Value, String> {
+    let store = work.join("store");
+    use std::ffi::OsStr;
+    let mut args: Vec<&OsStr> = vec![
+        "admin".as_ref(),
+        "stage".as_ref(),
+        "--database".as_ref(),
+        url.as_ref(),
+        "--store".as_ref(),
+        store.as_os_str(),
+        "--host".as_ref(),
+        "bench".as_ref(),
+        "--deadline".as_ref(),
+        "none".as_ref(),
+    ];
+    // One parser per path, in the order the paths are given.
+    args.extend(inputs.iter().map(|input| input.path.as_os_str()));
+    for input in inputs {
+        args.extend([OsStr::new("--parser"), OsStr::new(input.format)]);
+    }
+    sinexd_recorded(binary, memory_max, &args, out)
+}
+
 fn sinexd_measured(
     process: Process,
     memory_max: &str,
@@ -659,21 +653,43 @@ fn apply_schema(binary: &Path, url: &str) -> Result<(), String> {
     Ok(())
 }
 
-struct SyntheticOptions {
+#[derive(Debug, clap::Args)]
+pub struct Generated {
+    #[arg(long, default_value_t = 1_000_000, value_parser = clap::value_parser!(u64).range(1..))]
     events: u64,
+    /// `disk` or `memory`, as for `run`.
+    #[arg(long, default_value = "disk", value_parser = ["disk", "memory"])]
     storage: String,
+    #[arg(long, default_value = "6G")]
     memory_max: String,
+    /// A PostgreSQL setting over the deployment's, `name=value`;
+    /// repeatable. Recorded with the run.
+    #[arg(long = "postgres")]
     settings: Vec<String>,
+    /// Parent directory for kept run artifacts, instead of the root's.
+    #[arg(long)]
     output: Option<PathBuf>,
+    #[command(flatten)]
     root: RootArg,
+    /// Check that an older sinexd refuses the resulting schema.
+    #[arg(long)]
     older_binary: Option<PathBuf>,
+    /// Populate and consume this many live keyed journal events before measurement.
+    #[arg(long, default_value_t = 0)]
     prefill_keys: u64,
-    consumers: bool,
-    mixed: bool,
+    /// Relative counts of commands, journal entries, netflows and editor reports.
+    #[arg(long, value_delimiter = ',', default_value = "1,0,0,0")]
+    mix: Vec<u32>,
 }
 
-fn synthetic(options: SyntheticOptions) -> Result<(), String> {
-    let SyntheticOptions {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Admit { concurrent: bool },
+    Query,
+}
+
+fn generated(options: Generated, scenario: Scenario) -> Result<(), String> {
+    let Generated {
         events,
         storage,
         memory_max,
@@ -682,9 +698,16 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
         root,
         older_binary,
         prefill_keys,
-        consumers,
-        mixed,
+        mix,
     } = options;
+    let mix = Mix::from_weights(events, &mix)?;
+    let mixed = mix.mixed();
+    let consumers = !matches!(scenario, Scenario::Admit { concurrent: false });
+    let workload = match scenario {
+        Scenario::Admit { concurrent: false } => "admit",
+        Scenario::Admit { concurrent: true } => "admit-concurrent",
+        Scenario::Query => "query",
+    };
     let out = match output {
         Some(parent) => measurements::run_directory(&parent)?,
         None => output_dir(
@@ -723,7 +746,11 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
     let binary = work.path().join("sinexd");
     fs::copy(&built_binary, &binary).map_err(|e| e.to_string())?;
     let setup = Instant::now();
-    let inputs = measurements::synthetic_inputs(work.path(), events, mixed)?;
+    let mut digest = blake3::Hasher::new();
+    let inputs = mix.generate(work.path())?;
+    for input in &inputs {
+        measurements::hash_input(&mut digest, input)?;
+    }
     let mut cluster = Cluster::start(&out.join("pg"), storage == "disk", &settings)?;
     let url = cluster.url();
     apply_schema(&binary, &url)?;
@@ -749,31 +776,24 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
         fs::create_dir(&prefill).map_err(|e| e.to_string())?;
         let prefill_input = work.path().join("prefill");
         fs::create_dir(&prefill_input).map_err(|error| error.to_string())?;
-        let input = measurements::journal_input(&prefill_input, prefill_keys, "prefill")?;
+        let input = inputs::journal_input(&prefill_input, prefill_keys, "prefill")?;
+        measurements::hash_input(&mut digest, &input)?;
         measurements::with_consumers(
             &binary,
             &cluster,
-            &out,
+            &prefill,
             work.path(),
             &[input],
             measurements::ConsumerCounts::all_new(prefill_keys),
             &memory_max,
         )?;
-        for name in [
-            "daemon.log",
-            "nats.log",
-            "sources.json",
-            "consumer-positions.json",
-            "nats.json",
-        ] {
-            fs::rename(out.join(name), prefill.join(name)).map_err(|e| e.to_string())?;
-        }
         measurements::save(
             &prefill,
             "before-measurement.json",
             &measurements::snapshot(&cluster)?,
         )?;
     }
+    let input_digest = digest.finalize().to_hex().to_string();
     let effective = measurements::settings(&cluster)?;
     measurements::save(&out, "settings.json", &effective)?;
     measurements::save(&out, "environment.json", &measurements::environment(&out))?;
@@ -800,22 +820,7 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
             &memory_max,
         )
     } else {
-        let store = work.path().join("store");
-        let mut args: Vec<std::ffi::OsString> = ["admin", "stage", "--database", &url, "--store"]
-            .into_iter()
-            .map(Into::into)
-            .collect();
-        args.push(store.into_os_string());
-        args.extend(["--host".into(), "bench".into()]);
-        // One parser per path, in the order the paths are given.
-        for input in &inputs {
-            args.push(input.path.clone().into_os_string());
-        }
-        for input in &inputs {
-            args.extend(["--parser".into(), input.format.into()]);
-        }
-        let args: Vec<_> = args.iter().map(|s| s.as_os_str()).collect();
-        sinexd_recorded(&binary, &memory_max, &args, &out)
+        stage_generated(&binary, &url, work.path(), &inputs, &memory_max, &out)
     };
     let execution_s = started.elapsed().as_secs_f64();
     let load = load.finish()?;
@@ -823,10 +828,10 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
     let after = measurements::snapshot(&cluster)?;
     measurements::save(&out, "statements.json", &statements)?;
     measurements::save(&out, "after.json", &after)?;
-    measurements::save(&out, "load.json", &load.to_json())?;
     let result = match execution {
         Ok(result) => result,
         Err(error) => {
+            measurements::save(&out, "load.json", &load.to_json())?;
             measurements::save(
                 &out,
                 "failure.json",
@@ -848,8 +853,8 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
             .checked_add(prefill_keys)
             .ok_or("event count overflow")?,
     )?;
-    let commands = if mixed { events / 3 } else { events };
-    let location_rows = if mixed { commands.div_ceil(2) } else { 0 };
+    let commands = mix.commands;
+    let location_rows = mix.flows + mix.editor + if mixed { commands.div_ceil(2) } else { 0 };
     let keyed_rows = events
         .checked_add(prefill_keys)
         .and_then(|n| n.checked_sub(location_rows))
@@ -860,15 +865,31 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
         correctness["live_equivalence_rows"].as_u64() == Some(keyed_rows)
             && correctness["live_location_rows"].as_u64() == Some(location_rows)
     );
+    correctness["mix_matches"] = json!(mix.matches(&correctness["event_types"], prefill_keys));
     let complete = correctness["complete"] == true
+        && correctness["mix_matches"] == true
         && correctness["key_counts_match"] == true
         && (consumers || totals["admitted"].as_u64() == Some(events));
     let batches = totals["batches"].as_u64();
+    let syncs = measurements::wal_delta(&before, &after, "wal_sync");
+    let syncs_per_batch = syncs
+        .zip(stages["admission"]["totals"]["batches"].as_u64())
+        .filter(|&(_, batches)| batches > 0)
+        .map(|(syncs, batches)| syncs as f64 / batches as f64);
+    let rate = |n: u64, field: &str| {
+        result["consumers"][field]
+            .as_f64()
+            .filter(|&time| time > 0.)
+            .map(|time| n as f64 / time)
+    };
+    // Prefill and generated journal inputs each start with an empty message.
+    let searchable = commands + mix.journals.saturating_sub(1);
     let normalized = measurements::normalize_statements(&statements, batches);
     measurements::save(&out, "statements-per-batch.json", &normalized)?;
     let mut metrics = json!({
         "harness_started_unix_s": harness_started_unix_s,
-        "complete": complete, "events": events, "prefill_keys": prefill_keys, "offered": totals["events_offered"],
+        "scenario": workload, "input_digest": input_digest,
+        "events": events, "prefill_keys": prefill_keys, "offered": totals["events_offered"],
         "admitted": correctness["events"].as_u64().and_then(|n| n.checked_sub(prefill_keys)), "batches": batches,
         "build_s": build_s, "build": build_times, "setup_s": setup_s, "execution_s": execution_s,
         "wall_s": totals["wall_s"], "admission_s": totals["admission_s"],
@@ -883,23 +904,52 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
         "consumers": result["consumers"], "correctness": correctness,
         "database_mb": cluster.database_mb(), "memory_max": memory_max,
         "postgres_overrides": settings, "effective_postgres": effective,
-        "workload": if mixed { "mixed-command-journal" } else { "zsh" },
-        "batch_limits": {"events": 10000, "bytes": 16777216},
-        "wal_bytes": measurements::wal_delta(&before, &after),
-        "wal_bytes_per_event": measurements::wal_delta(&before, &after).map(|b| b as f64 / events.max(1) as f64),
-        "search_trigram_bytes": measurements::relation_size(&after, "search_text_trigram", "bytes"),
-        "search_tsv_bytes": measurements::relation_size(&after, "search_text_tsv", "bytes"),
-        "live_equivalence_bytes": measurements::relation_size(&after, "live_equivalence", "total_bytes"),
-        "stored_bytes": measurements::stored_bytes(&before, &after, events),
+        "workload": mix,
         "artifacts": out,
     });
-    measurements::save(&out, "metrics.json", &metrics)?;
     if consumers {
+        metrics["consumers"]["rates"] = json!({
+            "admitted_per_s":rate(events,"admission_s"),
+            "searchable_per_s":rate(searchable,"search_s"),
+            "acknowledged_per_s":rate(events,"publisher_s"),
+        });
+    }
+    let wal = measurements::wal_delta(&before, &after, "wal_bytes");
+    metrics["population"] = measurements::population_profile(&cluster)?;
+    metrics["batch_limits"] = json!({"events":10000,"bytes":16777216});
+    metrics["wal_bytes"] = json!(wal);
+    metrics["wal_bytes_per_event"] = json!(wal.map(|b| b as f64 / events as f64));
+    metrics["wal_syncs_per_admission_batch"] = json!(syncs_per_batch);
+    metrics["stored_bytes"] = measurements::stored_bytes(&before, &after, events);
+    for (name, field) in [
+        ("search_text_trigram", "search_trigram_bytes"),
+        ("search_text_tsv", "search_tsv_bytes"),
+        ("live_equivalence", "live_equivalence_bytes"),
+    ] {
+        metrics[field] = json!(measurements::relation_size(
+            &after,
+            name,
+            if name == "live_equivalence" {
+                "total_bytes"
+            } else {
+                "bytes"
+            }
+        ));
+    }
+    if scenario == Scenario::Query {
         metrics["query_probes"] = measurements::query_probes(&cluster, &out)?;
+        measurements::verify_probes(
+            &metrics["query_probes"],
+            commands,
+            mix.journals,
+            prefill_keys,
+            mixed,
+        )?;
     }
     metrics["teardown_s"] = match cluster.stop() {
         Ok(seconds) => json!(seconds),
         Err(error) => {
+            measurements::save(&out, "load.json", &load.to_json())?;
             measurements::save(
                 &out,
                 "failure.json",
@@ -908,47 +958,17 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
             return Err(error);
         }
     };
-    measurements::save(&out, "metrics.json", &metrics)?;
-    let id = if complete {
-        let store = Store::open().map_err(|e| e.to_string())?;
-        let checkout = env::current_dir().map_err(|e| e.to_string())?;
-        Some(
-            bench::record(
-                &store,
-                &checkout,
-                "sinex",
-                if consumers {
-                    "synthetic-consumers"
-                } else {
-                    "synthetic-admission"
-                },
-                &format!("{}-{events}", if mixed { "mixed" } else { "zsh" }),
-                &out,
-                &json!({"metrics": metrics, "load": load.to_json()}),
-            )
-            .map_err(|e| e.to_string())?,
-        )
-    } else {
-        None
-    };
-    println!(
-        "{}",
-        json!({"run": id, "storage": bench::storage_of(&out), "metrics": metrics})
-    );
-    if complete {
-        Ok(())
-    } else {
-        Err(format!(
-            "synthetic correctness checks failed; artifacts: {}",
-            out.display()
-        ))
-    }
+    metrics["complete"] = json!(complete);
+    record_run(&out, workload, &input_digest, metrics, load.to_json())
 }
 
-fn run(root: &Root, storage: &str, memory_max: &str) -> Result<(), String> {
+fn run(root: &Root, storage: &str, memory_max: &str, host: &str) -> Result<(), String> {
     let path = root.manifest();
     let manifest = Manifest::read(&path)
         .map_err(|e| format!("{}: {e} (run `xtask bench sample` first)", path.display()))?;
+    if Path::new(host).file_name() != Some(std::ffi::OsStr::new(host)) {
+        return Err("--host must be a single directory name".into());
+    }
     let inputs = inputs(root)?;
     let home = root.sample();
     let fresh = manifest
@@ -995,7 +1015,7 @@ fn run(root: &Root, storage: &str, memory_max: &str) -> Result<(), String> {
             "--store".as_ref(),
             store_dir.as_os_str(),
             "--host".as_ref(),
-            "bench".as_ref(),
+            host.as_ref(),
         ]
         .to_vec();
         let result = match sinexd(root, &binary, memory_max, &args) {
@@ -1020,7 +1040,7 @@ fn run(root: &Root, storage: &str, memory_max: &str) -> Result<(), String> {
             "--store".as_ref(),
             store_dir.as_os_str(),
             "--host".as_ref(),
-            "bench".as_ref(),
+            host.as_ref(),
         ],
     );
     let derive_complete = derive.is_ok();
@@ -1029,6 +1049,8 @@ fn run(root: &Root, storage: &str, memory_max: &str) -> Result<(), String> {
     let mut metrics = json!({
         "complete": complete,
         "inputs": inputs_out,
+        "host": host,
+        "population": measurements::population_profile(&cluster)?,
         "derive": derive,
         "database_mb": cluster.database_mb(),
         "store_mb": dir_mb(&store_dir),
@@ -1038,8 +1060,26 @@ fn run(root: &Root, storage: &str, memory_max: &str) -> Result<(), String> {
     });
     metrics["teardown_s"] = json!(cluster.stop()?);
     let load = load.finish()?;
-    measurements::save(&out, "metrics.json", &metrics)?;
-    measurements::save(&out, "load.json", &load.to_json())?;
+    record_run(
+        &out,
+        "completed-stage",
+        &manifest.id(),
+        metrics,
+        load.to_json(),
+    )
+}
+
+/// Only a fully checked population belongs in the shared history.
+fn record_run(
+    out: &Path,
+    workload: &str,
+    digest: &str,
+    metrics: Value,
+    load: Value,
+) -> Result<(), String> {
+    measurements::save(out, "metrics.json", &metrics)?;
+    measurements::save(out, "load.json", &load)?;
+    let complete = metrics["complete"] == true;
     let id = if complete {
         let store = Store::open().map_err(|e| e.to_string())?;
         let checkout = env::current_dir().map_err(|e| e.to_string())?;
@@ -1048,10 +1088,10 @@ fn run(root: &Root, storage: &str, memory_max: &str) -> Result<(), String> {
                 &store,
                 &checkout,
                 "sinex",
-                "completed-stage",
-                &manifest.id(),
-                &out,
-                &json!({"metrics": metrics, "load": load.to_json()}),
+                workload,
+                digest,
+                out,
+                &json!({"metrics": metrics, "load": load}),
             )
             .map_err(|e| e.to_string())?,
         )
@@ -1060,13 +1100,16 @@ fn run(root: &Root, storage: &str, memory_max: &str) -> Result<(), String> {
     };
     println!(
         "{}",
-        json!({"run": id, "storage": bench::storage_of(&out),
-               "load": load.to_json(), "metrics": metrics})
+        json!({"run": id, "storage": bench::storage_of(out),
+               "load": load, "metrics": metrics})
     );
     if complete {
         Ok(())
     } else {
-        Err("benchmark incomplete: no completed-run record was saved; see inputs and derive results".into())
+        Err(format!(
+            "incomplete {workload} run, no history saved; see {}",
+            out.display()
+        ))
     }
 }
 

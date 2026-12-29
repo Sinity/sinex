@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 impl Api {
     async fn query_authoring_connection(&self, caller: &Caller) -> Result<Conn> {
-        if !caller.grants.split(',').any(|grant| grant == "guarded") {
+        if !caller.holds("guarded") {
             return Err(Error::refused("query authoring requires the guarded grant"));
         }
         self.acquire(caller).await

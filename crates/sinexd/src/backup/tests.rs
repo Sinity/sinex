@@ -29,7 +29,7 @@ fn artifact_roots_are_private_before_producers_write() {
 
 // Replace only this devkit-owned fixture, like a logical restore into a
 // newly created database on the same cluster.
-async fn recreate_restore_target(db: &devkit::pg::TestDatabase) {
+pub(crate) async fn recreate_restore_target(db: &devkit::pg::TestDatabase) {
     let url = db.url(None);
     let mut admin_url = url::Url::parse(&url).unwrap();
     admin_url.set_path("/postgres");
@@ -464,7 +464,7 @@ async fn stopping_preparation_never_publishes_an_artifact(db: devkit::pg::TestDa
     );
 }
 
-fn live_batch(blobs: &sinex_store::Blobs, text: &str) -> sinex_model::Batch {
+pub(crate) fn live_batch(blobs: &sinex_store::Blobs, text: &str) -> sinex_model::Batch {
     blobs.put(text.as_bytes()).unwrap();
     use sinex_model::{
         Batch, BatchKind, Class, Event, MaterialId, Origin, ReadingOrder, RecordLocation,

@@ -39,7 +39,7 @@ fn resolve(
         .parts
         .iter()
         .map(|&id| match custody.get(&id) {
-            Some(ReplayCustody::Held { blob, length }) => Ok(ReplayMaterial {
+            Some(ReplayCustody::Held { blob, length, .. }) => Ok(ReplayMaterial {
                 id: MaterialId(id),
                 blob: blob.clone(),
                 length: *length,
@@ -159,10 +159,15 @@ pub(crate) async fn recorded(
     Ok(frames.first().map(|_| sinex_store::Outcome::default()))
 }
 
+pub(crate) struct AuthorizedScope {
+    declarations: BTreeMap<KindRef, KindDeclaration>,
+    custody: BTreeMap<Uuid, ReplayCustody>,
+}
+
 pub(crate) async fn check_scope(
     conn: &mut PgConnection,
     request: &CheckedReplay,
-) -> Result<BTreeMap<KindRef, KindDeclaration>, Check> {
+) -> Result<AuthorizedScope, Check> {
     let sequence = &request.sequence;
     let source = sinex_store::source_declarations::load(conn, &sequence.source)
         .await
@@ -268,11 +273,17 @@ pub(crate) async fn check_scope(
             ));
         }
     }
-    Ok(declarations)
+    Ok(AuthorizedScope {
+        declarations,
+        custody,
+    })
 }
 
 pub(crate) async fn check(conn: &mut PgConnection, request: &CheckedReplay) -> Result<(), Check> {
-    let declarations = check_scope(conn, request).await?;
+    let AuthorizedScope {
+        declarations,
+        custody,
+    } = check_scope(conn, request).await?;
     let sequence = &request.sequence;
     for batch in &sequence.batches {
         for event in &batch.events {
@@ -314,10 +325,21 @@ pub(crate) async fn check(conn: &mut PgConnection, request: &CheckedReplay) -> R
                     "outside replay replaces material readings only".into(),
                 ));
             };
-            if !sequence.materials.iter().any(|m| m.id == location.material) {
+            let Some(ReplayCustody::Held { kind_prefixes, .. }) = custody.get(&location.material.0)
+            else {
                 return Err(Check::Refused(
                     "replacement location is outside the sequence".into(),
                 ));
+            };
+            // Authorization at ingress checked today's credential. A wider
+            // credential cannot add kinds to previously accepted material.
+            if let Some(prefixes) = kind_prefixes
+                && !write_access::matches(prefixes, &event.kind.name)
+            {
+                return Err(Check::Configuration(format!(
+                    "material write grant excludes {}",
+                    event.kind.name
+                )));
             }
             if !event.parents.is_empty() {
                 return Err(Check::Refused(

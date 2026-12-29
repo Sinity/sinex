@@ -101,11 +101,14 @@ async fn ack_lookups_and_diagnostics_report_only_relevant_frames(db: devkit::pg:
         {"producer":"p","source":null,"event_type":null,"refusal_kind":"malformed","frames":1},
         {"producer":"q","source":"other.source","event_type":"example.c","refusal_kind":"malformed","frames":1}])
     );
+    let numbers: Vec<i64> = sqlx::query_scalar(
+        "SELECT number FROM core.ingress_frames WHERE frame IN ('last-malformed','q-malformed') ORDER BY producer"
+    ).fetch_all(&mut *tx).await.unwrap();
     assert_eq!(
         found["errors"],
         serde_json::json!([
-        {"producer":"p","frame":"last-malformed","reason":"last shape"},
-        {"producer":"q","frame":"q-malformed","reason":"q shape"}])
+        {"producer":"p","number":numbers[0]},
+        {"producer":"q","number":numbers[1]}])
     );
     assert!(material_origin(&mut tx, ids[1]).await.unwrap().is_none());
     assert!(

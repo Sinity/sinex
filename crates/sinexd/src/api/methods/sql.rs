@@ -54,7 +54,7 @@ impl Api {
             held.conn.prepare().await?;
             sinex_store::query::local_request_deadline(&mut held.conn).await?;
             let mut page = read_sql::fetch(&mut held.conn, rows).await?;
-            if caller.grants.split(',').any(|grant| grant == "sealed") {
+            if caller.holds("sealed") {
                 self.unseal_values(page.rows.iter_mut()).await?;
             }
             Ok::<_, Error>(page)

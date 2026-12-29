@@ -11,6 +11,13 @@ equivalence key with a keyed hash. They leave the source material unchanged.
 Derived readings inherit their parents’ highest class. Sealed payloads bypass
 rewriting, and admission refuses plaintext that would need sealing.
 
+A backup restores the classes and rules at its cut. Restoring an archived
+reading makes the existing reading live with its stored class. Neither
+operation reruns admission. After tightening a rule, replay the affected
+materials to apply it to historical readings. A derivation uses the stored
+classes of its live parents. See [replay reports](lifecycle.md#material-grants-and-reports)
+for how a preview uses the caller's grants.
+
 The output policy below describes the intended design. Storing intact readings
 instead requires an explicit policy decision and an upgrade that preserves
 effective access for existing data and every caller.
@@ -24,6 +31,10 @@ effective access for existing data and every caller.
 - **Output rules are opt-in.** With no effective rule or access restriction,
   a caller sees the complete answer. Hints and detector declarations have no
   effect until a rule uses them.
+- **Unread input counts as guarded.** A record no parser could read never got
+  a class. Failure reasons, stage errors and the scope of an operation can
+  quote it, so a caller without the `guarded` grant sees what failed, where,
+  when and how often, and which grant shows the text.
 - **Every source declares its class.** There is no default. Sources carrying
   personal communications, history or authored content declare `guarded`;
   machine telemetry and work records may declare `open`. The operator's

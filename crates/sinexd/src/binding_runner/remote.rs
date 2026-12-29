@@ -140,7 +140,9 @@ impl Round {
                 Err(error) => {
                     let error = Error::from(error);
                     for reader in &self.readers {
-                        reads.outcome(&reader.binding.name, Some(&error));
+                        reads
+                            .said
+                            .outcome(&reads.status, &reader.binding.name, Some(&error));
                     }
                     None
                 }

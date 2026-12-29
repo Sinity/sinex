@@ -110,7 +110,7 @@ async fn background_stage_writer_failure_ends_stopped_early(db: devkit::pg::Test
         assert_eq!(notification.payload(), operation);
         let (_, shown) = domain(
             &w,
-            Some(READ),
+            Some(OPERATOR),
             "stage_show",
             json!({"operation": operation}),
         )

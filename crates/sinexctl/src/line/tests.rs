@@ -83,6 +83,21 @@ fn command_options_and_selection_flags_keep_separate_owners() {
     for args in [["--all", "replay"], ["replay", "--all"]] {
         assert!(parse(&words(&args)).is_err());
     }
+    let allowed = rows(&[
+        "replay",
+        "--kind",
+        "command.reported",
+        "--allow-kind",
+        "editor.reported",
+        "--allow-kind",
+        "terminal.reported",
+    ]);
+    assert_eq!(
+        allowed.request.arguments,
+        serde_json::json!({
+            "kind":["command.reported"], "allow_kind":["editor.reported","terminal.reported"]
+        })
+    );
     let line = rows(&["--json", "replay", "--every-change", "--dry-run"]);
     assert!(!line.options.all);
     assert_eq!(

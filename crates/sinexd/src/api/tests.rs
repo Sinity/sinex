@@ -1177,6 +1177,7 @@ mod queries;
 mod enable_status;
 
 mod comparisons;
+mod disclosure;
 mod dry_run;
 mod examples;
 mod failures;

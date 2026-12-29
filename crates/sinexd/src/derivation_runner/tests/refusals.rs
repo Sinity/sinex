@@ -443,19 +443,17 @@ async fn temporary_input_failure_keeps_progress_and_creates_no_terminal_refusal(
 
 /// Inject a real PostgreSQL write error at the transaction boundary. The
 /// fixture owns its database; capture inputs are already committed.
-async fn refuse_writes(world: &World, table: &str) {
+pub(super) async fn refuse_writes(world: &World, table: &str, source: Option<&str>) {
     let mut conn = PgConnection::connect(&world.url).await.unwrap();
-    let filter = if table == "core.events" {
-        "WHEN (NEW.source='test.refusing.event')"
-    } else {
-        ""
-    };
+    let filter = source
+        .map(|name| format!("WHEN (NEW.source='{name}')"))
+        .unwrap_or_default();
     let sql = format!(
         "CREATE FUNCTION fixture_refuse_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION USING ERRCODE='40001', MESSAGE='private synthetic database detail'; END $$; CREATE TRIGGER fixture_refuse_write BEFORE INSERT ON {table} FOR EACH ROW {filter} EXECUTE FUNCTION fixture_refuse_write()"
     );
     sqlx::raw_sql(&sql).execute(&mut conn).await.unwrap();
 }
-async fn allow_writes(world: &World, table: &str) {
+pub(super) async fn allow_writes(world: &World, table: &str) {
     let mut conn = PgConnection::connect(&world.url).await.unwrap();
     sqlx::raw_sql(&format!(
         "DROP TRIGGER fixture_refuse_write ON {table}; DROP FUNCTION fixture_refuse_write()"
@@ -478,7 +476,7 @@ async fn temporary_output_write_does_not_refuse_inputs_or_advance_progress(
     let mut runner = world
         .driver_with(vec![], vec![per_input(&mode, &calls)])
         .await;
-    refuse_writes(&world, "core.events").await;
+    refuse_writes(&world, "core.events", Some("test.refusing.event")).await;
     let failure = runner.pass().await.unwrap_err().failure();
     assert!(failure.retryable);
     assert_eq!(failure.code.as_deref(), Some("database_unavailable"));
@@ -517,7 +515,7 @@ async fn failed_diagnosis_write_leaves_input_unhandled_until_retry(db: devkit::p
     let mut runner = world
         .driver_with(vec![], vec![per_input(&mode, &calls)])
         .await;
-    refuse_writes(&world, "derivation.refusals").await;
+    refuse_writes(&world, "derivation.refusals", None).await;
     let failure = runner.pass().await.unwrap_err().failure();
     assert!(failure.retryable);
     assert_eq!(

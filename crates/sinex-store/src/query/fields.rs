@@ -9,6 +9,23 @@ use sinex_query::{
     RunField, SourceField, Table,
 };
 
+/// Text that can quote input which never became a reading, or a caller's
+/// query. Nothing classified it, so it reads as guarded. Filters and sorts use
+/// the same expression and cannot probe it either.
+macro_rules! unclassed {
+    ($column:literal, $withheld:literal) => {
+        concat!(
+            "(CASE WHEN core.class_visible('guarded') THEN ",
+            $column,
+            " WHEN ",
+            $column,
+            " IS NOT NULL THEN '",
+            $withheld,
+            "; the guarded grant shows the text' END)"
+        )
+    };
+}
+
 /// The `FROM` clause of a table, with `{t}` (and `{a}`) for its aliases.
 pub(crate) fn from(table: Table, current_health: bool) -> &'static str {
     match table {
@@ -194,7 +211,7 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
             OperationField::Id => "{t}.id",
             OperationField::Kind => "{t}.kind",
             OperationField::Actor => "{t}.actor",
-            OperationField::Scope => "{t}.scope::text",
+            OperationField::Scope => unclassed!("{t}.scope::text", "withheld"),
             OperationField::Started => "{t}.at",
         },
         FieldId::Failure(field) => match field {
@@ -207,7 +224,7 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
             }
             FailureField::Material => "{t}.material_id",
             FailureField::Offset => "{t}.record_offset",
-            FailureField::Reason => "{t}.reason",
+            FailureField::Reason => unclassed!("{t}.reason", "unreadable record"),
         },
         FieldId::Source(field) => {
             return Some(match field {

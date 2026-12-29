@@ -370,13 +370,40 @@ performance is measured, never asserted: no test checks elapsed time.
 - Benchmark PostgreSQL directories are released after shutdown. Temporary
   stores, synthetic inputs, copied binaries and runtime state leave with
   the processes that use them. Manifests, measurements and logs stay.
-- `bench synthetic --consumers` starts only the sources for the generated
-  workload. It binds the empty shell history before appending commands so
-  they arrive as live input. The run includes that wait and the append. It
-  checks admission, search and confirmed publication against the same input.
-  Source coverage observations count toward commit positions and publication,
-  separately from input events and their keys.
-  With no new inputs, `bench cases` runs the readers on the staged store.
+- `bench admit --events N` stages a generated shell history. Add
+  `--concurrent` to append to a bound live source while search and confirmed
+  publication run. `--mix 1,2,3,4` sets the relative counts of shell commands,
+  journal entries, remote netflows and session editor reports, in that order.
+  Counts use cumulative shares rounded down, so each differs by less than
+  one event from its requested share. The default is `1,0,0,0`.
+  Mixed histories alternate untimed and timed commands. The first two journal entries have zero
+  and two search pieces. The check compares (event, part) pairs after the
+  consumer reaches the commit frontier. Coverage has its own count.
+  Concurrent rates divide new inputs (searchable ones for search) by time
+  through each consumer's observed completion, excluding prefill from the
+  numerator. Both positions must cover the same head. The last confirmed
+  stream sequence includes any discarded prefix. Retained message counts
+  describe only the part still in the stream. WAL syncs per admission
+  batch include background activity and are unknown without the counter.
+- `bench catchup --events N` exercises new, repeated, archived and replaced
+  Takeout readings. It replays the first generation, checking that every
+  live record has one archived counterpart with the same material, location,
+  hash, time, key and payload. It then derives and checks parent links.
+  Consumer catch-up after each phase measures a backlog.
+- `bench query --mix 1,2,3,4 --events N` checks protected prefix and regex probes
+  against counts from the numbered inputs. Its timings are database plans,
+  excluding client and transport time.
+- Generated runs use devkit history and identify the input by the BLAKE3
+  digest of length-framed roles and contents, including any prefill. Use
+  10, 100 and 1,000 for small checks. Larger series of one, three and ten
+  million require an isolated measurement host. The generated mix is a
+  fixture. Journal and editor fixtures use single checksummed streams.
+  Compare `population` with the same field of `bench run` before
+  using it as a proxy for real traffic. Each kind reports JSON payload
+  byte buckets (base-two logarithm rounded down), keyed and derived counts,
+  and parent totals. Real samples can include `sinnix-lake` (day files
+  under the lake root for `bench run --host HOST`), `journald` and `integration-socket`
+  (spool directories).
 - A change is measured with paired runs, before and after, on the same
   sample and machine.
 - Reports carry the hardware-independent figures (bytes and WAL written per

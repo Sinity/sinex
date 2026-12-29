@@ -6,7 +6,11 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub enum ReplayCustody {
-    Held { blob: String, length: u64 },
+    Held {
+        blob: String,
+        length: u64,
+        kind_prefixes: Option<Vec<String>>,
+    },
     Missing,
     Archived,
     Tombstoned,
@@ -24,6 +28,9 @@ pub async fn replay_custody(
     let rows = sqlx::query!(
         r#"SELECT m.id AS "id!", m.blob AS "blob!", m.length AS "length!",
                   m.status AS "status!",
+                  (SELECT f.write_kind_prefixes FROM core.ingress_frames f
+                   WHERE f.material_id=m.id AND f.producer=$2 AND f.refusal IS NULL
+                   ORDER BY f.number LIMIT 1) AS "kind_prefixes?",
                   EXISTS (SELECT FROM core.ingress_frames f
                           WHERE f.producer=$2 AND f.material_id=m.id
                             AND f.family IS DISTINCT FROM $3) AS "unknown_family!"
@@ -47,6 +54,7 @@ pub async fn replay_custody(
                     Some(length) if u64::try_from(row.length) == Ok(length) => {
                         ReplayCustody::Held {
                             blob: row.blob,
+                            kind_prefixes: row.kind_prefixes,
                             length,
                         }
                     }

@@ -44,11 +44,32 @@ fn frames_fit_one_message_and_a_large_event_travels_alone() {
 mod support;
 use support::{refusing, standin, standin_with_refusal};
 
-/// A batch a stop left unacknowledged before its position was saved is sent
-/// again on the next start, with its bytes uploaded in chunks; a frame larger
-/// than one message travels as a large frame.
+/// Keep the deployed envelope and JSON independent of the producer's
+/// current save path. A field rename must not silently update the input.
+fn deployed_sample(path: &Path, sample: &Value) {
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    let file = std::fs::File::options()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    hashed_blobs::Preparation::new(dir)
+        .unwrap()
+        .plain_into_checked(
+            file,
+            serde_json::to_vec(sample).unwrap().as_slice(),
+            3,
+            || Ok::<_, hashed_blobs::Error>(()),
+        )
+        .unwrap();
+}
+
+/// Restart with a material and its reading still awaiting acknowledgment.
+/// The receiver refuses the second chunk once, forcing a fresh upload.
 #[devkit::test(multi_thread)]
-async fn an_unacknowledged_batch_is_resent_with_uploaded_bytes() {
+async fn deployed_state_samples_resend_an_unacknowledged_batch_with_uploaded_bytes() {
     let nats = devkit::nats::test_nats().unwrap();
     let subjects = Subjects::new(nats.prefix());
     let received = standin_with_refusal(
@@ -60,76 +81,42 @@ async fn an_unacknowledged_batch_is_resent_with_uploaded_bytes() {
         FrameRefusal::Content,
     )
     .await;
-    let dir = std::env::temp_dir().join(format!("sinex-pend-{}", uuid::Uuid::now_v7()));
-    let state = dir.join("positions");
-    let store = Store::open(&dir.join("store")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("positions");
+    let store = Store::open(&dir.path().join("store")).unwrap();
     let bytes = synthetic_bytes(3 * CHUNK_BYTES / 2);
-    let file = dir.join("material");
-    std::fs::write(&file, &bytes).unwrap();
-    let snapshots = Snapshots::default();
-    let blob = snapshots.put_file(&file).unwrap();
-    let material = sinex_model::MaterialId::new();
-    let frames = vec![
-        Ingress::Material {
-            frame: "b/material".into(),
-            material: Box::new(MaterialFrame {
-                source: sinex_model::SourceRef {
-                    name: "synthetic.source".into(),
-                    version: 1,
-                },
-                id: material,
-                input: sinex_model::InputRef {
-                    kind: "file".into(),
-                    locator: "/var/log/x".into(),
-                    host: "node".into(),
-                },
-                blob: blob.clone(),
-                length: bytes.len() as u64,
-                chunks: Vec::new(),
-                parser: "p".into(),
-                parser_version: 1,
-                part_index: 0,
-                previous_part: None,
-                manifest: sinex_model::Manifest::from_json(json!({})),
-            }),
+    let blob = format!("blake3:{}", blake3::hash(&bytes));
+    let file = dir.path().join("material");
+    // Neither the already admitted prefix nor the later append belongs
+    // to the pending frame. No staged copy can mask a lost range.
+    std::fs::write(&file, [b"old".as_slice(), &bytes, b"later"].concat()).unwrap();
+    let id = "018f0000-0000-7000-8000-000000000002";
+    let source = json!({"name":"synthetic.source","version":1});
+    let pending = json!({
+        "frames": [
+            {"kind":"material", "frame":"b/material", "material":{
+                "source":source, "id":id, "input":{"kind":"file","locator":"/synthetic","host":"node"},
+                "blob":blob, "length":bytes.len(), "parser":"p", "parser_version":1,
+                "part_index":1, "previous_part":"018f0000-0000-7000-8000-000000000001",
+                "manifest":{"file_offset":3, "previous_through":3}
+            }},
+            {"kind":"events", "frame":"b/events", "source":source, "events":[{
+                "kind":{"name":"window.focused","version":2},
+                "payload":{"title":"example"}, "location":{"material":id,"record_offset":0},
+                "output_index":0, "parents":[], "reading_order":3, "class":"guarded"
+            }]}
+        ],
+        "position":{
+            "cursor":{"segment":7, "part_base":0, "last_material":id,
+                "inner":{"offset":3+bytes.len(), "size":3+bytes.len(),
+                    "mtime_ns":10, "ctime_ns":11, "inode":23, "looked_ns":30,
+                    "window":null, "material":id, "part_index":1, "through":bytes.len()}},
+            "carry":{"partial":"next"}, "capture_failures":[]
         },
-        Ingress::Events {
-            source: None,
-            frame: "b/events".into(),
-            events: vec![event(10)],
-            failures: vec![],
-        },
-    ];
-    frame_bytes::write(
-        &store.0,
-        "node-test",
-        "b/material",
-        &blob,
-        bytes.len() as u64,
-        bytes.as_slice(),
-    )
-    .unwrap();
-    UnacknowledgedFrames {
-        frames,
-        position: Position {
-            cursor: json!({"segment": 7}),
-            carry: json!(null),
-            capture_failures: Vec::new(),
-        },
-        sources: vec![CapturedRange {
-            path: file.clone(),
-            offset: 0,
-            length: bytes.len() as u64,
-            blob: blob.clone(),
-        }],
-        mismatch: None,
-        skip_position: None,
-        records: 0,
-        refusal: None,
-        reporting_failure: false,
-    }
-    .save(&state, "b")
-    .unwrap();
+        "sources":[{"path":file.as_os_str().as_encoded_bytes(),"offset":3,"length":bytes.len(),"blob":blob}],
+        "mismatch":null, "skip_position":null, "records":1, "refusal":null, "reporting_failure":false
+    });
+    deployed_sample(&state.join("b.unacknowledged.json"), &pending);
 
     let mut producer = Producer::connect(
         nats.url(),
@@ -140,40 +127,46 @@ async fn an_unacknowledged_batch_is_resent_with_uploaded_bytes() {
     )
     .await
     .unwrap()
-    .upload_bytes(Store::open(&dir.join("store")).unwrap());
-    let mut pending = UnacknowledgedFrames::load(&state, "b").unwrap().unwrap();
+    .upload_bytes(Store::open(&store.0).unwrap());
     let (position, recovered) = producer.position("b", &state, &store).await.unwrap();
     assert!(recovered);
-    assert_eq!(position.cursor, json!({"segment": 7}));
-    assert!(position.capture_failures.is_empty());
+    assert_eq!(serde_json::to_value(position).unwrap(), pending["position"]);
+    let saved = Position::load(&state, "b").unwrap();
+    assert_eq!(serde_json::to_value(saved).unwrap(), pending["position"]);
     assert!(UnacknowledgedFrames::load(&state, "b").unwrap().is_none());
     let received_frames = received.lock().unwrap().clone();
     assert_chunks(&received_frames[..2], &bytes);
     assert_chunks(&received_frames[2..4], &bytes);
     assert_ne!(received_frames[0].frame(), received_frames[2].frame());
-    let kinds = |frames: &[Ingress]| -> Vec<String> {
-        frames
-            .iter()
-            .map(|f| match f {
-                Ingress::Chunk { offset, .. } => format!("chunk@{offset}"),
-                other => other.frame().to_owned(),
-            })
-            .collect()
+    let [Ingress::Material { frame, material }, events] = &received_frames[4..] else {
+        panic!("expected retried material followed by its events");
     };
-    assert!(matches!(&received_frames[4], Ingress::Material { .. }));
-    assert_eq!(received_frames[5].frame(), "b/events");
+    assert!(frame.starts_with("b/material/retry/"));
+    assert_eq!(
+        serde_json::to_value(material).unwrap(),
+        pending["frames"][0]["material"]
+    );
+    // Unknown manifest fields survive serialization in the flattened map.
+    // The reader must still recognize the original range and lineage.
+    assert_eq!(material.manifest.file_offset, Some(3));
+    assert_eq!(material.manifest.previous_through, Some(3));
+    assert_eq!(serde_json::to_value(events).unwrap(), pending["frames"][1]);
 
     // A stop after the last acknowledgment, before the position rename: the
     // journal survives as last saved, naming the material by its second
     // attempt, but neither copy of the material need survive. The recorded
     // material receipt must suffice even on a retry on the same connection.
-    pending.frames[0] = received_frames[4].clone();
+    let mut last = pending.clone();
+    last["frames"][0]["frame"] = json!(frame);
     std::fs::remove_file(file).unwrap();
     std::fs::remove_file(Position::path(&state, "b")).unwrap();
-    pending.save(&state, "b").unwrap();
+    deployed_sample(&state.join("b.unacknowledged.json"), &last);
     let (recovered, resent) = producer.position("b", &state, &store).await.unwrap();
     assert!(resent);
-    assert_eq!(recovered.cursor, position.cursor);
+    assert_eq!(
+        serde_json::to_value(recovered).unwrap(),
+        pending["position"]
+    );
     assert!(UnacknowledgedFrames::load(&state, "b").unwrap().is_none());
 
     // A frame too big for one message is stored, uploaded and named.
@@ -184,13 +177,14 @@ async fn an_unacknowledged_batch_is_resent_with_uploaded_bytes() {
         events: vec![event(2 * producer.max_message)],
         failures: vec![],
     };
-    let prepared = producer.prepare(big, &snapshots, &store).unwrap();
+    let prepared = producer
+        .prepare(big, &Snapshots::default(), &store)
+        .unwrap();
     assert!(matches!(&prepared, Ingress::LargeFrame { frame, .. } if frame == "b/big"));
     producer.deliver(prepared, &store).await.unwrap();
-    let got = kinds(&received.lock().unwrap());
-    assert_eq!(got.last().map(String::as_str), Some("b/big"));
-    assert!(got.len() >= 2, "uploaded in chunks first: {got:?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    let got = received.lock().unwrap();
+    assert!(matches!(got.last(), Some(Ingress::LargeFrame { frame, .. }) if frame == "b/big"));
+    assert!(matches!(got.first(), Some(Ingress::Chunk { .. })));
 }
 
 /// Writing a Position or UnacknowledgedFrames would also rename the sample
@@ -216,16 +210,19 @@ fn deployed_state_samples_read_as_current() {
                   "titles":{"aa":"example"}},
         "capture_failures": [{"ranges": [range], "reason": "unreadable"}]
     });
-    store_state(&root.join("hyprland_h.json"), &position).unwrap();
+    deployed_sample(&root.join("hyprland_h.json"), &position);
     let saved = Position::load(root, binding).unwrap();
     assert_eq!(serde_json::to_value(&saved).unwrap(), position);
     saved.save(root, binding).unwrap();
-    assert_eq!(Position::load(root, binding).unwrap().cursor, saved.cursor);
+    let reopened = Position::load(root, binding).unwrap();
+    assert_eq!(serde_json::to_value(reopened).unwrap(), position);
     let cursor: live_stream::Cursor = serde_json::from_value(saved.cursor).unwrap();
     assert_eq!(serde_json::to_value(&cursor).unwrap(), position["cursor"]);
     let inner: append_file::Cursor = serde_json::from_value(cursor.inner).unwrap();
-    assert_eq!((inner.offset, inner.through, inner.part_index), (12, 9, 1));
-    assert_eq!(inner.material.unwrap().0.to_string(), id);
+    assert_eq!(
+        serde_json::to_value(inner).unwrap(),
+        position["cursor"]["inner"]
+    );
 
     let mut next = position.clone();
     next["cursor"]["inner"]["offset"] = json!(20);
@@ -240,7 +237,7 @@ fn deployed_state_samples_read_as_current() {
         "mismatch":{"fingerprint":"seen", "reason":"different bytes", "attempts":2},
         "skip_position":position, "refusal":"bytes", "reporting_failure":true
     });
-    store_state(&root.join("hyprland_h.unacknowledged.json"), &pending).unwrap();
+    deployed_sample(&root.join("hyprland_h.unacknowledged.json"), &pending);
     let batch = UnacknowledgedFrames::load(root, binding).unwrap().unwrap();
     assert_eq!(serde_json::to_value(&batch).unwrap(), pending);
     let [Ingress::Events { events, .. }] = batch.frames.as_slice() else {

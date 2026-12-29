@@ -288,6 +288,10 @@ fn execution_capture_publishes_only_declared_session_kinds() {
             "{kind}"
         );
     }
-    assert!(!approved.contains(&"editor.reported"));
-    assert!(!approved.contains(&"scrollback.captured"));
+    let mut approved = approved.to_vec();
+    approved.sort_unstable();
+    assert_eq!(
+        approved,
+        ["capture.gap", "command.reported", "terminal.reported"]
+    );
 }

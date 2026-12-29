@@ -217,6 +217,18 @@ pub struct Stage {
     pub end_seq: Option<i64>,
 }
 
+impl Stage {
+    pub fn withhold_errors(&mut self) {
+        let SavedProgress {
+            inventory,
+            checkpoints,
+        } = &mut self.inventory;
+        let read = checkpoints.values_mut().map(|saved| &mut saved.accounting);
+        let counts = self.counts.iter_mut().map(|counts| &mut counts.accounting);
+        sinex_model::stage::withhold_errors(inventory, &mut self.failures, read.chain(counts));
+    }
+}
+
 struct Row {
     id: uuid::Uuid,
     actor: String,

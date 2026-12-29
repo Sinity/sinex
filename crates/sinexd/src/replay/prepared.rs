@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 pub(crate) enum Batches {
     Ready(std::vec::IntoIter<Batch>),
@@ -117,19 +118,25 @@ impl Cuts {
 
 pub(crate) struct Builder {
     keys: sinex_store::privacy::StorageKeys,
-    file: BufWriter<File>,
+    file: BufWriter<Arc<File>>,
     cuts: Cuts,
 }
 
+/// Sequences checked together append serially to one unlinked file.
+/// Writer turns seek to their own first chunk before reading.
+pub(super) fn scratch(blob_root: &Path) -> Result<Arc<File>> {
+    let scratch = blob_root.join("incoming");
+    std::fs::create_dir_all(&scratch)?;
+    Ok(Arc::new(tempfile::tempfile_in(scratch)?))
+}
+
 impl Builder {
-    pub(crate) fn new(blob_root: &Path, keys: sinex_store::privacy::StorageKeys) -> Result<Self> {
-        let scratch = blob_root.join("incoming");
-        std::fs::create_dir_all(&scratch)?;
-        Ok(Self {
+    pub(super) fn new(file: Arc<File>, keys: sinex_store::privacy::StorageKeys) -> Self {
+        Self {
             keys,
-            file: BufWriter::new(tempfile::tempfile_in(scratch)?),
+            file: BufWriter::new(file),
             cuts: Cuts::default(),
-        })
+        }
     }
 
     pub(super) fn push(
@@ -229,7 +236,7 @@ impl Builder {
 /// Each writer turn reads a contiguous range of the preparation. After
 /// interruption the same build reconstructs parser carry from the originals.
 pub(crate) struct Plan {
-    file: File,
+    file: Arc<File>,
     operation: sinex_model::OperationId,
     scope: ReplayScope,
     cuts: Cuts,

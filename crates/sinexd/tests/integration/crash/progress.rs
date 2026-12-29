@@ -276,7 +276,7 @@ pub(super) async fn positions(target: &Target, inputs: &Inputs) -> Vec<(String, 
     out
 }
 
-fn frames(bytes: &[u8], zsh: bool) -> Vec<(usize, usize)> {
+pub(super) fn frames(bytes: &[u8], zsh: bool) -> Vec<(usize, usize)> {
     let mut start = 0;
     let mut out = Vec::new();
     for (i, b) in bytes.iter().enumerate() {

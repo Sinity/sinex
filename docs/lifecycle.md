@@ -71,6 +71,30 @@ Replay reads stored bytes again. It is a rescan of materials, not a procedure ov
 | the parser deliberately yields no event of a kind that had a live reading | that reading is archived, counted as removed by replay |
 | a material that had live readings now yields no events at all | treated as a failure for that material: the old readings stay live and `materials_without_events` lists those materials |
 
+### Material grants and reports
+
+Local replay checks each selected output against the first accepted producer
+receipt for its material. It uses the same kind prefix matching as ingress.
+A later credential change cannot widen this receipt. On any excluded kind,
+replay reports counts before replacing a single reading in any sequence.
+It parses each sequence once, retaining the prepared ranges of receipted
+materials together in one temporary file until the check succeeds.
+
+Use `sinexctl replay --material ID --kind command.reported` to replace only
+commands. The operator can instead use `sinexctl replay --material ID
+--allow-kind editor.reported` to include a newly supported kind in this run.
+Repeat the option for each exact declared kind. The operation retains the
+actor and exceptions. Only the operator can resume such a run. Local sources,
+staged files and older materials without recorded prefixes keep ordinary
+replay semantics, including current admission policy.
+
+The `changes` array shows the first ten examples per category unless
+`--every-change` is set. Each example names its `change`, `kind`, `before`
+and `after`. Stored sides are event references and a missing side is null.
+In a dry run the proposed reading disappears on rollback, so its side is the
+payload visible to this caller through the ordinary read view. Raw keys and
+old payloads stay out of the report.
+
 ### Transactions and resuming
 
 - **Parsing never holds the writer.** Parsing and producer transport finish before replay takes the writer, so a slow parser delays only its own replay. A failed or cancelled preparation changes no readings.

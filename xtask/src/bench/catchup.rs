@@ -21,14 +21,15 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
     let load = LoadMonitor::start()?;
     let started = Instant::now();
     let mut phases = Vec::new();
+    let mut digest = blake3::Hasher::new();
+    let generator = work.path().join("generate.py");
+    fs::write(&generator, include_str!("catchup.py")).map_err(|e| e.to_string())?;
     for (name, changed) in [("new", false), ("repeat", false), ("replace", true)] {
         let phase = out.join(name);
         fs::create_dir(&phase).map_err(|e| e.to_string())?;
         let input = work.path().join(format!("{name}-takeout.zip"));
-        let generator = work.path().join("generate.py");
-        fs::write(&generator, include_str!("cases.py")).map_err(|e| e.to_string())?;
         let generated = Command::new("python3")
-            .arg(generator)
+            .arg(&generator)
             .arg(&input)
             .arg(events.to_string())
             .arg(if changed { "changed" } else { "complete" })
@@ -37,16 +38,22 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
         if !generated.success() {
             return Err("generating case input failed".into());
         }
-        if changed && events > 0 {
+        measurements::hash_file(&mut digest, name, &input)?;
+        if changed {
             let id = query(
                 &cluster,
-                "SELECT to_jsonb(id::text) FROM core.events WHERE event_type='video.watched' ORDER BY id LIMIT 1",
+                "SELECT to_jsonb(e.id::text) FROM core.events e WHERE event_type='video.watched' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id) ORDER BY commit_seq LIMIT 1",
             )?;
             let output = Command::new(&binary)
                 .args([
                     "admin",
-                    "archive",
-                    &format!("sinex:ev/{}", id.as_str().ok_or("missing archive target")?),
+                    "request",
+                    "--request",
+                    &json!({
+                        "operation": "rows", "request_id": id, "deadline": null,
+                        "arguments": {"selection":format!("sinex:ev/{}", id.as_str().ok_or("missing archive target")?),
+                            "steps":[{"verb":"archive"}]}
+                    }).to_string(),
                     "--database",
                     &cluster.url(),
                     "--store",
@@ -64,22 +71,15 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
             .psql("SELECT pg_stat_statements_reset()")
             .ok_or("resetting statistics failed")?;
         let before = measurements::snapshot(&cluster)?;
-        let result = sinexd_recorded(
+        let result = stage_generated(
             &binary,
+            &cluster.url(),
+            work.path(),
+            &[measurements::SyntheticInput {
+                format: "takeout",
+                path: input,
+            }],
             "6G",
-            &[
-                "admin".as_ref(),
-                "stage".as_ref(),
-                input.as_os_str(),
-                "--parser".as_ref(),
-                "takeout".as_ref(),
-                "--database".as_ref(),
-                cluster.url().as_ref(),
-                "--store".as_ref(),
-                store_path.as_os_str(),
-                "--host".as_ref(),
-                "bench".as_ref(),
-            ],
             &phase,
         )?;
         let accounting = &result["sources"]["google.youtube-history"]["accounting"];
@@ -98,17 +98,55 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
                 phase.display()
             ));
         }
+        // Replay the first generation before adding duplicates. Separate
+        // live and archived rows can have the same count and different
+        // payloads, record boundaries or origins.
+        let replay = if name == "new" {
+            let dir = phase.join("replay");
+            fs::create_dir(&dir).map_err(|e| e.to_string())?;
+            let report = sinexd_recorded(
+                &binary,
+                "6G",
+                &[
+                    "admin".as_ref(),
+                    "replay".as_ref(),
+                    "--kind".as_ref(),
+                    "video.watched".as_ref(),
+                    "--database".as_ref(),
+                    cluster.url().as_ref(),
+                    "--store".as_ref(),
+                    store_path.as_os_str(),
+                    "--deadline".as_ref(),
+                    "none".as_ref(),
+                ],
+                &dir,
+            )?;
+            if report["readings"] != events
+                || report["failures"] != 0
+                || report["partial"] != false
+                || report["archived"] != events
+                || report["admitted"] != events
+                || !same_readings(&cluster)?
+            {
+                return Err(format!(
+                    "replay changed the generated population; see {}",
+                    dir.display()
+                ));
+            }
+            Some(report)
+        } else {
+            None
+        };
         let expected = counts(&cluster)?;
         let consumers = measurements::with_consumers(
             &binary,
             &cluster,
-            &out,
+            &phase,
             work.path(),
             &[],
             expected,
             "6G",
         )?;
-        keep_consumer_logs(&out, &phase)?;
         let after = measurements::snapshot(&cluster)?;
         save(&phase, "before.json", &before)?;
         save(&phase, "after.json", &after)?;
@@ -127,29 +165,13 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
                 return Err("replacement lost known title or channel values".into());
             }
         }
-        phases.push(json!({"name": name, "result": result, "consumers": consumers, "stages": measurements::stage_summary(&phase)?}));
+        phases.push(json!({"name": name, "result": result, "replay": replay, "consumers": consumers, "stages": measurements::stage_summary(&phase)?}));
     }
     let phase = out.join("derived");
     fs::create_dir(&phase).map_err(|e| e.to_string())?;
-    let inputs = measurements::synthetic_inputs(work.path(), 1, false)?;
-    sinexd_recorded(
-        &binary,
-        "6G",
-        &[
-            "admin".as_ref(),
-            "stage".as_ref(),
-            inputs[0].path.as_os_str(),
-            "--parser".as_ref(),
-            "zsh".as_ref(),
-            "--database".as_ref(),
-            cluster.url().as_ref(),
-            "--store".as_ref(),
-            store_path.as_os_str(),
-            "--host".as_ref(),
-            "bench".as_ref(),
-        ],
-        &phase,
-    )?;
+    let inputs = Mix::from_weights(1, &[1, 0, 0, 0])?.generate(work.path())?;
+    measurements::hash_input(&mut digest, &inputs[0])?;
+    stage_generated(&binary, &cluster.url(), work.path(), &inputs, "6G", &phase)?;
     fs::rename(phase.join("stage.stdout"), phase.join("source.stdout"))
         .map_err(|e| e.to_string())?;
     fs::rename(phase.join("stage.stderr"), phase.join("source.stderr"))
@@ -180,37 +202,35 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
     }
     let expected = counts(&cluster)?;
     let consumers =
-        measurements::with_consumers(&binary, &cluster, &out, work.path(), &[], expected, "6G")?;
-    keep_consumer_logs(&out, &phase)?;
+        measurements::with_consumers(&binary, &cluster, &phase, work.path(), &[], expected, "6G")?;
     phases.push(json!({"name": "derived", "result": result, "parents": derived, "consumers": consumers, "stages": measurements::stage_summary(&phase)?}));
     let execution_s = started.elapsed().as_secs_f64();
     let load = load.finish()?;
     let teardown_s = cluster.stop()?;
-    let metrics = json!({"complete": true, "events": events, "build": build, "execution_s": execution_s,
+    let input_digest = digest.finalize().to_hex().to_string();
+    let metrics = json!({"input_digest": input_digest, "complete": true, "events": events, "build": build, "execution_s": execution_s,
         "teardown_s": teardown_s, "phases": phases, "artifacts": out,
         "scope": "Synthetic lifecycle cases with consumer catch-up after each source phase; separate from concurrent pipeline throughput."});
-    save(&out, "metrics.json", &metrics)?;
-    save(&out, "load.json", &load.to_json())?;
-    let store = Store::open().map_err(|e| e.to_string())?;
-    let checkout = env::current_dir().map_err(|e| e.to_string())?;
-    let id = bench::record(
-        &store,
-        &checkout,
-        "sinex",
-        "synthetic-cases",
-        &format!("video-{events}"),
-        &out,
-        &json!({"metrics": metrics, "load": load.to_json()}),
-    )
-    .map_err(|e| e.to_string())?;
-    println!("{}", json!({"run": id, "metrics": metrics}));
-    Ok(())
+    record_run(&out, "catchup", &input_digest, metrics, load.to_json())
+}
+
+fn same_readings(cluster: &Cluster) -> Result<bool, String> {
+    let equal = query(cluster,
+        "WITH readings AS (
+           SELECT material_id,record_offset,output_index,record_hash,ts_orig,equivalence_key,payload,
+             EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id) AS archived
+           FROM core.events e WHERE event_type='video.watched')
+         SELECT to_jsonb(NOT EXISTS (
+           SELECT 1 FROM readings
+           GROUP BY material_id,record_offset,output_index,record_hash,ts_orig,equivalence_key,payload
+           HAVING count(*) <> 2 OR count(*) FILTER (WHERE archived) <> 1))")?;
+    Ok(equal == true)
 }
 
 fn counts(cluster: &Cluster) -> Result<ConsumerCounts, String> {
     let counts = query(
         cluster,
-        "SELECT json_build_object('events',(SELECT count(*) FROM core.events), 'live',(SELECT coalesce(sum(events),0) FROM core.source_counts), 'visible',(SELECT count(*) FROM core.events e WHERE NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)), 'changes',(SELECT count(*) FROM audit.archive_changes), 'failures',(SELECT count(*) FROM raw.failures))",
+        "SELECT json_build_object('events',(SELECT count(*) FROM core.events WHERE event_type <> 'source.coverage'), 'live',(SELECT coalesce(sum(events),0) FROM core.source_counts WHERE source <> 'source.observation'), 'visible',(SELECT count(*) FROM core.events e WHERE e.event_type <> 'source.coverage' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)), 'changes',(SELECT count(*) FROM audit.archive_changes), 'failures',(SELECT count(*) FROM raw.failures))",
     )?;
     if counts["live"] != counts["visible"] || counts["failures"].as_u64() != Some(0) {
         return Err("case counts do not match stored rows".into());
@@ -221,17 +241,4 @@ fn counts(cluster: &Cluster) -> Result<ConsumerCounts, String> {
         live: counts["live"].as_u64().ok_or("missing live count")?,
         messages: events + counts["changes"].as_u64().ok_or("missing change count")?,
     })
-}
-
-fn keep_consumer_logs(out: &Path, phase: &Path) -> Result<(), String> {
-    for name in [
-        "daemon.log",
-        "nats.log",
-        "sources.json",
-        "consumer-positions.json",
-        "nats.json",
-    ] {
-        fs::rename(out.join(name), phase.join(name)).map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }

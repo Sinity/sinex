@@ -832,6 +832,7 @@ impl DerivationRunner {
         let name = d.name();
         let version = d.version();
         let types: Vec<String> = d.inputs_types().iter().map(|s| (*s).to_owned()).collect();
+        let t = Instant::now();
         let stored = derivations::cursor(&mut self.read, name).await?;
         let position = match self.empty_passes.get(name) {
             Some(empty) if empty.stored == stored && empty.kinds == types => {
@@ -870,6 +871,8 @@ impl DerivationRunner {
             );
             return Ok(0);
         };
+        let mut read_time = t.elapsed();
+        let mut compute_time = Duration::ZERO;
         self.empty_passes.remove(name);
         let reading_order = self
             .previous_orders
@@ -889,11 +892,16 @@ impl DerivationRunner {
             let outputs = if refused.contains(&c.event.id.0) {
                 None
             } else {
+                let t = Instant::now();
                 let bytes = self
                     .bytes
                     .load(&mut self.read, d.reads(&c.event), &c.event)
                     .await;
-                match compute_event(d.as_ref(), &c.event, env, bytes)? {
+                read_time += t.elapsed();
+                let t = Instant::now();
+                let result = compute_event(d.as_ref(), &c.event, env, bytes)?;
+                compute_time += t.elapsed();
+                match result {
                     Computation::Outputs(derived) => {
                         let start = batch.outputs.len();
                         for mut event in derived {
@@ -930,6 +938,8 @@ impl DerivationRunner {
         }
         debug_assert_eq!(events.last().map(|c| c.commit_seq), Some(last));
         let c = self.counts.entry(name.to_owned()).or_default();
+        c.read += read_time;
+        c.compute += compute_time;
         c.inputs += events.len();
         c.failed += failed;
         Ok(events.len())
@@ -953,6 +963,7 @@ impl DerivationRunner {
             ..
         } = batch;
         let n = outputs.len();
+        let t = Instant::now();
         // Diagnose failed inputs before their position can cover them. If a
         // later output write is interrupted, its retry recognizes these IDs.
         if !refused.is_empty() {
@@ -1026,12 +1037,10 @@ impl DerivationRunner {
             }
             Err(error) => return Err(Error::from(error).within(name)),
         };
-        let c = self.counts.entry(name.to_owned()).or_default();
-        c.outputs += n;
-        c.failed += failed;
-        c.admitted += out.admitted;
-        c.repeats += out.repeats;
-        c.superseded_input += out.superseded_input;
+        self.counts
+            .entry(name.to_owned())
+            .or_default()
+            .written(n, failed, &out, t.elapsed());
         Ok(())
     }
 
@@ -1955,15 +1964,8 @@ impl KeyComputation<'_> {
             }
             Err(error) => return Err(Error::from(error).within(name)),
         };
-        let c = &mut *self.counts;
-        c.write += t.elapsed();
-        c.keys += keys;
-        c.failed += failed;
-        c.outputs += n;
-        c.admitted += out.admitted;
-        c.repeats += out.repeats;
-        c.replaced += out.replaced;
-        c.superseded_input += out.superseded_input;
+        self.counts.keys += keys;
+        self.counts.written(n, failed, &out, t.elapsed());
         Ok(())
     }
 
