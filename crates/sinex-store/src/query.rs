@@ -19,7 +19,7 @@ pub use products::{
     current_grants, event_payload, guarded_payload_matches, key_dirty, live_payload,
     source_excluded,
 };
-pub use saved::{saved_records, validate_saved};
+pub use saved::{matching_save, saved_records, validate_saved};
 pub use selected::{RecallRead, read_recall};
 mod source_views;
 pub use source_views::{SourceWatch, source_watches};

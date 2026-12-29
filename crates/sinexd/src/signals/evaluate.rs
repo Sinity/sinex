@@ -20,7 +20,6 @@ pub(super) async fn evaluate(
 ) -> Result<BTreeMap<String, i64>> {
     let (api, calendar) = (host.api, host.calendar);
     let now = millis(at)?;
-    let mut deadlines = BTreeMap::new();
     sinex_store::query::set_grants(conn, "guarded").await?;
     let records = sinex_store::signals::rule_rows(conn, RuleWritten::EVENT_TYPE, seq).await?;
     let mut active = BTreeMap::new();
@@ -35,36 +34,22 @@ pub(super) async fn evaluate(
             active.insert(written.name.clone(), (id, written));
         }
     }
-    let mut wanted: BTreeSet<_> = active
-        .values()
-        .map(|(_, written)| written.active.version.id.clone())
-        .collect();
+    let mut selection = Selection::new(subset, &active);
     if subset.is_none() {
+        selection.sampled_storage(&api.sampler);
         let volumes =
             sinex_store::telemetry::filesystems(conn, &api.host, crate::telemetry::EVERY * 3, seq)
                 .await?;
         for (event, sample) in volumes {
-            observe_storage(state, calendar, (event, &sample), now, read, &active)?;
+            observe_storage(state, calendar, (event, &sample), now, read, &selection)?;
         }
     }
     if subset.is_none_or(|ids| ids.iter().any(|id| id.starts_with("source/"))) {
         for source in sinex_store::query::source_watches(conn, at).await? {
-            observe_source(
-                state,
-                calendar,
-                &source,
-                now,
-                read,
-                &mut Selection {
-                    subset,
-                    authored: &active,
-                    wanted: &mut wanted,
-                    deadlines: &mut deadlines,
-                },
-            )?;
+            observe_source(state, calendar, &source, now, read, &mut selection)?;
         }
     }
-    withdraw_missing(state, subset, &wanted, &active);
+    let mut deadlines = selection.finish(state);
     for (_, (event, written)) in active {
         let rule = written.active;
         let key = rule.version.id.clone();
@@ -287,26 +272,8 @@ pub(super) fn rule_reference(name: &str) -> String {
     )
 }
 
-/// An expired measurement cannot withdraw a threshold. Keep the evaluator's
-/// crossing until fresh evidence clears it or an authored rule replaces it.
-pub(super) fn withdraw_missing(
-    state: &mut Checkpoint,
-    subset: Option<&BTreeSet<String>>,
-    wanted: &BTreeSet<String>,
-    authored: &BTreeMap<String, (sinex_model::EventId, RuleWritten)>,
-) {
-    state.rules.retain(|id, rule| {
-        if subset.is_some_and(|ids| !ids.contains(id))
-            || wanted.contains(id)
-            || id
-                .strip_prefix("storage/")
-                .is_some_and(|name| !authored.contains_key(name))
-        {
-            return true;
-        }
-        state.evaluator.withdraw(&rule.active.version);
-        false
-    });
+fn storage_name(filesystem: &str, limit: u64) -> String {
+    format!("filesystem-{filesystem}-{}d", limit / 86400)
 }
 
 /// A shipped notice cites the reading that caused it instead of an authored
@@ -381,11 +348,72 @@ impl Notice {
     }
 }
 
+type Authored = BTreeMap<String, (sinex_model::EventId, RuleWritten)>;
+
 pub(super) struct Selection<'a> {
-    pub(super) subset: Option<&'a BTreeSet<String>>,
-    pub(super) authored: &'a BTreeMap<String, (sinex_model::EventId, RuleWritten)>,
-    pub(super) wanted: &'a mut BTreeSet<String>,
-    pub(super) deadlines: &'a mut BTreeMap<String, i64>,
+    subset: Option<&'a BTreeSet<String>>,
+    authored: &'a Authored,
+    storage: Option<BTreeSet<String>>,
+    wanted: BTreeSet<String>,
+    deadlines: BTreeMap<String, i64>,
+}
+
+impl<'a> Selection<'a> {
+    pub(super) fn new(subset: Option<&'a BTreeSet<String>>, authored: &'a Authored) -> Self {
+        Self {
+            subset,
+            authored,
+            storage: None,
+            wanted: authored
+                .values()
+                .map(|(_, w)| w.active.version.id.clone())
+                .collect(),
+            deadlines: BTreeMap::new(),
+        }
+    }
+
+    /// Expiry or a failed stat cannot prove a disk has gone. Only a
+    /// complete observation of the configured paths retires its warnings.
+    pub(super) fn sampled_storage(&mut self, sampler: &crate::telemetry::SamplerStatus) {
+        let sampled = sampler.get();
+        if sampled.storage.is_empty() && sampled.last_sampled_at.is_none() {
+            return;
+        }
+        let mut names = BTreeSet::new();
+        for volume in sampled.storage {
+            let Some(reading) = volume.reading() else {
+                return;
+            };
+            for (limit, _) in crate::telemetry::storage::WARNINGS {
+                names.insert(storage_name(&reading.name, limit));
+            }
+        }
+        self.storage = Some(names);
+    }
+
+    fn watches_storage(&self, name: &str) -> bool {
+        !self.authored.contains_key(name)
+            && self
+                .storage
+                .as_ref()
+                .is_none_or(|names| names.contains(name))
+    }
+
+    pub(super) fn finish(self, state: &mut Checkpoint) -> BTreeMap<String, i64> {
+        state.rules.retain(|id, rule| {
+            if self.subset.is_some_and(|ids| !ids.contains(id))
+                || self.wanted.contains(id)
+                || id
+                    .strip_prefix("storage/")
+                    .is_some_and(|name| self.watches_storage(name))
+            {
+                return true;
+            }
+            state.evaluator.withdraw(&rule.active.version);
+            false
+        });
+        self.deadlines
+    }
 }
 
 /// Each source is independent. A failed read or silence has one identity
@@ -486,12 +514,12 @@ pub(super) fn observe_storage(
     (event, sample): (sinex_model::EventId, &sinex_store::telemetry::Sample),
     now: i64,
     read: ReadMark,
-    authored: &BTreeMap<String, (sinex_model::EventId, RuleWritten)>,
+    selection: &Selection<'_>,
 ) -> Result<()> {
     use ::signals::{Compare, Evaluation, Fires, Occurrence, Origin, Row};
     for (limit, interrupt) in crate::telemetry::storage::WARNINGS {
-        let name = format!("filesystem-{}-{}d", sample.name, limit / 86400);
-        if authored.contains_key(&name) {
+        let name = storage_name(&sample.name, limit);
+        if !selection.watches_storage(&name) {
             continue;
         }
         let key = format!("storage/{}", name);

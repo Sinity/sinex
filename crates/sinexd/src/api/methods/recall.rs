@@ -100,6 +100,7 @@ impl Api {
             })
             .collect();
         let mut answer = command_surface::Answer::ok(RowsReply {
+            repeat: false,
             population: Some(population),
             references,
             steps: vec![StepReport {

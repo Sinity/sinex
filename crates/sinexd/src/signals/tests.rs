@@ -147,10 +147,70 @@ fn output(deliveries: Vec<::signals::Delivery>) -> ::signals::AdvanceOutput {
     }
 }
 
+async fn pulse_event(
+    conn: &mut sqlx::PgConnection,
+    writer: &crate::writer::WriterHandle,
+    source: &str,
+    pulse: i64,
+) -> EventId {
+    use crate::writer::Priority;
+    use sinex_model::event_types::telemetry::SinexTelemetry;
+    use sinex_model::{
+        Batch, BatchKind, Event, MaterialId, Origin, ReadingOrder, RecordLocation, RecordOutcome,
+        RunId,
+    };
+
+    let mut event = Event::build(
+        &SinexTelemetry {
+            component: "source".into(),
+            name: source.into(),
+            sampled_at: timestamp(pulse).unwrap(),
+            measures: Default::default(),
+        },
+        source,
+        Origin::Record {
+            location: RecordLocation {
+                material: MaterialId::new(),
+                record_offset: 0,
+            },
+            output_index: 0,
+        },
+        ReadingOrder(0),
+        [0; 32],
+        Class::Open,
+    )
+    .unwrap();
+    event.id = EventId(uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        u64::try_from(pulse / 1000).unwrap(),
+        0,
+    )));
+    let id = event.id;
+    crate::fixture_materials::register(conn, [&event])
+        .await
+        .unwrap();
+    writer
+        .submit(
+            Priority::Live,
+            Batch {
+                run: RunId::new(),
+                kind: BatchKind::Api {
+                    actor: "test".into(),
+                },
+                records: vec![RecordOutcome::Events {
+                    location: None,
+                    events: vec![event],
+                }],
+                archive: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    id
+}
+
 #[devkit::test]
-async fn checkpoint_without_deliveries_checks_both_inputs_and_revision(
-    db: devkit::pg::TestDatabase,
-) {
+async fn checkpoint_makes_progress_under_continuous_unrelated_writes(db: devkit::pg::TestDatabase) {
     let dir = tempfile::tempdir().unwrap();
     let mut context = crate::reader_context::ReaderContext::open_with_keys(
         &db.url(None),
@@ -163,38 +223,104 @@ async fn checkpoint_without_deliveries_checks_both_inputs_and_revision(
     )
     .await
     .unwrap();
-    let head = sinex_store::query::current_seq(&mut context.read_conn)
-        .await
+    let writer = &context.writer;
+    let conn = &mut context.read_conn;
+    let mut revision = None;
+    for pulse in 1..=8 {
+        let observed_seq = sinex_store::query::current_seq(conn).await.unwrap();
+        let checkpoint = || {
+            Box::new(Commit {
+                host: "synthetic".into(),
+                class: Class::Guarded,
+                deliveries: None,
+                expected_revision: revision,
+                checkpoint: Checkpoint {
+                    observed_seq,
+                    ..state()
+                },
+            })
+        };
+        // Make the competing commit win every time, including the first
+        // checkpoint and every retry. A global head check could never pass.
+        pulse_event(conn, writer, "test.load", pulse * 1_000).await;
+        let (saved, _) = tokio::join!(
+            writer.submit_signals(None, checkpoint(), None),
+            pulse_event(conn, writer, "test.load", pulse * 1_000 + 500),
+        );
+        saved.unwrap();
+        assert!(matches!(
+            writer.submit_signals(None, checkpoint(), None).await,
+            Err(WriteError::Stale(_))
+        ));
+        let saved = sinex_store::signals::load(conn, "synthetic")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.revision, pulse as u64);
+        assert_eq!(saved.checkpoint.observed_seq, observed_seq);
+        assert!(sinex_store::query::current_seq(conn).await.unwrap() > observed_seq);
+        revision = Some(saved.revision);
+    }
+    // A real delivery may pass unrelated writes, but new contact from
+    // the source invalidates the pending stall even if its parent is live.
+    let run = sinex_store::runs::start(
+        conn,
+        &sinex_store::runs::Manifest {
+            name: DELIVERIES,
+            kind: "derivation",
+            version: "1",
+            build: "synthetic",
+            emits: &[DeliveryRecorded::EVENT_TYPE],
+        },
+        "synthetic",
+    )
+    .await
+    .unwrap();
+    for (pulse, competing_source) in [(10_000, "test.input"), (30_000, "test.load")] {
+        let mut state = state();
+        let mut watch = source_watch();
+        watch.event = pulse_event(conn, writer, &watch.name, pulse).await.0;
+        tick_source(&mut state, &watch, pulse, &BTreeMap::new());
+        let at = pulse + 10_000;
+        watch.stalled = Some(timestamp(at).unwrap().0);
+        let (notices, _) = tick_source(&mut state, &watch, at, &BTreeMap::new());
+        assert_eq!(notices.len(), 1);
+        let inputs = watch_inputs(&notices);
+        let (events, _) = record_output(
+            &config(false),
+            &mut state,
+            output(notices),
+            mark(),
+            timestamp(at).unwrap(),
+        )
         .unwrap();
-    let commit = |observed_seq| {
-        Box::new(Commit {
+        state.observed_seq = sinex_store::query::current_seq(conn).await.unwrap();
+        pulse_event(conn, writer, competing_source, at + 1_000).await;
+        let commit = Box::new(Commit {
             host: "synthetic".into(),
             class: Class::Guarded,
-            deliveries: None,
-            expected_revision: None,
-            observed_seq: Some(observed_seq),
-            checkpoint: state(),
-        })
-    };
-    let writer = &context.writer;
-    assert!(matches!(
-        writer.submit_signals(None, commit(head - 1), None).await,
-        Err(WriteError::Stale(_))
-    ));
-    writer
-        .submit_signals(None, commit(head), None)
+            expected_revision: revision,
+            checkpoint: state,
+            deliveries: Some(Deliveries {
+                run,
+                inputs,
+                events,
+            }),
+        });
+        let result = writer.submit_signals(None, commit, None).await;
+        if competing_source == watch.name {
+            assert!(matches!(result, Err(WriteError::Stale(_))));
+        } else {
+            result.unwrap();
+        }
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM core.events WHERE event_type='signal.delivery'",
+        )
+        .fetch_one(&mut *conn)
         .await
         .unwrap();
-    assert!(matches!(
-        writer.submit_signals(None, commit(head), None).await,
-        Err(WriteError::Stale(_))
-    ));
-    let saved = sinex_store::signals::load(&mut context.read_conn, "synthetic")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(saved.revision, 1);
-    assert_eq!(saved.checkpoint.observed_seq, head);
+        assert_eq!(count, i64::from(competing_source != watch.name));
+    }
     context.close().await.unwrap();
 }
 
@@ -202,13 +328,8 @@ async fn checkpoint_without_deliveries_checks_both_inputs_and_revision(
 async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_either_deadline(
     db: devkit::pg::TestDatabase,
 ) {
-    use crate::writer::Priority;
+    use sinex_model::Expectation;
     use sinex_model::event_types::telemetry::SinexTelemetry;
-    use sinex_model::{
-        Batch, BatchKind, Event, Expectation, MaterialId, Origin, ReadingOrder, RecordLocation,
-        RecordOutcome, RunId,
-    };
-
     const SOURCE: &str = "test.silence";
     const FIRST: i64 = 1_800_000_000_000;
     const SILENT_AFTER: i64 = 10_000;
@@ -325,53 +446,7 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
     };
     let mut deadlines = BTreeMap::new();
     for (index, pulse) in [FIRST, FIRST + 20_000].into_iter().enumerate() {
-        let mut event = Event::build(
-            &SinexTelemetry {
-                component: "source".into(),
-                name: SOURCE.into(),
-                sampled_at: timestamp(pulse).unwrap(),
-                measures: Default::default(),
-            },
-            SOURCE,
-            Origin::Record {
-                location: RecordLocation {
-                    material: MaterialId::new(),
-                    record_offset: 0,
-                },
-                output_index: 0,
-            },
-            ReadingOrder(0),
-            [0; 32],
-            Class::Open,
-        )
-        .unwrap();
-        event.id = EventId(uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
-            uuid::NoContext,
-            u64::try_from(pulse / 1000).unwrap(),
-            0,
-        )));
-        crate::fixture_materials::register(conn, [&event])
-            .await
-            .unwrap();
-        context
-            .writer
-            .submit(
-                Priority::Live,
-                Batch {
-                    run: RunId::new(),
-                    kind: BatchKind::Api {
-                        actor: "test".into(),
-                    },
-                    records: vec![RecordOutcome::Events {
-                        location: None,
-                        events: vec![event],
-                    }],
-                    archive: vec![],
-                },
-            )
-            .await
-            .unwrap();
-
+        pulse_event(conn, &context.writer, SOURCE, pulse).await;
         let cut = sinex_store::query::current_seq(conn).await.unwrap();
         assert!(matches!(
             step(&host, index > 0, false, &mut deadlines, || timestamp(pulse)
@@ -1169,7 +1244,6 @@ async fn slow_outlet_does_not_hold_the_writer_and_unknown_attempt_is_not_resent_
                 class: Class::Guarded,
                 deliveries: None,
                 expected_revision: None,
-                observed_seq: None,
                 checkpoint,
             },
             Timestamp::now(),
@@ -1209,7 +1283,6 @@ async fn slow_outlet_does_not_hold_the_writer_and_unknown_attempt_is_not_resent_
                     class: Class::Guarded,
                     deliveries: None,
                     expected_revision: Some(saved.revision),
-                    observed_seq: None,
                     checkpoint: saved.checkpoint,
                 },
                 Timestamp::now(),
@@ -1410,7 +1483,17 @@ fn storage_crossings_reach_the_host_once_and_rearm_on_recovery() {
         if i == 6 {
             let open: Vec<_> = state.open.keys().cloned().collect();
             assert!(!open.is_empty());
-            evaluate::withdraw_missing(&mut state, None, &BTreeSet::new(), &BTreeMap::new());
+            let sampler = crate::telemetry::SamplerStatus::default();
+            sampler.update(|s| {
+                s.observe_storage(
+                    timestamp(600_000).unwrap(),
+                    [("store".into(), Err("stat failed".into()))],
+                )
+            });
+            let authored = BTreeMap::new();
+            let mut selection = evaluate::Selection::new(None, &authored);
+            selection.sampled_storage(&sampler);
+            selection.finish(&mut state);
             let gap = state
                 .evaluator
                 .advance(600_000, &calendar(), &mut state.host)
@@ -1440,7 +1523,7 @@ fn storage_crossings_reach_the_host_once_and_rearm_on_recovery() {
             (event, &sample),
             at,
             mark(),
-            &BTreeMap::new(),
+            &evaluate::Selection::new(None, &BTreeMap::new()),
         )
         .unwrap();
         let output = state
@@ -1468,6 +1551,34 @@ fn storage_crossings_reach_the_host_once_and_rearm_on_recovery() {
         }
     }
     assert_eq!(delivered, [(2, false), (5, true), (8, false)]);
+
+    // Every sampled path is accounted for, now on another filesystem.
+    let sampler = crate::telemetry::SamplerStatus::default();
+    sampler.update(|s| {
+        s.observe_storage(
+            timestamp(900_000).unwrap(),
+            [("store".into(), Ok((8, 1024)))],
+        )
+    });
+    let authored = BTreeMap::new();
+    let mut selection = evaluate::Selection::new(None, &authored);
+    selection.sampled_storage(&sampler);
+    selection.finish(&mut state);
+    assert!(state.rules.is_empty());
+    let output = state
+        .evaluator
+        .advance(900_000, &calendar(), &mut state.host)
+        .unwrap();
+    assert!(output.deliveries.is_empty());
+    record_output(
+        &config(true),
+        &mut state,
+        output,
+        mark(),
+        timestamp(900_000).unwrap(),
+    )
+    .unwrap();
+    assert!(state.open.is_empty());
 }
 
 fn source_watch() -> sinex_store::query::SourceWatch {
@@ -1488,28 +1599,73 @@ fn tick_source(
     at: i64,
     authored: &BTreeMap<String, (EventId, sinex_model::event_types::signal::RuleWritten)>,
 ) -> (Vec<::signals::Delivery>, BTreeMap<String, i64>) {
-    let mut wanted = BTreeSet::new();
-    let mut deadlines = BTreeMap::new();
-    evaluate::observe_source(
-        state,
-        &calendar(),
-        watch,
-        at,
-        mark(),
-        &mut evaluate::Selection {
-            subset: None,
-            authored,
-            wanted: &mut wanted,
-            deadlines: &mut deadlines,
-        },
-    )
-    .unwrap();
-    evaluate::withdraw_missing(state, None, &wanted, authored);
+    let mut selection = evaluate::Selection::new(None, authored);
+    evaluate::observe_source(state, &calendar(), watch, at, mark(), &mut selection).unwrap();
+    let deadlines = selection.finish(state);
     let output = state
         .evaluator
         .advance(at, &calendar(), &mut state.host)
         .unwrap();
     (output.deliveries, deadlines)
+}
+
+#[devkit::test]
+async fn shipped_source_checkpoint_size_tracks_sources_not_observations(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let mut checkpoint = state();
+    let authored = BTreeMap::new();
+    let watches: Vec<_> = (0..100)
+        .map(|i| sinex_store::query::SourceWatch {
+            name: format!("synthetic.{i:03}"),
+            ..source_watch()
+        })
+        .collect();
+    let mut revision = None;
+    let mut sizes = Vec::new();
+    for at in 100..=102 {
+        if at > 100 {
+            let mut selection = evaluate::Selection::new(None, &authored);
+            for watch in &watches {
+                evaluate::observe_source(
+                    &mut checkpoint,
+                    &calendar(),
+                    watch,
+                    at,
+                    mark(),
+                    &mut selection,
+                )
+                .unwrap();
+            }
+            selection.finish(&mut checkpoint);
+        }
+        let output = checkpoint
+            .evaluator
+            .advance(at, &calendar(), &mut checkpoint.host)
+            .unwrap();
+        assert!(output.deliveries.is_empty());
+        revision = Some(
+            sinex_store::signals::save(&mut conn, "synthetic", revision, &checkpoint)
+                .await
+                .unwrap(),
+        );
+        let size: (i32,i32) = sqlx::query_as(
+            "SELECT octet_length(state::text),pg_column_size(state) FROM core.signal_checkpoints WHERE host='synthetic'"
+        ).fetch_one(&mut conn).await.unwrap();
+        sizes.push(size);
+        checkpoint = sinex_store::signals::load(&mut conn, "synthetic")
+            .await
+            .unwrap()
+            .unwrap()
+            .checkpoint;
+    }
+    eprintln!(
+        "synthetic watch checkpoint bytes (JSON, PostgreSQL), zero sources, 100 sources, 100 repeated: {sizes:?}"
+    );
+    assert_eq!(checkpoint.rules.len(), watches.len());
+    assert!(sizes[0].0 < sizes[1].0);
+    assert_eq!(sizes[1].0, sizes[2].0);
 }
 
 #[devkit::test]

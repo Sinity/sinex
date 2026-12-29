@@ -716,7 +716,10 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         .await
     {
         Ok(answer) => answer,
-        Err(error) => command_surface::Answer::error(error.failure("rows")),
+        Err(error) => command_surface::Answer::error(sinex_commands::request_failure(
+            &line.request,
+            error.failure("rows"),
+        )),
     };
     let exit = match answer.value() {
         Some(rows) if rows.wait_timed_out() => 7,

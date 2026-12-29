@@ -80,8 +80,11 @@ fn local_commands_keep_precedence_and_their_original_options() {
 
 #[devkit::test]
 fn command_options_and_selection_flags_keep_separate_owners() {
-    let line = rows(&["--all", "--json", "replay", "--every-change", "--dry-run"]);
-    assert!(line.options.all);
+    for args in [["--all", "replay"], ["replay", "--all"]] {
+        assert!(parse(&words(&args)).is_err());
+    }
+    let line = rows(&["--json", "replay", "--every-change", "--dry-run"]);
+    assert!(!line.options.all);
     assert_eq!(
         line.request.arguments,
         serde_json::json!({"every_change": true, "dry_run":true})

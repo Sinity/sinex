@@ -131,9 +131,9 @@ impl Sinex {
         let (answer, failed) = tokio::select! {
             result = call => match result {
                 Ok(answer) => answer,
-                Err(error) => (Answer::error(error.failure(&operation)), true),
+                Err(error) => (Answer::error(sinex_commands::request_failure(&request, error.failure(&operation))), true),
             },
-            _ = cancellation.cancelled() => (Answer::error(Failure::new(FailureKind::Cancelled, "the caller stopped waiting for this request")), true),
+            _ = cancellation.cancelled() => (Answer::error(sinex_commands::request_failure(&request, Failure::new(FailureKind::Cancelled, "the caller stopped waiting for this request"))), true),
         };
         if let Some(refusal) = answer
             .failure()

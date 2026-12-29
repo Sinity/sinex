@@ -107,7 +107,10 @@ impl Operation for RowsOperation {
             .await
             {
                 Ok(answer) => answer,
-                Err(error) => SurfaceAnswer::error(error.failure()),
+                Err(error) => SurfaceAnswer::error(sinex_commands::request_failure(
+                    context.request(),
+                    error.failure(),
+                )),
             }
         })
     }
@@ -156,6 +159,7 @@ impl Api {
             .await
             .map_err(|error| Error::from(error).in_query(&text))?;
             return Ok(SurfaceAnswer::ok(RowsReply {
+                repeat: false,
                 population: None,
                 references: Vec::new(),
                 steps: vec![StepReport {
@@ -179,6 +183,7 @@ impl Api {
                 .ok_or_else(|| Error::bad_request("wait needs a query"))?;
             let end = self.wait_for_query(caller, query, timeout, read).await?;
             return Ok(SurfaceAnswer::ok(RowsReply {
+                repeat: false,
                 population: None,
                 references: vec![],
                 steps: vec![StepReport {
@@ -658,6 +663,7 @@ impl Api {
             .as_ref()
             .is_some_and(|page| page.table == sinex_query::Table::Sources.name());
         let mut reply = RowsReply {
+            repeat: accepted.as_ref().is_some_and(|request| request.repeat),
             population,
             references: event_ids
                 .into_iter()
@@ -776,6 +782,7 @@ async fn retained_write_reply(
         });
     }
     let mut answer = SurfaceAnswer::ok(RowsReply {
+        repeat: accepted.repeat,
         population: None,
         references: Vec::new(),
         steps: reports,

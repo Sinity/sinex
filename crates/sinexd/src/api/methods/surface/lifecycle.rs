@@ -253,24 +253,26 @@ impl command_surface::Operation for Named {
     ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
         Box::pin(async move {
             let api = self.0.clone();
-            // An accepted write continues when a transport loses the reply.
-            let result =
-                tokio::spawn(async move { api.named_lifecycle(request, context).await }).await;
-            match result {
-                Ok(Ok(StepOutcome::Done {
+            let metadata = context.clone();
+            match crate::request_deadline::run("lifecycle", &context, async move {
+                api.named_lifecycle(request, metadata).await
+            })
+            .await
+            {
+                Ok(StepOutcome::Done {
                     reply: StepReply::Written(value),
-                })) => SurfaceAnswer::ok(value),
-                Ok(Ok(StepOutcome::Failed { error })) => SurfaceAnswer::error(error),
-                Ok(Ok(StepOutcome::StoppedEarly { error, reply })) => {
+                }) => SurfaceAnswer::ok(value),
+                Ok(StepOutcome::Failed { error }) => SurfaceAnswer::error(error),
+                Ok(StepOutcome::StoppedEarly { error, reply }) => {
                     SurfaceAnswer::error_after(reply, error)
                 }
-                Ok(Ok(_)) => {
+                Ok(_) => {
                     SurfaceAnswer::error(Error::internal("unexpected lifecycle response").failure())
                 }
-                Ok(Err(error)) => SurfaceAnswer::error(error.failure()),
-                Err(error) => SurfaceAnswer::error(
-                    Error::internal(format!("lifecycle task: {error}")).failure(),
-                ),
+                Err(error) => SurfaceAnswer::error(sinex_commands::request_failure(
+                    context.request(),
+                    error.failure(),
+                )),
             }
         })
     }
@@ -314,7 +316,7 @@ impl Api {
         let _turn: tokio::sync::OwnedMutexGuard<()> = writer
             .lock_request(context.caller().scope(), &context.request_id)
             .await;
-        let mut conn = self.reads.acquire().await?;
+        let mut conn = crate::request_deadline::acquire(&self.reads).await?;
         sinex_store::query::set_grants(&mut conn, &grants).await?;
         let arguments = json!({"operation":context.request().operation,"arguments":context.request().arguments});
         let prior = if request.compare {

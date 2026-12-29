@@ -32,6 +32,41 @@ pub(super) async fn resolve(conn: &mut PgConnection, input: Template) -> Result<
     sinex_query::saved::resolve(input, &mut VisibleDefinitions::new(conn, None)).await
 }
 
+/// An identical live definition needs no new material or reading. Compare
+/// the whole definition, including the parsed template and parameter order.
+pub async fn matching_save(
+    conn: &mut PgConnection,
+    definition: &SavedQuery,
+    author: &str,
+) -> Result<Option<(sinex_model::EventId, sinex_model::RecordLocation)>> {
+    let expected =
+        serde_json::to_value(definition).map_err(|error| Error::Invalid(error.to_string()))?;
+    let row = sqlx::query!(
+        r#"SELECT e.id AS "id!", e.material_id AS "material!", e.record_offset AS "offset!"
+           FROM core.visible_events e
+           WHERE e.event_type = 'query.saved' AND e.payload->>'by' = $1 AND e.payload->>'name' = $2
+             AND e.payload - 'by' - 'written_at' = $3
+             AND e.material_id IS NOT NULL AND e.record_offset IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
+        author,
+        definition.name,
+        expected,
+    )
+    .fetch_optional(conn)
+    .await?;
+    row.map(|row| {
+        Ok((
+            sinex_model::EventId(row.id),
+            sinex_model::RecordLocation {
+                material: sinex_model::MaterialId(row.material),
+                record_offset: u64::try_from(row.offset)
+                    .map_err(|error| Error::Invalid(error.to_string()))?,
+            },
+        ))
+    })
+    .transpose()
+}
+
 pub async fn validate_saved(
     conn: &mut PgConnection,
     definition: &SavedQuery,

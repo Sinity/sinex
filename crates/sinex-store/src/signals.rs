@@ -95,8 +95,45 @@ pub struct Checkpoint {
 /// or forwarded report and the readings its rows matched, with the read mark
 /// those readings were selected under, written by the deliverer's run.
 pub struct Deliveries {
+    pub inputs: WatchInputs,
     pub run: sinex_model::RunId,
     pub events: Vec<(sinex_model::Event, sinex_model::batch::ReadMark)>,
+}
+
+/// New readings can supersede an alert even when they leave its parents
+/// live. Check only the names behind pending deliveries. Admission itself
+/// checks the liveness of every cited parent, including authored rules.
+#[derive(Default)]
+pub struct WatchInputs {
+    pub rules: Vec<String>,
+    pub sources: Vec<String>,
+    pub filesystems: Vec<String>,
+}
+
+impl WatchInputs {
+    pub async fn changed(
+        &self,
+        conn: &mut PgConnection,
+        position: i64,
+        host: &str,
+    ) -> Result<bool> {
+        if self.rules.is_empty() {
+            return Ok(false);
+        }
+        Ok(sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                SELECT 1 FROM core.events e WHERE e.commit_seq > $1 AND (
+                    (e.event_type = 'signal.rule' AND e.payload->>'name' = ANY($2))
+                    OR e.source = ANY($3)
+                    OR (e.event_type = 'source.coverage' AND e.payload->>'observed_source' = ANY($3))
+                    OR (e.event_type = 'sinex.telemetry' AND e.payload->>'component' = 'filesystem'
+                        AND e.payload->>'name' = ANY($4)
+                        AND EXISTS (SELECT 1 FROM core.runs r WHERE r.id = e.run_id AND r.host = $5))
+                )
+            ) AS "changed!""#,
+            position, &self.rules, &self.sources, &self.filesystems, host,
+        ).fetch_one(conn).await?)
+    }
 }
 
 /// A writer-owned state transition, never deserialized from an authored rule.
@@ -106,9 +143,6 @@ pub struct Commit {
     pub class: Class,
     pub deliveries: Option<Deliveries>,
     pub expected_revision: Option<u64>,
-    /// Evaluations must still describe this input snapshot. Outcome-only
-    /// updates do not replace an evaluation and omit this check.
-    pub observed_seq: Option<i64>,
     pub checkpoint: Checkpoint,
 }
 

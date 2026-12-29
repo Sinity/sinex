@@ -5,6 +5,7 @@ use serde_json::json;
 fn published_tool_examples_parse_with_their_own_access() {
     let table = sinex_commands::declarations();
     let mut selections = Vec::new();
+    let mut curation = None;
     for tool in tools() {
         let description = tool.description.as_deref().unwrap();
         for line in description.lines().filter(|line| line.starts_with('{')) {
@@ -13,8 +14,18 @@ fn published_tool_examples_parse_with_their_own_access() {
             if let Some(selection) = request.arguments["selection"].as_str() {
                 selections.push(selection.to_owned());
             }
+            if request.operation == "library_curate" {
+                assert_eq!(tool.name, "sinex_write");
+                curation = Some(
+                    serde_json::from_value::<sinex_protocol::domain::LibraryCurate>(
+                        request.arguments,
+                    )
+                    .unwrap(),
+                );
+            }
         }
     }
+    assert_eq!(curation.unwrap().writes.len(), 1);
     for &(example, _) in sinex_commands::QUERY_EXAMPLES {
         assert!(selections.iter().any(|s| s == example), "{example}");
     }

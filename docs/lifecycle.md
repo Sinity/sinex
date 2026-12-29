@@ -24,6 +24,7 @@ A lifecycle step takes a selection, and the selection resolves once: the operati
 
 - **Event rows** mean those readings and their chains; **material rows** mean the materials themselves as well as every reading read from them; **run rows** mean the readings the run produced; **source rows** mean the selected sources' readings. **Operation rows** are reversed with `undo`.
 - **The accepted identities hold across retries.** A retry of the same request moves the same readings even if a key now resolves to another reading, and returns the committed receipts.
+- **Archive and restore set a state.** An explicitly named reading or material already in that state counts as zero moves. Missing and tombstoned subjects still cause refusal. Undo names the operation it reverses. To undo an undo, name that second operation.
 - **Grants are current.** The caller's grants apply to the selection, to each batch's effects and to the receipts disclosed on retry.
 - **Display paging never narrows a move**, and a write over several rows needs `--all` ([chains](interfaces.md#chains)).
 - **A preview writes nothing**: no events, request records, run records or retained derivation trials.
