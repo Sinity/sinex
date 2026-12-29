@@ -28,11 +28,12 @@ FROM (
     -- indexed by event and is needed only for unfiltered discovery.
     SELECT source, count(*) FILTER (WHERE $5::text[] IS NULL AND id IS NOT NULL
                                     AND NOT audit.is_archived_at(id, $2)) AS live
-    FROM later WHERE $6::boolean GROUP BY source
+    FROM later e WHERE $6::boolean
+      AND NOT EXISTS (SELECT FROM registry.sources r WHERE r.name = e.source
+                      AND ($5::text[] IS NULL OR r.event_types && $5))
+    GROUP BY source
 ) l
-WHERE NOT EXISTS (SELECT FROM registry.sources r WHERE r.name = l.source
-                  AND ($5::text[] IS NULL OR r.event_types && $5))
-  AND NOT EXISTS (SELECT FROM core.source_counts s
+WHERE NOT EXISTS (SELECT FROM core.source_counts s
                   WHERE $5::text[] IS NULL AND s.source = l.source AND s.events > l.live)
   AND NOT EXISTS (SELECT FROM core.visible_coverage_hours h
                   WHERE h.source = l.source AND ($5::text[] IS NULL OR h.event_type = ANY($5))

@@ -118,6 +118,18 @@ fn answer_times_share_one_labelled_zone() {
 }
 
 #[devkit::test]
+fn a_comparison_page_with_an_unknown_total_reports_only_rows_shown() {
+    let text = answered(
+        &["comparisons"],
+        json!({
+            "rows":[{"id":7}], "total":null, "page":{"cursor":"7"}
+        }),
+    );
+    assert!(text.contains("1 row shown"), "{text}");
+    assert!(!text.contains("1 of 1"), "{text}");
+}
+
+#[devkit::test]
 fn lists_continue_their_own_command() {
     for args in [
         vec!["comparisons", "--page-size", "1"],

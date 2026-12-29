@@ -119,21 +119,20 @@ pub(crate) fn answer(result: &Value, local: &Local) -> String {
     if !rows.is_empty() {
         out.push_str(&table(&columns, &rows, local));
     }
-    let total = result["total"].as_i64().unwrap_or(rows.len() as i64);
-    // A first page counts the whole answer only with --total.
-    let at_least = if result["total_exact"] == false {
-        "+"
+    let shown = rows.len();
+    if let Some(total) = result["total"].as_u64() {
+        let suffix = if result["total_exact"] == false {
+            "+"
+        } else {
+            ""
+        };
+        write!(out, "{shown} of {total}{suffix} rows")
     } else {
-        ""
-    };
-    let zone = &local.zone_name;
-    write!(
-        out,
-        "{} of {total}{at_least} rows; times in {zone}",
-        rows.len()
-    )
+        let noun = if shown == 1 { "row" } else { "rows" };
+        write!(out, "{shown} {noun} shown")
+    }
     .expect("writing to a String");
-    out.push('\n');
+    writeln!(out, "; times in {}", local.zone_name).expect("writing to a String");
     coverage(&mut out, &result["coverage"]);
     out
 }

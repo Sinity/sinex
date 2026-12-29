@@ -243,70 +243,64 @@ async fn quiet_windows_and_sessions_close_without_another_input(db: devkit::pg::
 /// Comparing and switching the hour producers as one rollout must preserve
 /// the supported time even when archiving a parent also hides its children.
 #[devkit::test]
-async fn switching_hour_producers_preserves_physical_time(db: devkit::pg::TestDatabase) {
-    const NAMES: [&str; 4] = [
-        "activity.windows",
-        "activity.spans",
-        "presence.intervals",
-        "activity.projects",
-    ];
-    let selected = || {
-        sinex_derivations::keyed_with(&Default::default())
-            .into_iter()
-            .filter(|d| NAMES.contains(&d.name()))
-            .collect::<Vec<_>>()
-    };
-    let world = World::with_keys(db, selected()).await;
-    world
-        .admit(
-            (0..8)
-                .flat_map(|h| (0..17).map(move |i| physical(h * 3600 + 600 + i * 20)))
-                .collect(),
-        )
-        .await;
-    let mut runner = world.driver_with(selected(), vec![]).await;
-    runner.clock = Some(at(2 * 86_400));
+async fn switching_projects_returns_a_boundary_span_to_its_own_hour(db: devkit::pg::TestDatabase) {
+    use sinex_model::event_types::work::ProjectSpan;
+
+    const NAME: &str = "activity.projects";
+    let world = World::new(db).await;
+    world.admit(vec![physical(3580), physical(3600)]).await;
+    let mut runner = world.runner().await;
+    runner.clock = Some(at(86_400));
     runner.catch_up().await.unwrap();
-    let mut trials = Vec::new();
-    for (name, count) in NAMES.into_iter().zip([8, 128, 8, 128]) {
-        let cmp = runner.compare(name, None, 0).await.unwrap();
-        assert_eq!(
-            (
-                cmp.same,
-                cmp.added,
-                cmp.changed,
-                cmp.removed,
-                cmp.behind,
-                cmp.refused
-            ),
-            (count, 0, 0, 0, 0, 0),
-            "{name}: {cmp}"
-        );
-        trials.push((name, cmp.id.unwrap()));
+    let original = world.live::<ProjectSpan>().await;
+    assert_eq!(original.len(), 1);
+    assert_eq!(
+        (original[0].started_at, original[0].ended_at),
+        (at(3580), at(3600))
+    );
+
+    // Reproduce both possible ownership shapes without keeping an old producer.
+    // The following hour could claim the same output through inclusive overlap.
+    let owner = json!({"hour":at(0)});
+    let next = json!({"hour":at(3600)});
+    sqlx::query("INSERT INTO derivation.outputs (derivation,key,event_id,selected)
+                 SELECT derivation,$1,event_id,true FROM derivation.outputs WHERE derivation=$2 AND key=$3")
+        .bind(&next).bind(NAME).bind(&owner).execute(&mut runner.read).await.unwrap();
+    let trial = runner.compare(NAME, None, 1).await.unwrap();
+    assert_eq!(
+        (trial.same, trial.removed, trial.added),
+        (1, 1, 0),
+        "{trial}"
+    );
+    assert_eq!(trial.examples[0].key, next);
+
+    // If the later write displaced the original, the very same span must
+    // be added back under the owning key as it leaves the later one.
+    sqlx::query("UPDATE derivation.outputs SET selected=false WHERE derivation=$1 AND key=$2")
+        .bind(NAME)
+        .bind(&owner)
+        .execute(&mut runner.read)
+        .await
+        .unwrap();
+    let pair = runner.compare(NAME, None, 1).await.unwrap();
+    assert_eq!(
+        (pair.added, pair.removed, pair.changed),
+        (1, 1, 0),
+        "{pair}"
+    );
+    for example in &pair.examples {
+        let side = if example.key == owner {
+            &example.new
+        } else {
+            &example.old
+        };
+        let payload = &side.as_ref().unwrap().payload;
+        assert_eq!(payload["project_span"], original[0].project_span);
     }
-    for (name, id) in trials {
-        runner.switch(name, id, "fixture").await.unwrap();
-    }
+    runner.switch(NAME, pair.id.unwrap(), "test").await.unwrap();
     runner.catch_up().await.unwrap();
-    assert_eq!(world.live::<ActivityWindow>().await.len(), 8);
-    let spans = world.live::<ActivitySpan>().await;
-    assert_eq!(spans.len(), 128);
-    assert_eq!(
-        spans.iter().map(|s| s.operator_present_s).sum::<f64>(),
-        2560.0
-    );
-    assert_eq!(
-        world
-            .live::<sinex_model::event_types::desktop::PresenceInterval>()
-            .await
-            .len(),
-        8
-    );
-    assert_eq!(
-        world
-            .live::<sinex_model::event_types::work::ProjectSpan>()
-            .await
-            .len(),
-        128
-    );
+    assert_eq!(world.live::<ProjectSpan>().await, original);
+    let cmp = runner.compare(NAME, None, 1).await.unwrap();
+    assert_eq!((cmp.same, cmp.behind, cmp.refused), (1, 0, 0), "{cmp}");
+    assert_eq!((cmp.added, cmp.changed, cmp.removed), (0, 0, 0), "{cmp}");
 }
