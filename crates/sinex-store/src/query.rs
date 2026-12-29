@@ -32,6 +32,7 @@ use crate::{Error, Result};
 use compile::Compiled;
 use compile::calendar::compile as compile_query;
 pub use compile::calendar::initialize as initialize_calendar;
+pub(crate) use compile::time_bound;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use sinex_model::query_reply::{QueryPage, QueryPageInfo, ResolvedRead, Trace};
@@ -945,7 +946,8 @@ async fn run_in_snapshot(
             let (mut answer, event_ids) =
                 page_of(tx, compiled, table, text, query, read, None).await?;
             if let Some(scope) = query.coverage_scope() {
-                answer.coverage = Some(crate::coverage::facet(tx, &scope, seq, now).await?);
+                answer.coverage =
+                    Some(crate::coverage::facet(tx, &scope, seq, current, now).await?);
             }
             (answer, event_ids)
         }
@@ -1004,7 +1006,7 @@ async fn run_in_snapshot(
                 ..
             } = selection
                 && !query.has_as_of()
-                && seq == current_seq(tx).await?
+                && seq == current
             {
                 let to = if inclusive {
                     to.checked_add(jiff::SignedDuration::from_micros(1))
@@ -1018,7 +1020,8 @@ async fn run_in_snapshot(
                     sources: None,
                     kinds: None,
                 };
-                let mut coverage = crate::coverage::facet(tx, &scope, seq, ctx.now).await?;
+                let mut coverage =
+                    crate::coverage::facet(tx, &scope, seq, current, ctx.now).await?;
                 recall::explain_absences(tx, &present, &mut coverage, seq, &ctx, &scope).await?;
                 answer.coverage = Some(coverage);
             }

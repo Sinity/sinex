@@ -929,7 +929,7 @@ async fn coverage_evidence_obeys_the_cut_archives_and_current_grants(db: devkit:
         (after + 2, "", [0, 0], 0),
     ] {
         set_grants(&mut conn, grants).await.unwrap();
-        let facet = crate::coverage::facet(&mut conn, &scope, cut, ctx().now)
+        let facet = crate::coverage::facet(&mut conn, &scope, cut, after + 2, ctx().now)
             .await
             .unwrap();
         let rows = facet.sources;

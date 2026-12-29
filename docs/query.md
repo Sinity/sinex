@@ -218,6 +218,11 @@ sinex 'events where event_type = command.executed | agg sum(payload.duration_ns)
 - An unknown value stays unknown (null), and an unknown list stays unknown.
 - Completion offers field names with their types at each position.
 
+An event query at a past commit position counts captured UTC hours from
+readings admitted through that position, including the retained time and
+kind of a tombstoned reading. A later backfill cannot fill an earlier gap.
+Current answers use the hourly aggregate and report its progress in `through`.
+
 ## Clocks and the logical day
 
 - Every event has three clocks: `when` is event time (may be unknown), `seen` reading
@@ -281,7 +286,7 @@ sinex 'commands where when in last 7d | group by day(when), cwd | count | fill |
 - Sequences (`seq`), `exists` subqueries, attached child relations and `distinct` over
   declared identity behave as the shared crate states.
 
-Date functions use the same shared `DaySetting` as recall and stored day products, keeping nanoseconds, including seconds in the day start. `hour()` names the local clock hour, from 0 to 23; both occurrences of a repeated autumn hour have the same number.
+Date functions use the same shared `DaySetting` as recall and stored day products, keeping nanoseconds, including seconds in the day start. `hour()` names the local clock hour, from 0 to 23; both occurrences of a repeated autumn hour have the same number. Hourly `fill` lists only the distinct clock numbers that occurred in the requested interval.
 
 A word or phrase predicate narrows the rows read without changing the answer: the full predicate and class visibility still apply, including historical visibility, and ranking, snippets and ordering use the same selected events. A word under `OR` or `NOT` alone cannot narrow the read, and filters after a limit or grouping keep their position.
 

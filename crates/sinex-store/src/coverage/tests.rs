@@ -423,3 +423,43 @@ async fn the_grid_fill_recall_and_comparison_use_the_same_hours(db: devkit::pg::
     assert_eq!(changed[0].readings["terminal.atuin"], Some(4));
     assert_eq!(changed[0].readings[right], None);
 }
+
+#[devkit::test]
+async fn a_later_source_does_not_join_a_historical_answer(db: devkit::pg::TestDatabase) {
+    let mut admit = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    admit_gap(&mut admit).await;
+    let position = catch_up(&mut conn).await;
+    let query = "events where event_type = command.executed AND when >= 2026-09-14 08:00 AND when < 2026-09-14 12:00";
+    let (_, before) = facet_of(&mut conn, query).await;
+    assert!(before.sources.is_empty());
+    admit_commands(&mut admit, &[("later", "/")]).await;
+    catch_up(&mut conn).await;
+    let (_, earlier) = facet_of(&mut conn, &format!("{query} | as of seq {position}")).await;
+    assert_eq!(earlier, before);
+    sqlx::query("DELETE FROM core.coverage_hours")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    crate::commit_log::rewind_consumer_position(&mut conn, CONSUMER, 0)
+        .await
+        .unwrap();
+    let (_, earlier) = facet_of(&mut conn, &format!("{query} | as of seq {position}")).await;
+    assert_eq!(earlier, before);
+}
+
+#[devkit::test]
+async fn an_inclusive_end_includes_the_hour_starting_there(db: devkit::pg::TestDatabase) {
+    let mut admit = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    admit_commands(&mut admit, &[("at-start", "/")]).await;
+    catch_up(&mut conn).await;
+    let (total, facet) = facet_of(&mut conn,
+        "events where event_type = command.executed AND when >= 2026-09-14 07:00 AND when <= 2026-09-14 08:00").await;
+    let source = &facet.sources[0];
+    assert_eq!((total, source.hours, source.captured_hours), (1, 2, 1));
+}

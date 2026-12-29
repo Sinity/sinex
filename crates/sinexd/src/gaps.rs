@@ -28,7 +28,7 @@ pub(crate) async fn gaps(
         sources: sources.map(|names| names.iter().cloned().collect()),
     };
     let seq = sinex_store::query::current_seq(conn).await?;
-    let coverage = sinex_store::coverage::facet(conn, &scope, seq, now).await?;
+    let coverage = sinex_store::coverage::facet(conn, &scope, seq, seq, now).await?;
     let observations = observed(conn).await?;
     let mut out = Vec::new();
     for source in &coverage.sources {

@@ -9,8 +9,9 @@
 //! outcomes) are read when an answer is built, so a later catch-up read never
 //! removes a gap, and a quiet hour of a live source reads as empty.
 use crate::Result;
+use crate::query::time_bound;
 use sinex_model::query_reply::{CoverageFacet, RecordedGap, SourceCoverageFacet};
-use sinex_query::CoverageScope;
+use sinex_query::{CoverageScope, Op};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
 use time::OffsetDateTime;
@@ -97,7 +98,7 @@ pub async fn compare_hours(
                AND hour < $4
              GROUP BY hour
            ) counts WHERE a IS DISTINCT FROM b ORDER BY hour"#,
-        left, right, instant(scope.from.as_microsecond()), instant(scope.to.as_microsecond()),
+        left, right, time_bound(scope.from, Op::Le)?, time_bound(scope.to, Op::Lt)?,
     ).fetch_all(conn).await?;
     Ok(rows
         .into_iter()
@@ -108,26 +109,68 @@ pub async fn compare_hours(
         .collect())
 }
 
-/// The coverage facet of an answer read at commit position `seq` over
-/// `scope`, under the caller's grants. Every caller sees every hour's
-/// readings, as it sees every reading's time; a gap whose payload it may not
-/// read keeps that source's uncaptured hours unknown to it.
-pub async fn facet(
+struct Captured {
+    names: Vec<String>,
+    counts: BTreeMap<String, i64>,
+    // At the frontier, expand individual hours only for gaps and live stretches.
+    hours: BTreeMap<String, BTreeSet<i64>>,
+}
+
+/// The aggregate has no admission dimension. For a past cut, read
+/// the same population as apply(), once for counts and gap precedence.
+/// Discovery includes earlier hours outside the window, just as at the head.
+async fn historical(
     conn: &mut PgConnection,
-    scope: &CoverageScope,
+    sources: Option<Vec<String>>,
+    kinds: Option<&[String]>,
+    first_hour: OffsetDateTime,
+    to: OffsetDateTime,
     seq: i64,
-    now: jiff::Timestamp,
-) -> Result<CoverageFacet> {
-    let as_micros = |t: jiff::Timestamp| t.as_microsecond();
-    let (from, to) = (as_micros(scope.from), as_micros(scope.to));
-    let first_hour = from.div_euclid(HOUR) * HOUR;
-    let hours = u64::try_from((to - first_hour + HOUR - 1).div_euclid(HOUR)).unwrap_or(0);
-    let kinds: Option<Vec<String>> = scope.kinds.as_ref().map(|k| k.iter().cloned().collect());
-    let through = crate::commit_log::consumer_position(conn, CONSUMER)
-        .await?
-        .min(seq);
-    let names: Vec<String> = match &scope.sources {
-        Some(sources) => sources.iter().cloned().collect(),
+) -> Result<Captured> {
+    let rows = sqlx::query!(
+        r#"WITH readings AS (
+             SELECT source, ts_orig, event_type FROM core.visible_events WHERE commit_seq <= $1
+             UNION ALL
+             SELECT source, ts_orig, event_type FROM core.event_tombstones
+             WHERE original_commit_seq <= $1 AND class IS NOT NULL
+           )
+           SELECT source AS "source!",
+             CASE WHEN ts_orig >= $2 AND ts_orig < $3 AND event_type <> 'capture.gap'
+               THEN date_bin('1 hour', ts_orig, TIMESTAMPTZ 'epoch') END AS "hour?"
+           FROM readings
+           WHERE ($4::text[] IS NULL OR (event_type = ANY($4) AND ts_orig IS NOT NULL AND event_type <> 'capture.gap'))
+             AND ($5::text[] IS NULL OR (source = ANY($5) AND ts_orig >= $2 AND ts_orig < $3))
+           UNION
+           SELECT name, NULL::timestamptz FROM registry.sources
+           WHERE $5::text[] IS NULL AND ($4::text[] IS NULL OR event_types && $4)"#,
+        seq, first_hour, to, kinds, sources.as_deref(),
+    ).fetch_all(conn).await?;
+    let mut hours = BTreeMap::<String, BTreeSet<i64>>::new();
+    for row in rows {
+        let captured = hours.entry(row.source).or_default();
+        if let Some(hour) = row.hour {
+            captured.insert(micros(hour));
+        }
+    }
+    Ok(Captured {
+        names: sources.unwrap_or_else(|| hours.keys().cloned().collect()),
+        counts: hours
+            .iter()
+            .map(|(name, set)| (name.clone(), set.len() as i64))
+            .collect(),
+        hours,
+    })
+}
+
+async fn at_frontier(
+    conn: &mut PgConnection,
+    sources: Option<Vec<String>>,
+    kinds: Option<&[String]>,
+    first_hour: OffsetDateTime,
+    to: OffsetDateTime,
+) -> Result<Captured> {
+    let names: Vec<String> = match sources {
+        Some(sources) => sources,
         None => {
             sqlx::query_scalar!(
                 r#"SELECT source AS "source!" FROM (
@@ -138,28 +181,85 @@ pub async fn facet(
                  UNION
                  SELECT name FROM registry.sources WHERE $1::text[] IS NULL OR event_types && $1
                ) s ORDER BY 1"#,
-                kinds.as_deref(),
+                kinds,
             )
             .fetch_all(&mut *conn)
             .await?
         }
     };
-    let captured: BTreeMap<String, i64> = sqlx::query!(
+    let counts: BTreeMap<String, i64> = sqlx::query!(
         r#"SELECT source AS "source!", count(DISTINCT hour) AS "hours!"
            FROM core.visible_coverage_hours
            WHERE source = ANY($1) AND hour >= $2 AND hour < $3
              AND ($4::text[] IS NULL OR event_type = ANY($4))
            GROUP BY source"#,
         &names,
-        instant(first_hour),
-        instant(to),
-        kinds.as_deref(),
+        first_hour,
+        to,
+        kinds,
     )
     .fetch_all(&mut *conn)
     .await?
     .into_iter()
     .map(|row| (row.source, row.hours))
     .collect();
+    Ok(Captured {
+        names,
+        counts,
+        hours: BTreeMap::new(),
+    })
+}
+
+/// The coverage facet of an answer read at commit position `seq` over
+/// `scope`, under the caller's grants. Every caller sees every hour's
+/// readings, as it sees every reading's time; a gap whose payload it may not
+/// read keeps that source's uncaptured hours unknown to it.
+pub async fn facet(
+    conn: &mut PgConnection,
+    scope: &CoverageScope,
+    seq: i64,
+    head: i64,
+    now: jiff::Timestamp,
+) -> Result<CoverageFacet> {
+    // Enclose the requested span at stored precision. An inclusive end
+    // on the hour becomes the following nanosecond in the query plan.
+    let from = micros(time_bound(scope.from, Op::Le)?);
+    let to = micros(time_bound(scope.to, Op::Lt)?);
+    let first_hour = from.div_euclid(HOUR) * HOUR;
+    let hours = u64::try_from((to - first_hour + HOUR - 1).div_euclid(HOUR)).unwrap_or(0);
+    let kinds: Option<Vec<String>> = scope.kinds.as_ref().map(|k| k.iter().cloned().collect());
+    // A lagging consumer also cannot reconstruct a past cut. Its source
+    // names can already include later admissions, even at the same position.
+    let through = if seq == head {
+        crate::commit_log::consumer_position(conn, CONSUMER).await?
+    } else {
+        seq
+    };
+    let sources = scope.sources.as_ref().map(|s| s.iter().cloned().collect());
+    let Captured {
+        names,
+        counts,
+        hours: mut captured,
+    } = if seq < head {
+        historical(
+            conn,
+            sources,
+            kinds.as_deref(),
+            instant(first_hour),
+            instant(to),
+            seq,
+        )
+        .await?
+    } else {
+        at_frontier(
+            conn,
+            sources,
+            kinds.as_deref(),
+            instant(first_hour),
+            instant(to),
+        )
+        .await?
+    };
     let gaps = sqlx::query!(
         r#"SELECT e.source AS "source!",
              core.payload_time(e.payload->>'start') AS start,
@@ -214,14 +314,18 @@ pub async fn facet(
         &names,
         instant(from),
         instant(to),
-        instant(as_micros(now)),
+        instant(now.as_microsecond()),
         seq,
     )
     .await?;
     for interval in &evidence {
         let Some(span) = clip(
             Some(interval.start),
-            Some(interval.end.unwrap_or_else(|| instant(as_micros(now)))),
+            Some(
+                interval
+                    .end
+                    .unwrap_or_else(|| instant(now.as_microsecond())),
+            ),
         ) else {
             continue;
         };
@@ -248,8 +352,7 @@ pub async fn facet(
             window_ends.push(instant(*end));
         }
     }
-    let mut captured_in_windows: BTreeSet<(String, i64)> = BTreeSet::new();
-    if !window_sources.is_empty() {
+    if seq == head && !window_sources.is_empty() {
         for row in sqlx::query!(
             r#"SELECT DISTINCT h.source AS "source!", h.hour AS "hour!"
                FROM unnest($1::text[], $2::timestamptz[], $3::timestamptz[]) AS w(source, s, e)
@@ -264,13 +367,16 @@ pub async fn facet(
         .fetch_all(&mut *conn)
         .await?
         {
-            captured_in_windows.insert((row.source, micros(row.hour)));
+            captured
+                .entry(row.source)
+                .or_default()
+                .insert(micros(row.hour));
         }
     }
     let span = (to - from) as f64;
     let mut sources = Vec::with_capacity(names.len());
     for name in &names {
-        let captured_hours = captured.get(name).copied().unwrap_or(0) as u64;
+        let captured_hours = counts.get(name).copied().unwrap_or(0) as u64;
         let gaps = listed.remove(name.as_str()).unwrap_or_default();
         let gap_spans = merged(gap_spans.remove(name.as_str()).unwrap_or_default());
         let live_spans = subtract(
@@ -292,7 +398,7 @@ pub async fn facet(
         }
         let (mut gap_hours, mut empty_hours) = (0u64, 0u64);
         for hour in touched {
-            if captured_in_windows.contains(&(name.clone(), hour)) {
+            if captured.get(name).is_some_and(|set| set.contains(&hour)) {
                 continue;
             }
             let part = (hour.max(from), (hour + HOUR).min(to));
@@ -315,8 +421,8 @@ pub async fn facet(
         });
     }
     Ok(CoverageFacet {
-        from: text(from),
-        to: text(to),
+        from: scope.from.to_string(),
+        to: scope.to.to_string(),
         through,
         lower_bound: sources.is_empty() || sources.iter().any(|s| s.covered_fraction < 1.0),
         sources,

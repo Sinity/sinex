@@ -427,7 +427,7 @@ pub(crate) fn text_array(items: &[String]) -> String {
 
 /// PostgreSQL timestamps are on a microsecond grid. Bind an aligned threshold
 /// so SQLx's epoch-relative truncation cannot change the predicate.
-pub(super) fn time_bound(t: jiff::Timestamp, op: Op) -> Result<time::OffsetDateTime> {
+pub(crate) fn time_bound(t: jiff::Timestamp, op: Op) -> Result<time::OffsetDateTime> {
     let ns = t.as_nanosecond();
     let remainder = ns.rem_euclid(1000);
     let floor = ns - remainder;
