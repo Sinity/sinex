@@ -115,15 +115,26 @@ fn publisher_completion_waits_for_archive_notices() {
     assert_eq!(positions["coverage"], 1);
     assert_eq!(positions["search"], positions["final_commit"]);
     assert_eq!(positions["publisher"], 9);
-    assert!(!publisher_caught_up(&positions));
+    assert_eq!(caught_up(&positions), (true, false));
     cluster
         .psql("UPDATE core.consumer_positions SET commit_seq=11 WHERE consumer LIKE 'publisher/%'")
         .unwrap();
-    assert!(publisher_caught_up(&consumer_positions(&cluster).unwrap()));
+    assert_eq!(
+        caught_up(&consumer_positions(&cluster).unwrap()),
+        (true, true)
+    );
+    cluster.psql("UPDATE core.counters SET value=12; UPDATE core.consumer_positions SET commit_seq=12 WHERE consumer LIKE 'publisher/%'").unwrap();
+    assert_eq!(
+        caught_up(&consumer_positions(&cluster).unwrap()),
+        (false, true)
+    );
     cluster
         .psql("DELETE FROM core.consumer_positions WHERE consumer LIKE 'publisher/%'")
         .unwrap();
-    assert!(!publisher_caught_up(&consumer_positions(&cluster).unwrap()));
+    assert_eq!(
+        caught_up(&consumer_positions(&cluster).unwrap()),
+        (false, false)
+    );
     cluster.stop().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -200,7 +211,10 @@ fn equal_piece_counts_cannot_hide_a_lost_piece_and_a_spurious_hit() {
 fn digest_follows_input_bytes_at_each_size_across_temporary_roots() {
     let digest = |n, alter| {
         let dir = tempfile::tempdir().unwrap();
-        let inputs = synthetic_inputs(dir.path(), n, true).unwrap();
+        let inputs = Mix::from_weights(n, &[1, 2, 3, 4])
+            .unwrap()
+            .generate(dir.path())
+            .unwrap();
         if alter {
             fs::write(&inputs[0].path, "other command\n").unwrap();
         }

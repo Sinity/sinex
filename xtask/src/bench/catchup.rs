@@ -133,7 +133,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
     }
     let phase = out.join("derived");
     fs::create_dir(&phase).map_err(|e| e.to_string())?;
-    let inputs = measurements::synthetic_inputs(work.path(), 1, false)?;
+    let inputs = Mix::from_weights(1, &[1, 0, 0, 0])?.generate(work.path())?;
     measurements::hash_input(&mut digest, &inputs[0])?;
     sinexd_recorded(
         &binary,
@@ -214,7 +214,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
 fn counts(cluster: &Cluster) -> Result<ConsumerCounts, String> {
     let counts = query(
         cluster,
-        "SELECT json_build_object('events',(SELECT count(*) FROM core.events), 'live',(SELECT coalesce(sum(events),0) FROM core.source_counts), 'visible',(SELECT count(*) FROM core.events e WHERE NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)), 'changes',(SELECT count(*) FROM audit.archive_changes), 'failures',(SELECT count(*) FROM raw.failures))",
+        "SELECT json_build_object('events',(SELECT count(*) FROM core.events WHERE event_type <> 'source.coverage'), 'live',(SELECT coalesce(sum(events),0) FROM core.source_counts WHERE source <> 'source.observation'), 'visible',(SELECT count(*) FROM core.events e WHERE e.event_type <> 'source.coverage' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)), 'changes',(SELECT count(*) FROM audit.archive_changes), 'failures',(SELECT count(*) FROM raw.failures))",
     )?;
     if counts["live"] != counts["visible"] || counts["failures"].as_u64() != Some(0) {
         return Err("case counts do not match stored rows".into());

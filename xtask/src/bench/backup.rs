@@ -19,8 +19,8 @@ fn checked(command: &mut Command) -> Result<Vec<u8>, String> {
 fn population(cluster: &Cluster) -> Result<blake3::Hash, String> {
     use std::process::Stdio;
     let mut child = Command::new("psql").arg("-h").arg(cluster.socket.path())
-        .args(["-U","sinex","-v","ON_ERROR_STOP=1","-qAtc",
-            "COPY (SELECT commit_seq,id,event_type,payload FROM core.events WHERE event_type <> 'source.coverage' ORDER BY commit_seq) TO STDOUT", "sinex"])
+        .args(["-X","-U","sinex","-v","ON_ERROR_STOP=1","-qAtc",
+            "COPY (SELECT commit_seq,id,event_type,payload FROM core.events WHERE event_type <> 'source.coverage' ORDER BY commit_seq,id) TO STDOUT", "sinex"])
         .stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let mut hasher = blake3::Hasher::new();
     let copied = std::io::copy(&mut child.stdout.take().expect("piped output"), &mut hasher);
@@ -89,3 +89,6 @@ pub(super) fn round_trip(
         json!({"prepare_s":prepare_s, "restore_s":restore_s, "manifest_bytes":bytes, "files":files.len(), "restored_events":events, "population_blake3":expected.to_hex().to_string()}),
     )
 }
+
+#[cfg(test)]
+mod tests;

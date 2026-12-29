@@ -372,14 +372,21 @@ performance is measured, never asserted: no test checks elapsed time.
   the processes that use them. Manifests, measurements and logs stay.
 - `bench admit --events N` stages a generated shell history. Add
   `--concurrent` to append to a bound live source while search and confirmed
-  publication run. `--mixed` assigns a third of the inputs to shell history
-  and the rest to journal entries. The first two journal entries have zero
+  publication run. `--mix 1,2,3,4` sets the relative counts of shell commands,
+  journal entries, remote netflows and session editor reports, in that order.
+  Counts use cumulative shares rounded down, so each differs by less than
+  one event from its requested share. The default is `1,0,0,0`.
+  Mixed histories alternate untimed and timed commands. The first two journal entries have zero
   and two search pieces. The check compares (event, part) pairs after the
   consumer reaches the commit frontier. Coverage has its own count.
+  Concurrent rates divide new inputs (searchable ones for search) by time
+  through each consumer's observed completion, excluding prefill from the
+  numerator. Both positions must cover the same head. WAL syncs per admission
+  batch include background activity and are unknown without the counter.
 - `bench catchup --events N` exercises new, repeated, archived and replaced
   Takeout readings, then derives and checks parent links. It measures the
   readers against a backlog after each stage.
-- `bench query --mixed --events N` checks protected prefix and regex probes
+- `bench query --mix 1,2,3,4 --events N` checks protected prefix and regex probes
   against counts from the numbered inputs. Its timings are database plans,
   excluding client and transport time.
 - `bench backup --events N` uses the generated daemon's own client to prepare
@@ -390,7 +397,12 @@ performance is measured, never asserted: no test checks elapsed time.
   digest of length-framed roles and contents, including any prefill. Use
   10, 100 and 1,000 for small checks. Larger series of one, three and ten
   million require an isolated measurement host. The generated mix is a
-  fixture, not a calibration against real traffic.
+  fixture. Compare `population` with the same field of `bench run` before
+  using it as a proxy for real traffic. Each kind reports JSON payload
+  byte buckets (base-two logarithm rounded down), keyed and derived counts,
+  and parent totals. Real samples can include `sinnix-lake` (day files
+  under the lake root for `bench run --host HOST`), `journald` and `integration-socket`
+  (spool directories).
 - A change is measured with paired runs, before and after, on the same
   sample and machine.
 - Reports carry the hardware-independent figures (bytes and WAL written per

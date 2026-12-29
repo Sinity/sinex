@@ -2,7 +2,7 @@ use super::*;
 use devkit::daemon::Daemon;
 use devkit::user_manager::{self, systemctl};
 use std::collections::BTreeMap;
-use std::io::{BufWriter, Read, Write as _};
+use std::io::{Read, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::process::Stdio;
 use std::time::Duration;
@@ -191,13 +191,13 @@ pub(super) fn normalize_statements(statements: &Value, batches: Option<u64>) -> 
     json!(normalized)
 }
 
-pub(super) fn wal_delta(before: &Value, after: &Value) -> Option<u64> {
+pub(super) fn wal_delta(before: &Value, after: &Value, counter: &str) -> Option<u64> {
     if before["wal"]["stats_reset"] != after["wal"]["stats_reset"] {
         return None;
     }
-    after["wal"]["wal_bytes"]
+    after["wal"][counter]
         .as_u64()?
-        .checked_sub(before["wal"]["wal_bytes"].as_u64()?)
+        .checked_sub(before["wal"][counter].as_u64()?)
 }
 
 pub(super) fn environment(out: &Path) -> Value {
@@ -240,84 +240,15 @@ pub(super) fn hash_file(hash: &mut blake3::Hasher, role: &str, path: &Path) -> R
 }
 
 pub(super) fn hash_input(hash: &mut blake3::Hasher, input: &SyntheticInput) -> Result<(), String> {
-    if input.format == "journald" {
-        hash_file(hash, input.format, &input.path.join("000000000000.ndjson"))
-    } else {
-        hash_file(hash, input.format, &input.path)
-    }
-}
-
-pub(super) fn synthetic_inputs(
-    out: &Path,
-    events: u64,
-    mixed: bool,
-) -> Result<Vec<SyntheticInput>, String> {
-    let commands = if mixed { events / 3 } else { events };
-    let path = out.join("zsh_history");
-    let mut history = BufWriter::new(fs::File::create(&path).map_err(|e| e.to_string())?);
-    for i in 0..commands {
-        if mixed && i % 2 == 0 {
-            writeln!(history, "echo untimed synthetic {i}").map_err(|e| e.to_string())?;
-            continue;
+    let path = match input.format {
+        "journald" | "integration-socket" => {
+            hash_file(hash, input.format, &input.path.join(inputs::TIMES))?;
+            input.path.join(inputs::SPOOL)
         }
-        writeln!(history, ": {}:0;echo synthetic {i}", 1_600_000_000 + i * 60)
-            .map_err(|e| e.to_string())?;
-    }
-    history.flush().map_err(|e| e.to_string())?;
-    let mut inputs = vec![SyntheticInput {
-        format: "zsh",
-        path,
-    }];
-    if mixed {
-        inputs.push(journal_input(out, events - commands, "measurement")?);
-    }
-    Ok(inputs)
-}
-
-pub(super) fn journal_input(
-    out: &Path,
-    events: u64,
-    namespace: &str,
-) -> Result<SyntheticInput, String> {
-    let path = out.join("journal");
-    fs::create_dir(&path).map_err(|e| e.to_string())?;
-    let create = |extension| {
-        fs::File::create(path.join(format!("000000000000.{extension}")))
-            .map(BufWriter::new)
-            .map_err(|e| e.to_string())
+        "sinnix-lake" => input.path.join(inputs::FLOWS),
+        _ => input.path.clone(),
     };
-    let mut file = create("stream")?;
-    let mut times = create("times")?;
-    let mut end = 0u64;
-    for i in 0..events {
-        // Multiplication permutes the keys so ordered input does not make
-        // equivalence-index insertion sequential.
-        let key = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let message = match i {
-            0 => String::new(),
-            1 => "payload ".repeat(4097),
-            _ => format!(
-                "synthetic café record {i} {}",
-                "payload ".repeat((i % 257) as usize)
-            ),
-        };
-        let us = 1_600_000_000_000_000u64 + i * 1_000_000;
-        let entry = format!(
-            "__CURSOR={namespace}:s={key:016x};i={i}\n__REALTIME_TIMESTAMP={us}\nMESSAGE={message}\nPRIORITY=6\n\n"
-        );
-        end += entry.len() as u64;
-        file.write_all(entry.as_bytes())
-            .and_then(|()| times.write_all(&end.to_le_bytes()))
-            .and_then(|()| times.write_all(&(us * 1000).to_le_bytes()))
-            .map_err(|e| e.to_string())?;
-    }
-    file.flush()
-        .and_then(|()| times.flush())
-        .map_err(|e| e.to_string())?;
-    Ok(SyntheticInput {
-        format: "journald",
-        path,
-    })
+    hash_file(hash, input.format, &path)
 }
 
 pub(super) fn source_totals(result: &Value) -> Value {
@@ -361,6 +292,17 @@ pub(super) fn source_totals(result: &Value) -> Value {
         totals.insert("admission_events_per_s".into(), json!(n / s));
     }
     json!(totals)
+}
+
+/// Compare the real sample with generated inputs after timing. Bucket
+/// serialized payload lengths by powers of two without retaining text.
+pub(super) fn population_profile(cluster: &Cluster) -> Result<Value, String> {
+    query(cluster, "SELECT coalesce(json_agg(p ORDER BY event_type,bytes_power_of_two), '[]'::json) FROM (
+        SELECT event_type, floor(log(2,octet_length(payload::text)::numeric))::int AS bytes_power_of_two,
+          count(*) AS events, count(equivalence_key) AS keyed,
+          count(*) FILTER(WHERE material_id IS NULL) AS derived,
+          sum(CASE WHEN material_id IS NULL THEN cardinality(core.event_parent_ids(id)) ELSE 0 END) AS parents
+        FROM core.events GROUP BY 1,2) p")
 }
 
 pub(super) fn correctness(cluster: &Cluster, events: u64) -> Result<Value, String> {
@@ -574,9 +516,9 @@ fn search_population(cluster: &Cluster) -> Result<Value, String> {
         UNION ALL SELECT id, 1 FROM core.events
         WHERE event_type='journal.entry' AND payload->>'message'=repeat('payload ',4097)
       ), missing AS (
-        SELECT * FROM expected EXCEPT SELECT event_id,part FROM core.search_text
+        SELECT * FROM expected EXCEPT ALL SELECT event_id,part FROM core.search_text
       ), extra AS (
-        SELECT event_id,part FROM core.search_text EXCEPT SELECT * FROM expected
+        SELECT event_id,part FROM core.search_text EXCEPT ALL SELECT * FROM expected
       )
       SELECT json_build_object('ids',(SELECT count(DISTINCT event_id) FROM expected),
         'pieces',(SELECT count(*) FROM expected),'missing',(SELECT count(*) FROM missing),
@@ -600,11 +542,14 @@ fn consumer_positions(cluster: &Cluster) -> Result<Value, String> {
 
 /// The publisher's position names the confirmed stream it publishes to; a
 /// run has one.
-fn publisher_caught_up(positions: &Value) -> bool {
-    positions["publisher"]
-        .as_u64()
-        .zip(positions["final_commit"].as_u64())
-        .is_some_and(|(position, head)| position == head)
+fn caught_up(positions: &Value) -> (bool, bool) {
+    let at_head = |key: &str| {
+        positions[key]
+            .as_u64()
+            .zip(positions["final_commit"].as_u64())
+            .is_some_and(|(position, head)| position == head)
+    };
+    (at_head("search"), at_head("publisher"))
 }
 
 pub(crate) fn consumer_sources(
@@ -633,7 +578,10 @@ pub(crate) fn consumer_sources(
             .into_iter()
             .flatten()
             .filter_map(|entry| entry["format"].as_str())
-            .any(|format| discovered.contains_key(format))
+            .any(|format| {
+                discovered.contains_key(format)
+                    && (format != "sinnix-lake" || name == "network.netflow")
+            })
         {
             sources.insert(name.into(), json!({"class":"open"}));
         } else {
@@ -716,6 +664,14 @@ pub(super) fn with_consumers(
         .prefix("r")
         .tempdir_in(out)
         .map_err(|error| error.to_string())?;
+    if expected.backup {
+        // Only this disposable daemon accepts the paired backup client.
+        fs::write(
+            runtime.path().join("operator.token"),
+            fs::read("/proc/sys/kernel/random/uuid").map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
     let daemon_log = fs::File::create(out.join("daemon.log")).map_err(|e| e.to_string())?;
     let not_capped = user_manager::available().err();
     let unit = not_capped
@@ -850,15 +806,18 @@ pub(super) fn with_consumers(
             if full && ready && admission_s.is_none() {
                 admission_s = Some(elapsed);
             }
-            if full
-                && ready
-                && positions["search"] == positions["final_commit"]
-                && search_s.is_none()
-            {
-                search_s = Some(elapsed);
+            // Coverage can advance the head between observations. Only keep
+            // completion times while both consumers still cover that head.
+            let (search, published) = caught_up(&positions);
+            if full && ready && search {
+                search_s.get_or_insert(elapsed);
+            } else {
+                search_s = None;
             }
-            if full && ready && publisher_caught_up(&positions) && publication_s.is_none() {
-                publication_s = Some(elapsed);
+            if full && ready && published {
+                publication_s.get_or_insert(elapsed);
+            } else {
+                publication_s = None;
             }
             samples.push(json!({"seconds": elapsed, "ready": ready, "positions": positions}));
             if admission_s.is_some() && search_s.is_some() && publication_s.is_some() {
@@ -1007,7 +966,7 @@ pub(super) fn summarize_batches(batches: &[Value]) -> Value {
                         stage,
                         json!({"samples": samples.len(), "total_ms": samples.iter().sum::<f64>(),
                 "mean_ms": samples.iter().sum::<f64>() / samples.len() as f64,
-                "p50_ms": percentile(0.5), "p95_ms": percentile(0.95)}),
+                "p50_ms": percentile(0.5), "p95_ms": percentile(0.95), "p99_ms": percentile(0.99)}),
                     )
                 })
                 .collect();
