@@ -15,7 +15,7 @@ pub(super) async fn evaluate(
     state: &mut Checkpoint,
     at: Timestamp,
     seq: i64,
-    read: sinex_store::ReadMark,
+    read: ReadMark,
     subset: Option<&BTreeSet<String>>,
 ) -> Result<BTreeMap<String, i64>> {
     let (api, calendar) = (host.api, host.calendar);
@@ -139,7 +139,9 @@ pub(super) async fn evaluate(
             }
             parents.sort_unstable();
             parents.dedup();
-            read.holds(conn, &parents).await?.then_some(answer)
+            sinex_store::admission::readings_live(conn, &parents)
+                .await?
+                .then_some(answer)
         } else {
             None
         };
@@ -393,7 +395,7 @@ pub(super) fn observe_source(
     calendar: &::signals::DayCalendar,
     source: &sinex_store::query::SourceWatch,
     now: i64,
-    read: sinex_store::ReadMark,
+    read: ReadMark,
     selection: &mut Selection<'_>,
 ) -> Result<()> {
     use ::signals::{Evaluation, Fires, Occurrence, Origin, Row};
@@ -483,7 +485,7 @@ pub(super) fn observe_storage(
     calendar: &::signals::DayCalendar,
     (event, sample): (sinex_model::EventId, &sinex_store::telemetry::Sample),
     now: i64,
-    read: sinex_store::ReadMark,
+    read: ReadMark,
     authored: &BTreeMap<String, (sinex_model::EventId, RuleWritten)>,
 ) -> Result<()> {
     use ::signals::{Compare, Evaluation, Fires, Occurrence, Origin, Row};

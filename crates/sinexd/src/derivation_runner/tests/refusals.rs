@@ -727,7 +727,7 @@ async fn queued_computation_rechecks_refusal_after_acquiring_the_lock(
     let run = runner.run_of("test.refusing").unwrap();
     let derivation = producer::<1, false>(&mode, &calls);
     let mut conn = PgConnection::connect(&world.url).await.unwrap();
-    let read = ReadMark::now(&mut conn).await.unwrap();
+    let read = sinex_store::admission::read_mark(&mut conn).await.unwrap();
     let head = derivations::head(&mut conn).await.unwrap();
     let mut counts = Counts::default();
     let mut computation = KeyComputation {

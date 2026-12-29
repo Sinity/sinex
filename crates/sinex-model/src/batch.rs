@@ -4,6 +4,7 @@
 use crate::{Event, InputId, MaterialId, OperationId, RecordLocation, RunId, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use uuid::Uuid;
 
 /// An immutable registered source declaration, independent of its transport host.
 #[derive(
@@ -60,7 +61,7 @@ pub enum BatchKind {
     Source(Box<SourceProgress>),
     Derived {
         derivation: String,
-        scope: Value,
+        scope: DerivedScope,
     },
     Api {
         actor: String,
@@ -79,6 +80,157 @@ pub enum BatchKind {
         source: Option<SourceRef>,
         host: Option<String>,
     },
+}
+
+/// What a derived batch covers (`BatchKind::Derived::scope`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DerivedScope {
+    /// A keyed derivation's complete outputs for several keys, one batch
+    /// record per key in the same order. Outputs a key produced before and no
+    /// longer produces are archived; each dirty mark clears unless the key
+    /// was dirtied again since.
+    Keys {
+        /// The input snapshot, shared across every piece of a split batch.
+        position: i64,
+        keys: Vec<ComputedKey>,
+        /// How far archiving and tombstoning had gone when the inputs were read.
+        read: ReadMark,
+        /// The most previous outputs this batch may archive. A batch that
+        /// would archive more is refused with `ArchiveFirst` naming
+        /// them, and the caller archives them in earlier transactions
+        /// ([`DerivedScope::Archive`]). `None` archives any number.
+        replaces_at_most: Option<usize>,
+    },
+    /// A per-event derivation's outputs for committed events up to `position`.
+    Position {
+        /// Successfully computed inputs, including those with no output.
+        inputs: Vec<Uuid>,
+        position: i64,
+        /// The last input covered at `position`; `None` covers all of it.
+        after: Option<Uuid>,
+        read: ReadMark,
+    },
+    /// A deterministic refusal of complete keys or inputs. Previous outputs
+    /// stay live; an optional per-event position covers these diagnosed inputs.
+    Refused {
+        inputs: Vec<RefusedWork>,
+        position: Option<i64>,
+        /// The last input covered at `position`, as for `Position`.
+        after: Option<Uuid>,
+        read: ReadMark,
+    },
+    /// Recompute these keys (a version change, `sinexctl recompute`). Carries
+    /// no events; the keys are marked dirty like admission marks them.
+    Recompute {
+        keys: Vec<Value>,
+        /// The pending whole-history recompute this batch completes: the
+        /// batch carrying the last of its keys ends the operation.
+        settles: Option<Uuid>,
+    },
+    /// Atomically select a compared producer and schedule its outputs. A
+    /// selection that recomputes history leaves the previous outputs live and
+    /// its switch operation unfinished, with every key of the derivation
+    /// waiting while the writer that selected it runs: the
+    /// caller archives the outputs in [`DerivedScope::Archive`] batches and
+    /// ends the switch with [`DerivedScope::Switched`].
+    Select {
+        selection: Selection,
+        keys: Vec<Value>,
+    },
+    /// Archive these live outputs of the derivation with their chains, in a
+    /// transaction of their own: the part of a large replacement or of a
+    /// version switch that one transaction is not to hold the writer for.
+    /// Carries no events. Outputs that are no longer live are passed over.
+    Archive {
+        outputs: Vec<Uuid>,
+        /// The keys whose replacement this is part of, each with the dirty
+        /// mark its computation saw. They stay dirty with that mark, so the
+        /// batch that completes the replacement clears it and an interrupted
+        /// replacement is computed again.
+        replacing: Vec<(Value, i64)>,
+        /// The unfinished switch operation the outputs are archived under;
+        /// the keys this batch dirties wait for its end.
+        switch: Option<Uuid>,
+    },
+    /// End a switch whose previous outputs are archived: its operation gets
+    /// its result, the keys it held are released and a per-event derivation
+    /// starts reading its inputs again from the beginning.
+    Switched { operation: Uuid },
+    /// Stored inputs of keys, from history the runner paged through: each
+    /// pair is a key and an event its key function names it for. Carries no
+    /// events and marks nothing dirty.
+    Inputs { inputs: Vec<(Value, Uuid)> },
+    /// End the registration of a derivation the build no longer has, after
+    /// its outputs were archived: its registration, progress, pending work,
+    /// diagnoses and stored inputs go. Output memberships stay with the
+    /// archived outputs they describe. Carries no events.
+    Forget,
+}
+
+/// One native work identity, distinct even when a keyed value is a UUID.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusedInput {
+    Key(Value),
+    Input(Uuid),
+}
+
+/// An input failure at the exact snapshot that computed it. Newer dirt wins.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefusedWork {
+    pub input: RefusedInput,
+    pub input_seq: i64,
+    /// A public cause/field pointer or SQLSTATE, never payload values.
+    pub reason: String,
+}
+
+/// How far archiving and tombstoning had gone when a derivation read its
+/// inputs: if neither has moved since, every input it read is still live and
+/// admission need not look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReadMark {
+    /// The newest visibility change (`audit.archive_changes`).
+    pub changes: i64,
+    /// How many readings had been tombstoned.
+    pub tombstoned: i64,
+}
+
+impl ReadMark {
+    /// Whether nothing was archived or tombstoned between this mark and
+    /// `now`, so that every reading selected under it is known to be live
+    /// without looking. A `false` says only that somebody has to look.
+    pub fn covers(self, now: Self) -> bool {
+        now.changes <= self.changes && now.tombstoned <= self.tombstoned
+    }
+}
+
+/// One key of a [`DerivedScope::Keys`] batch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComputedKey {
+    pub key: Value,
+    /// The dirty mark the computation saw; a later mark survives.
+    pub dirty_seq: i64,
+    pub wait: Option<crate::derivation::Wait>,
+    /// The spans its computation read; they replace the key's previous
+    /// reads. An outside producer's replacement records none.
+    pub reads: Vec<crate::derivation::Read>,
+}
+
+/// A producer switch selected from a completed comparison.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Selection {
+    pub comparison: i64,
+    pub operation: Uuid,
+    pub actor: String,
+    pub history: DerivationHistory,
+    pub version: i64,
+    /// The build that switches. It made the comparison, and the switch
+    /// operation records it; the selection itself is the version.
+    pub build: String,
+    pub settings: String,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    pub kind: String,
 }
 
 #[derive(Clone, Debug)]
@@ -377,3 +529,6 @@ pub enum DerivationHistory {
     Recompute,
     KeepHistory,
 }
+
+#[cfg(test)]
+mod tests;

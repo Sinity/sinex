@@ -136,8 +136,8 @@ fn parents(event: &sinex_model::Event) -> Vec<EventId> {
     }
 }
 
-fn mark() -> sinex_store::ReadMark {
-    sinex_store::ReadMark::default()
+fn mark() -> ReadMark {
+    ReadMark::default()
 }
 
 fn output(deliveries: Vec<::signals::Delivery>) -> ::signals::AdvanceOutput {
@@ -428,7 +428,7 @@ fn a_delivery_cites_its_rule_and_the_readings_its_row_was_computed_from() {
     state.rules.insert("grouped".into(), own);
     let selected = vec![EventId::new(), EventId::new()];
     // Overlapping rows can have different read marks. Use the oldest one.
-    let read = sinex_store::ReadMark {
+    let read = ReadMark {
         changes: 3,
         tombstoned: 0,
     };
@@ -455,7 +455,7 @@ fn a_delivery_cites_its_rule_and_the_readings_its_row_was_computed_from() {
         result: json!({"count": 1}),
         inputs: Some(Inputs {
             parents: vec![selected[1]],
-            read: sinex_store::ReadMark {
+            read: ReadMark {
                 changes: 4,
                 tombstoned: 0
             }
@@ -466,7 +466,7 @@ fn a_delivery_cites_its_rule_and_the_readings_its_row_was_computed_from() {
         &config(true),
         &mut state,
         output(vec![handed.clone()]),
-        sinex_store::ReadMark {
+        ReadMark {
             changes: 5,
             tombstoned: 0,
         },
@@ -782,7 +782,7 @@ fn dispatch_cancels_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() {
     state.rules.insert("held".into(), own);
     let exact = EventId::new();
     let report = EventId::new();
-    let read = sinex_store::ReadMark {
+    let read = ReadMark {
         changes: 2,
         tombstoned: 0,
     };
@@ -875,7 +875,7 @@ async fn an_upgraded_first_format_checkpoint_loads_and_dispatches_certain_bases_
     state.rules.insert("held".into(), own);
     let exact = EventId::new();
     let report = EventId::new();
-    let read = sinex_store::ReadMark {
+    let read = ReadMark {
         changes: 2,
         tombstoned: 0,
     };

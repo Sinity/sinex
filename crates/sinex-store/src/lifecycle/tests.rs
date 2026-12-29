@@ -7,8 +7,9 @@
 //! status cascades, and as-of reads return the live set of each position.
 use super::*;
 use crate::admission::{KeyInput, NoDerivations};
-use crate::{AdmissionContext, ComputedKey, DerivedScope, Outcome, ReadMark};
+use crate::{AdmissionContext, Outcome};
 use serde_json::{Value, json};
+use sinex_model::batch::{ComputedKey, DerivedScope, ReadMark};
 use sinex_model::event_types::CommandExecuted;
 use sinex_model::lifecycle::{Act, MaterialStatus, Scope};
 use sinex_model::{
@@ -142,8 +143,7 @@ fn aggregate(derivation: &str, key: Value, dirty_seq: i64, output: Event) -> Bat
                 }],
                 read: ReadMark::default(),
                 replaces_at_most: None,
-            }
-            .to_value(),
+            },
         },
         records: vec![RecordOutcome::Events {
             location: None,
@@ -1002,7 +1002,7 @@ async fn no_dead_parents(db: devkit::pg::TestDatabase) {
     let other = reading("dead", 4, 4, MaterialId::new(), 0);
     admit(&mut conn, &batch(vec![input.clone(), other.clone()])).await;
     let position = crate::query::current_seq(&mut conn).await.unwrap();
-    let read = ReadMark::now(&mut conn).await.unwrap();
+    let read = crate::admission::read_mark(&mut conn).await.unwrap();
     operate(&mut conn, Act::Archive, events(&[&input]), 16).await;
     let dropped = derived("dead.derived", 5, &[&input]);
     let kept = derived("dead.derived", 6, &[&other]);
@@ -1017,8 +1017,7 @@ async fn no_dead_parents(db: devkit::pg::TestDatabase) {
                     position,
                     after: None,
                     read,
-                }
-                .to_value(),
+                },
             },
             records: vec![RecordOutcome::Events {
                 location: None,
@@ -2145,8 +2144,7 @@ async fn per_event_cursor_saves_inside_a_position(db: devkit::pg::TestDatabase) 
                 position,
                 after,
                 read: ReadMark::default(),
-            }
-            .to_value(),
+            },
         },
         records: vec![RecordOutcome::Events {
             location: None,

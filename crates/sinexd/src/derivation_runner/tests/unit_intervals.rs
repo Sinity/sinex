@@ -250,8 +250,7 @@ async fn a_recompute_leaves_nothing_under_the_day_keys_unit_runs_had(db: devkit:
                 }],
                 read: Default::default(),
                 replaces_at_most: None,
-            }
-            .to_value(),
+            },
         },
         records: vec![RecordOutcome::Events {
             location: None,

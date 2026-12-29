@@ -5,153 +5,28 @@ use super::*;
 use crate::Error;
 use crate::held_keys::HoldChange;
 use sinex_model::RecordOutcome;
-
-/// What a derived batch covers (`BatchKind::Derived::scope`).
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DerivedScope {
-    /// A keyed derivation's complete outputs for several keys, one batch
-    /// record per key in the same order. Outputs a key produced before and no
-    /// longer produces are archived; each dirty mark clears unless the key
-    /// was dirtied again since.
-    Keys {
-        /// The input snapshot, shared across every piece of a split batch.
-        position: i64,
-        keys: Vec<ComputedKey>,
-        /// How far archiving and tombstoning had gone when the inputs were read.
-        read: ReadMark,
-        /// The most previous outputs this batch may archive. A batch that
-        /// would archive more is refused with [`Error::ArchiveFirst`] naming
-        /// them, and the caller archives them in earlier transactions
-        /// ([`DerivedScope::Archive`]). `None` archives any number.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        replaces_at_most: Option<usize>,
-    },
-    /// A per-event derivation's outputs for committed events up to `position`.
-    Position {
-        /// Successfully computed inputs, including those with no output.
-        inputs: Vec<Uuid>,
-        position: i64,
-        /// The last input covered at `position`; `None` covers all of it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        after: Option<Uuid>,
-        read: ReadMark,
-    },
-    /// A deterministic refusal of complete keys or inputs. Previous outputs
-    /// stay live; an optional per-event position covers these diagnosed inputs.
-    Refused {
-        inputs: Vec<RefusedWork>,
-        position: Option<i64>,
-        /// The last input covered at `position`, as for `Position`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        after: Option<Uuid>,
-        read: ReadMark,
-    },
-    /// Recompute these keys (a version change, `sinexctl recompute`). Carries
-    /// no events; the keys are marked dirty like admission marks them.
-    Recompute {
-        keys: Vec<Value>,
-        /// The pending whole-history recompute this batch completes: the
-        /// batch carrying the last of its keys ends the operation.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        settles: Option<Uuid>,
-    },
-    /// Atomically select a compared producer and schedule its outputs. A
-    /// selection that recomputes history leaves the previous outputs live and
-    /// its switch operation unfinished, with every key of the derivation
-    /// waiting while the writer that selected it runs: the
-    /// caller archives the outputs in [`DerivedScope::Archive`] batches and
-    /// ends the switch with [`DerivedScope::Switched`].
-    Select {
-        selection: crate::derivations::selection::Selection,
-        keys: Vec<Value>,
-    },
-    /// Archive these live outputs of the derivation with their chains, in a
-    /// transaction of their own: the part of a large replacement or of a
-    /// version switch that one transaction is not to hold the writer for.
-    /// Carries no events. Outputs that are no longer live are passed over.
-    Archive {
-        outputs: Vec<Uuid>,
-        /// The keys whose replacement this is part of, each with the dirty
-        /// mark its computation saw. They stay dirty with that mark, so the
-        /// batch that completes the replacement clears it and an interrupted
-        /// replacement is computed again.
-        replacing: Vec<(Value, i64)>,
-        /// The unfinished switch operation the outputs are archived under;
-        /// the keys this batch dirties wait for its end.
-        switch: Option<Uuid>,
-    },
-    /// End a switch whose previous outputs are archived: its operation gets
-    /// its result, the keys it held are released and a per-event derivation
-    /// starts reading its inputs again from the beginning.
-    Switched { operation: Uuid },
-    /// Stored inputs of keys, from history the runner paged through: each
-    /// pair is a key and an event its key function names it for. Carries no
-    /// events and marks nothing dirty.
-    Inputs { inputs: Vec<(Value, Uuid)> },
-    /// End the registration of a derivation the build no longer has, after
-    /// its outputs were archived: its registration, progress, pending work,
-    /// diagnoses and stored inputs go. Output memberships stay with the
-    /// archived outputs they describe. Carries no events.
-    Forget,
-}
-
-/// One native work identity, distinct even when a keyed value is a UUID.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RefusedInput {
-    Key(Value),
-    Input(Uuid),
-}
-
-/// An input failure at the exact snapshot that computed it. Newer dirt wins.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct RefusedWork {
-    pub input: RefusedInput,
-    pub input_seq: i64,
-    /// A public cause/field pointer or SQLSTATE, never payload values.
-    pub reason: String,
-}
+use sinex_model::batch::{ComputedKey, ReadMark, RefusedInput, RefusedWork};
 
 mod refusals;
 
-/// How far archiving and tombstoning had gone when a derivation read its
-/// inputs: if neither has moved since, every input it read is still live and
-/// admission need not look.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ReadMark {
-    /// The newest visibility change (`audit.archive_changes`).
-    pub changes: i64,
-    /// How many readings had been tombstoned.
-    pub tombstoned: i64,
+/// Where archiving and tombstoning stand now.
+pub async fn read_mark(conn: &mut PgConnection) -> Result<ReadMark> {
+    let (changes, tombstoned): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT coalesce(max(change_seq),0) FROM audit.archive_changes),
+             (SELECT value FROM core.counters WHERE name='tombstoned')",
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(ReadMark {
+        changes,
+        tombstoned,
+    })
 }
 
-impl ReadMark {
-    /// Where archiving and tombstoning stand now.
-    pub async fn now(conn: &mut PgConnection) -> Result<Self> {
-        let (changes, tombstoned): (i64, i64) = sqlx::query_as(
-            "SELECT (SELECT coalesce(max(change_seq),0) FROM audit.archive_changes),
-             (SELECT value FROM core.counters WHERE name='tombstoned')",
-        )
-        .fetch_one(conn)
-        .await?;
-        Ok(Self {
-            changes,
-            tombstoned,
-        })
-    }
-
-    /// Whether nothing was archived or tombstoned between this mark and
-    /// `now`, so that every reading selected under it is known to be live
-    /// without looking. A `false` says only that somebody has to look.
-    fn covers(self, now: Self) -> bool {
-        now.changes <= self.changes && now.tombstoned <= self.tombstoned
-    }
-
-    /// Whether every reading selected under this mark is still live.
-    pub async fn holds(&self, conn: &mut PgConnection, readings: &[Uuid]) -> Result<bool> {
-        Ok(not_live(conn, readings).await?.is_empty())
-    }
+/// Unlike a derivation's fresh read, a historical answer can already
+/// contain superseded readings even when the archive counters did not move.
+pub async fn readings_live(conn: &mut PgConnection, readings: &[Uuid]) -> Result<bool> {
+    Ok(not_live(conn, readings).await?.is_empty())
 }
 
 /// The readings among `ids` that are no longer live.
@@ -174,50 +49,25 @@ async fn not_live(
     .collect())
 }
 
-/// One key of a [`DerivedScope::Keys`] batch.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ComputedKey {
-    pub key: Value,
-    /// The dirty mark the computation saw; a later mark survives.
-    pub dirty_seq: i64,
-    pub wait: Option<sinex_model::derivation::Wait>,
-    /// The spans its computation read; they replace the key's previous
-    /// reads. An outside producer's replacement records none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reads: Vec<sinex_model::derivation::Read>,
-}
-
-impl DerivedScope {
-    pub fn to_value(&self) -> Value {
-        serde_json::to_value(self).expect("scopes serialize")
-    }
-}
-
-/// The same keyed admission serves producer replacements and internal derivations.
-pub(super) fn batch_scope(batch: &Batch) -> Result<Option<(&str, DerivedScope)>> {
-    Ok(match &batch.kind {
-        BatchKind::Derived { derivation, scope } => Some((
-            derivation.as_str(),
-            serde_json::from_value(scope.clone())
-                .map_err(|error| Error::Invalid(format!("derived batch scope: {error}")))?,
-        )),
-        BatchKind::Ingress(frame) => frame.replace.as_ref().map(|r| {
-            (
-                r.derivation.as_str(),
-                DerivedScope::Keys {
-                    position: r.position,
-                    keys: vec![ComputedKey {
-                        key: r.key.clone(),
-                        dirty_seq: r.position,
-                        wait: None,
-                        reads: Vec::new(),
-                    }],
-                    read: ReadMark::default(),
-                    replaces_at_most: Some(crate::ARCHIVED_PER_TRANSACTION),
-                },
-            )
-        }),
-        _ => None,
+/// Outside producers replace one key and share the same archive limit
+/// with the readings already replaced during classification.
+pub(super) fn replacement_scope(
+    r: &sinex_model::FrameReplacement,
+    replaced: usize,
+) -> Result<DerivedScope> {
+    let remaining = crate::ARCHIVED_PER_TRANSACTION
+        .checked_sub(replaced)
+        .ok_or_else(|| replacement::archive_limit(replaced))?;
+    Ok(DerivedScope::Keys {
+        position: r.position,
+        keys: vec![ComputedKey {
+            key: r.key.clone(),
+            dirty_seq: r.position,
+            wait: None,
+            reads: Vec::new(),
+        }],
+        read: ReadMark::default(),
+        replaces_at_most: Some(remaining),
     })
 }
 
@@ -227,7 +77,7 @@ pub(super) fn batch_scope(batch: &Batch) -> Result<Option<(&str, DerivedScope)>>
 pub(super) async fn apply_derived(
     conn: &mut PgConnection,
     derivation: &str,
-    scope: DerivedScope,
+    scope: &DerivedScope,
     batch: &Batch,
     resolved: &[Option<Uuid>],
     (admitted_reading_order, head): (Option<i64>, i64),
@@ -245,9 +95,9 @@ pub(super) async fn apply_derived(
             if batch.event_count() != 0 {
                 return Err(Error::Invalid("refused work cannot admit outputs".into()));
             }
-            refusals::record(conn, derivation, &inputs, batch.run, read).await?;
-            if let Some(position) = position {
-                refusals::position(conn, derivation, position, after, admitted_reading_order)
+            refusals::record(conn, derivation, inputs, batch.run, *read).await?;
+            if let Some(position) = *position {
+                refusals::position(conn, derivation, position, *after, admitted_reading_order)
                     .await?;
             }
             Ok(0)
@@ -259,7 +109,7 @@ pub(super) async fn apply_derived(
             if batch.event_count() != 0 {
                 return Err(Error::Invalid("a selection carries no events".into()));
             }
-            crate::derivations::selection::validate(conn, derivation, &selection).await?;
+            crate::derivations::selection::validate(conn, derivation, selection).await?;
             let recomputes = selection.history == sinex_model::DerivationHistory::Recompute;
             if recomputes {
                 refusals::clear_all(conn, derivation).await?;
@@ -296,7 +146,11 @@ pub(super) async fn apply_derived(
             let name = derivation.to_owned();
             let dirty = mark_dirty(
                 conn,
-                marked.into_iter().map(|key| (name.clone(), key)).collect(),
+                marked
+                    .iter()
+                    .cloned()
+                    .map(|key| (name.clone(), key))
+                    .collect(),
                 seq,
             )
             .await?;
@@ -312,10 +166,10 @@ pub(super) async fn apply_derived(
                     "an archive of outputs carries no events".into(),
                 ));
             }
-            if let Some(operation) = switch {
+            if let Some(operation) = *switch {
                 crate::derivations::selection::unfinished(conn, derivation, operation).await?;
             }
-            let (replaced_keys, seen): (Vec<Value>, Vec<i64>) = replacing.into_iter().unzip();
+            let (replaced_keys, seen): (Vec<Value>, Vec<i64>) = replacing.iter().cloned().unzip();
             let live = if switch.is_some() {
                 // A version switch retires readings made by this producer;
                 // the caller already selected them at the switch position.
@@ -326,7 +180,7 @@ pub(super) async fn apply_derived(
                           OR EXISTS (SELECT 1 FROM derivation.outputs o
                                      WHERE o.event_id = p.id AND o.derivation = $2
                                        AND o.selected IS NOT FALSE)"#,
-                    &outputs,
+                    outputs.as_slice(),
                     derivation,
                 )
                 .fetch_all(&mut *conn)
@@ -340,7 +194,7 @@ pub(super) async fn apply_derived(
                     derivation,
                     &replaced_keys,
                     (&[], &[]),
-                    Some(&outputs),
+                    Some(outputs),
                 )
                 .await?
             };
@@ -368,10 +222,10 @@ pub(super) async fn apply_derived(
                 seq,
                 keys,
                 Some((derivation, &computed)),
-                (reason, switch),
+                (reason, *switch),
             )
             .await?;
-            if let Some(operation) = switch {
+            if let Some(operation) = *switch {
                 hold_change = Some(HoldChange::Hold {
                     operation,
                     position: seq,
@@ -380,6 +234,7 @@ pub(super) async fn apply_derived(
             Ok(dirty)
         }
         DerivedScope::Switched { operation } => {
+            let operation = *operation;
             if batch.event_count() != 0 {
                 return Err(Error::Invalid(
                     "the end of a switch carries no events".into(),
@@ -416,7 +271,8 @@ pub(super) async fn apply_derived(
             store_inputs(
                 conn,
                 inputs
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|(key, event)| (name.clone(), key, event))
                     .collect(),
             )
@@ -427,8 +283,8 @@ pub(super) async fn apply_derived(
             keys: marked,
             settles,
         } => {
-            refusals::clear_keys(conn, derivation, &marked).await?;
-            if let Some(operation) = settles {
+            refusals::clear_keys(conn, derivation, marked).await?;
+            if let Some(operation) = *settles {
                 crate::derivations::settle_recompute(conn, derivation, operation).await?;
             }
             let seq =
@@ -438,7 +294,7 @@ pub(super) async fn apply_derived(
             let name = derivation.to_string();
             mark_dirty(
                 conn,
-                marked.into_iter().map(|k| (name.clone(), k)).collect(),
+                marked.iter().cloned().map(|k| (name.clone(), k)).collect(),
                 seq,
             )
             .await
@@ -449,7 +305,8 @@ pub(super) async fn apply_derived(
             after,
             ..
         } => {
-            refusals::clear_inputs(conn, derivation, &inputs).await?;
+            let position = *position;
+            refusals::clear_inputs(conn, derivation, inputs).await?;
             let produced: Vec<Uuid> = resolved.iter().flatten().copied().collect();
             let gone = sqlx::query_scalar!(
                 r#"WITH children AS MATERIALIZED (
@@ -464,7 +321,7 @@ pub(super) async fn apply_derived(
                      AND NOT (e.id = ANY($3))
                      AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
                 derivation,
-                &inputs,
+                inputs.as_slice(),
                 &produced,
             )
             .fetch_all(&mut *conn)
@@ -484,7 +341,7 @@ pub(super) async fn apply_derived(
                 )
                 .await?
             };
-            refusals::position(conn, derivation, position, after, admitted_reading_order).await?;
+            refusals::position(conn, derivation, position, *after, admitted_reading_order).await?;
             Ok(dirty)
         }
         DerivedScope::Keys {
@@ -504,7 +361,7 @@ pub(super) async fn apply_derived(
             // its key; the live reading each ended as is that key's output.
             let (mut out_keys, mut out_ids) = (Vec::new(), Vec::new());
             let mut at = 0usize;
-            for (record, scope) in batch.records.iter().zip(&scoped) {
+            for (record, scope) in batch.records.iter().zip(scoped) {
                 let n = match record {
                     RecordOutcome::Events { events, .. } => events.len(),
                     RecordOutcome::Failure { .. } => 0,
@@ -554,9 +411,9 @@ pub(super) async fn apply_derived(
             crate::reads::replace(conn, derivation, &read).await?;
             // An input arriving after the snapshot was matched against the
             // old reads. Check it against the new ones before retiring marks.
-            if position < head {
+            if *position < head {
                 dirty += crate::reads::mark_concurrent_changes(
-                    conn, keys, derivation, &read, position, head,
+                    conn, keys, derivation, &read, *position, head,
                 )
                 .await?;
             }
@@ -573,14 +430,14 @@ pub(super) async fn apply_derived(
             let mut waiting = Vec::new();
             let mut refresh = Vec::new();
             let mut done = Vec::new();
-            for scope in scoped {
-                if let Some(wait) = scope.wait {
-                    waiting.push(scope.key);
+            for (scope, key) in scoped.iter().zip(all_keys) {
+                if let Some(wait) = &scope.wait {
+                    waiting.push(key);
                     // Rounding down would wake a nanosecond deadline while
                     // the result is still provisional, repeatedly at one clock.
                     refresh.push(wait.refresh_at.and_then(crate::derivations::ceiling));
                 } else {
-                    done.push(scope.key);
+                    done.push(key);
                 }
             }
             sqlx::query!(
@@ -631,9 +488,7 @@ pub(super) async fn without_superseded_inputs(
     let BatchKind::Derived { derivation, scope } = &batch.kind else {
         return Ok(None);
     };
-    let scope: DerivedScope = serde_json::from_value(scope.clone())
-        .map_err(|e| Error::Invalid(format!("derived batch scope: {e}")))?;
-    let read = match &scope {
+    let read = match scope {
         DerivedScope::Keys { read, .. } | DerivedScope::Position { read, .. } => *read,
         DerivedScope::Recompute { .. }
         | DerivedScope::Select { .. }
@@ -644,7 +499,7 @@ pub(super) async fn without_superseded_inputs(
         | DerivedScope::Refused { .. } => return Ok(None),
     };
     // Nothing archived or tombstoned since the inputs were read: all still live.
-    if read.covers(ReadMark::now(conn).await?) {
+    if read.covers(read_mark(conn).await?) {
         return Ok(None);
     }
     let mut parents: Vec<Uuid> = batch
@@ -669,74 +524,41 @@ pub(super) async fn without_superseded_inputs(
         Origin::Record { .. } => false,
     };
     let mut kept = batch.clone();
+    let BatchKind::Derived { scope, .. } = &mut kept.kind else {
+        unreachable!()
+    };
     let mut dropped = 0usize;
     match scope {
-        DerivedScope::Keys {
-            position,
-            keys: scoped,
-            read,
-            replaces_at_most,
-        } => {
-            if scoped.len() != batch.records.len() {
+        DerivedScope::Keys { keys, .. } => {
+            if keys.len() != kept.records.len() {
                 return Err(Error::Invalid(format!(
                     "derived batch: {} keys for {} records",
-                    scoped.len(),
-                    batch.records.len()
+                    keys.len(),
+                    kept.records.len()
                 )));
             }
-            let mut records = Vec::new();
-            let mut kept_keys = Vec::new();
             let mut again = Vec::new();
-            let name = derivation.to_owned();
-            for (record, key) in batch.records.iter().zip(scoped) {
-                let events = match record {
-                    RecordOutcome::Events { events, .. } => events.as_slice(),
-                    RecordOutcome::Failure { .. } => &[],
-                };
-                if events.iter().any(cites_superseded) {
+            let mut records = std::mem::take(&mut kept.records).into_iter();
+            keys.retain(|key| {
+                let record = records.next().expect("one record per key");
+                if let RecordOutcome::Events { events, .. } = &record
+                    && events.iter().any(cites_superseded)
+                {
                     dropped += events.len();
-                    again.push((name.clone(), key.key));
-                } else {
-                    records.push(record.clone());
-                    kept_keys.push(key);
+                    again.push((derivation.clone(), key.key.clone()));
+                    return false;
                 }
-            }
+                kept.records.push(record);
+                true
+            });
             let seq =
                 sqlx::query_scalar!("SELECT value FROM core.counters WHERE name = 'commit_seq'")
                     .fetch_one(&mut *conn)
                     .await?;
             mark_dirty(conn, again, seq).await?;
-            kept.records = records;
-            kept.kind = BatchKind::Derived {
-                derivation: derivation.clone(),
-                scope: DerivedScope::Keys {
-                    position,
-                    keys: kept_keys,
-                    read,
-                    replaces_at_most,
-                }
-                .to_value(),
-            };
         }
-        DerivedScope::Position {
-            inputs,
-            position,
-            after,
-            read,
-        } => {
-            kept.kind = BatchKind::Derived {
-                derivation: derivation.clone(),
-                scope: DerivedScope::Position {
-                    inputs: inputs
-                        .into_iter()
-                        .filter(|id| !superseded.contains(id))
-                        .collect(),
-                    position,
-                    after,
-                    read,
-                }
-                .to_value(),
-            };
+        DerivedScope::Position { inputs, .. } => {
+            inputs.retain(|id| !superseded.contains(id));
             for record in &mut kept.records {
                 if let RecordOutcome::Events { events, .. } = record {
                     let before = events.len();
@@ -745,13 +567,7 @@ pub(super) async fn without_superseded_inputs(
                 }
             }
         }
-        DerivedScope::Recompute { .. }
-        | DerivedScope::Select { .. }
-        | DerivedScope::Archive { .. }
-        | DerivedScope::Switched { .. }
-        | DerivedScope::Inputs { .. }
-        | DerivedScope::Forget
-        | DerivedScope::Refused { .. } => return Ok(None),
+        _ => unreachable!("only keys and positions have live inputs"),
     }
     Ok(Some((kept, dropped)))
 }
@@ -913,16 +729,23 @@ pub(crate) async fn archive_chains(
 }
 
 /// The keys a batch computes whole, with its derivation.
-pub(super) fn computed_keys(
-    batch: &Batch,
-) -> Result<Option<(&str, std::collections::HashSet<Value>)>> {
-    Ok(match batch_scope(batch)? {
-        Some((derivation, DerivedScope::Keys { keys, .. })) => Some((
+pub(super) fn computed_keys(batch: &Batch) -> Option<(&str, std::collections::HashSet<Value>)> {
+    match &batch.kind {
+        BatchKind::Derived {
             derivation,
-            keys.into_iter().map(|scope| scope.key).collect(),
+            scope: DerivedScope::Keys { keys, .. },
+        } => Some((
+            derivation,
+            keys.iter().map(|scope| scope.key.clone()).collect(),
         )),
+        BatchKind::Ingress(frame) => frame.replace.as_ref().map(|r| {
+            (
+                r.derivation.as_str(),
+                std::collections::HashSet::from([r.key.clone()]),
+            )
+        }),
         _ => None,
-    })
+    }
 }
 
 /// How many selected events one payload read covers. A compressed batch
@@ -994,6 +817,3 @@ pub(crate) async fn mark_selected_dirty(
     marked += mark_dirty(conn, output_keys, seq).await?;
     Ok(marked)
 }
-
-#[cfg(test)]
-mod tests;

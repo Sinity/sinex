@@ -1479,9 +1479,9 @@ async fn save_signal_commit(
                 run: handed.run,
                 kind: sinex_model::BatchKind::Derived {
                     derivation: crate::signals::DELIVERIES.into(),
-                    scope: sinex_store::DerivedScope::Keys {
+                    scope: sinex_model::batch::DerivedScope::Keys {
                         position: commit.observed_seq.unwrap_or(0),
-                        keys: vec![sinex_store::ComputedKey {
+                        keys: vec![sinex_model::batch::ComputedKey {
                             key: event.payload["delivery_id"].clone(),
                             dirty_seq: commit.observed_seq.unwrap_or(0),
                             wait: None,
@@ -1489,8 +1489,7 @@ async fn save_signal_commit(
                         }],
                         read: *read,
                         replaces_at_most: None,
-                    }
-                    .to_value(),
+                    },
                 },
                 records: vec![sinex_model::RecordOutcome::Events {
                     location: None,

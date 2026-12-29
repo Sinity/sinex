@@ -2,6 +2,7 @@
 //! computation leaves the writer running, and a pass's outputs reach the
 //! writer in bounded batches.
 use super::*;
+use sinex_store::admission::read_mark;
 
 /// With one worker thread, a computation that ran on the worker would leave
 /// the writer's task no thread to run on: the live batch below would wait for
@@ -208,7 +209,7 @@ async fn complete_keys_yield_the_writer_to_live_admission(db: devkit::pg::TestDa
         .driver_with(vec![Box::new(Paused { pause: None })], vec![])
         .await;
     let run = runner.run_of("test.paused").unwrap();
-    let read = ReadMark::now(&mut runner.read).await.unwrap();
+    let read = read_mark(&mut runner.read).await.unwrap();
     let head = "SELECT value FROM core.counters WHERE name='commit_seq'";
     let mut counts = Counts::default();
     let derivation = Paused { pause: None };
@@ -234,7 +235,7 @@ async fn complete_keys_yield_the_writer_to_live_admission(db: devkit::pg::TestDa
             .await,
         1
     );
-    let read = ReadMark::now(&mut *compute.read).await.unwrap();
+    let read = read_mark(&mut *compute.read).await.unwrap();
     let replacement = computed_commands(
         &[("first", &["new-first"]), ("all", &["a", "b", "c"])],
         &parent,
@@ -283,7 +284,7 @@ async fn complete_keys_yield_the_writer_to_live_admission(db: devkit::pg::TestDa
     assert_eq!(w.count("SELECT last_dirty_seq FROM derivation.dirty WHERE derivation='test.paused' AND key='\"all\"'::jsonb").await, live);
 
     // A byte overflow alone also starts a separate transaction.
-    let read = ReadMark::now(&mut *compute.read).await.unwrap();
+    let read = read_mark(&mut *compute.read).await.unwrap();
     let by_bytes = computed_commands(
         &[("first", &["byte-first"]), ("all", &["byte-last"])],
         &parent,
@@ -326,7 +327,7 @@ async fn a_large_replacement_archives_in_transactions_with_live_admission_betwee
         run,
         counts: &mut counts,
     };
-    let read = ReadMark::now(&mut *compute.read).await.unwrap();
+    let read = read_mark(&mut *compute.read).await.unwrap();
     let seed = computed_commands(
         &[(
             "all",
@@ -359,7 +360,7 @@ async fn a_large_replacement_archives_in_transactions_with_live_admission_betwee
             .await
             .unwrap();
     };
-    let read = ReadMark::now(&mut *compute.read).await.unwrap();
+    let read = read_mark(&mut *compute.read).await.unwrap();
     let computed_at = w.count(head).await;
     let replacement = computed_commands(&[("all", &["new"])], &parent, computed_at, read);
     // One transaction archives at most two previous outputs here.

@@ -176,7 +176,7 @@ pub async fn removed_derivations(conn: &mut PgConnection, known: &[String]) -> R
 /// Nothing computes its keys or inputs any more, so its progress, pending and
 /// waiting keys, diagnoses, comparisons, stored inputs and reads go with it.
 /// Runs in the
-/// writer's transaction ([`crate::DerivedScope::Forget`]).
+/// writer's transaction ([`sinex_model::batch::DerivedScope::Forget`]).
 pub(crate) async fn forget_derivation(conn: &mut PgConnection, name: &str) -> Result<()> {
     sqlx::query!("DELETE FROM registry.derivations WHERE name = $1", name)
         .execute(&mut *conn)

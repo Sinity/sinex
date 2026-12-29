@@ -55,15 +55,16 @@ use serde_json::Value;
 use sinex_derivations::{
     AnyKeyed, AnyPerEvent, ComputationError, Env, Input, KeyView, Reads, Wait,
 };
+use sinex_model::batch::{
+    ComputedKey, DerivedScope, ReadMark, RefusedInput, RefusedWork, Selection,
+};
 use sinex_model::derivation::{InputQuery, InputRange};
 use sinex_model::time_settings::TimeSettings;
 use sinex_model::{Batch, BatchKind, Event, ReadingOrder, RecordOutcome, RunId, Timestamp};
 use sinex_store::blobs::Blobs;
 use sinex_store::derivations;
 use sinex_store::registry::{self, Derivation};
-use sinex_store::{
-    ComputedKey, DerivedScope, ReadMark, RefusedInput, RefusedWork, material_bytes, runs,
-};
+use sinex_store::{material_bytes, runs};
 use sqlx::{Connection, PgConnection};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -379,7 +380,7 @@ impl DerivationRunner {
                                 run: RunId::new(),
                                 kind: BatchKind::Derived {
                                     derivation: producer.clone(),
-                                    scope: DerivedScope::Forget.to_value(),
+                                    scope: DerivedScope::Forget,
                                 },
                                 records: vec![],
                                 archive: vec![],
@@ -499,7 +500,7 @@ impl DerivationRunner {
             run: self.run_of(name)?,
             kind: BatchKind::Derived {
                 derivation: name.to_owned(),
-                scope: DerivedScope::Inputs { inputs }.to_value(),
+                scope: DerivedScope::Inputs { inputs },
             },
             records: vec![],
             archive: vec![],
@@ -620,8 +621,7 @@ impl DerivationRunner {
                     scope: DerivedScope::Recompute {
                         keys: chunk.to_vec(),
                         settles: settles.filter(|_| index == last),
-                    }
-                    .to_value(),
+                    },
                 },
                 records: vec![],
                 archive: vec![],
@@ -850,7 +850,7 @@ impl DerivationRunner {
         sinex_store::query::initialize_calendar(&mut self.read).await?;
         let mut snapshot = self.read.begin().await?;
         sinex_store::query::read_one_snapshot(&mut snapshot).await?;
-        let read = ReadMark::now(&mut snapshot).await?;
+        let read = sinex_store::admission::read_mark(&mut snapshot).await?;
         let events = derivations::after_seq(
             &mut snapshot,
             &types,
@@ -970,8 +970,7 @@ impl DerivationRunner {
                     position: position.seq,
                     after: position.after,
                     read,
-                }
-                .to_value(),
+                },
             },
             records: vec![RecordOutcome::Events {
                 location: None,
@@ -1297,7 +1296,7 @@ impl DerivationRunner {
             } else {
                 return Err(Error::internal(format!("no derivation {name}")));
             };
-        let selection = derivations::selection::Selection {
+        let selection = Selection {
             comparison,
             operation: uuid::Uuid::now_v7(),
             actor: actor.to_owned(),
@@ -1322,7 +1321,7 @@ impl DerivationRunner {
                     run: self.run_of(name)?,
                     kind: BatchKind::Derived {
                         derivation: name.to_owned(),
-                        scope: DerivedScope::Select { selection, keys }.to_value(),
+                        scope: DerivedScope::Select { selection, keys },
                     },
                     records: vec![],
                     archive: vec![],
@@ -1406,8 +1405,7 @@ impl DerivationRunner {
                             derivation: name.to_owned(),
                             scope: DerivedScope::Switched {
                                 operation: switch.operation,
-                            }
-                            .to_value(),
+                            },
                         },
                         records: vec![],
                         archive: vec![],
@@ -1678,8 +1676,7 @@ async fn admit_refusals(
                         position: position.map(|cursor| cursor.seq),
                         after: position.and_then(|cursor| cursor.after),
                         read,
-                    }
-                    .to_value(),
+                    },
                 },
                 records: vec![],
                 archive: vec![],
@@ -1841,7 +1838,7 @@ impl KeyComputation<'_> {
             run: self.run,
             kind: BatchKind::Derived {
                 derivation: name.to_owned(),
-                scope: scope.to_value(),
+                scope,
             },
             records,
             archive: vec![],
@@ -1853,7 +1850,11 @@ impl KeyComputation<'_> {
                 // The full transaction rolled back. Diagnose complete keys,
                 // never individual outputs of a key. Ordinary batches retain
                 // one write and do not clone their payloads for this path.
-                let DerivedScope::Keys { keys, .. } = &scope else {
+                let BatchKind::Derived {
+                    scope: DerivedScope::Keys { keys, .. },
+                    ..
+                } = &batch.kind
+                else {
                     unreachable!()
                 };
                 let mut out = sinex_store::Outcome::default();
@@ -1886,8 +1887,7 @@ impl KeyComputation<'_> {
                                 keys: vec![key.clone()],
                                 read,
                                 replaces_at_most: Some(replaces_at_most),
-                            }
-                            .to_value(),
+                            },
                         },
                         records: vec![record.clone()],
                         archive: vec![],
@@ -1943,20 +1943,21 @@ impl KeyComputation<'_> {
                 Err(WriteError::ArchiveFirst(outputs)) => outputs,
                 answer => return answer,
             };
-            let BatchKind::Derived { derivation, scope } = &batch.kind else {
-                unreachable!("a batch of keys is derived")
-            };
-            let Ok(DerivedScope::Keys {
-                keys,
-                replaces_at_most,
-                ..
-            }) = serde_json::from_value(scope.clone())
+            let BatchKind::Derived {
+                derivation,
+                scope:
+                    DerivedScope::Keys {
+                        keys,
+                        replaces_at_most,
+                        ..
+                    },
+            } = &batch.kind
             else {
                 unreachable!("only a batch of keys is told to archive first")
             };
             let replacing: Vec<_> = keys
-                .into_iter()
-                .map(|key| (key.key, key.dirty_seq))
+                .iter()
+                .map(|key| (key.key.clone(), key.dirty_seq))
                 .collect();
             archive_outputs(
                 self.writer,
@@ -2002,8 +2003,7 @@ async fn archive_outputs(
                             outputs: part.to_vec(),
                             replacing: replacing.to_vec(),
                             switch,
-                        }
-                        .to_value(),
+                        },
                     },
                     records: vec![],
                     archive: vec![],
@@ -2073,7 +2073,7 @@ async fn compute_segment(
         records: Vec::new(),
         outputs: 0,
         bytes: 0,
-        read: ReadMark::now(&mut *conn).await?,
+        read: sinex_store::admission::read_mark(&mut *conn).await?,
         position: derivations::head(&mut *conn).await?,
     };
     // Keys with exact inputs or no query first; the rest are read page by

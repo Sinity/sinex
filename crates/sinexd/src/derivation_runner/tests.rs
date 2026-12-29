@@ -712,7 +712,7 @@ async fn a_key_dirtied_again_stays_dirty(db: devkit::pg::TestDatabase) {
             derivation: "command.fusion".into(),
             scope: DerivedScope::Keys {
                 position: 0,
-                keys: vec![sinex_store::ComputedKey {
+                keys: vec![sinex_model::batch::ComputedKey {
                     key: key.clone(),
                     dirty_seq: 0,
                     wait: None,
@@ -720,8 +720,7 @@ async fn a_key_dirtied_again_stays_dirty(db: devkit::pg::TestDatabase) {
                 }],
                 read: Default::default(),
                 replaces_at_most: None,
-            }
-            .to_value(),
+            },
         },
         records: vec![RecordOutcome::Events {
             location: None,

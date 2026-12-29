@@ -57,7 +57,7 @@ pub struct Evidence {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Inputs {
     pub parents: Vec<EventId>,
-    pub read: crate::ReadMark,
+    pub read: sinex_model::batch::ReadMark,
 }
 
 /// A firing another product forwarded that the host policy still holds: the
@@ -96,7 +96,7 @@ pub struct Checkpoint {
 /// those readings were selected under, written by the deliverer's run.
 pub struct Deliveries {
     pub run: sinex_model::RunId,
-    pub events: Vec<(sinex_model::Event, crate::ReadMark)>,
+    pub events: Vec<(sinex_model::Event, sinex_model::batch::ReadMark)>,
 }
 
 /// A writer-owned state transition, never deserialized from an authored rule.

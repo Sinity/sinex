@@ -1767,7 +1767,7 @@ pub async fn refused_inputs(
     let inputs: Vec<Value> = inputs
         .iter()
         .map(|id| {
-            serde_json::to_value(crate::RefusedInput::Input(*id))
+            serde_json::to_value(sinex_model::batch::RefusedInput::Input(*id))
                 .expect("work identities serialize")
         })
         .collect();
@@ -1790,7 +1790,7 @@ pub async fn refused_keys(
     let inputs: Vec<Value> = keys
         .iter()
         .map(|key| {
-            serde_json::to_value(crate::RefusedInput::Key(key.clone()))
+            serde_json::to_value(sinex_model::batch::RefusedInput::Key(key.clone()))
                 .expect("work identities serialize")
         })
         .collect();

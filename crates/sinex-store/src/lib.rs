@@ -54,10 +54,7 @@ pub mod vectors;
 pub mod waiting_histories;
 pub mod writer_lock;
 
-pub use admission::{
-    ComputedKey, DerivedScope, DirtyKeys, KeyInput, NoDerivations, Outcome, ReadMark, RefusedInput,
-    RefusedWork,
-};
+pub use admission::{DirtyKeys, KeyInput, NoDerivations, Outcome};
 pub use blobs::Blobs;
 pub use blobs::Verified;
 /// The connection the store's reads take, for crates that call them without
