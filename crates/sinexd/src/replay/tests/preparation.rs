@@ -1758,6 +1758,9 @@ pub(super) async fn backup_and_restore(
         crate::admin::Admin::RestoreDatabase {
             database: target.url(None),
             from: artifact.clone(),
+            capture_inventory: None,
+            realm_root: None,
+            capture_host: None,
         },
         None,
         directory.join("cache"),
