@@ -98,6 +98,11 @@ async fn continuation_refuses_changed_time_settings_and_a_different_bound_ast(
             ctx.zone.clone(),
             jiff::civil::Time::constant(6, 0, 0, 0),
         ),
+        Context::new(
+            ctx.now,
+            ctx.zone.clone(),
+            jiff::civil::Time::constant(4, 0, 1, 0),
+        ),
     ] {
         let error = ask_at(&mut conn, text, &changed, page.clone())
             .await

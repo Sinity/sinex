@@ -780,6 +780,15 @@ fn changed_time_settings_drop_old_hour_keys() {
             .expect("fixture day setting"),
     );
     let old = env.time_settings.clone();
+    let shifted = TimeSettings::from_parts(
+        old.0.zone().clone(),
+        jiff::civil::Time::constant(4, 0, 1, 0),
+    )
+    .unwrap();
+    assert_ne!(
+        AnyKeyed::version_for(&ActivitySpans, &old),
+        AnyKeyed::version_for(&ActivitySpans, &shifted)
+    );
     let start = old.hour_start(env.now).unwrap();
     let key = json!({"hour":start});
     assert!(Keyed::inputs(&ActivitySpans, &key, &env).is_some());

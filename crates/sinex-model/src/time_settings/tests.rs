@@ -159,14 +159,46 @@ fn a_half_hour_change_partitions_both_occurrences_by_offset() {
     let instant = |s: &str| {
         Timestamp::from_unix_ns(s.parse::<jiff::Timestamp>().unwrap().as_nanosecond()).unwrap()
     };
-    for (date, boundaries) in [
-        ("2026-04-04", ["14:00", "15:00", "15:30", "16:30"]),
-        ("2026-10-03", ["14:30", "15:30", "16:00", "17:00"]),
+    for (date, boundaries, day_cut, changed_clock, offset) in [
+        (
+            "2026-04-04",
+            [
+                "14:00", "15:00", "15:30", "16:30", "17:30", "18:00", "18:30",
+            ],
+            "18:00",
+            1,
+            37_800,
+        ),
+        (
+            "2026-10-03",
+            [
+                "14:30", "15:30", "16:00", "17:00", "17:30", "18:00", "19:00",
+            ],
+            "17:30",
+            2,
+            39_600,
+        ),
     ] {
+        let local = format!("{date}T{}:00Z", boundaries[1])
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .to_zoned(settings.0.zone().clone());
+        assert_eq!(
+            (local.hour(), local.minute(), local.offset().seconds()),
+            (changed_clock, 30, offset)
+        );
+        let before = date.parse::<Date>().unwrap();
         for pair in boundaries.windows(2) {
             let start = instant(&format!("{date}T{}:00Z", pair[0]));
             let end = instant(&format!("{date}T{}:00Z", pair[1]));
             let last = Timestamp::from_unix_ns(end.unix_ns() - 1).unwrap();
+            let expected = if pair[0] < day_cut {
+                before
+            } else {
+                before.tomorrow().unwrap()
+            };
+            assert_eq!(settings.day(start).unwrap(), expected);
+            assert_eq!(settings.day(last).unwrap(), expected);
             assert_eq!(settings.hour_start(start).unwrap(), start);
             assert_eq!(settings.hour_start(last).unwrap(), start);
             assert_eq!(settings.hour_end(start).unwrap(), end);
