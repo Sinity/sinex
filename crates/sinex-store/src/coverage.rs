@@ -119,7 +119,7 @@ async fn historical(
     sources: Option<Vec<String>>,
     kinds: Option<&[String]>,
     first_hour: OffsetDateTime,
-    to: OffsetDateTime,
+    past_last_hour: OffsetDateTime,
     seq: i64,
 ) -> Result<Captured> {
     let rows = sqlx::query!(
@@ -138,7 +138,7 @@ async fn historical(
            UNION
            SELECT name, NULL::timestamptz FROM registry.sources
            WHERE $5::text[] IS NULL AND ($4::text[] IS NULL OR event_types && $4)"#,
-        seq, first_hour, to, kinds, sources.as_deref(),
+        seq, first_hour, past_last_hour, kinds, sources.as_deref(),
     ).fetch_all(conn).await?;
     let mut hours = BTreeMap::<String, BTreeSet<i64>>::new();
     for row in rows {
@@ -221,7 +221,8 @@ pub async fn facet(
     let from = micros(time_bound(scope.from, Op::Le)?);
     let to = micros(time_bound(scope.to, Op::Lt)?);
     let first_hour = from.div_euclid(HOUR) * HOUR;
-    let hours = u64::try_from((to - first_hour + HOUR - 1).div_euclid(HOUR)).unwrap_or(0);
+    let past_last_hour = (to + HOUR - 1).div_euclid(HOUR) * HOUR;
+    let hours = u64::try_from((past_last_hour - first_hour) / HOUR).unwrap_or(0);
     let kinds: Option<Vec<String>> = scope.kinds.as_ref().map(|k| k.iter().cloned().collect());
     // A lagging consumer also cannot reconstruct a past cut. Its source
     // names can already include later admissions, even at the same position.
@@ -241,7 +242,9 @@ pub async fn facet(
             sources,
             kinds.as_deref(),
             instant(first_hour),
-            instant(to),
+            // The aggregate tests hour starts. Raw readings must cover
+            // the entire last touched hour, including its unqueried tail.
+            instant(past_last_hour),
             seq,
         )
         .await?

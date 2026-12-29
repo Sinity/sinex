@@ -221,6 +221,8 @@ sinex 'events where event_type = command.executed | agg sum(payload.duration_ns)
 An event query at a past commit position counts captured UTC hours from
 readings admitted through that position, including the retained time and
 kind of a tombstoned reading. A later backfill cannot fill an earlier gap.
+Even for a partial hour, a reading anywhere in that hour establishes capture.
+The time filter still restricts the event rows themselves.
 Current answers use the hourly aggregate and report its progress in `through`.
 
 ## Clocks and the logical day

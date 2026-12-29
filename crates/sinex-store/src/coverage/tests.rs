@@ -219,9 +219,16 @@ async fn a_later_read_never_fills_a_gap(db: devkit::pg::TestDatabase) {
     assert_eq!(atuin.gaps, recorded);
     let historical = format!("{query} | as of seq {}", before.through);
     assert_eq!(facet_of(&mut conn, &historical).await.1, before);
+    // The 09:40 reading occupies the hour even for a slice ending at 09:35.
+    let slice = "events where source = terminal.atuin AND event_type = command.executed AND when >= 2026-09-14 09:30 AND when < 2026-09-14 09:35";
+    let (total, partial) = facet_of(&mut conn, slice).await;
+    let row = &partial.sources[0];
+    assert_eq!((total, row.captured_hours, row.gap_hours), (0, 1, 0));
     tombstone(&mut conn, first[0].1).await;
     catch_up(&mut conn).await;
     assert_eq!(facet_of(&mut conn, &historical).await.1, before);
+    let earlier = format!("{slice} | as of seq {}", after.through);
+    assert_eq!(facet_of(&mut conn, &earlier).await.1, partial);
 }
 
 /// `terminal.atuin` is a continuous source silent for at most two hours, and
