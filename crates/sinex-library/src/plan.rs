@@ -246,7 +246,24 @@ pub async fn plan(
         at: millis(at),
         on_stale: OnStale::Refuse,
     };
-    let (records, placed) = place(&mut snapshot, &id, &digest, drafts, arrival, at)?;
+    // A single unconditional assignment can be retried after losing the
+    // reply. In a batch, earlier writes can change the meaning of later ones.
+    let (records, placed) = if acts.len() == 1
+        && let [draft] = drafts.as_slice()
+        && draft.revises.is_empty()
+        && curation::uniqueness(draft.kind)
+            .is_some_and(|key| key.when_held == authored::WhenHeld::Revise)
+        && let Some(heads) = matching_heads(&mut snapshot, &slots, draft)?
+        && heads.len() == 1
+        && snapshot.heads(&heads[0].root)?.len() == 1
+        && snapshot
+            .record(&heads[0])
+            .is_some_and(|record| record.author == caller.author && record.origin == draft.origin)
+    {
+        (Vec::new(), vec![Placed::Already { heads }])
+    } else {
+        place(&mut snapshot, &id, &digest, drafts, arrival, at)?
+    };
     check_implications(conn, &mut snapshot, &records).await?;
     Ok(Outcome::Written(Planned {
         planned_read: snapshot.planned_read(position),
@@ -342,17 +359,30 @@ fn already_stated(
     {
         return Ok(None);
     }
-    let holders = snapshot.holders(&slots)?;
+    Ok(matching_heads(snapshot, &slots, draft)?.map(|heads| Placed::Already { heads }))
+}
+
+fn matching_heads(
+    snapshot: &mut Snapshot,
+    slots: &[authored::UniqueSlot],
+    draft: &Draft,
+) -> Result<Option<Vec<Revision>>, PlanError> {
+    let holders = snapshot.holders(slots)?;
     let mut holders = holders.into_values();
     let (Some(heads), None) = (holders.next(), holders.next()) else {
         return Ok(None);
     };
     let same = heads.iter().all(|head| {
-        snapshot
-            .record(head)
-            .is_some_and(|record| record.value == draft.value && record.cites == draft.cites)
+        snapshot.record(head).is_some_and(|record| {
+            // A stored explicit empty property decodes from JSON null as None.
+            let empty = draft.kind == CurationKind::Property
+                && draft.origin == ValueOrigin::Authored
+                && record.value.is_none()
+                && draft.value == Some(Value::Null);
+            (record.value == draft.value || empty) && record.cites == draft.cites
+        })
     });
-    Ok(same.then_some(Placed::Already { heads }))
+    Ok(same.then_some(heads))
 }
 
 fn millis(at: Timestamp) -> i64 {
@@ -853,6 +883,26 @@ impl Resolver<'_> {
         }
     }
 
+    /// The loaded slots include this author's applications and the withdrawal
+    /// history that determines whether an earlier removal still holds.
+    fn was_withdrawn(&mut self, slots: &[authored::UniqueSlot]) -> Result<bool, PlanError> {
+        for slot in slots {
+            let historical = authored::Holders::holders(&mut self.snapshot.history, slot)
+                .unwrap_or_else(|never| match never {});
+            for revision in historical {
+                let state = self.snapshot.state(&revision.root)?;
+                if state
+                    .revisions
+                    .iter()
+                    .any(|r| r.revision == revision && r.withdrawn)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     async fn tag_act(
         &mut self,
         conn: &mut Conn,
@@ -913,10 +963,15 @@ impl Resolver<'_> {
                 });
             }
             Act::Untag { target, tag } => {
-                let applied = self
-                    .holders(conn, CurationKind::Tag, Some(target), Some(tag), None)
-                    .await?;
+                let slots = self
+                    .statement(CurationKind::Tag, Some(target), Some(tag), None)
+                    .slots();
+                self.snapshot.load_slots(conn, &slots).await?;
+                let applied = self.snapshot.holders(&slots)?;
                 if applied.is_empty() {
+                    if self.was_withdrawn(&slots)? {
+                        return Ok(());
+                    }
                     return Err(invalid(
                         act,
                         format!(

@@ -1066,6 +1066,10 @@ async fn archive_material_archives_readings(db: devkit::pg::TestDatabase) {
         panic!("{ended:?}");
     };
     assert_eq!(counts.materials, 1);
+    assert!(matches!(
+        operate(&mut conn, Act::Archive, scope.clone(), 1).await,
+        Ended::Ok { counts, .. } if counts == Counts::default()
+    ));
     for event in [&a, &b, &child] {
         assert_eq!(state(&mut conn, event).await, "archived");
     }
@@ -1101,6 +1105,10 @@ async fn archive_material_archives_readings(db: devkit::pg::TestDatabase) {
         .await
         .unwrap();
     assert_eq!(status, "live");
+    assert!(matches!(
+        operate(&mut conn, Act::Restore, scope, 1).await,
+        Ended::Ok { counts, .. } if counts == Counts::default()
+    ));
     assert_state_order(&mut conn).await;
 }
 

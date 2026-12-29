@@ -122,6 +122,7 @@ fn lists_continue_their_own_command() {
     for args in [
         vec!["comparisons", "--page-size", "1"],
         vec!["backup", "list", "--page-size", "1"],
+        vec!["watch", "list", "--page-size", "1"],
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());

@@ -77,7 +77,7 @@ fn failed_or_cancelled_latched_media_remains_unavailable() {
 }
 
 #[devkit::test]
-fn a_restarted_recorder_sets_aside_interrupted_bytes_and_backup_keeps_them() {
+fn a_restart_and_rollback_refuse_to_skip_interrupted_recordings() {
     let root = tempfile::tempdir().unwrap();
     let spool = root.path();
     let lost = media::Recording::begin(spool).unwrap();
@@ -88,38 +88,15 @@ fn a_restarted_recorder_sets_aside_interrupted_bytes_and_backup_keeps_them() {
     std::fs::write(&ogg, b"partial encoding").unwrap();
     std::fs::write(&side, br#"{"kind":"audio"}"#).unwrap();
     drop(lost);
-    let next = media::Recording::begin(spool).unwrap();
-    assert!(!wav.exists() && !ogg.exists());
-    assert!(media::complete(spool).unwrap().is_empty());
-    std::fs::write(next.partial("wav"), b"complete audio").unwrap();
-    next.publish("wav", json!({"kind":"audio"})).unwrap();
-    live_stream::mark_stopped(spool, sinex_model::Timestamp::now()).unwrap();
-    let mark = std::fs::read(spool.join(live_stream::UNABLE_FILE)).unwrap();
-    let copy = capture(None, &[media_binding(spool)], &AtomicBool::new(false)).unwrap();
-    for dir in [spool.to_owned(), copy.directory.path().join("spool/0")] {
-        assert_eq!(
-            std::fs::read(dir.join(live_stream::UNABLE_FILE)).unwrap(),
-            mark
-        );
-        let pairs = media::complete(&dir).unwrap();
-        assert_eq!(pairs.len(), 1);
-        assert_eq!(std::fs::read(&pairs[0].1).unwrap(), b"complete audio");
-        let saved = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .find(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(media::ABANDONED)
-            })
-            .unwrap()
-            .path();
-        let bytes = |path: &Path| std::fs::read(saved.join(path.file_name().unwrap())).unwrap();
-        assert_eq!(bytes(&wav), b"original audio");
-        assert_eq!(bytes(&ogg), b"partial encoding");
-        assert_eq!(bytes(&side), br#"{"kind":"audio"}"#);
-    }
+    let Err(error) = media::Recording::begin(spool) else {
+        panic!("recorder skipped interrupted files")
+    };
+    assert!(error.to_string().contains("recover the partial files"));
+    assert!(media::prepare_rollback(spool, &mut serde_json::Value::Null).is_err());
+    assert!(capture(None, &[media_binding(spool)], &AtomicBool::new(false)).is_err());
+    assert_eq!(std::fs::read(wav).unwrap(), b"original audio");
+    assert_eq!(std::fs::read(ogg).unwrap(), b"partial encoding");
+    assert_eq!(std::fs::read(side).unwrap(), br#"{"kind":"audio"}"#);
 }
 
 #[devkit::test]

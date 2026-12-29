@@ -41,6 +41,7 @@ fn snapshot(positions: &Path, bindings: &[(Binding, Counter)]) -> Result<(), Str
         .iter()
         .map(|(binding, counter)| {
             let counter = counter.lock().unwrap();
+            let error = counter.error.as_ref().or(counter.publisher_error.as_ref());
             let unable = unable
                 .iter()
                 .find(|(spool, _)| *spool == binding.input)
@@ -48,8 +49,8 @@ fn snapshot(positions: &Path, bindings: &[(Binding, Counter)]) -> Result<(), Str
             serde_json::json!({
                 "binding": binding.name,
                 "spool": binding.input.to_string_lossy(),
-                "error": counter.error,
-                "state": match (&counter.error, unable) {
+                "error": error,
+                "state": match (error, unable) {
                     (Some(reason), _) => format!("error: {reason}"),
                     (None, Some(unable)) => format!("unable to run: {}", unable.reason),
                     (None, None) => "capturing".into(),

@@ -34,16 +34,14 @@ impl<T: DomainRequest> Operation for Handler<T> {
                 return Answer::error(Error::refused("a Sinex caller is required").failure());
             };
             let metadata = context.request().clone();
-            let paged = matches!(
-                T::OPERATION,
-                Backup::OPERATION | Watch::OPERATION | Comparisons::OPERATION
-            );
+            let paged = page_field(T::OPERATION).is_some();
             if metadata.cursor.is_some() && !paged {
                 return Answer::error(
                     Error::bad_request("this operation takes no cursor").failure(),
                 );
             }
             let duration = sinex_commands::declarations().deadline(&metadata);
+            let original = context.clone();
             let api = self.api.clone();
             let action = self.action;
             let result = crate::request_deadline::run(T::OPERATION, duration, async move {
@@ -68,7 +66,12 @@ impl<T: DomainRequest> Operation for Handler<T> {
                 Ok(answer)
             })
             .await;
-            result.unwrap_or_else(|error| Answer::error(error.failure()))
+            result.unwrap_or_else(|error| {
+                Answer::error(sinex_commands::request_failure(
+                    original.request(),
+                    error.failure(),
+                ))
+            })
         })
     }
 }

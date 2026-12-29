@@ -18,6 +18,8 @@ pub struct Request<'a> {
 /// One accepted request. The step map contains only committed outcomes.
 #[derive(Clone, Debug)]
 pub struct Accepted {
+    /// This ID had already been accepted, possibly with only some steps committed.
+    pub repeat: bool,
     pub operation: OperationId,
     pub progress: Value,
     pub question: Option<crate::query::Question>,
@@ -97,6 +99,7 @@ pub async fn begin(conn: &mut PgConnection, request: &Request<'_>) -> Result<Acc
     .await?;
     sqlx::query!("INSERT INTO core.operation_requests (operation_id,caller,request_id,input) VALUES ($1,$2,$3,$4)",id.0,request.caller,request.id,request.arguments).execute(conn).await?;
     Ok(Accepted {
+        repeat: false,
         operation: id,
         progress: serde_json::json!({}),
         question: None,
@@ -126,6 +129,7 @@ pub async fn lookup(conn: &mut PgConnection, request: &Request<'_>) -> Result<Op
         .transpose()
         .map_err(|error| Error::Invalid(format!("accepted question: {error}")))?;
     Ok(Some(Accepted {
+        repeat: true,
         operation: OperationId(row.id),
         progress: row.progress,
         question,
@@ -193,6 +197,7 @@ pub async fn question(
     .ok_or_else(|| Error::NotFound("accepted question is unavailable for this caller".into()))?;
     let question = decode(row.question.expect("selected non-null question"))?;
     let accepted = Accepted {
+        repeat: true,
         operation,
         progress: row.progress,
         question: None,

@@ -528,6 +528,7 @@ fn capture_resumes_from_the_resume_file_once_the_segments_are_gone() {
         std::fs::read_to_string(spool.join(RESUME_FILE)).unwrap(),
         "c2"
     );
+    drop(writer);
     // The reader stored and removed the segment; a restart opened an empty one.
     for index in live_stream::segments(&spool).unwrap() {
         std::fs::remove_file(spool.join(format!("{index:012}.stream"))).unwrap();

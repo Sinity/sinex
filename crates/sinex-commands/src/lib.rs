@@ -5,13 +5,40 @@ pub mod execution;
 mod steps;
 use command_surface::{
     ArgumentForm, ArgumentSpec, Deadlines, FailureKind, LatencyClass, OperationDeclarations,
-    OperationSpec, RequestOption, TextStyle, ToolFamily,
+    OperationSpec, RequestOption, TextStyle, ToolFamily, ToolText,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sinex_protocol::rows::{Rows, RowsReply};
 use std::sync::{Arc, LazyLock};
 pub use steps::steps;
+
+/// Keep the accepted identity available even when no receipt arrived.
+/// A retry can carry the ID without copying the input into an error.
+pub fn request_failure(
+    request: &command_surface::RunnableRequest,
+    mut error: command_surface::Failure,
+) -> command_surface::Failure {
+    if matches!(
+        error.kind,
+        FailureKind::Timeout
+            | FailureKind::Cancelled
+            | FailureKind::NotRunning
+            | FailureKind::Io
+            | FailureKind::Internal
+    ) && matches!(
+        request.operation.as_str(),
+        "rows" | "lifecycle" | "library_curate"
+    ) {
+        let id = serde_json::json!(request.request_id);
+        let hint = error.hint.get_or_insert_default();
+        if !hint.is_empty() {
+            hint.push(' ');
+        }
+        hint.push_str(&format!("To retry this request, keep request_id {id}."));
+    }
+    error
+}
 
 /// Writes `text` to stdout as a Unix filter for the command-line program
 /// `program`: a closed reader ends the process quietly with status 141, and
@@ -519,9 +546,52 @@ impl Operations {
             .declare::<sinex_protocol::reads::Discover, serde_json::Value>(discover, render_value)
             .expect("discovery matches its declaration");
         domain::commands(&mut table, !admin);
+        // Keep the content identity for additions and for writes whose
+        // target might change when the same selection runs again.
+        let fresh = || uuid::Uuid::now_v7().to_string();
+        table
+            .state_request_ids("rows", steps::fixed_subject, fresh)
+            .expect("rows has declared steps");
+        table
+            .state_request_ids(
+                "lifecycle",
+                |args| {
+                    matches!(args["act"].as_str(), Some("archive" | "restore" | "undo"))
+                        && matches!(
+                            args["scope"]["by"].as_str(),
+                            Some("events" | "materials" | "operation")
+                        )
+                },
+                fresh,
+            )
+            .expect("named lifecycle write");
+        table
+            .state_request_ids("library_curate", domain::sets_state, fresh)
+            .expect("curation write");
         table
             .set_tool_default("read", "rows")
             .expect("rows belongs to the read tool");
+        // A merged MCP schema cannot say which fields each operation
+        // requires. Generate signatures after all rows and verbs are known.
+        for family in table.tools().to_vec() {
+            let mut text = ToolText {
+                opening: family.description,
+                ..ToolText::default()
+            };
+            if family.name == "write" {
+                text.closing = format!(
+                    "{}\n{}",
+                    domain::CURATE,
+                    serde_json::json!({
+                        "operation": "library_curate",
+                        "arguments": {"writes":[{"act":"tag","target":{"item":"item-id"},"tag":"sky"}]}
+                    })
+                );
+            }
+            table
+                .describe_tool(&family.name, &text)
+                .expect("declared tool");
+        }
         Operations {
             table: table.finish(),
             producer,

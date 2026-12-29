@@ -290,6 +290,9 @@ mod tests;
 /// The accepted population and the results of steps run against it.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct RowsReply {
+    /// Reused an accepted write request, including its committed steps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat: bool,
     pub population: Option<sinex_model::query_reply::QueryPage>,
     pub references: Vec<String>,
     pub steps: Vec<StepReport>,

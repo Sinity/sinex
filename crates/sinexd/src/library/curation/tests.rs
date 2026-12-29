@@ -1204,6 +1204,107 @@ async fn a_retried_request_names_its_records_after_they_left(db: devkit::pg::Tes
     );
 }
 
+/// Resending a single state change after losing the reply may create a
+/// fresh receipt, but must not add another revision.
+#[devkit::test]
+async fn repeated_assignments_write_only_changes(db: devkit::pg::TestDatabase) {
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.txt", "a").await;
+    w.curate(json!([{"act":"collect","collection":"list","target":t(&a)}]))
+        .await;
+    let set = |value: Value| json!({"act":"set","target":t(&a),"property":"medium","value":value});
+    let rate = |value: i32| json!({"act":"rate","target":t(&a),"scale":"stars","value":value});
+    for act in [
+        json!({"act":"define_scale","name":"stars","question":"How good?","range":[0,5]}),
+        json!({"act":"define_property","name":"medium","value_type":"text"}),
+        json!({"act":"define_tag","tag":"blue","description":"Blue shade"}),
+        json!({"act":"relate","tag":"blue","relation":"implies","other":"colour"}),
+        json!({"act":"dismiss","collection":"list","target":t(&a),"query":"q"}),
+        set(json!("paper")),
+        set(Value::Null),
+        set(json!("paper")),
+        rate(3),
+        rate(5),
+        rate(3),
+    ] {
+        let request = json!([act]);
+        let first = w.curate(request.clone()).await;
+        assert_eq!(
+            first["written"].as_array().unwrap().len(),
+            1,
+            "{act}: {first}"
+        );
+        let before = count(&mut w.conn).await;
+        let retry = w.curate(request).await;
+        assert_ne!(retry["request"], first["request"]);
+        assert_eq!(retry["written"], json!([]), "{act}: {retry}");
+        assert_eq!(retry["writes"], json!([{"already":[written(&first,0)]}]));
+        assert_eq!(count(&mut w.conn).await, before);
+    }
+    // Definition names are shared. A second author making the same
+    // declaration is a new revision with its own provenance.
+    let definition = json!([{"act":"define_tag","tag":"blue","description":"Blue shade"}]);
+    let other = w.curate_as("agent:one", definition.clone()).await.unwrap();
+    assert_eq!(other["written"][0]["revises"].as_array().unwrap().len(), 1);
+    let same = w.curate_as("agent:one", definition).await.unwrap();
+    assert_eq!(same["written"], json!([]));
+
+    let current = w.curate(json!([set(json!("paper"))])).await;
+    let mut conditional = set(json!("paper"));
+    conditional["expects"] = current["writes"][0]["already"][0].clone();
+    let next = w.curate(json!([conditional])).await;
+    assert_eq!(
+        next["written"][0]["revises"],
+        json!([conditional["expects"]])
+    );
+    assert!(w.curate_as("operator", json!([conditional])).await.is_err());
+}
+
+/// A repeated untag depends on both the original application and the
+/// withdrawal. Undoing that withdrawal before admission invalidates the plan.
+#[devkit::test]
+async fn repeated_untag_observes_the_authors_withdrawal(db: devkit::pg::TestDatabase) {
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.txt", "a").await;
+    let tag = json!([{"act":"tag","target":t(&a),"tag":"x"}]);
+    let untag = json!([{"act":"untag","target":t(&a),"tag":"x"}]);
+    w.curate(tag).await;
+    let removed = w.curate(untag.clone()).await;
+    let rejected = json!([{"act":"reject","target":t(&a),"tag":"x"}]);
+    w.curate_as("agent:one", rejected).await.unwrap();
+    assert!(w.curate_as("agent:one", untag.clone()).await.is_err());
+    let caller = Caller {
+        author: "operator".into(),
+        via: "api".into(),
+    };
+    let at = Timestamp::now();
+    let writes = acts(untag);
+    let Outcome::Written(stale) =
+        plan_request(&mut w.conn, Some("race".into()), &writes, &caller, at)
+            .await
+            .unwrap()
+    else {
+        panic!("a new request")
+    };
+    assert!(stale.records.is_empty());
+    w.curate(json!([{"act":"withdraw","record":root(&written(&removed,0))}]))
+        .await;
+    let (library, conn) = w.library();
+    let refused = library
+        .store_planned(conn, stale, "operator", at, "curate")
+        .await
+        .unwrap_err()
+        .failure();
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(refused.code.as_deref(), Some("stale"));
+    let fresh = w.named("race", &writes).await.unwrap();
+    assert_eq!(fresh["written"].as_array().unwrap().len(), 1);
+    let retry = w
+        .curate(json!([{"act":"untag","target":t(&a),"tag":"x"}]))
+        .await;
+    assert_eq!(retry["written"], json!([]));
+}
+
 /// A request that found everything already said stays answered so, also from
 /// a new session after others changed what it had found.
 #[devkit::test]

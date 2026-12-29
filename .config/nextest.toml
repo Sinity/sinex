@@ -19,3 +19,8 @@ test-group = "crash"
 [profile.fuzz]
 default-filter = "package(sinex-fuzz) & test(/^tests::(generated_queries|changed_seed_queries|arbitrary_text)_keeps?_the_query_properties$/)"
 slow-timeout = { period = "60s" }
+
+# Keep the measured discovery and checkpoint sizes with the hosted report.
+[[profile.default.overrides]]
+filter = "test(/(every_moved_read_command_has_a_line|shipped_source_checkpoint_size_tracks_sources_not_observations)$/)"
+junit.store-success-output = true

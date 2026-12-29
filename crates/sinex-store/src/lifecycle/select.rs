@@ -93,7 +93,7 @@ pub(super) async fn roots(
                        EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)
                        OR EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
                      ELSE EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id
-                       AND (NOT $5 OR a.operation_id = m.status_operation)) END
+                       AND (NOT $5 OR (m.status = 'archived' AND a.operation_id = m.status_operation))) END
                    ORDER BY e.id LIMIT $6"#,
                 &materials,
                 after,
@@ -225,11 +225,10 @@ fn replay_materials(scope: &serde_json::Value) -> Result<Vec<Uuid>> {
     })
 }
 
-/// Refusals of the whole request, checked before the first batch: named
-/// readings or materials not in the state the act moves from, a live member
-/// of a tombstone, an operation that cannot be undone.
+/// Refuse missing or irreversible subjects before the first batch. Archive
+/// and restore select only roots and materials still needing the transition,
+/// so a member already at the target state is a successful no-op.
 pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Result<Vec<Refusal>> {
-    let wants_live = op.act == Act::Archive;
     let mut refusals = Vec::new();
     match &op.scope {
         Scope::Events { events, .. } => {
@@ -252,12 +251,8 @@ pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Re
                     Some("tombstoned; nothing restores it".to_owned())
                 } else if !r.live && !r.archived {
                     Some("no such reading".to_owned())
-                } else if r.live != wants_live {
-                    Some(match (r.live, op.act) {
-                        (true, Act::Restore) => "already live".to_owned(),
-                        (true, _) => "live; archive it first".to_owned(),
-                        (false, _) => "not live".to_owned(),
-                    })
+                } else if r.live && op.act == Act::Tombstone {
+                    Some("live; archive it first".to_owned())
                 } else {
                     None
                 };
@@ -272,7 +267,6 @@ pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Re
         }
         Scope::Materials { materials } => {
             let materials: Vec<Uuid> = materials.iter().map(|m| m.0).collect();
-            let wanted = if wants_live { "live" } else { "archived" };
             for r in sqlx::query!(
                 r#"SELECT n.id AS "id!", m.status AS "status?"
                    FROM unnest($1::uuid[]) n(id) LEFT JOIN raw.material_state m ON m.id = n.id"#,
@@ -287,12 +281,13 @@ pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Re
                         related_event: None,
                         reason: "no such material".into(),
                     }),
-                    Some(status) if status != wanted => refusals.push(Refusal {
+                    Some("archived") => {}
+                    Some("live") if op.act != Act::Tombstone => {}
+                    Some(status) => refusals.push(Refusal {
                         member: r.id,
                         related_event: None,
                         reason: format!("material is {status}"),
                     }),
-                    Some(_) => {}
                 }
             }
         }

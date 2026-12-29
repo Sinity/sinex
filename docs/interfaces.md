@@ -192,7 +192,7 @@ on every matched row and is not a paging option. The selection resolves once, at
 first step's position; only `pick` narrows it. Steps run in order, and a failure stops
 the line keeping each completed result and its undo line. Writes over several rows
 require `--all`; a one-row act never chooses an arbitrary row. `read --follow` is last.
-A retry keeps the accepted selection, step identities and committed outcomes, so it
+A retry with the same request ID keeps the accepted selection, step identities and committed outcomes, so it
 neither selects newly matching rows nor repeats writes. Every state change prints its
 reversal and what cannot be reversed.
 
@@ -264,6 +264,17 @@ budget_tokens?, cursor?}`; `operation` defaults to `rows`:
 ```json
 {"operation":"rows","arguments":{"selection":"yesterday","steps":[{"verb":"recall"}]}}
 ```
+
+For `rows`, `lifecycle` and `library_curate`, send a unique `request_id` for each
+new decision and reuse it if the reply is lost. A repeated rows request reports
+`repeat: true` and returns committed steps even if the answer now differs.
+When HTTP or MCP callers omit the ID, a named save, a move of explicitly
+identified events or materials, and undo of a named operation use fresh IDs.
+A second identical save returns the existing reading. A moment note or a move
+selected by a query, key or record keeps its content identity, so a retry
+cannot add another note or select the next matching reading. To repeat such
+a decision on purpose, supply a new ID. See [curation](library.md#requests-and-authorship)
+for the corresponding library rules.
 
 An ordered `references` array can replace `selection`. Common declarations generate
 the tool list and validate arguments at dispatch. Answers keep the envelope, rows, read

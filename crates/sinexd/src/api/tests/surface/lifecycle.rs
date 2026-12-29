@@ -12,6 +12,13 @@ fn move_request(id: &str, selection: &str, verb: &str, preview: bool, all: bool)
     request
 }
 
+fn repeated_value(first: &Value) -> Value {
+    let mut value = first["value"].clone();
+    assert!(value.get("repeat").is_none());
+    value["repeat"] = true.into();
+    value
+}
+
 async fn operation_count(w: &World) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM core.operations")
         .fetch_one(&w.reads)
@@ -99,6 +106,84 @@ async fn typed_lifecycle_previews_all_subjects_and_retries_the_same_operation(
         "the original receipt must survive a later inverse move"
     );
     assert_eq!(operation_count(&w).await, count);
+}
+
+#[devkit::test]
+async fn lifecycle_sets_named_reading_state_with_fresh_or_omitted_ids(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    for route in ["/v1/rows", "/v1/lifecycle"] {
+        let event = command(route, 0);
+        let id = event.id;
+        admit_events(&w, vec![event]).await;
+        for (verb, request_id, moved) in [
+            ("archive", Some("first"), true),
+            ("archive", Some("second"), false),
+            ("restore", Some("third"), true),
+            ("restore", Some("fourth"), false),
+            ("archive", None, true),
+            ("restore", None, true),
+            ("archive", None, true),
+        ] {
+            let mut request = if route == "/v1/rows" {
+                lifecycle_request(format!("sinex:ev/{id}"), verb)
+            } else {
+                json!({
+                    "operation": "lifecycle", "deadline": null,
+                    "arguments": {"act": verb, "scope": {"by": "events", "events": [id]}},
+                })
+            };
+            if let Some(key) = request_id {
+                request["request_id"] = json!(format!("{id}-{key}"));
+            } else {
+                request.as_object_mut().unwrap().remove("request_id");
+            }
+            let (_, answer) = request_as(&w, route, AGENT, request).await;
+            assert_eq!(answer["outcome"], "ok", "{answer}");
+            let result = if route == "/v1/rows" {
+                receipt(&answer)
+            } else {
+                &answer["value"]
+            };
+            let counts = &result["cascade"][if verb == "archive" {
+                "archived"
+            } else {
+                "restored"
+            }];
+            assert_eq!(
+                *counts,
+                if moved {
+                    json!({"command.executed": 1})
+                } else {
+                    json!({})
+                },
+                "{answer}"
+            );
+            assert_eq!(live_count(&w).await, i64::from(verb == "restore"));
+        }
+    }
+}
+
+#[devkit::test]
+async fn retry_without_an_id_keeps_the_original_query_population(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    admit(&w, &["first", "next"], 0).await;
+    let request = json!({
+        "operation": "rows", "deadline": null,
+        "arguments": {
+            "selection": "events where source = terminal.atuin | sort by when | limit 1",
+            "steps": [{"verb": "archive"}],
+        }
+    });
+    let (_, first) = rows_as(&w, AGENT, request.clone()).await;
+    assert_eq!(
+        receipt(&first)["cascade"]["archived"]["command.executed"],
+        1
+    );
+    let (_, retry) = rows_as(&w, AGENT, request).await;
+    assert_eq!(receipt(&retry), receipt(&first));
+    assert_eq!(live_count(&w).await, 1);
 }
 
 #[devkit::test]
@@ -300,6 +385,14 @@ async fn typed_operation_undo_reverses_both_phases_and_retries_its_receipt(
     assert_eq!(receipt(&repeated), &undone);
     assert_eq!(operation_count(&w).await, before);
     assert_eq!(live_count(&w).await, 2);
+    let (_, again) = rows_as(
+        &w,
+        AGENT,
+        move_request("undo-same-target", &selection, "undo", false, false),
+    )
+    .await;
+    assert_eq!(receipt(&again)["cascade"]["restored"], json!({}));
+    assert_eq!(live_count(&w).await, 2);
     let selection = format!("op:{}", undone["operation"].as_str().unwrap());
     let (_, reversed) = rows_as(
         &w,
@@ -311,6 +404,14 @@ async fn typed_operation_undo_reverses_both_phases_and_retries_its_receipt(
         receipt(&reversed)["cascade"]["archived"]["command.executed"],
         2
     );
+    assert_eq!(live_count(&w).await, 0);
+    let (_, again) = rows_as(
+        &w,
+        AGENT,
+        move_request("repeat-undo-the-undo", &selection, "undo", false, false),
+    )
+    .await;
+    assert_eq!(receipt(&again)["cascade"]["archived"], json!({}));
     assert_eq!(live_count(&w).await, 0);
 }
 
@@ -394,7 +495,7 @@ async fn typed_lifecycle_key_line_keeps_its_reading_and_rechecks_current_grants(
     sqlx::query("UPDATE core.operations o SET progress=o.progress-'steps' FROM core.operation_requests r WHERE o.id=r.operation_id AND r.request_id='key-read-archive'")
         .execute(&w.reads).await.unwrap();
     let (_, archived_retry) = rows_as(&w, AGENT, archive.clone()).await;
-    assert_eq!(archived_retry["value"], archived["value"]);
+    assert_eq!(archived_retry["value"], repeated_value(&archived));
 
     let replacement = command("synthetic open replacement", 0);
     let replacement_id = replacement.id;
@@ -411,9 +512,9 @@ async fn typed_lifecycle_key_line_keeps_its_reading_and_rechecks_current_grants(
     );
     let before = operation_count(&w).await;
     let (_, relinked_retry) = rows_as(&w, AGENT, archive.clone()).await;
-    assert_eq!(relinked_retry["value"], archived["value"]);
+    assert_eq!(relinked_retry["value"], repeated_value(&archived));
     let (_, composed_retry) = rows_as(&w, AGENT, composed).await;
-    assert_eq!(composed_retry["value"], first["value"]);
+    assert_eq!(composed_retry["value"], repeated_value(&first));
     assert_eq!(operation_count(&w).await, before);
     assert_eq!(live_count(&w).await, 1);
 
@@ -511,7 +612,7 @@ async fn typed_lifecycle_query_limit_and_order_survive_a_composed_move(
     );
     assert_eq!(continued["value"]["steps"].as_array().unwrap().len(), 1);
     let (_, repeat) = rows_as(&w, AGENT, request).await;
-    assert_eq!(repeat["value"], first["value"]);
+    assert_eq!(repeat["value"], repeated_value(&first));
 }
 
 #[devkit::test]
@@ -656,27 +757,56 @@ async fn restore_checks_grants_for_a_competing_reading_and_retained_refusal(
     assert_eq!(live_count(&w).await, 1);
 }
 
-/// Block the actual archive write past the read budget. The HTTP answer and
-/// a retry must both report the one committed operation.
 #[devkit::test]
 async fn an_archive_owned_by_the_writer_outlives_the_read_deadline(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
     admit(&w, &["owned archive"], 0).await;
+    let request = move_request("owned-archive", "events", "archive", false, true);
+    blocked_archive(&w, "/v1/rows", request, receipt).await;
+}
+
+#[devkit::test]
+async fn a_named_archive_owned_by_the_writer_outlives_the_read_deadline(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    let event = command("named archive", 0);
+    let request = json!({
+        "operation": "lifecycle", "request_id": "named-archive",
+        "arguments": {"act": "archive", "scope": {"by": "events", "events": [event.id]}},
+    });
+    admit_events(&w, vec![event]).await;
+    blocked_archive(&w, "/v1/lifecycle", request, |answer| &answer["value"]).await;
+}
+
+/// Block the actual archive write past the read budget. The HTTP answer and
+/// a retry must both report the one committed operation.
+async fn blocked_archive(
+    w: &World,
+    route: &str,
+    mut request: Value,
+    receipt: fn(&Value) -> &Value,
+) {
     let mut lock = w.reads.begin().await.unwrap();
     sqlx::query("LOCK TABLE audit.archive_changes IN SHARE MODE")
         .execute(&mut *lock)
         .await
         .unwrap();
-    let mut request = move_request("owned-archive", "events", "archive", false, true);
     request["deadline"] = json!(1000);
-    let ((_, answer), ()) = tokio::join!(rows_as(&w, AGENT, request.clone()), async {
-        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-        lock.rollback().await.unwrap();
-    });
+    let ((status, answer), ()) =
+        tokio::join!(request_as(w, route, AGENT, request.clone()), async {
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            lock.rollback().await.unwrap();
+        });
+    assert_eq!(status, StatusCode::OK, "{answer}");
     let applied = receipt(&answer);
-    assert_eq!(applied["cascade"]["archived"]["command.executed"], 1);
+    assert_eq!(
+        applied["cascade"]["archived"]["command.executed"], 1,
+        "{answer}"
+    );
     request["deadline"] = Value::Null;
-    let (_, retry) = rows_as(&w, AGENT, request).await;
+    let (status, retry) = request_as(w, route, AGENT, request).await;
+    assert_eq!(status, StatusCode::OK, "{retry}");
     assert_eq!(receipt(&retry), applied);
-    assert_eq!(live_count(&w).await, 0);
+    assert_eq!(live_count(w).await, 0);
 }

@@ -9,6 +9,16 @@ pub trait DomainRequest: Serialize + DeserializeOwned + JsonSchema + Send + 'sta
     const OPERATION: &'static str;
 }
 
+/// The array returned on each page. Commands with an action page only
+/// their list reads. Other actions never have a continuation.
+pub fn page_field(operation: &str) -> Option<&'static str> {
+    match operation {
+        Backup::OPERATION => Some("holds"),
+        Watch::OPERATION | Comparisons::OPERATION => Some("rows"),
+        _ => None,
+    }
+}
+
 macro_rules! request {
     ($name:ident, $operation:literal, { $($fields:tt)* }) => {
         #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -345,7 +355,8 @@ request!(LibraryItem, "library_item", {
 });
 
 request!(LibraryCurate, "library_curate", {
-    /// the writes, in order; a later write sees the earlier ones
+    /// one JSON object per --writes, applied in order, e.g.
+    /// {"act":"tag","target":{"item":"item-id"},"tag":"sky"}
     pub writes: Vec<sinex_model::event_types::library::Act>,
 });
 

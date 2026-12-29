@@ -16,7 +16,7 @@
 //! record refused on its own is found, then admits the rest with those failures
 //! and the cursor in a fresh transaction; a refusal with no record fails every
 //! record. A watch decision may commit a checkpoint alone or a report and its
-//! deliveries with it, still checking its observed position and revision.
+//! deliveries with it, still checking their inputs and the checkpoint revision.
 //! Lifecycle batches, owned-blob release, stage-only inventory and backup
 //! operations have their own transactions.
 use crate::{Error, Result};
@@ -645,8 +645,6 @@ impl WriterHandle {
         .map(|admitted| admitted.outcome)
     }
 
-    /// Evaluations read one snapshot. An outlet update only needs the
-    /// checkpoint revision that the side write checks.
     pub(crate) async fn submit_signals(
         &self,
         batch: Option<Batch>,
@@ -654,18 +652,6 @@ impl WriterHandle {
         check: Option<AdmissionCheck>,
     ) -> Result<Outcome, WriteError> {
         let mut admit = Admit::new(batch.map(Arc::new));
-        if let Some(expected) = checkpoint.observed_seq {
-            admit.precondition = Some(Arc::new(move |conn, _| {
-                Box::pin(async move {
-                    if sinex_store::query::current_seq(conn).await? != expected {
-                        return Err(WriteError::Stale(
-                            "signal evaluation input snapshot changed".into(),
-                        ));
-                    }
-                    Ok(())
-                })
-            }));
-        }
         if let Some(check) = check {
             admit.check = check;
         }
@@ -1476,16 +1462,24 @@ async fn save_signal_commit(
     outcome: &mut Outcome,
 ) -> Result<(), WriteError> {
     if let Some(handed) = &commit.deliveries {
+        let position = commit.checkpoint.observed_seq;
+        if handed
+            .inputs
+            .changed(tx.connection(), position, &commit.host)
+            .await?
+        {
+            return Err(WriteError::Stale("watch changed before delivery".into()));
+        }
         for (event, read) in &handed.events {
             let delivery = Batch {
                 run: handed.run,
                 kind: sinex_model::BatchKind::Derived {
                     derivation: crate::signals::DELIVERIES.into(),
                     scope: sinex_model::batch::DerivedScope::Keys {
-                        position: commit.observed_seq.unwrap_or(0),
+                        position,
                         keys: vec![sinex_model::batch::ComputedKey {
                             key: event.payload["delivery_id"].clone(),
-                            dirty_seq: commit.observed_seq.unwrap_or(0),
+                            dirty_seq: position,
                             wait: None,
                             reads: Vec::new(),
                         }],
@@ -1508,11 +1502,13 @@ async fn save_signal_commit(
             *outcome += admitted;
         }
     }
-    let mut state = commit.checkpoint.clone();
-    if commit.observed_seq.is_some() {
-        state.observed_seq = sinex_store::query::current_seq(tx).await?;
-    }
-    sinex_store::signals::save(tx, &commit.host, commit.expected_revision, &state).await?;
+    sinex_store::signals::save(
+        tx,
+        &commit.host,
+        commit.expected_revision,
+        &commit.checkpoint,
+    )
+    .await?;
     Ok(())
 }
 

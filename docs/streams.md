@@ -36,10 +36,16 @@ input goes quiet. The journal resume cursor follows the sync.
 
 The spool cursor counts physical bytes. A material holds just the native
 payloads, with record boundaries and `received_ns` in its manifest. A
-backup pins the complete prefix of an active file and preserves closed
-files including any damaged suffix. The reader accounts for that suffix
-as one failed record. A shorter closed file with the same identity and
-no bytes beyond the cursor has nothing left to read. A missing or unreadable
+backup preserves closed files intact. For an active file it copies the
+verified prefix before an unfinished append. A declared length beyond
+the snapshot looks like an unfinished append. A fully present frame
+with a bad digest fails the backup.
+
+After closure, the reader keeps damaged bytes as one failed record.
+It resumes at the damaged frame’s declared end only if every remaining
+frame verifies. Otherwise the failure includes the entire suffix.
+A shortened segment with the same inode and fewer bytes than the cursor
+has nothing left to read, even before rotation. A missing or unreadable
 segment holds its binding in place while other captures continue.
 
 Text capture writes gaps to separate numbered `.ndjson` segments. Earlier
@@ -57,7 +63,9 @@ run `sinexd admin drain-spool` for each daemon-owned text binding, including
 the journal and telemetry, using the same store, database, host, settings
 and spool paths. Keep all writers stopped until the switch.
 
-The drain closes the current file, publishes through the regular reader
+The drain holds the same exclusive directory lock as the recorder through
+verification. It refuses to run beside an active writer. It closes the current
+file, publishes through the regular reader
 and checks the committed position. It leaves an empty numbered `.ndjson`
 successor for the older writer. After all media pairs are acknowledged it
 clears the media filename threshold while retaining material lineage.

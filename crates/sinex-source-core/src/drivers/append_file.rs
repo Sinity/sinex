@@ -608,11 +608,11 @@ impl AppendFile {
         let ctime = facts.ctime_ns.unwrap_or(0);
         let inode = facts.inode.unwrap_or(0);
         let looked = facts.observed_at.map_or(0, |t| t.unix_ns());
-        // A crash can discard unsynced bytes after their readings were
-        // committed. A closed segment cannot grow again. Replaying its
-        // surviving prefix would store those readings twice. A replacement
-        // inode still needs the ordinary content check after a restore.
-        let exhausted = matches!(same, SameFile::Content(_, true)) && size <= previous.offset;
+        // A crash can discard bytes already committed. The reader can
+        // poll before capture opens its successor. Neither poll may replay
+        // the surviving prefix. Check a replacement inode as usual.
+        let exhausted = matches!(same, SameFile::Content(_, closed)
+            if size < previous.offset || (closed && size == previous.offset));
         if !cursor.is_null()
             && previous.inode == inode
             && (exhausted

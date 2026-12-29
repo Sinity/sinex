@@ -43,6 +43,13 @@ pub(super) async fn run(client: &Client, mut line: Line) -> ExitCode {
     let operation = &line.request.operation;
     if line.options.direct {
         let arguments = &mut line.request.arguments;
+        if line.options.all
+            && arguments
+                .get("action")
+                .is_some_and(|action| action != "list")
+        {
+            return failure(&super::bad("--all only follows list pages"), json);
+        }
         if let Err(error) = local_arguments(operation, arguments) {
             return failure(&error, json);
         }
@@ -98,19 +105,14 @@ pub(super) async fn run(client: &Client, mut line: Line) -> ExitCode {
 /// in the same envelope is never authorization to perform it.
 async fn request(client: &Client, line: &Line) -> Result<Answer<Value>, Failure> {
     let request = &line.request;
-    let mut answer = client
-        .surface::<Value>(request)
-        .await
-        .map_err(|error| error.failure(&request.operation))?;
-    let field = match request.operation.as_str() {
-        "backup" if request.arguments["action"] == "list" => "holds",
-        "watch" if request.arguments["action"] == "list" => "rows",
-        "comparisons" => "rows",
-        _ => return Ok(answer),
-    };
-    if !line.options.all {
+    let mut answer = client.surface::<Value>(request).await.map_err(|error| {
+        sinex_commands::request_failure(request, error.failure(&request.operation))
+    })?;
+    let Some(field) =
+        sinex_protocol::domain::page_field(&request.operation).filter(|_| line.options.all)
+    else {
         return Ok(answer);
-    }
+    };
     let mut collected = Vec::new();
     let mut previous = request.cursor.clone();
     loop {

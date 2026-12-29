@@ -835,6 +835,25 @@ async fn a_missing_segment_pauses_only_its_publisher_and_keeps_capturing() {
     .await;
     assert_eq!(Position::load(&positions, &name).unwrap().cursor, cursor);
     assert!(spool.join("000000000001.ndjson").exists());
+    // Restore the missing prefix while both captures keep running. The
+    // publisher must drain the backlog and retire its own error notice.
+    std::fs::write(spool.join("000000000000.ndjson"), b"").unwrap();
+    wait_for(&mut running, || {
+        order.lock().unwrap().iter().any(|frame| {
+            matches!(frame, Ingress::Material { material, .. } if material.input.host == "broken")
+        }) && std::fs::read(&report)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|health| {
+                let row = &health["spools"][0];
+                row["binding"] == name && row["error"].is_null()
+            })
+    })
+    .await;
+    assert_eq!(
+        Position::load(&positions, &name).unwrap().cursor["segment"],
+        2
+    );
     running.0.abort();
     assert!((&mut running.0).await.unwrap_err().is_cancelled());
     ingress.abort();

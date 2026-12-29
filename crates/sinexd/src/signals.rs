@@ -296,20 +296,24 @@ async fn step(
     } else {
         state.evaluator.resume(at, calendar, &mut state.host)
     }?;
+    let inputs = watch_inputs(&output.deliveries);
     let (deliveries, mut records) = record_output(config, &mut state, output, read_mark, now)?;
     state
         .cancelled
         .extend(changed_basis(&mut conn, &deliveries).await?);
     let deliveries = cancel(&mut state, deliveries, &mut records, now)?;
+    // Never claim a later writer position. The next step must still see
+    // everything that committed during evaluation, even on a busy replay.
+    state.observed_seq = seq;
     let commit = Commit {
         host: api.host.clone(),
         class: Class::Guarded,
         deliveries: (!deliveries.is_empty()).then_some(Deliveries {
+            inputs,
             run: host.run,
             events: deliveries,
         }),
         expected_revision: revision,
-        observed_seq: Some(seq),
         checkpoint: state,
     };
     // A conflicting commit retries the step. A basis that changed after the
@@ -388,6 +392,26 @@ async fn absorb_reports(
     }
     state.reports_seq = seq;
     Ok(())
+}
+
+/// A new same-name rule can override a shipped watch. Disk and source
+/// warnings can also recover without archiving the original measurement.
+fn watch_inputs(deliveries: &[::signals::Delivery]) -> sinex_store::signals::WatchInputs {
+    let mut inputs = sinex_store::signals::WatchInputs::default();
+    for delivery in deliveries {
+        let fired = &delivery.fired;
+        let rule = &fired.trigger.rule;
+        if rule.product == PRODUCT {
+            inputs.rules.push(fired.rule_name.clone());
+            let names = fired.basis.iter().map(|row| row.occurrence.id.clone());
+            if rule.id.starts_with("source/") {
+                inputs.sources.extend(names);
+            } else if rule.id.starts_with("storage/") {
+                inputs.filesystems.extend(names);
+            }
+        }
+    }
+    inputs
 }
 
 /// Turn one advance's output into events and outlet work: a derived
@@ -727,7 +751,6 @@ async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -
             class: Class::Guarded,
             deliveries: None,
             expected_revision: revision,
-            observed_seq: None,
             checkpoint: state,
         },
         at,
@@ -810,7 +833,6 @@ async fn forget(host: &Host<'_>, id: &str) -> Result<()> {
             class: Class::Guarded,
             deliveries: None,
             expected_revision: revision,
-            observed_seq: None,
             checkpoint: state,
         },
         Timestamp::now(),
@@ -842,7 +864,6 @@ async fn record_effect(
             class: Class::Guarded,
             deliveries: None,
             expected_revision: revision,
-            observed_seq: None,
             checkpoint: state,
         },
         at,

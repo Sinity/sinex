@@ -8,6 +8,32 @@ use command_surface::{
 use serde_json::Value;
 use sinex_protocol::domain::*;
 
+pub(super) const CURATE: &str = "library_curate applies writes atomically in order. Each object names one act from tag, untag, reject, set, note, rate, collect, uncollect, move, judge, define_scale, define_property, define_tag, relate, dismiss, withdraw or undo. Reuse the request ID on retry.";
+
+/// A revision conditional on an old head, an additive act or a sequence
+/// that can reverse its own writes needs its original receipt on retry.
+pub(super) fn sets_state(arguments: &Value) -> bool {
+    let Some([write]) = arguments["writes"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    write["expects"].is_null()
+        && matches!(
+            write["act"].as_str(),
+            Some(
+                "tag"
+                    | "untag"
+                    | "reject"
+                    | "set"
+                    | "rate"
+                    | "define_tag"
+                    | "define_scale"
+                    | "define_property"
+                    | "relate"
+                    | "dismiss"
+            )
+        )
+}
+
 enum Exposure {
     Direct(Access),
     Tool(Access),
@@ -34,12 +60,7 @@ impl Commands<'_> {
         for argument in &mut arguments {
             argument.value_delimiter = None;
         }
-        if self.paginate
-            && matches!(
-                name,
-                Comparisons::OPERATION | Backup::OPERATION | Watch::OPERATION | Replay::OPERATION
-            )
-        {
+        if self.paginate && page_field(name).is_some() {
             arguments.push(
                 ArgumentSpec::new("all", ArgumentForm::Flag, "follow every page").calling_process(),
             );
@@ -208,10 +229,7 @@ pub(super) fn commands(table: &mut DeclarationsBuilder, paginate: bool) {
         Tool(Read),
         "One library item: its versions, converted copies, copies on disk, shown tags and properties, ratings, views and collections.",
     );
-    commands.declare::<LibraryCurate>(
-        Tool(Write),
-        "Curate the library atomically. Supply one --writes JSON object per act, in order. Reuse --request-id on retry.",
-    );
+    commands.declare::<LibraryCurate>(Tool(Write), CURATE);
     commands.declare::<LibraryCollection>(
         Tool(Read),
         "A collection's entries in order, or every collection when no name is given.",
