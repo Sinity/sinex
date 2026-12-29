@@ -624,7 +624,10 @@ fn read_tool_preserves_the_save_request_in_its_mcp_refusal() {
         error["message"],
         "rows with these arguments needs sinex_write"
     );
-    assert_eq!(error["hint"], "call sinex_write with the same request");
+    assert_eq!(
+        error["hint"],
+        r#"call sinex_write with the same request For arguments and examples call sinex_read {"operation":"help","arguments":{"operation":"rows"}}"#
+    );
     let corrected = &error["suggestion"]["request"];
     assert_eq!(corrected["operation"], "rows");
     assert_eq!(corrected["arguments"], arguments);
