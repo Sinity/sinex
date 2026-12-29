@@ -1,6 +1,6 @@
 //! Restore the two database archives into a fresh, prepared database.
 use super::{Error, Manifest, Result, pg_command, producers_complete};
-use sinex_store::backup::Restore;
+use sinex_store::backup::{CaptureInventory, Restore};
 use std::fs::File;
 use std::io::{BufReader, Seek};
 use std::path::Path;
@@ -10,14 +10,18 @@ const KEYS: &str = "keys/data-keys.dump";
 
 /// The archive owner checks the entire pair. PostgreSQL needs read access
 /// to the manifests, segment prefixes and both database archives.
-pub(crate) async fn restore_database(database: &str, from: &Path) -> Result<()> {
+pub(crate) async fn restore_database(
+    database: &str,
+    from: &Path,
+    inventory: Option<CaptureInventory<'_>>,
+) -> Result<()> {
     let segments_root = from.join("main");
     let from = from.to_owned();
     let (manifest, main, keys) = tokio::task::spawn_blocking(move || archives(&from)).await??;
     let mut restore = Restore::begin(database).await?;
     restore_archive(database, main, MAIN, false).await?;
     restore_archive(database, keys, KEYS, true).await?;
-    restore.verify(&manifest, &segments_root).await?;
+    restore.verify(&manifest, &segments_root, inventory).await?;
     restore.finish().await?;
     Ok(())
 }

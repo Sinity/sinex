@@ -5,6 +5,14 @@ use sinex_model::backup::{Hold, Segment};
 use sinex_model::{OperationId, Timestamp};
 use sqlx::{Connection, PgConnection};
 
+/// Optional private output of a successful restore. The caller publishes
+/// it only after the database and the pair have both passed.
+pub struct CaptureInventory<'a> {
+    pub realm: &'a std::path::Path,
+    pub host: &'a str,
+    pub output: &'a mut (dyn std::io::Write + Send),
+}
+
 /// Hold the database writer lock across both pg_restore processes. A failed
 /// or interrupted restore is discarded and retried in a new database.
 pub struct Restore(PgConnection);
@@ -36,8 +44,13 @@ impl Restore {
         &mut self,
         manifest: &sinex_model::backup::Manifest,
         main: &std::path::Path,
+        inventory: Option<CaptureInventory<'_>>,
     ) -> Result<()> {
-        let conn = &mut self.0;
+        let mut tx = self.0.begin().await?;
+        let conn = &mut *tx;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *conn)
+            .await?;
         let boundary = &manifest.boundary;
         let version = sqlx::query_scalar!("SELECT max(version) FROM sinex_schema.applied")
             .fetch_one(&mut *conn)
@@ -110,7 +123,12 @@ impl Restore {
                 "backup file inventory differs from the restored database".into(),
             ));
         }
-        validate_copy(conn, boundary.id, main).await
+        validate_copy(conn, boundary.id, main).await?;
+        if let Some(inventory) = inventory {
+            closed_captures(conn, boundary, inventory).await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn finish(mut self) -> Result<()> {
@@ -124,6 +142,84 @@ impl Restore {
         self.0.close().await?;
         Ok(())
     }
+}
+
+/// The scan has checked every non-deleting extent against its name in
+/// this very snapshot. Only a single plain extent proves the decoded
+/// whole-file digest directly. A chunk, sealed encoding or located file
+/// cannot stand for it. No segment or original is opened a second time.
+async fn closed_captures(
+    conn: &mut PgConnection,
+    boundary: &Hold,
+    inventory: CaptureInventory<'_>,
+) -> Result<()> {
+    let today = boundary.created_at.0.to_offset(time::UtcOffset::UTC).date();
+    // A lake writer can append to a past day. Require the exact end of
+    // the committed revision, and the backup must still compare the
+    // immutable file with this digest before omitting it.
+    let mut rows = sqlx::query!(
+        r#"SELECT i.locator, m.length AS "length!", x.descriptor,
+                  count(*) OVER (PARTITION BY i.locator) AS "versions!"
+           FROM raw.inputs i
+           JOIN raw.positions p ON p.binding=i.binding
+           JOIN raw.material_state m ON m.input_id=i.id
+             AND p.cursor->>'material'=m.id::text
+           JOIN core.blobs b ON b.hash=m.blob AND b.status='present' AND b.size=m.length
+           JOIN core.blob_extents x ON x.hash=m.blob AND NOT x.deleting
+           WHERE i.kind='file' AND i.host=$1 AND m.parser LIKE 'sinnix-lake:%'
+             AND m.status='live' AND m.previous_part_id IS NULL AND m.part_index=0
+             AND m.length>0 AND m.manifest->>'path'=i.locator
+             AND coalesce(m.manifest->>'role','input')='input'
+             AND m.manifest->'file_offset'='0'::jsonb
+             AND p.cursor->'size'=to_jsonb(m.length)
+             AND p.cursor->'offset'=to_jsonb(m.length)
+             AND p.cursor->'through'=to_jsonb(m.length)
+             AND NOT (p.cursor ?| ARRAY['open_record','left','history_waits','unrecorded_rewrite'])
+           ORDER BY i.locator"#,
+        inventory.host,
+    )
+    .fetch(conn);
+    while let Some(row) = rows.try_next().await? {
+        let Some(path) = std::path::Path::new(&row.locator)
+            .strip_prefix(inventory.realm)
+            .ok()
+            .and_then(|path| path.to_str())
+        else {
+            continue;
+        };
+        if row.versions != 1
+            || !path.starts_with("activity/")
+            || path.contains(['\r', '\n'])
+            || path
+                .split('/')
+                .any(|p| matches!(p, "" | "." | "..") || p.trim() != p)
+        {
+            continue;
+        }
+        let Some((_, day)) = path
+            .strip_suffix(".jsonl")
+            .and_then(|name| name.rsplit_once('-'))
+        else {
+            continue;
+        };
+        let Ok(day) =
+            time::Date::parse(day, time::macros::format_description!("[year][month][day]"))
+        else {
+            continue;
+        };
+        let extent = hashed_blobs::Extent::decode(&row.descriptor)?;
+        if day >= today
+            || extent.kind != hashed_blobs::Kind::Plain
+            || u64::try_from(row.length).ok() != Some(extent.decoded_len)
+        {
+            continue;
+        }
+        let line = serde_json::json!({
+            "path":path, "bytes":extent.decoded_len, "blake3":extent.hash.hex(), "closed":true
+        });
+        writeln!(inventory.output, "{line}")?;
+    }
+    Ok(())
 }
 
 fn timestamp(value: time::OffsetDateTime) -> Result<Timestamp> {
