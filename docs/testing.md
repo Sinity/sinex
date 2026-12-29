@@ -381,7 +381,9 @@ performance is measured, never asserted: no test checks elapsed time.
   consumer reaches the commit frontier. Coverage has its own count.
   Concurrent rates divide new inputs (searchable ones for search) by time
   through each consumer's observed completion, excluding prefill from the
-  numerator. Both positions must cover the same head. WAL syncs per admission
+  numerator. Both positions must cover the same head. The last confirmed
+  stream sequence includes any discarded prefix. Retained message counts
+  describe only the part still in the stream. WAL syncs per admission
   batch include background activity and are unknown without the counter.
 - `bench catchup --events N` exercises new, repeated, archived and replaced
   Takeout readings, then derives and checks parent links. It measures the

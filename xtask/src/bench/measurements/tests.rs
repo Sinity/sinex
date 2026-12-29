@@ -241,3 +241,14 @@ fn query_oracle_counts_timed_commands_and_journal_entries_separately() {
     probes["observations"][1]["matches"]["count"] = json!(1);
     assert!(verify_probes(&probes, 1235, 1235, 1235, true).is_err());
 }
+
+#[devkit::test]
+fn an_evicted_prefix_is_neither_a_stalled_publisher_nor_an_extra_ack() {
+    let mut report = json!({"account_details":[{"stream_detail":[
+        {"name":"OTHER","state":{"messages":25,"last_seq":25}},
+        {"name":"BENCH_CONFIRMED","state":{"messages":2,"first_seq":9,"last_seq":10}}
+    ]}]});
+    assert_eq!(confirmed_stream(&report), Some((10, 2)));
+    report["account_details"][0]["stream_detail"][1]["state"]["last_seq"] = Value::Null;
+    assert_eq!(confirmed_stream(&report), None);
+}

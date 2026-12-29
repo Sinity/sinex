@@ -596,6 +596,19 @@ pub(crate) fn consumer_sources(
     )
 }
 
+/// This stream starts empty for each workload. The publisher can
+/// discard an old prefix before a large run ends, so its retained length
+/// cannot stand for the number of acknowledgements.
+fn confirmed_stream(nats: &Value) -> Option<(u64, u64)> {
+    let stream = nats["account_details"]
+        .as_array()?
+        .iter()
+        .flat_map(|a| a["stream_detail"].as_array().into_iter().flatten())
+        .find(|s| s["name"] == "BENCH_CONFIRMED")?;
+    let state = &stream["state"];
+    Some((state["last_seq"].as_u64()?, state["messages"].as_u64()?))
+}
+
 pub(super) fn with_consumers(
     binary: &Path,
     cluster: &Cluster,
@@ -824,13 +837,7 @@ pub(super) fn with_consumers(
                 save(out, "consumer-positions.json", &json!(samples))?;
                 let nats = monitor(monitoring)?;
                 save(out, "nats.json", &nats)?;
-                let messages = nats["account_details"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|a| a["stream_detail"].as_array().into_iter().flatten())
-                    .find(|s| s["name"] == "BENCH_CONFIRMED")
-                    .and_then(|s| s["state"]["messages"].as_u64());
+                let confirmed = confirmed_stream(&nats);
                 let expected_messages = expected
                     .messages
                     .checked_add(
@@ -839,11 +846,13 @@ pub(super) fn with_consumers(
                             .ok_or("missing coverage count")?,
                     )
                     .ok_or("message count overflow")?;
-                if messages.is_none_or(|messages| messages < expected_messages) {
+                let Some((last, retained)) =
+                    confirmed.filter(|&(last, _)| last >= expected_messages)
+                else {
                     publication_s = None;
                     std::thread::sleep(Duration::from_millis(200));
                     continue;
-                }
+                };
                 let correctness = correctness(cluster, expected.events)?;
                 if correctness["events"].as_u64() != Some(expected.events) {
                     return Err("stored event count does not match the workload".into());
@@ -865,9 +874,9 @@ pub(super) fn with_consumers(
                         "consumers": {"setup_s": setup_s, "complete_wall_s": elapsed, "admission_s": admission_s, "search_s": search_s, "publisher_s": publication_s,
                     "search_catch_up_s": search_s.zip(admission_s).map(|(s,a)| s-a),
                     "publisher_catch_up_s": publication_s.zip(admission_s).map(|(p,a)| p-a),
-                    "positions": positions, "search_population": search, "acknowledged_events": expected.events, "confirmed_messages": messages,
+                    "positions": positions, "search_population": search, "acknowledged_events": expected.events, "last_confirmed_sequence": last,"retained_messages":retained,
                     "expected_messages": expected_messages,
-                    "additional_messages": messages.map(|messages| messages - expected_messages),
+                    "additional_messages": last - expected_messages,
                     "position_resolution_s": 0.2}}),
                 );
             }

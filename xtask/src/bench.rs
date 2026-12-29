@@ -913,25 +913,42 @@ fn generated(options: Generated, scenario: Scenario) -> Result<(), String> {
         "parse_s": totals["parse_s"],
         "admission_events_per_s": totals["admission_events_per_s"],
         "events_per_s": events as f64 / execution_s,
-        "wal_syncs_per_admission_batch": syncs_per_batch,
-        "concurrent_admitted_per_s": rate(events, "admission_s"),
-        "searchable_per_s": rate(searchable, "search_s"),
-        "acknowledged_per_s": rate(events, "publisher_s"),
         "peak_rss_mb": result["peak_rss_mb"], "source_totals": totals, "stages": stages,
         "consumers": result["consumers"], "correctness": correctness,
         "database_mb": cluster.database_mb(), "memory_max": memory_max,
         "postgres_overrides": settings, "effective_postgres": effective,
         "workload": mix,
-        "population": measurements::population_profile(&cluster)?,
-        "batch_limits": {"events": 10000, "bytes": 16777216},
-        "wal_bytes": measurements::wal_delta(&before, &after, "wal_bytes"),
-        "wal_bytes_per_event": measurements::wal_delta(&before, &after, "wal_bytes").map(|b| b as f64 / events.max(1) as f64),
-        "search_trigram_bytes": measurements::relation_size(&after, "search_text_trigram", "bytes"),
-        "search_tsv_bytes": measurements::relation_size(&after, "search_text_tsv", "bytes"),
-        "live_equivalence_bytes": measurements::relation_size(&after, "live_equivalence", "total_bytes"),
-        "stored_bytes": measurements::stored_bytes(&before, &after, events),
         "artifacts": out,
     });
+    if consumers {
+        metrics["consumers"]["rates"] = json!({
+            "admitted_per_s":rate(events,"admission_s"),
+            "searchable_per_s":rate(searchable,"search_s"),
+            "acknowledged_per_s":rate(events,"publisher_s"),
+        });
+    }
+    let wal = measurements::wal_delta(&before, &after, "wal_bytes");
+    metrics["population"] = measurements::population_profile(&cluster)?;
+    metrics["batch_limits"] = json!({"events":10000,"bytes":16777216});
+    metrics["wal_bytes"] = json!(wal);
+    metrics["wal_bytes_per_event"] = json!(wal.map(|b| b as f64 / events as f64));
+    metrics["wal_syncs_per_admission_batch"] = json!(syncs_per_batch);
+    metrics["stored_bytes"] = measurements::stored_bytes(&before, &after, events);
+    for (name, field) in [
+        ("search_text_trigram", "search_trigram_bytes"),
+        ("search_text_tsv", "search_tsv_bytes"),
+        ("live_equivalence", "live_equivalence_bytes"),
+    ] {
+        metrics[field] = json!(measurements::relation_size(
+            &after,
+            name,
+            if name == "live_equivalence" {
+                "total_bytes"
+            } else {
+                "bytes"
+            }
+        ));
+    }
     if scenario == Scenario::Query {
         metrics["query_probes"] = measurements::query_probes(&cluster, &out)?;
         measurements::verify_probes(
