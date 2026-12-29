@@ -732,6 +732,7 @@ fn rotation_prefix_includes_intervening_gaps_but_never_skips_a_missing_segment()
     writer.sync().unwrap();
     let mut live = stream(spool);
     let cursor = end_cursor(&live.poll(&Value::Null).unwrap());
+    drop(writer);
     // Model a first walk seeing the last rotation, not the intervening gap.
     let gap = segment_path(spool, 1);
     std::fs::write(&gap, wrapped_record(Timestamp::now(), b"middle")).unwrap();
@@ -739,6 +740,7 @@ fn rotation_prefix_includes_intervening_gaps_but_never_skips_a_missing_segment()
     next.append(Timestamp::now(), b"last").unwrap();
     next.sync().unwrap();
     let last = next.segment();
+    drop(next);
     let _later = SpoolWriter::open(spool, Default::default()).unwrap();
     assert_eq!(
         list_through(spool, &InputAccess::Local, last)
@@ -886,8 +888,54 @@ fn frame_bytes_are_distinct_from_citable_source_bytes_and_restart_offsets() {
 }
 
 #[devkit::test]
-fn damaged_frame_stops_backup_and_preserves_a_single_failed_suffix() {
-    for changed in [0, 8, 16, 48] {
+fn every_native_tear_keeps_exactly_the_committed_prefix_and_failed_bytes() {
+    // Construct the wire image independently of the writer and framer.
+    let payload = b"data\0\xff\n";
+    let mut signed = (payload.len() as u64).to_le_bytes().to_vec();
+    signed.extend_from_slice(&25_i64.to_le_bytes());
+    signed.extend_from_slice(payload);
+    let frame = [&signed[..16], blake3::hash(&signed).as_bytes(), payload].concat();
+    for cut in 0..=frame.len() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("000000000000.stream");
+        let bytes = [frame.as_slice(), &frame[..cut]].concat();
+        std::fs::write(&path, &bytes).unwrap();
+        let committed = if cut == frame.len() {
+            bytes.len()
+        } else {
+            frame.len()
+        };
+        assert_eq!(backup_prefix(&path).unwrap(), committed as u64, "cut {cut}");
+        let open = stream(dir.path()).poll(&Value::Null).unwrap();
+        let cursor = end_cursor(&open);
+        assert_eq!(cursor["inner"]["offset"], committed, "cut {cut}");
+        assert_eq!(
+            crate::test_support::body(open.material.as_ref().unwrap()),
+            payload.repeat(committed / frame.len())
+        );
+        // Rotation closes the prefix without repairing or padding it.
+        std::fs::write(segment_path(dir.path(), 1), b"").unwrap();
+        let closed = stream(dir.path()).poll(&cursor).unwrap();
+        if committed == bytes.len() {
+            assert!(closed.material.is_none());
+            continue;
+        }
+        let material = closed.material.as_ref().unwrap();
+        assert_eq!(crate::test_support::body(material), &frame[..cut]);
+        assert_eq!(material.manifest.detail("received_ns"), &json!([null]));
+        assert!(matches!(
+            drained(material).as_slice(),
+            [sinex_model::RecordOutcome::Failure { .. }]
+        ));
+        let done = end_cursor(&closed);
+        assert_eq!(done["inner"]["offset"], bytes.len());
+        assert!(stream(dir.path()).poll(&done).unwrap().material.is_none());
+    }
+}
+
+#[devkit::test]
+fn closed_damage_resumes_only_at_a_verified_suffix() {
+    for (changed, tear_last) in [(0, false), (8, false), (16, false), (48, false), (48, true)] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("000000000000.stream");
         let mut writer = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
@@ -902,34 +950,67 @@ fn damaged_frame_stops_backup_and_preserves_a_single_failed_suffix() {
         drop(writer);
         let mut bytes = std::fs::read(&path).unwrap();
         bytes[boundary + changed] ^= 0x80;
+        if tear_last {
+            bytes.truncate(bytes.len() - 1);
+        }
         std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(backup_prefix(&path).unwrap(), boundary as u64);
+        if changed == 0 {
+            // A longer declared payload still looks like an append in flight.
+            assert_eq!(backup_prefix(&path).unwrap(), boundary as u64);
+        } else {
+            assert_eq!(
+                backup_prefix(&path).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+        }
         assert_eq!(segment_records(dir.path(), 0).unwrap().count(), 1);
         let open = stream(dir.path()).poll(&Value::Null).unwrap();
         assert_eq!(lines_of(&open), ["first"]);
         let cursor = end_cursor(&open);
         assert!(stream(dir.path()).poll(&cursor).unwrap().material.is_none());
-        close_for_drain(dir.path()).unwrap();
+        let _drain = close_for_drain(dir.path()).unwrap();
+        let stop = if changed == 0 || tear_last {
+            bytes.len()
+        } else {
+            boundary + 48 + b"broken".len()
+        };
         let closed = stream(dir.path()).poll(&cursor).unwrap();
         let material = closed.material.as_ref().unwrap();
-        assert_eq!(crate::test_support::body(material), &bytes[boundary..]);
+        assert_eq!(crate::test_support::body(material), &bytes[boundary..stop]);
         assert!(matches!(
             drained(material).as_slice(),
             [sinex_model::RecordOutcome::Failure { .. }]
         ));
-        let expected = [b"first".as_slice(), &bytes[boundary..]].concat();
-        assert_eq!(material_bytes(bytes.as_slice()).unwrap(), expected);
+        let expected = [b"first".as_slice(), &bytes[boundary..stop]].concat();
+        assert_eq!(material_bytes(&bytes[..stop]).unwrap(), expected);
         let all = stream(dir.path()).poll(&Value::Null).unwrap();
         assert_eq!(
             crate::test_support::body(all.material.as_ref().unwrap()),
             expected
         );
-        assert_eq!(end_cursor(&all)["inner"]["offset"], bytes.len());
+        assert_eq!(end_cursor(&all)["inner"]["offset"], stop);
+        let resume = end_cursor(&closed);
+        assert_eq!(resume["inner"]["offset"], stop);
+        let next = stream(dir.path()).poll(&resume).unwrap();
+        if stop == bytes.len() {
+            assert!(next.material.is_none());
+        } else {
+            assert_eq!(lines_of(&next), ["untrusted"]);
+            assert_eq!(material_bytes(&bytes[stop..]).unwrap(), b"untrusted");
+            assert_eq!(end_cursor(&next)["inner"]["offset"], bytes.len());
+            assert!(
+                stream(dir.path())
+                    .poll(&end_cursor(&next))
+                    .unwrap()
+                    .material
+                    .is_none()
+            );
+        }
     }
 }
 
 #[devkit::test]
-fn closed_spool_losing_an_admitted_tail_skips_only_the_original_inode() {
+fn a_short_spool_skips_only_the_original_inode_even_before_rotation() {
     for replaced in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("000000000000.stream");
@@ -952,6 +1033,13 @@ fn closed_spool_losing_an_admitted_tail_skips_only_the_original_inode() {
                 .set_len(boundary)
                 .unwrap();
         }
+        let before = stream(dir.path()).poll(&saved).unwrap();
+        if replaced {
+            assert_eq!(lines_of(&before), ["restored"]);
+        } else {
+            assert!(before.material.is_none());
+            assert_eq!(before.cursor_without_material, saved);
+        }
         let mut next = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
         next.append(Timestamp::now(), b"next").unwrap();
         next.sync().unwrap();
@@ -967,11 +1055,47 @@ fn closed_spool_losing_an_admitted_tail_skips_only_the_original_inode() {
 }
 
 #[devkit::test]
+fn capture_and_drain_exclude_each_other_without_closing_a_live_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path();
+    let open = || SpoolWriter::open(spool, Rotation::default());
+    let busy = || {
+        assert!(matches!(open(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+        assert_eq!(
+            close_for_drain(spool).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    };
+    let mut writer = open().unwrap();
+    writer.append(Timestamp::now(), b"first").unwrap();
+    busy();
+    assert_eq!(segments(spool).unwrap(), [0]);
+    writer.append(Timestamp::now(), b"second").unwrap();
+    writer.sync().unwrap();
+    drop(writer);
+
+    let drain = close_for_drain(spool).unwrap();
+    let mut reader = stream(spool);
+    let read = reader.poll(&Value::Null).unwrap();
+    assert_eq!(lines_of(&read), ["first", "second"]);
+    let cursor = reader
+        .poll(&end_cursor(&read))
+        .unwrap()
+        .cursor_without_material;
+    reader.committed(&cursor).unwrap();
+    busy();
+    prepare_rollback(spool, &cursor).unwrap();
+    drop(drain);
+    assert_eq!(open().unwrap().segment(), 2);
+}
+
+#[devkit::test]
 fn drained_spool_can_run_the_old_release_then_resume_native_writes() {
     let dir = tempfile::tempdir().unwrap();
     let spool = dir.path();
-    close_for_drain(spool).unwrap();
+    let drain = close_for_drain(spool).unwrap();
     prepare_rollback(spool, &Value::Null).unwrap();
+    drop(drain);
     assert!(segments(spool).unwrap().is_empty());
     let mut writer = SpoolWriter::open(
         spool,
@@ -986,8 +1110,8 @@ fn drained_spool_can_run_the_old_release_then_resume_native_writes() {
     }
     writer.sync().unwrap();
     drop(writer);
-    close_for_drain(spool).unwrap();
-    close_for_drain(spool).unwrap();
+    drop(close_for_drain(spool).unwrap());
+    let drain = close_for_drain(spool).unwrap();
     assert_eq!(segments(spool).unwrap(), [0, 1, 2]);
     assert!(prepare_rollback(spool, &Value::Null).is_err());
     let mut reader = stream(spool);
@@ -1007,6 +1131,7 @@ fn drained_spool_can_run_the_old_release_then_resume_native_writes() {
     reader.committed(&cursor).unwrap();
     prepare_rollback(spool, &cursor).unwrap();
     prepare_rollback(spool, &cursor).unwrap();
+    drop(drain);
     // The old release enumerates .ndjson alone. It starts at the last
     // such number plus one and unlinks numbers below the saved cursor.
     let old_files = || indexes(spool, ".ndjson", &InputAccess::Local).unwrap();

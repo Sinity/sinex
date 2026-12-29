@@ -705,6 +705,7 @@ where
             match produce_spool(connected, store, positions, live).await {
                 Ok(produced) => {
                     had_material |= produced;
+                    live.health.lock().unwrap().publisher_error = None;
                     live.retry.recovered(&live.binding.name);
                 }
                 Err(
@@ -742,12 +743,22 @@ where
                     };
                     live.retry.failed(&live.binding.name, state, &error);
                 }
-                // A failed reader must neither skip unread bytes nor stop
-                // capture. Keep spooling and pause only this publisher.
+                // Retry from the saved position. Keep the notice visible
+                // until publication succeeds, without repeating it on every attempt.
                 Err(error @ (Error::Driver(_) | Error::State(..) | Error::Local(_))) => {
                     let reason = format!("spool {}: {error}", live.binding.input.display());
-                    live.health.lock().unwrap().error = Some(reason.clone());
-                    notifier::raise(&live.binding.name, &reason, desktop_notifications).await;
+                    live.retry
+                        .failed(&live.binding.name, "retrying spool", &reason);
+                    let first = live
+                        .health
+                        .lock()
+                        .unwrap()
+                        .publisher_error
+                        .replace(reason.clone())
+                        .is_none();
+                    if first {
+                        notifier::raise(&live.binding.name, &reason, desktop_notifications).await;
+                    }
                 }
             }
         }
@@ -891,11 +902,13 @@ pub async fn drain(
             .spool()
             .ok_or_else(|| format!("{}: no spool reader", binding.name))?;
         let fault = |e: std::io::Error| format!("{}: {e}", binding.input.display());
-        if spool == Spool::Lines {
+        let _drain = if spool == Spool::Lines {
             // Close even an interrupted final frame. The empty successor
             // also gives an old writer a number beyond the committed cursor.
-            live_stream::close_for_drain(&binding.input).map_err(fault)?;
-        }
+            Some(live_stream::close_for_drain(&binding.input).map_err(fault)?)
+        } else {
+            None
+        };
         let counter = health::initialize(positions, &binding, spool)?;
         producer.monitor(&binding.name, counter.clone());
         loop {

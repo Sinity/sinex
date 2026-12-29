@@ -60,10 +60,12 @@ fn catalog(catalog: &Catalog) -> Value {
 
 /// One catalog entry: every declaration that shares a source name (one per
 /// table it reads, or one per format that can read it), as one option.
-struct CatalogSource<'a> {
-    /// Registry order selects the default reader's purpose and cadence.
-    first: &'a SourceSpec,
+struct CatalogSource {
+    name: &'static str,
     shapes: Vec<&'static str>,
+    purpose: &'static str,
+    expect: sinex_model::Expectation,
+    expires_after: Option<std::time::Duration>,
     class: sinex_model::Class,
     /// The newest parser version among its declarations.
     version: u32,
@@ -71,18 +73,18 @@ struct CatalogSource<'a> {
     discovery: Vec<Value>,
 }
 
-impl CatalogSource<'_> {
+impl CatalogSource {
     fn to_json(&self) -> Value {
         json!({
-            "name": self.first.name,
+            "name": self.name,
             "shapes": self.shapes,
-            "purpose": self.first.purpose,
+            "purpose": self.purpose,
             "expect": {
-                "kind": self.first.expect.name(),
-                "silentAfterSeconds": self.first.expect.silent_after().map(|d| d.as_secs()),
-                "everySeconds": self.first.expect.every().map(|d| d.as_secs()),
+                "kind": self.expect.name(),
+                "silentAfterSeconds": self.expect.silent_after().map(|d| d.as_secs()),
+                "everySeconds": self.expect.every().map(|d| d.as_secs()),
             },
-            "expiresAfterSeconds": self.first.expires_after.map(|d| d.as_secs()),
+            "expiresAfterSeconds": self.expires_after.map(|d| d.as_secs()),
             "class": self.class,
             "eventTypes": self.event_types,
             "discovery": self.discovery,
@@ -90,57 +92,60 @@ impl CatalogSource<'_> {
     }
 }
 
-/// Both projections start with every reader. Deduplicating on source
-/// name or parser here would lose declarations shared by several formats.
-fn readers() -> impl Iterator<Item = (&'static InputFormat, &'static SourceSpec)> {
+fn readers() -> impl Iterator<Item = (&'static InputFormat, Vec<&'static SourceSpec>)> {
     sinex_sources::sources::formats()
         .iter()
-        .flat_map(|&format| (format.specs)().into_iter().map(move |spec| (format, spec)))
+        .map(|&format| (format, (format.specs)()))
 }
 
 fn sources<'a>(
-    readers: impl IntoIterator<Item = (&'a InputFormat, &'a SourceSpec)>,
-) -> Vec<CatalogSource<'a>> {
-    let mut out: Vec<CatalogSource<'_>> = Vec::new();
-    for (format, spec) in readers {
-        let at = match out.iter().position(|s| s.first.name == spec.name) {
-            Some(at) => at,
-            None => {
-                out.push(CatalogSource {
-                    first: spec,
-                    shapes: Vec::new(),
-                    class: spec.class,
-                    version: spec.parser_version,
-                    event_types: Vec::new(),
-                    discovery: Vec::new(),
-                });
-                out.len() - 1
+    readers: impl IntoIterator<Item = (&'a InputFormat, Vec<&'a SourceSpec>)>,
+) -> Vec<CatalogSource> {
+    let mut out: Vec<CatalogSource> = Vec::new();
+    for (format, specs) in readers {
+        for spec in specs {
+            let at = match out.iter().position(|s| s.name == spec.name) {
+                Some(at) => at,
+                None => {
+                    out.push(CatalogSource {
+                        name: spec.name,
+                        shapes: Vec::new(),
+                        purpose: spec.purpose,
+                        expect: spec.expect,
+                        expires_after: spec.expires_after,
+                        class: spec.class,
+                        version: spec.parser_version,
+                        event_types: Vec::new(),
+                        discovery: Vec::new(),
+                    });
+                    out.len() - 1
+                }
+            };
+            let entry = &mut out[at];
+            assert!(
+                format.plan.is_none()
+                    || !format.discovery.locations.is_empty()
+                    || !format.discovery.streams.is_empty(),
+                "{}: neither discovered nor written on request",
+                format.name
+            );
+            let description = json!({"format": format.name, "capture": format.capture.is_some(), "description": format.discovery});
+            if !entry.discovery.contains(&description) {
+                entry.discovery.push(description);
             }
-        };
-        let entry = &mut out[at];
-        assert!(
-            format.plan.is_none()
-                || !format.discovery.locations.is_empty()
-                || !format.discovery.streams.is_empty(),
-            "{}: neither discovered nor written on request",
-            format.name
-        );
-        let description = json!({"format": format.name, "capture": format.capture.is_some(), "description": format.discovery});
-        if !entry.discovery.contains(&description) {
-            entry.discovery.push(description);
-        }
-        entry.version = entry.version.max(spec.parser_version);
-        // A source read several ways is as private as its most private
-        // declaration.
-        entry.class = entry.class.max(spec.class);
-        if let Some(shape) = spec.intake.shape()
-            && !entry.shapes.contains(&shape.name())
-        {
-            entry.shapes.push(shape.name());
-        }
-        for event_type in spec.event_types {
-            if !entry.event_types.contains(event_type) {
-                entry.event_types.push(event_type);
+            entry.version = entry.version.max(spec.parser_version);
+            // A source read several ways is as private as its most private
+            // declaration.
+            entry.class = entry.class.max(spec.class);
+            if let Some(shape) = spec.intake.shape()
+                && !entry.shapes.contains(&shape.name())
+            {
+                entry.shapes.push(shape.name());
+            }
+            for event_type in spec.event_types {
+                if !entry.event_types.contains(event_type) {
+                    entry.event_types.push(event_type);
+                }
             }
         }
     }
@@ -152,13 +157,13 @@ pub(crate) fn registry_sources() -> Vec<sinex_store::registry::Source> {
     sources(readers())
         .into_iter()
         .map(|s| sinex_store::registry::Source {
-            name: s.first.name.to_owned(),
+            name: s.name.to_owned(),
             shapes: s.shapes.iter().map(|shape| (*shape).to_owned()).collect(),
             version: i32::try_from(s.version).unwrap_or(i32::MAX),
             event_types: s.event_types.iter().map(|t| (*t).to_owned()).collect(),
-            purpose: s.first.purpose.to_owned(),
-            expect: s.first.expect,
-            expires_after: s.first.expires_after,
+            purpose: s.purpose.to_owned(),
+            expect: s.expect,
+            expires_after: s.expires_after,
         })
         .collect()
 }
@@ -182,40 +187,42 @@ pub(crate) fn source_declarations() -> Vec<sinex_model::SourceDeclaration> {
 }
 
 fn declarations<'a>(
-    readers: impl IntoIterator<Item = (&'a InputFormat, &'a SourceSpec)>,
+    readers: impl IntoIterator<Item = (&'a InputFormat, Vec<&'a SourceSpec>)>,
     kinds: &[sinex_model::KindDeclaration],
 ) -> Vec<sinex_model::SourceDeclaration> {
     let mut declarations: std::collections::BTreeMap<
         (String, u32),
         sinex_model::SourceDeclaration,
     > = std::collections::BTreeMap::new();
-    for (_, spec) in readers {
-        let declaration = declarations
-            .entry((spec.name.into(), spec.parser_version))
-            .or_insert_with(|| sinex_model::SourceDeclaration {
-                source: sinex_model::SourceRef {
-                    name: spec.name.into(),
-                    version: spec.parser_version,
-                },
-                family: "sinex".into(),
-                kinds: Vec::new(),
-            });
-        for emitted in spec.event_types {
-            let kind = kinds
-                .iter()
-                .find(|kind| kind.kind.name == *emitted)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "built-in source {} emits unregistered kind {}",
-                        spec.name, emitted
-                    )
+    for (_, specs) in readers {
+        for spec in specs {
+            let declaration = declarations
+                .entry((spec.name.into(), spec.parser_version))
+                .or_insert_with(|| sinex_model::SourceDeclaration {
+                    source: sinex_model::SourceRef {
+                        name: spec.name.into(),
+                        version: spec.parser_version,
+                    },
+                    family: "sinex".into(),
+                    kinds: Vec::new(),
                 });
-            if !declaration
-                .kinds
-                .iter()
-                .any(|known| known.kind == kind.kind)
-            {
-                declaration.kinds.push(kind.clone());
+            for emitted in spec.event_types {
+                let kind = kinds
+                    .iter()
+                    .find(|kind| kind.kind.name == *emitted)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "built-in source {} emits unregistered kind {}",
+                            spec.name, emitted
+                        )
+                    });
+                if !declaration
+                    .kinds
+                    .iter()
+                    .any(|known| known.kind == kind.kind)
+                {
+                    declaration.kinds.push(kind.clone());
+                }
             }
         }
     }

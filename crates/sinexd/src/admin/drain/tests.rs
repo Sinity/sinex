@@ -38,7 +38,6 @@ async fn rollback_resumes_the_saved_binding_and_commits_the_empty_segment(
         .unwrap();
     ctx.close().await.unwrap();
     append(&mut capture, "pending");
-    drop(capture);
 
     let command = |name: &str| {
         let cli = crate::Cli::try_parse_from([
@@ -65,6 +64,8 @@ async fn rollback_resumes_the_saved_binding_and_commits_the_empty_segment(
         args.run(None, false)
     };
     assert!(command("wrong-binding").await.is_err());
+    assert!(command(&binding.name).await.is_err());
+    drop(capture);
     assert_eq!(live_stream::segments(&spool).unwrap(), [0]);
     let mut conn = PgConnection::connect(&url).await.unwrap();
     for _ in 0..2 {

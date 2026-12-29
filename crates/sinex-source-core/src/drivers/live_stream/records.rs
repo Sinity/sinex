@@ -61,12 +61,15 @@ fn valid(header: &[u8], payload: &[u8]) -> bool {
     !payload.is_empty() && digest(&header[..16], payload).as_bytes() == &header[16..]
 }
 
-/// A damaged length is never an allocation request. Stop at the first
-/// invalid frame, even when its suffix contains another plausible header.
+/// A damaged length is never an allocation request.
+fn declared_end(bytes: &[u8]) -> Option<usize> {
+    let len = usize::try_from(length(bytes.get(..HEADER_LEN)?)).ok()?;
+    HEADER_LEN.checked_add(len)
+}
+
 fn complete(bytes: &[u8]) -> Option<usize> {
-    let header = bytes.get(..HEADER_LEN)?;
-    let end = HEADER_LEN.checked_add(usize::try_from(length(header)).ok()?)?;
-    valid(header, bytes.get(HEADER_LEN..end)?).then_some(end)
+    let end = declared_end(bytes)?;
+    valid(&bytes[..HEADER_LEN], bytes.get(HEADER_LEN..end)?).then_some(end)
 }
 
 pub(super) fn frames(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
@@ -82,11 +85,29 @@ pub(super) fn frames(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
     (ranges, end)
 }
 
+/// Only a closed segment has a fixed end. Try the one boundary named
+/// by the damaged frame, never search arbitrary payload bytes for headers.
+/// A second fault leaves the whole suffix together as one failed record.
+fn resume_at(bytes: &[u8]) -> Option<usize> {
+    let end = declared_end(bytes)?;
+    let mut tail = bytes.get(end..)?;
+    if end == HEADER_LEN || tail.is_empty() {
+        return None;
+    }
+    while !tail.is_empty() {
+        tail = &tail[complete(tail)?..];
+    }
+    Some(end)
+}
+
 pub(super) fn closed_frames(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
     let (mut ranges, end) = frames(bytes);
     if end < bytes.len() && ranges.len() < crate::Limits::default().max_events {
-        ranges.push((end, bytes.len()));
-        return (ranges, bytes.len());
+        // The failure ends this material. The next poll starts at an
+        // ordinary physical frame boundary and needs no recovery state.
+        let stop = end + resume_at(&bytes[end..]).unwrap_or(bytes.len() - end);
+        ranges.push((end, stop));
+        return (ranges, stop);
     }
     (ranges, end)
 }
@@ -130,7 +151,9 @@ pub(super) fn unpack(material: &mut crate::drivers::NewMaterial) -> Result<(), D
         } else {
             let i = ends
                 .binary_search_by_key(&end, |pair| pair.0)
-                .map_err(|_| DriverError::Cursor("stream cursor inside a record".into()))?;
+                .map_err(|next| {
+                    DriverError::Cursor(format!("stream cursor {end} is inside record {next}"))
+                })?;
             ends[i].1
         };
         let mut cursor = physical(offset)?;
@@ -155,9 +178,10 @@ pub(crate) fn material_bytes(mut input: impl Read) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-/// Visit only complete frames in a fixed prefix, holding at most one
-/// payload while checking its integrity.
-fn scan(file: &File, mut visit: impl FnMut(u64, usize, i64)) -> io::Result<u64> {
+/// Visit verified frames in a fixed prefix, holding at most one payload.
+/// A declared length past the snapshot can be an append in progress.
+/// Return no safe backup cut if a fully present frame fails verification.
+fn scan(file: &File, mut visit: impl FnMut(u64, usize, i64)) -> io::Result<Option<u64>> {
     let size = file.metadata()?.len();
     let mut reader = BufReader::new(file.take(size));
     let mut start = 0;
@@ -173,16 +197,21 @@ fn scan(file: &File, mut visit: impl FnMut(u64, usize, i64)) -> io::Result<u64> 
         bytes.clear();
         reader.by_ref().take(len).read_to_end(&mut bytes)?;
         if bytes.len() as u64 != len || !valid(&header, &bytes) {
-            break;
+            return Ok(None);
         }
         visit(offset, bytes.len(), time(&header));
         start = offset + len;
     }
-    Ok(start)
+    Ok(Some(start))
 }
 
 pub fn backup_prefix(path: &Path) -> io::Result<u64> {
-    scan(&File::open(path)?, |_, _, _| {})
+    scan(&File::open(path)?, |_, _, _| {})?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("damaged frame in {}", path.display()),
+        )
+    })
 }
 
 /// A journal resume cursor comes from the newest intact entry. Historical
@@ -196,7 +225,7 @@ pub fn segment_records(
         None
     } else {
         let file = File::open(dir.join(format!("{index:012}.stream")))?;
-        scan(&file, |offset, len, at| frames.push((offset, len, at)))?;
+        let _prefix = scan(&file, |offset, len, at| frames.push((offset, len, at)))?;
         Some(file)
     };
     Ok(frames.into_iter().map(move |(offset, len, at)| {

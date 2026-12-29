@@ -98,7 +98,10 @@ impl Spool {
 pub struct Backlog {
     pub bytes: u64,
     pub frames: usize,
+    /// Capture or configuration failures stop publication for this binding.
     pub error: Option<String>,
+    /// Retried locally while the capture thread keeps writing.
+    pub publisher_error: Option<String>,
     pub capture_failures: usize,
     pub last_capture_failure: Option<String>,
     pub cursor: Value,

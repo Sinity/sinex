@@ -317,6 +317,7 @@ pub struct SpoolWriter {
     /// past is gone says itself when it watches.
     lines_prove: bool,
     watch: Option<Watch>,
+    _lock: File,
 }
 
 const SEGMENT_SUFFIX: &str = ".ndjson";
@@ -403,16 +404,29 @@ pub fn backup_segments(dir: &Path, from: Option<u64>) -> std::io::Result<Vec<Pat
         .collect())
 }
 
+// Creating a successor lets the reader remove the preceding file. No other
+// writer or drain may do that while capture can still append to that file.
+fn lock_spool(dir: &Path) -> std::io::Result<File> {
+    let file = File::open(dir)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "another writer or drain owns this spool",
+        )),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
 /// Close the last segment of a stopped capture so the ordinary reader
 /// can account for a damaged suffix too. The old release enumerates only
 /// .ndjson files, so leave a number it can continue from after the drain.
-pub fn close_for_drain(dir: &Path) -> std::io::Result<()> {
-    if !dir.try_exists()? {
-        return Ok(());
-    }
+#[must_use = "hold the directory lock through prepare_rollback"]
+pub fn close_for_drain(dir: &Path) -> std::io::Result<File> {
+    let lock = lock_spool(dir)?;
     let present = list(dir, &InputAccess::Local)?;
     let Some((&last, &native)) = present.last_key_value() else {
-        return Ok(());
+        return Ok(lock);
     };
     if native || segment_path(dir, last).symlink_metadata()?.len() != 0 {
         let next = last
@@ -420,7 +434,8 @@ pub fn close_for_drain(dir: &Path) -> std::io::Result<()> {
             .ok_or_else(|| std::io::Error::other("no next spool segment"))?;
         File::create_new(segment_path(dir, next))?.sync_all()?;
     }
-    File::open(dir)?.sync_all()
+    lock.sync_all()?;
+    Ok(lock)
 }
 
 /// Verify the committed drain, including its cleanup. A retained native
@@ -546,6 +561,7 @@ impl SpoolWriter {
     pub fn open(dir: impl Into<PathBuf>, rotation: Rotation) -> std::io::Result<Self> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)?;
+        let lock = lock_spool(&dir)?;
         let index = segments(&dir)?.last().map_or(0, |last| last + 1);
         // A mark an earlier capture process left still covers the time since.
         if let Some(stored) = stored_unable(&dir)? {
@@ -557,6 +573,7 @@ impl SpoolWriter {
         }
         let file = create_segment(&dir, index)?;
         Ok(Self {
+            _lock: lock,
             health: super::spool_health::counter(&dir),
             dir,
             rotation,

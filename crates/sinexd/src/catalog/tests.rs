@@ -140,7 +140,7 @@ fn readers_sharing_a_source_version_are_a_registered_merge() {
     let mut seen: std::collections::BTreeMap<(&str, u32), Vec<&str>> =
         std::collections::BTreeMap::new();
     let mut merged = std::collections::BTreeSet::new();
-    for (_, spec) in super::readers() {
+    for spec in super::readers().flat_map(|(_, specs)| specs) {
         let mut kinds = spec.event_types.to_vec();
         kinds.sort_unstable();
         let key = (spec.name, spec.parser_version);
@@ -182,10 +182,12 @@ fn shared_readers_project_names_and_bind_exact_payload_versions() {
         event_types: &["fixture.a", "fixture.b"],
         ..first.clone()
     };
-    let readers = [
-        (&clipboard::FORMAT, &first),
-        (&session_socket::FORMAT, &second),
-    ];
+    let readers = || {
+        [
+            (&clipboard::FORMAT, vec![&first]),
+            (&session_socket::FORMAT, vec![&second]),
+        ]
+    };
     let kind = |name: &str, version| {
         KindDeclaration::schemaless(
             KindRef {
@@ -197,7 +199,7 @@ fn shared_readers_project_names_and_bind_exact_payload_versions() {
         )
     };
     let kinds = [kind("fixture.a", 1), kind("fixture.b", 1)];
-    let merged = super::sources(readers);
+    let merged = super::sources(readers());
     assert_eq!(merged.len(), 1);
     let metadata = merged[0].to_json();
     assert_eq!(
@@ -207,11 +209,11 @@ fn shared_readers_project_names_and_bind_exact_payload_versions() {
     assert_eq!(metadata["class"], "guarded");
     assert_eq!(metadata["discovery"].as_array().unwrap().len(), 2);
 
-    let original = super::declarations(readers, &kinds);
+    let original = super::declarations(readers(), &kinds);
     assert_eq!(original.len(), 1);
     assert_eq!(original[0].kinds, kinds);
     let revised = [kind("fixture.a", 2), kind("fixture.b", 1)];
-    let changed = super::declarations(readers, &revised);
+    let changed = super::declarations(readers(), &revised);
     assert_eq!(changed[0].kinds, revised);
     assert_ne!(original[0].fingerprint(), changed[0].fingerprint());
 
@@ -219,19 +221,25 @@ fn shared_readers_project_names_and_bind_exact_payload_versions() {
         parser_version: 2,
         ..first.clone()
     };
-    let versions = super::declarations([readers[1], (&clipboard::FORMAT, &next)], &kinds);
+    let versions = super::declarations(
+        [
+            (&session_socket::FORMAT, vec![&second]),
+            (&clipboard::FORMAT, vec![&next]),
+        ],
+        &kinds,
+    );
     assert_eq!(versions.len(), 2);
     assert_eq!(versions[0].source.version, 1);
     assert_eq!(versions[0].kinds, kinds);
     assert_eq!(versions[1].source.version, 2);
     assert_eq!(versions[1].kinds, kinds[..1]);
 
-    let remaining = super::sources([readers[0]]);
+    let remaining = super::sources([(&clipboard::FORMAT, vec![&first])]);
     let metadata = remaining[0].to_json();
     assert_eq!(metadata["eventTypes"], serde_json::json!(["fixture.a"]));
     assert_eq!(metadata["class"], "open");
     assert_eq!(metadata["discovery"].as_array().unwrap().len(), 1);
-    let single = super::declarations([readers[0]], &kinds);
+    let single = super::declarations([(&clipboard::FORMAT, vec![&first])], &kinds);
     assert_eq!(single[0].kinds, kinds[..1]);
 }
 

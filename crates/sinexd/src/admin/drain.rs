@@ -98,7 +98,8 @@ impl Args {
         }
         let dir = binding.input.clone();
         let reader = BindingReader::with_reading(format, binding, Reading::Polled(driver))?;
-        live_stream::close_for_drain(&dir).map_err(|error| Error::file(&dir, error))?;
+        let _drain =
+            live_stream::close_for_drain(&dir).map_err(|error| Error::file(&dir, error))?;
         binding_reader::once(&mut ctx.read_conn, &ctx.blobs, &ctx.writer, vec![reader]).await?;
         let cursor = sinex_store::positions::load(&mut ctx.read_conn, &self.binding)
             .await?

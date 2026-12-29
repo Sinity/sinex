@@ -191,18 +191,6 @@ pub(super) fn capture(
                 )
                 .map_err(|e| e.to_string())?;
             }
-            // The recorder never changes an abandoned take after setting
-            // it aside. Back it up without treating it as finished media.
-            for entry in std::fs::read_dir(&binding.input).map_err(|e| e.to_string())? {
-                let entry = entry.map_err(|e| e.to_string())?;
-                let name = entry.file_name();
-                if let Some(name) = name.to_str().filter(|s| s.starts_with(media::ABANDONED)) {
-                    if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
-                        return Err("unsupported abandoned media entry".into());
-                    }
-                    add(&entry.path(), &format!("spool/{index}/{name}"), &mut files)?;
-                }
-            }
             // Pin the latest reservation after the pairs. A restored recorder
             // must never reuse a number included in this copy.
             match std::fs::hard_link(
