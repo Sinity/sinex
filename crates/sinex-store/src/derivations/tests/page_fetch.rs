@@ -387,6 +387,81 @@ async fn generic_window_plans_skip_distant_same_kind_history(db: devkit::pg::Tes
     assert_eq!(total - visits, 4, "one row per direction and grouping mode");
 }
 
+/// A live tail with no later admissions must leave the compressed past
+/// untouched. A restore after the cursor still points into that same past.
+#[devkit::test]
+async fn per_event_tail_skips_compressed_history_but_follows_restores(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::{Connection, Executor};
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let ids = fixture(&mut conn).await;
+    let before = head(&mut conn).await.unwrap();
+    crate::lifecycle::tests::move_events(
+        &mut conn,
+        sinex_model::lifecycle::Act::Restore,
+        vec![ids[2]],
+        &NoDerivations,
+    )
+    .await;
+    let restored = head(&mut conn).await.unwrap();
+    assert!(restored > before);
+    conn.execute("SELECT compress_chunk(c) FROM show_chunks('core.events') c")
+        .await
+        .unwrap();
+    let chunks: Vec<String> =
+        sqlx::query_scalar("SELECT c::text || '_compressed' FROM show_chunks('core.events') c")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(chunks.len(), 3);
+    let kinds = [LogEntry::EVENT_TYPE.to_owned()];
+    let scans = "SELECT sum(seq_scan + coalesce(idx_scan, 0))::bigint
+                 FROM pg_stat_xact_user_tables WHERE relid = ANY($1::text[]::regclass[])";
+    for mode in ["force_generic_plan", "force_custom_plan"] {
+        // Keep the preceding restore lookup out of the next reader's counters.
+        let mut read = PgConnection::connect(&db.url(None)).await.unwrap();
+        let mut tx = read.begin().await.unwrap();
+        tx.execute(format!("SET LOCAL plan_cache_mode = {mode}").as_str())
+            .await
+            .unwrap();
+        for (stream, at) in [
+            (InputStream::Changes, restored),
+            (InputStream::Admissions, before),
+        ] {
+            let page = stream
+                .page(&mut tx, &kinds, Cursor::through(at), 2, i64::MAX)
+                .await
+                .unwrap();
+            assert!(page.is_empty(), "{mode}");
+        }
+        let old_scans = sqlx::query_scalar::<_, i64>(scans)
+            .bind(&chunks)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(old_scans, 0, "{mode}: read old chunks for an empty tail");
+        let page = InputStream::Changes
+            .page(&mut tx, &kinds, Cursor::through(before), 2, i64::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.iter()
+                .map(|r| (r.commit_seq, r.event.id))
+                .collect::<Vec<_>>(),
+            [(restored, ids[2])],
+            "{mode}"
+        );
+        let restored_scans = sqlx::query_scalar::<_, i64>(scans)
+            .bind(&chunks)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert!(restored_scans > 0, "{mode}: missed the restored chunk");
+        tx.rollback().await.unwrap();
+    }
+}
+
 /// Original time, not the UUID day, decides whether a compressed chunk
 /// can contain a neighbour. A late arrival can win from the newest day.
 #[devkit::test]

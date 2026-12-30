@@ -1122,24 +1122,22 @@ impl InputStream {
         limit: i64,
         bytes: i64,
     ) -> Result<Vec<Committed>> {
-        let changes = matches!(self, Self::Changes);
-        let rows = sqlx::query_file!(
-            "src/derivations/sql/after_seq.sql",
-            event_types,
-            after.seq,
-            limit,
-            after.after,
-            changes,
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        read_inputs(
-            conn,
-            rows.into_iter()
-                .map(|row| (row.commit_seq, row.id, row.event_type, row.ts_orig)),
-            bytes,
-        )
-        .await
+        // A generic commit bound can make PostgreSQL read every chunk's
+        // kind index before discovering an empty tail. As for neighbours,
+        // specialize only the typed edge and retain no statement per page.
+        let sql = format!(
+            include_str!("derivations/sql/after_seq.sql"),
+            seq = after.seq
+        );
+        let rows = sqlx::query_as(&sql)
+            .bind(event_types)
+            .bind(limit)
+            .bind(after.after)
+            .bind(matches!(self, Self::Changes))
+            .persistent(false)
+            .fetch_all(&mut *conn)
+            .await?;
+        read_inputs(conn, rows.into_iter(), bytes).await
     }
 }
 
