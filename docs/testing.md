@@ -420,9 +420,13 @@ performance is measured, never asserted: no test checks elapsed time.
   start at 10, 20, 83, 95, 211 and 579 bytes, with 10, 42, 23, 15, 9 and 1
   records per hundred outputs. The generator permutes each hundred and
   starts at position one after the header. Each journal stream starts
-  with an empty message and a 32,776-byte message, then cycles through
-  257 padding lengths. The ordinary bands begin at 1, 256, 512, 1,024
-  and 2,048 bytes. Partial cycles and prefill count separately. A mismatch
+  with an empty message and a 32,776-byte message. Each subsequent
+  hundred has 92 messages below 256 bytes, six from 256 through 511
+  and two from 512 through 720. The 10th, 50th, 75th, 90th and 99th
+  percentiles are 30, 80, 149, 190 and 550 bytes. This models journal
+  text length only. The synthetic metadata is shorter than a full
+  system journal envelope. Keep older uniform-padding runs separate.
+  Partial cycles and prefill count separately. A mismatch
   leaves `correctness.payload_size_errors` in the run directory and keeps
   the run out of history. These are fixture guarantees. Real samples have
   no such limits.

@@ -170,6 +170,39 @@ fn write_spool(
     })
 }
 
+/// A short body with occasional long records. Keep the numbered UTF-8
+/// phrase used by both search probes, even at the largest population.
+pub(super) fn journal_message(i: u64) -> String {
+    match i {
+        0 => return String::new(),
+        1 => return "payload ".repeat(4097),
+        _ => {}
+    }
+    let bytes: usize = match ((i - 2) % 100) * 37 % 100 {
+        0..20 => 30,
+        20..30 => 32,
+        30..40 => 50,
+        40..49 => 59,
+        49 => 80,
+        50..60 => 85,
+        60..70 => 125,
+        70..75 => 149,
+        75..80 => 150,
+        80..89 => 155,
+        89 => 190,
+        90..92 => 220,
+        92..95 => 280,
+        95..98 => 400,
+        98 => 550,
+        _ => 720,
+    };
+    let mut text = format!("synthetic café record {i} ");
+    const PAD: &str = "payload ";
+    let extra = bytes.saturating_sub(text.len());
+    text.push_str(&PAD.repeat(extra.div_ceil(PAD.len()))[..extra]);
+    text
+}
+
 pub(super) fn journal_input(
     out: &Path,
     events: u64,
@@ -180,14 +213,7 @@ pub(super) fn journal_input(
         // Multiplication permutes the keys so ordered input does not make
         // equivalence-index insertion sequential.
         let key = i.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let message = match i {
-            0 => String::new(),
-            1 => "payload ".repeat(4097),
-            _ => format!(
-                "synthetic café record {i} {}",
-                "payload ".repeat((i % 257) as usize)
-            ),
-        };
+        let message = journal_message(i);
         format!(
             "__CURSOR={namespace}:s={key:016x};i={i}\n__REALTIME_TIMESTAMP={us}\nMESSAGE={message}\nPRIORITY=6\n\n"
         )
@@ -245,25 +271,22 @@ impl Mix {
             );
         }
         // Each stream has its own empty and multi-piece records. The
-        // ordinary prefix takes 24 bytes plus the decimal record number.
+        // ordinary groups of a hundred messages span three value bands.
         for n in [self.journals, prefill] {
             add("journal.entry", 0, u64::from(n > 0));
             add("journal.entry", 32776, u64::from(n > 1));
-            let mut first = 2_u64;
-            while first < n {
-                let digits = first.ilog10() + 1;
-                let end = n.min(10_u64.saturating_pow(digits));
-                let span = end - first;
-                for i in 0..257 {
-                    let bytes = 24 + u64::from(digits) + ((first % 257 + i) % 257) * 8;
-                    let lower = if bytes < 256 { 1 } else { 1 << bytes.ilog2() };
-                    add(
-                        "journal.entry",
-                        lower,
-                        span / 257 + u64::from(i < span % 257),
-                    );
-                }
-                first = end;
+            let ordinary = n.saturating_sub(2);
+            for i in 0..100 {
+                let lower = match i * 37 % 100 {
+                    0..92 => 1,
+                    92..98 => 256,
+                    _ => 512,
+                };
+                add(
+                    "journal.entry",
+                    lower,
+                    ordinary / 100 + u64::from(i < ordinary % 100),
+                );
             }
         }
         let Some(rows) = population.as_array() else {

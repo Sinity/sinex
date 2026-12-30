@@ -476,26 +476,37 @@ fn the_payload_check_detects_length_drift_with_unchanged_counts() {
     }
     // A whole journal cycle plus the two exceptional entries and another
     // pair in prefill. Both streams start with an empty and a long message.
-    let mix = Mix::from_weights(259, &[0, 1, 0, 0]).unwrap();
+    let mix = Mix::from_weights(102, &[0, 1, 0, 0]).unwrap();
     let mut profile = Value::Array(
-        [
-            (0, 2),
-            (1, 29),
-            (256, 32),
-            (512, 64),
-            (1024, 128),
-            (2048, 4),
-            (32776, 2),
-        ]
-        .into_iter()
-        .map(|(lower, n)| {
-            json!({"event_type":"journal.entry","events":n,
+        [(0, 2), (1, 92), (256, 6), (512, 2), (32776, 2)]
+            .into_iter()
+            .map(|(lower, n)| {
+                json!({"event_type":"journal.entry","events":n,
             "bytes_power_of_two":if lower == 32776 {15} else {9}, "value_from":lower})
-        })
-        .collect(),
+            })
+            .collect(),
     );
     assert!(mix.size_errors(&profile, 2).is_empty());
-    profile[1]["events"] = json!(30);
-    profile[2]["events"] = json!(31);
+    profile[1]["events"] = json!(93);
+    profile[2]["events"] = json!(5);
     assert!(!mix.size_errors(&profile, 2).is_empty());
+}
+
+#[devkit::test]
+fn journal_text_tracks_the_short_body_and_long_tail_at_each_scale() {
+    for end in [102, 1_000_000, 3_000_000, 10_000_000] {
+        let mut lengths = (end - 100..end)
+            .map(|i| {
+                let text = inputs::journal_message(i);
+                assert!(text.starts_with(&format!("synthetic café record {i} ")));
+                text.len()
+            })
+            .collect::<Vec<_>>();
+        lengths.sort_unstable();
+        assert_eq!(
+            [9, 49, 74, 89, 98].map(|i| lengths[i]),
+            [30, 80, 149, 190, 550]
+        );
+        assert!((10_900..11_100).contains(&lengths.iter().sum::<usize>()));
+    }
 }
