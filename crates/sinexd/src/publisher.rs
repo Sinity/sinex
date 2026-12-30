@@ -177,8 +177,8 @@ pub(crate) struct Published {
 /// One acknowledged page and the time spent reading, publishing and saving it.
 #[derive(Clone, Debug)]
 pub(crate) struct PageTiming {
-    pub events: usize,
-    pub changes: usize,
+    pub events: u64,
+    pub changes: u64,
     pub commit_seq: i64,
     pub read: Duration,
     pub acknowledge: Duration,
@@ -246,13 +246,14 @@ pub(crate) async fn run(
             } => result,
         };
         match published {
-            Ok(done) if done == Published::default() => {
+            // publish already drained to an empty page. The receiver was
+            // marked before the pass, so a racing commit wakes us immediately.
+            Ok(_) => {
                 tokio::select! {
                     _ = commits.changed() => {}
                     _ = stop.wait_for(|stopped| *stopped) => return Ok(false),
                 }
             }
-            Ok(_) => {}
             Err(error) => {
                 eprintln!("sinexd: publisher: {error}");
                 session = None;
@@ -391,24 +392,29 @@ impl Session {
                 self.recorded = true;
                 return Ok(total);
             }
-            let mut complete = None;
-            let mut split = 0;
-            for (index, entry) in page.entries.iter().enumerate() {
-                if matches!(entry.change, commit_log::Change::PositionComplete) {
-                    complete = Some(entry.position);
-                    split = index + 1;
-                }
-            }
+            let split = page
+                .entries
+                .iter()
+                .rposition(|entry| matches!(entry.change, commit_log::Change::PositionComplete))
+                .map_or(0, |last| last + 1);
+            let (finished, partial) = page.entries.split_at(split);
+            let before = total;
             let mut acknowledge = Duration::ZERO;
             let mut record = Duration::ZERO;
             let mut commit = Duration::ZERO;
-            if split > 0 {
+            for (chunk, complete) in [
+                (finished, finished.last().map(|e| e.position)),
+                (partial, None),
+            ] {
+                if chunk.is_empty() {
+                    continue;
+                }
                 let timing = publish_chunk(
                     conn,
                     js,
                     subjects,
                     &self.consumer,
-                    &page.entries[..split],
+                    chunk,
                     complete,
                     &mut total,
                     &mut self.appended,
@@ -417,43 +423,14 @@ impl Session {
                 acknowledge += timing.0;
                 record += timing.1;
                 commit += timing.2;
-                self.acknowledged = complete.unwrap();
-                self.recorded = true;
+                if let Some(position) = complete {
+                    self.acknowledged = position;
+                    self.recorded = true;
+                }
             }
-            if split < page.entries.len() {
-                let timing = publish_chunk(
-                    conn,
-                    js,
-                    subjects,
-                    &self.consumer,
-                    &page.entries[split..],
-                    None,
-                    &mut total,
-                    &mut self.appended,
-                )
-                .await?;
-                acknowledge += timing.0;
-                record += timing.1;
-                commit += timing.2;
-            }
-            let events = page
-                .entries
-                .iter()
-                .filter(|entry| matches!(entry.change, commit_log::Change::Event(_)))
-                .count();
-            let changes = page
-                .entries
-                .iter()
-                .filter(|entry| {
-                    matches!(
-                        entry.change,
-                        commit_log::Change::Archive(_) | commit_log::Change::Tombstoned(_)
-                    )
-                })
-                .count();
             page_done(PageTiming {
-                events,
-                changes,
+                events: total.events - before.events,
+                changes: total.changes - before.changes,
                 commit_seq: self.acknowledged,
                 read,
                 acknowledge,

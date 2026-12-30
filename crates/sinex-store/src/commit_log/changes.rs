@@ -212,33 +212,43 @@ async fn read_page<E: EventRows>(
     )
     .fetch_all(&mut *conn)
     .await?;
-    let ids: Vec<_> = rows
-        .iter()
-        .filter(|row| row.kind == 0)
-        .map(|row| row.event_id)
-        .collect();
-    let mut events: BTreeMap<_, _> = E::load(conn, &ids)
+    // A normal event page needs no lifecycle queries. Keep paired archive
+    // keys in page order, including repeated events with separate changes.
+    let mut ids = Vec::new();
+    let mut archive_ids = Vec::new();
+    let mut archive_events = Vec::new();
+    let mut erased_ids = Vec::new();
+    for row in &rows {
+        match row.kind {
+            0 => ids.push(row.event_id),
+            1 => {
+                archive_ids.push(row.change_seq);
+                archive_events.push(row.event_id);
+            }
+            2 => erased_ids.push(row.event_id),
+            _ => {}
+        }
+    }
+    let mut events = BTreeMap::new();
+    if !ids.is_empty() {
+        events.extend(
+            E::load(conn, &ids)
+                .await?
+                .into_iter()
+                .map(|event| (event.id(), event)),
+        );
+    }
+    let archived_rows = if archive_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_file!(
+            "src/commit_log/archive_headers.sql",
+            &archive_ids,
+            &archive_events
+        )
+        .fetch_all(&mut *conn)
         .await?
-        .into_iter()
-        .map(|event| (event.id(), event))
-        .collect();
-    let archive_ids: Vec<_> = rows
-        .iter()
-        .filter(|row| row.kind == 1)
-        .map(|row| row.change_seq)
-        .collect();
-    let archive_events: Vec<_> = rows
-        .iter()
-        .filter(|row| row.kind == 1)
-        .map(|row| row.event_id)
-        .collect();
-    let archived_rows = sqlx::query_file!(
-        "src/commit_log/archive_headers.sql",
-        &archive_ids,
-        &archive_events
-    )
-    .fetch_all(&mut *conn)
-    .await?;
+    };
     let mut archived = BTreeMap::new();
     for row in archived_rows {
         let (Some(event_type), Some(class)) = (row.event_type, row.class) else {
@@ -272,13 +282,12 @@ async fn read_page<E: EventRows>(
             },
         );
     }
-    let erased_ids: Vec<_> = rows
-        .iter()
-        .filter(|row| row.kind == 2)
-        .map(|row| row.event_id)
-        .collect();
-    let mut erased:BTreeMap<_,_>=sqlx::query_as!(Tombstone, r#"SELECT event_id,operation_id,original_commit_seq AS "original_commit_seq!",source,event_type,class AS "class!" FROM core.event_tombstones WHERE event_id=ANY($1)"#,&erased_ids)
-        .fetch_all(&mut *conn).await?.into_iter().map(|row|(row.event_id,row)).collect();
+    let mut erased = BTreeMap::new();
+    if !erased_ids.is_empty() {
+        let tombstones = sqlx::query_as!(Tombstone, r#"SELECT event_id,operation_id,original_commit_seq AS "original_commit_seq!",source,event_type,class AS "class!" FROM core.event_tombstones WHERE event_id=ANY($1)"#,&erased_ids)
+            .fetch_all(&mut *conn).await?;
+        erased.extend(tombstones.into_iter().map(|row| (row.event_id, row)));
+    }
     let mut page = ChangePage::default();
     for row in rows {
         let cursor = ChangeCursor {

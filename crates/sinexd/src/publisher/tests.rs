@@ -480,11 +480,22 @@ async fn a_session_continues_from_its_cursor(db: devkit::pg::TestDatabase) {
         .await
         .unwrap();
     admit(&mut conn, batch(vec![executed("a", "pwd", 1, Class::Open)])).await;
+    let mut pages = Vec::new();
     let first = session
-        .publish(&mut publisher, &js, &subjects, |_| {})
+        .publish(&mut publisher, &js, &subjects, |page| {
+            pages.push((page.events, page.changes))
+        })
         .await
         .unwrap();
     assert_eq!(first.events, 1);
+    assert_eq!(pages, [(1, 0)]);
+    // The publisher owns this connection. An event-only page must not
+    // prepare either of the batched lifecycle lookups.
+    let lookups: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_prepared_statements WHERE
+         statement LIKE 'SELECT a.change_seq,%' OR statement LIKE 'SELECT event_id,operation_id,original_commit_seq%'",
+    ).fetch_one(&mut publisher).await.unwrap();
+    assert_eq!(lookups, 0);
     // A session that read the saved position again would publish the first
     // event again from here.
     sqlx::query("UPDATE core.consumer_positions SET commit_seq = 0 WHERE consumer = $1")
