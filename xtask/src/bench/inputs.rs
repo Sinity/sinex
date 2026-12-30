@@ -213,3 +213,89 @@ fn write_records(
     }
     file.flush().map_err(|e| e.to_string())
 }
+
+impl Mix {
+    /// Compare stored bytes with the declared distribution independently of
+    /// the generator. Whole periods cost the same as a partial one, including
+    /// for the ten-million-event series.
+    pub fn size_errors(self, population: &Value, prefill: u64) -> Vec<String> {
+        use std::collections::BTreeMap;
+        let mut expected = BTreeMap::new();
+        let mut add = |kind, lower, count| {
+            if count > 0 {
+                *expected.entry((kind, lower)).or_insert(0_u64) += count;
+            }
+        };
+        // One header, then a permutation of 100 writes. Ranks 49, 50
+        // and 51 tie at 82 bytes including both JSON quotes.
+        let outputs = self.terminal.saturating_sub(1);
+        for i in 1..=100 {
+            let lower = match i * 37 % 100 {
+                0..10 => 10,
+                10..52 => 20,
+                52..75 => 83,
+                75..90 => 95,
+                90..99 => 211,
+                _ => 579,
+            };
+            add(
+                "terminal.output",
+                lower,
+                outputs / 100 + u64::from(i <= outputs % 100),
+            );
+        }
+        // Each stream has its own empty and multi-piece records. The
+        // ordinary prefix takes 24 bytes plus the decimal record number.
+        for n in [self.journals, prefill] {
+            add("journal.entry", 0, u64::from(n > 0));
+            add("journal.entry", 32776, u64::from(n > 1));
+            let mut first = 2_u64;
+            while first < n {
+                let digits = first.ilog10() + 1;
+                let end = n.min(10_u64.saturating_pow(digits));
+                let span = end - first;
+                for i in 0..257 {
+                    let bytes = 24 + u64::from(digits) + ((first % 257 + i) % 257) * 8;
+                    let lower = if bytes < 256 { 1 } else { 1 << bytes.ilog2() };
+                    add(
+                        "journal.entry",
+                        lower,
+                        span / 257 + u64::from(i < span % 257),
+                    );
+                }
+                first = end;
+            }
+        }
+        let Some(rows) = population.as_array() else {
+            return vec!["missing payload sizes".into()];
+        };
+        let mut observed = BTreeMap::new();
+        let mut errors = Vec::new();
+        for row in rows {
+            let kind = row["event_type"].as_str().unwrap_or_default();
+            let bucket = row["bytes_power_of_two"].as_u64().unwrap_or(u64::MAX);
+            let fits = match kind {
+                "command.imported" => matches!(bucket, 6 | 7),
+                "editor.reported" | "lake.observed" => bucket == 7,
+                "terminal.session" => bucket == 8,
+                "terminal.output" => (8..=10).contains(&bucket),
+                "journal.entry" => matches!(bucket, 8..=11 | 15),
+                _ => continue,
+            };
+            if !fits {
+                errors.push(format!("{kind}: unexpected JSON byte bucket {bucket}"));
+            }
+            if matches!(kind, "terminal.output" | "journal.entry") {
+                let lower = row["value_from"].as_u64().unwrap_or(u64::MAX);
+                *observed.entry((kind, lower)).or_insert(0_u64) +=
+                    row["events"].as_u64().unwrap_or_default();
+            }
+        }
+        if expected != observed {
+            errors.push(format!(
+                "value byte bands: expected {expected:?}, found {observed:?}"
+            ));
+        }
+        errors
+    }
+}

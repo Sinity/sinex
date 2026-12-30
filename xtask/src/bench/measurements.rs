@@ -299,15 +299,27 @@ pub(super) fn source_totals(result: &Value) -> Value {
     json!(totals)
 }
 
-/// Compare the real sample with generated inputs after timing. Bucket
-/// serialized payload lengths by powers of two without retaining text.
+/// Keep the same population profile for samples and generated inputs.
+/// Measure journal text and the cast token separately from their envelopes.
+/// Fixed boundaries keep both the aggregation and the report bounded.
 pub(super) fn population_profile(cluster: &Cluster) -> Result<Value, String> {
-    query(cluster, "SELECT coalesce(json_agg(p ORDER BY event_type,bytes_power_of_two), '[]'::json) FROM (
-        SELECT event_type, floor(log(2,octet_length(payload::text)::numeric))::int AS bytes_power_of_two,
+    query(cluster, "WITH sizes AS (
+        SELECT id,event_type,equivalence_key,material_id,
+          floor(log(2,octet_length(payload::text)::numeric))::int AS bytes_power_of_two,
+          CASE event_type WHEN 'journal.entry' THEN octet_length(payload->>'message')
+                          WHEN 'terminal.output' THEN octet_length(payload->>'data_json') END AS value_bytes,
+          CASE event_type WHEN 'journal.entry' THEN ARRAY[0,1,256,512,1024,2048,4096,32776,32777]
+                          WHEN 'terminal.output' THEN ARRAY[0,10,20,83,95,211,579,1027] END AS bounds
+        FROM core.events)
+      SELECT coalesce(json_agg(p ORDER BY event_type,bytes_power_of_two,value_from), '[]'::json) FROM (
+        SELECT event_type, bytes_power_of_two,
+          bounds[width_bucket(value_bytes,bounds)] AS value_from,
+          min(value_bytes) AS min_value_bytes, max(value_bytes) AS max_value_bytes,
+          sum(value_bytes) AS total_value_bytes,
           count(*) AS events, count(equivalence_key) AS keyed,
           count(*) FILTER(WHERE material_id IS NULL) AS derived,
           sum(CASE WHEN material_id IS NULL THEN cardinality(core.event_parent_ids(id)) ELSE 0 END) AS parents
-        FROM core.events GROUP BY 1,2) p")
+        FROM sizes GROUP BY 1,2,3) p")
 }
 
 pub(super) fn correctness(cluster: &Cluster, events: u64) -> Result<Value, String> {

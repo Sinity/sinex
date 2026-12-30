@@ -448,3 +448,54 @@ fn a_cast_includes_one_header_in_the_requested_population() {
         assert_eq!(digest.finalize(), expected.finalize());
     }
 }
+
+#[devkit::test]
+fn the_payload_check_detects_length_drift_with_unchanged_counts() {
+    // The header replaces the first (shortest) write. At each supported
+    // scale the remaining ranks repeat in complete hundreds.
+    for n in [1_000_000, 3_000_000, 10_000_000] {
+        let mix = Mix::from_weights(n, &[0, 0, 0, 0, 1]).unwrap();
+        let cycles = n / 100;
+        let mut rows =
+            vec![json!({"event_type":"terminal.session","events":1,"bytes_power_of_two":8})];
+        for (lower, count) in [
+            (10, 10 * cycles - 1),
+            (20, 42 * cycles),
+            (83, 23 * cycles),
+            (95, 15 * cycles),
+            (211, 9 * cycles),
+            (579, cycles),
+        ] {
+            rows.push(json!({"event_type":"terminal.output","events":count,
+                "bytes_power_of_two":if lower == 579 {10} else {8}, "value_from":lower}));
+        }
+        let mut profile = Value::Array(rows);
+        assert!(mix.size_errors(&profile, 0).is_empty());
+        profile[6]["value_from"] = json!(20);
+        assert!(!mix.size_errors(&profile, 0).is_empty());
+    }
+    // A whole journal cycle plus the two exceptional entries and another
+    // pair in prefill. Both streams start with an empty and a long message.
+    let mix = Mix::from_weights(259, &[0, 1, 0, 0]).unwrap();
+    let mut profile = Value::Array(
+        [
+            (0, 2),
+            (1, 29),
+            (256, 32),
+            (512, 64),
+            (1024, 128),
+            (2048, 4),
+            (32776, 2),
+        ]
+        .into_iter()
+        .map(|(lower, n)| {
+            json!({"event_type":"journal.entry","events":n,
+            "bytes_power_of_two":if lower == 32776 {15} else {9}, "value_from":lower})
+        })
+        .collect(),
+    );
+    assert!(mix.size_errors(&profile, 2).is_empty());
+    profile[1]["events"] = json!(30);
+    profile[2]["events"] = json!(31);
+    assert!(!mix.size_errors(&profile, 2).is_empty());
+}

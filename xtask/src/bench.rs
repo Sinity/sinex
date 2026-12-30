@@ -916,6 +916,9 @@ fn generated(options: Generated, scenario: Scenario) -> Result<(), String> {
     }
     let wal = measurements::wal_delta(&before, &after, "wal_bytes");
     metrics["population"] = measurements::population_profile(&cluster)?;
+    let size_errors = mix.size_errors(&metrics["population"], prefill_keys);
+    let complete = complete && size_errors.is_empty();
+    metrics["correctness"]["payload_size_errors"] = json!(size_errors);
     metrics["batch_limits"] = json!({"events":10000,"bytes":16777216});
     metrics["wal_bytes"] = json!(wal);
     metrics["wal_bytes_per_event"] = json!(wal.map(|b| b as f64 / events as f64));

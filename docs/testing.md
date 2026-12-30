@@ -408,7 +408,25 @@ performance is measured, never asserted: no test checks elapsed time.
   Compare `population` with the same field of `bench run` before
   using it as a proxy for real traffic. Each kind reports JSON payload
   byte buckets (base-two logarithm rounded down), keyed and derived counts,
-  and parent totals. Real samples can include `sinnix-lake` (day files
+  and parent totals. For journal messages and terminal output each bucket
+  also splits by the lower byte bound `value_from` of the message or the
+  original JSON token respectively. Each row gives the minimum, maximum
+  and total value bytes. Add counts across these rows to recover a whole
+  payload bucket.
+- Generated runs check the stored sizes after timing. JSON byte buckets
+  are 6–7 for commands, 7 for flows and editor reports, 8 for cast headers,
+  8–10 for output and 8–11 or 15 for journals. The two variable-size
+  inputs also require exact counts by value length. The terminal bands
+  start at 10, 20, 83, 95, 211 and 579 bytes, with 10, 42, 23, 15, 9 and 1
+  records per hundred outputs. The generator permutes each hundred and
+  starts at position one after the header. Each journal stream starts
+  with an empty message and a 32,776-byte message, then cycles through
+  257 padding lengths. The ordinary bands begin at 1, 256, 512, 1,024
+  and 2,048 bytes. Partial cycles and prefill count separately. A mismatch
+  leaves `correctness.payload_size_errors` in the run directory and keeps
+  the run out of history. These are fixture guarantees. Real samples have
+  no such limits.
+- Real samples can include `sinnix-lake` (day files
   under the lake root for `bench run --host HOST`), `journald` and `integration-socket`
   (spool directories).
 - A change is measured with paired runs, before and after, on the same
