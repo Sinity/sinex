@@ -152,13 +152,34 @@ RETURNS bytea LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
   END
 $$"#;
 
-const DECODE_EQUIVALENCE_KEY: &str = r#"CREATE FUNCTION core.decode_equivalence_key(key bytea)
+// Only the live lookup is ordered. The event, archive and producer counter
+// retain the declared digest. A bucket per 128 adjacent sequence
+// numbers puts a cast on nearby leaves. Bucket collisions affect
+// locality only: the full digest follows. Never project sealed fields.
+// The first entry is for inserts. Probe both it and the unprefixed form
+// because an earlier head may still win until it leaves the live set.
+pub(crate) const LIVE_KEYS: &str = r#"CREATE OR REPLACE FUNCTION core.live_keys(kind text, key text, body jsonb)
+RETURNS bytea[] LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT CASE
+    WHEN key IS NULL THEN NULL
+    WHEN kind = 'terminal.output' AND length(key) = 64 AND key COLLATE "C" ~ '^[0-9a-f]{64}$'
+         AND body->>'recording' IS NOT NULL AND body->>'sequence' COLLATE "C" ~ '^[0-9]{1,20}$'
+    THEN ARRAY[decode('04', 'hex')
+               || substring(sha256(convert_to((body->>'recording') || ':' ||
+                    div((body->>'sequence')::numeric, 128)::text, 'UTF8')) FROM 1 FOR 4)
+               || decode(key, 'hex'), decode('00' || key, 'hex')]
+    ELSE ARRAY[core.encode_equivalence_key(key)]
+  END
+$$"#;
+
+pub(crate) const DECODE_EQUIVALENCE_KEY: &str = r#"CREATE OR REPLACE FUNCTION core.decode_equivalence_key(key bytea)
 RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
   SELECT CASE get_byte(key, 0)
     WHEN 0 THEN encode(substring(key FROM 2), 'hex')
     WHEN 1 THEN 'hash:' || encode(substring(key FROM 2), 'hex')
     WHEN 2 THEN 'sealed:' || encode(substring(key FROM 2), 'hex')
     WHEN 3 THEN convert_from(substring(key FROM 2), 'UTF8')
+    WHEN 4 THEN encode(substring(key FROM 6), 'hex')
   END
 $$"#;
 
@@ -168,6 +189,8 @@ const QUERY_CURSOR_KEY: &str = "CREATE TABLE core.query_cursor_key (
   id boolean PRIMARY KEY CHECK (id),
   secret bytea NOT NULL CHECK (length(secret) = 32)
 )";
+
+pub(crate) const MATCHES_KIND: &str = include_str!("matches_kind.sql");
 
 /// One live reading per equivalence key.
 const LIVE_EQUIVALENCE: &str = "CREATE TABLE core.live_equivalence (
@@ -283,6 +306,8 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         SIGNAL_CHECKPOINTS.into(),
         ENCODE_EQUIVALENCE_KEY.into(),
         DECODE_EQUIVALENCE_KEY.into(),
+        LIVE_KEYS.into(),
+        MATCHES_KIND.into(),
         // Events. No foreign key points into a hypertable.
         format!("CREATE TABLE core.events (\n  {event_columns},\n  PRIMARY KEY (id)\n)"),
         // One live reading per record location, event type and output number.

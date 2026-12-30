@@ -273,6 +273,16 @@ pub(crate) const STEPS: &[Step] = &[
         name: "account_access_kinds",
         statements: Vec::new,
     },
+    Step::Sql {
+        name: "ordered_cast_heads_and_kind_matches",
+        statements: || {
+            vec![
+                crate::tables::LIVE_KEYS.into(),
+                crate::tables::MATCHES_KIND.into(),
+                crate::tables::DECODE_EQUIVALENCE_KEY.into(),
+            ]
+        },
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and
