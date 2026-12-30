@@ -600,6 +600,18 @@ async fn apply_privacy(
     Ok(())
 }
 
+/// Probes outside staging need only these two fields of a cast, never
+/// its recorded output. Other subjects use the declared key alone.
+fn cast_position(event: &Event) -> Option<String> {
+    (event.event_type == "terminal.output").then(|| {
+        serde_json::json!({
+            "recording": event.payload.get("recording"),
+            "sequence": event.payload.get("sequence")
+        })
+        .to_string()
+    })
+}
+
 /// A reading that records a removal is never of a lower class than the live
 /// reading it removes, so lowering a class later cannot reveal what was
 /// removed.
@@ -615,7 +627,7 @@ async fn keep_removed_class(conn: &mut PgConnection, events: &mut [Event]) -> Re
     if removed.is_empty() {
         return Ok(());
     }
-    let (sources, types, keys): (Vec<String>, Vec<String>, Vec<String>) = removed
+    let (sources, types, keys, positions): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = removed
         .iter()
         .map(|&i| {
             let e = &events[i];
@@ -623,17 +635,19 @@ async fn keep_removed_class(conn: &mut PgConnection, events: &mut [Event]) -> Re
                 e.source.clone(),
                 e.event_type.to_owned(),
                 e.equivalence_key.as_ref().expect("filtered").0.clone(),
+                cast_position(e),
             )
         })
         .collect();
     let live = sqlx::query!(
         r#"SELECT r.ord AS "ord!", e.class AS "class!"
-           FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS r(source, event_type, key, ord)
-           JOIN core.live_equivalence l ON l.source = r.source AND l.event_type = r.event_type AND l.equivalence_key = core.encode_equivalence_key(r.key)
+           FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS r(source, event_type, key, position, ord)
+           JOIN core.live_equivalence l ON l.source = r.source AND l.event_type = r.event_type AND l.equivalence_key = ANY(core.live_keys(r.event_type, r.key, r.position::jsonb))
            JOIN core.events e ON e.id = l.event_id"#,
         &sources,
         &types,
         &keys,
+        &positions as &[Option<String>],
     )
     .fetch_all(&mut *conn)
     .await?;

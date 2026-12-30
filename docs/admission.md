@@ -65,6 +65,13 @@ PostgreSQL with TimescaleDB is the one transactional store, with data checksums 
 
 ### Liveness
 
+For unsealed `terminal.output` readings the live index orders new entries by
+a four-byte bucket for each 128 positions of the recording before the full key digest.
+This keeps consecutive writes near one another. Bucket collisions cannot change identity. The single writer checks both this physical key
+and the original digest key before insertion or restore. Updating a winner
+leaves its key in place. Sealed readings retain their opaque keys. Events,
+producer order counters and public references use the original keys throughout.
+
 **Liveness is recorded per record, for every kind,** because replay works on arbitrary records within a material, not only whole materials.
 
 - **One live reading per record or key.** A keyed reading is live under its source, kind and key; a keyless reading under its material, offset, kind and output index. A second live reading of one record or key is a refused transaction, never a silent overwrite. A keyless slot belongs to one source.

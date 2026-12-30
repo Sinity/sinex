@@ -188,10 +188,10 @@ pub(super) async fn insert_admitted(
     let started = std::time::Instant::now();
     sqlx::query!(
         r#"INSERT INTO core.live_equivalence (source, event_type, equivalence_key, event_id, reading_order, record_hash)
-           SELECT s.source, s.event_type, core.encode_equivalence_key(s.equivalence_key), s.id, s.reading_order, s.record_hash
+           SELECT s.source, s.event_type, (core.live_keys(s.event_type, s.equivalence_key, s.payload))[1], s.id, s.reading_order, s.record_hash
            FROM admission_stage s
            WHERE s.equivalence_key IS NOT NULL AND s.ord <> ALL($1)
-           ORDER BY s.source, s.event_type, core.encode_equivalence_key(s.equivalence_key)"#,
+           ORDER BY 1, 2, 3"#,
         &replacing,
     )
     .execute(&mut *conn)

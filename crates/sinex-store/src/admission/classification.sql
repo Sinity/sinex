@@ -2,7 +2,7 @@
 -- slot, even if two offers disagree about which source owns that slot.
 WITH s AS MATERIALIZED (
     SELECT st.ord, st.source, st.event_type, st.material_id, st.record_offset, st.output_index,
-           core.encode_equivalence_key(st.equivalence_key) AS encoded_key,
+           core.live_keys(st.event_type, st.equivalence_key, st.payload) AS live_keys,
            st.reading_order, st.record_hash, st.record_state, st.replace_rule,
            row_number() OVER reading AS rank,
            first_value(st.source) OVER reading AS first_source,
@@ -39,16 +39,16 @@ SELECT s.ord AS "ord!",
        CASE WHEN s.rank > 1 AND s.first_hash = s.record_hash THEN s.first_ord END AS same_reading_as
 FROM s
 LEFT JOIN LATERAL (
-    -- One indexed probe per winning subject. A transaction's newly
+    -- Probe the exact physical keys of each winning subject. A transaction's newly
     -- registered material cannot already have a head at a physical slot.
     SELECT event_id, reading_order, record_hash
     FROM core.live_equivalence k
-    WHERE s.rank = 1 AND s.encoded_key IS NOT NULL
-      AND k.source = s.source AND k.event_type = s.event_type AND k.equivalence_key = s.encoded_key
+    WHERE s.rank = 1 AND s.live_keys IS NOT NULL
+      AND k.source = s.source AND k.event_type = s.event_type AND k.equivalence_key = ANY(s.live_keys)
     UNION ALL
     SELECT event_id, reading_order, record_hash
     FROM core.live_locations l
-    WHERE s.rank = 1 AND s.encoded_key IS NULL AND s.material_id <> ALL($1::uuid[])
+    WHERE s.rank = 1 AND s.live_keys IS NULL AND s.material_id <> ALL($1::uuid[])
       AND l.material_id = s.material_id AND l.record_offset = s.record_offset
       AND l.event_type = s.event_type AND l.output_index = s.output_index
     OFFSET 0

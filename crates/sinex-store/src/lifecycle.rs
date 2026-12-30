@@ -1217,12 +1217,13 @@ async fn plan_restore(
     // member's type here, including members with several blockers.
     for r in sqlx::query!(
         r#"WITH members AS MATERIALIZED (
-             SELECT e.id, e.source, e.event_type, e.equivalence_key, e.material_id, e.record_offset, e.output_index
+             SELECT e.id, e.source, e.event_type, e.equivalence_key, e.material_id, e.record_offset, e.output_index,
+                    core.live_keys(e.event_type, e.equivalence_key, e.payload) AS live_keys
              FROM core.events e WHERE e.id = ANY($1) AND e.id >= $3 AND e.id <= $4
            ), conflicts AS (
              SELECT m.id, coalesce(k.event_id, l.event_id) AS other FROM members m
              LEFT JOIN core.live_equivalence k ON m.equivalence_key IS NOT NULL AND k.source = m.source
-               AND k.event_type = m.event_type AND k.equivalence_key = core.encode_equivalence_key(m.equivalence_key)
+               AND k.event_type = m.event_type AND k.equivalence_key = ANY(m.live_keys)
              LEFT JOIN core.live_locations l ON m.equivalence_key IS NULL AND l.material_id = m.material_id
                AND l.record_offset = m.record_offset AND l.event_type = m.event_type AND l.output_index = m.output_index
              WHERE coalesce(k.event_id, l.event_id) <> m.id

@@ -162,7 +162,7 @@ pub(crate) async fn restore_at(
         let rows = live_intervals::insert!(
             intervals,
             r#"WITH readings AS MATERIALIZED (
-                 SELECT id, source, event_type, equivalence_key, material_id, record_offset,
+                 SELECT id, source, event_type, (core.live_keys(event_type, equivalence_key, payload))[1] AS live_key, material_id, record_offset,
                         output_index, reading_order, record_hash, ts_orig,
                         CASE WHEN event_type = ANY($10) OR (ts_orig IS NOT NULL AND event_type = ANY($1))
                              THEN payload END AS payload
@@ -175,13 +175,13 @@ pub(crate) async fn restore_at(
                ), keyed AS (
                  INSERT INTO core.live_equivalence
                    (source,event_type,equivalence_key,event_id,reading_order,record_hash)
-                 SELECT source,event_type,core.encode_equivalence_key(equivalence_key),id,reading_order,record_hash
-                 FROM readings WHERE equivalence_key IS NOT NULL
+                 SELECT source,event_type,live_key,id,reading_order,record_hash
+                 FROM readings WHERE live_key IS NOT NULL
                ), located AS (
                  INSERT INTO core.live_locations
                    (material_id,record_offset,event_type,output_index,event_id,reading_order,record_hash)
                  SELECT material_id,record_offset,event_type,output_index,id,reading_order,record_hash
-                 FROM readings WHERE equivalence_key IS NULL
+                 FROM readings WHERE live_key IS NULL
                ), intervals AS ("#,
             r#")
                SELECT id AS "id!", event_type AS "event_type!", ts_orig, payload AS "payload!"

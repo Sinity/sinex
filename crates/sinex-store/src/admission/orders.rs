@@ -68,6 +68,7 @@ pub(super) async fn assign(
                 location.map(|l| l.0),
                 location.map(|l| l.1),
                 location.map(|l| l.2),
+                cast_position(event),
             ));
         }
         offered.push(key);
@@ -75,9 +76,17 @@ pub(super) async fn assign(
 
     let mut high = BTreeMap::new();
     if !requests.is_empty() {
-        let (sources, kinds, hashes, keys, materials, offsets, outputs) = requests
-            .into_iter()
-            .collect::<(Vec<_>, Vec<_>, Vec<_>, Vec<_>, Vec<_>, Vec<_>, Vec<_>)>();
+        let (sources, kinds, hashes, keys, materials, offsets, outputs, positions) =
+            requests.into_iter().collect::<(
+                Vec<_>,
+                Vec<_>,
+                Vec<_>,
+                Vec<_>,
+                Vec<_>,
+                Vec<_>,
+                Vec<_>,
+                Vec<_>,
+            )>();
         let rows = sqlx::query_file!(
             "src/admission/orders/floors.sql",
             &sources,
@@ -87,6 +96,7 @@ pub(super) async fn assign(
             &materials as &[Option<Uuid>],
             &offsets as &[Option<i64>],
             &outputs as &[Option<i64>],
+            &positions as &[Option<String>],
         )
         .fetch_all(&mut *conn)
         .await?;
