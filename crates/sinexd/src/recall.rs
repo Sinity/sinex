@@ -112,7 +112,13 @@ fn description(row: &Value) -> String {
     }
     row.to_string()
 }
-pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
+pub(crate) struct Sections {
+    pub all: Vec<Section<Recorded>>,
+    // The compiler ranks findings within each section and preserves section slots.
+    pub machine: Option<usize>,
+}
+
+pub(crate) fn sections(answer: &Value) -> Sections {
     let mut records = Vec::new();
     let mut machine = Vec::new();
     let zone = answer["resolved"]["zone"]
@@ -251,7 +257,10 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
                 absent: None,
             });
         }
-        return sections;
+        return Sections {
+            all: sections,
+            machine: None,
+        };
     }
     let absent = if records.is_empty() && machine.is_empty() {
         Some(
@@ -270,12 +279,16 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
             absent,
         });
     }
+    let machine_slot = sections.len();
     sections.push(Section {
         title: "Machine".into(),
         findings: machine,
         absent: None,
     });
-    sections
+    Sections {
+        all: sections,
+        machine: Some(machine_slot),
+    }
 }
 
 #[cfg(test)]

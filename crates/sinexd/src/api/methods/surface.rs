@@ -15,6 +15,17 @@ mod selection;
 mod steps;
 mod wait;
 
+pub(super) fn page_count(page: &sinex_model::query_reply::QueryPage) -> command_surface::Count {
+    command_surface::Count {
+        value: page.total as u64,
+        lower_bound: !page.total_exact,
+    }
+}
+
+pub(super) fn event_references(ids: impl IntoIterator<Item = sinex_model::EventId>) -> Vec<String> {
+    ids.into_iter().map(|id| format!("sinex:ev/{id}")).collect()
+}
+
 pub(crate) fn table(api: Api) -> command_surface::OperationTable {
     table_with(api, Arc::clone(sinex_commands::declarations()))
 }
@@ -263,12 +274,7 @@ impl steps::Line<'_> {
         } = selection;
         let count = population
             .as_ref()
-            .map_or(command_surface::Count::exact(shown), |page| {
-                command_surface::Count {
-                    value: page.total as u64,
-                    lower_bound: !page.total_exact,
-                }
-            });
+            .map_or(command_surface::Count::exact(shown), page_count);
         if let Some(cursor) = population
             .as_ref()
             .and_then(|page| page.page.cursor.as_ref())
@@ -294,10 +300,7 @@ impl steps::Line<'_> {
         let mut reply = RowsReply {
             repeat: accepted.is_some_and(|request| request.repeat),
             population,
-            references: event_ids
-                .into_iter()
-                .map(|id| format!("sinex:ev/{id}"))
-                .collect(),
+            references: event_references(event_ids.into_iter().map(sinex_model::EventId)),
             steps,
         };
         if self.caller.holds("sealed") {

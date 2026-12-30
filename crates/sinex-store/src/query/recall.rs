@@ -459,54 +459,7 @@ pub(super) fn input_filter() -> Expr {
     }))
 }
 
-fn record_reference(row: &Json) -> Result<Json> {
-    if let (Some(source), Some(kind), Some(key)) = (
-        row["source"].as_str(),
-        row["event_type"].as_str(),
-        row["key"].as_str(),
-    ) {
-        return Ok(serde_json::json!({"source":source,"event_type":kind,"key":key}));
-    }
-    if row["material"].is_string() && row["offset"].is_number() {
-        return Ok(
-            serde_json::json!({"material":row["material"],"offset":row["offset"],"output":row["output"],"event_type":row["event_type"]}),
-        );
-    }
-    row["id"]
-        .as_str()
-        .map(|id| serde_json::json!({"event":id}))
-        .ok_or_else(|| Error::Invalid("selected context has no record coordinates".into()))
-}
-
 impl Selection {
-    pub(super) fn to_stored(&self, source: &Source) -> Result<Json> {
-        Ok(match self {
-            Self::NoKnownSession => serde_json::json!({"kind":"no_session"}),
-            Self::NoKnownMark => serde_json::json!({"kind":"no_mark"}),
-            Self::Window {
-                from,
-                to,
-                inclusive,
-                session: None,
-            } => {
-                serde_json::json!({"kind":"window","from":from.to_string(),"to":to.to_string(),"inclusive":inclusive})
-            }
-            Self::Window {
-                session: Some(row), ..
-            } => {
-                if let Some(mark) = row.get("mark") {
-                    let radius = match source {
-                        Source::RecallMark { window, .. } => *window,
-                        _ => return Err(Error::Invalid("mark selection has no radius".into())),
-                    };
-                    serde_json::json!({"kind":"mark","around":record_reference(mark)?,"radius_seconds":radius})
-                } else {
-                    serde_json::json!({"kind":"session","around":record_reference(row)?})
-                }
-            }
-        })
-    }
-
     pub(super) fn around_ids(&self) -> Vec<uuid::Uuid> {
         let Self::Window {
             session: Some(row), ..

@@ -70,10 +70,14 @@ impl Api {
             .budget_tokens
             .resolve(Some(1200))
             .map_or(usize::MAX, |tokens| (tokens as usize).saturating_mul(4));
-        let (mut population, mut pack) = self
-            .recall_answer(caller, &text, page, self.context(), budget)
-            .await
-            .map_err(|error| error.in_query(&text))?;
+        let selected = {
+            let mut conn = self.acquire(caller).await?;
+            sinex_store::query::read_recall(&mut conn, text.trim(), &self.context(), &page)
+                .await
+                .map_err(|error| Error::from(error).in_query(&text))?
+        };
+        let mut pack = recall_pack(&selected, caller, budget)?;
+        let mut population = selected.answer;
         if caller.holds("sealed") {
             self.unseal_values(
                 population
@@ -85,20 +89,10 @@ impl Api {
             .await?;
         }
         let shown = population.rows.len() as u64;
-        let count = population.total as u64;
+        let count = super::surface::page_count(&population);
         let cursor = population.page.cursor.clone();
         let read_as = population.read_as.clone();
-        let references = population
-            .rows
-            .iter()
-            .filter_map(|row| {
-                row["id"]
-                    .as_str()?
-                    .parse::<uuid::Uuid>()
-                    .ok()
-                    .map(|id| format!("sinex:ev/{id}"))
-            })
-            .collect();
+        let references = super::surface::event_references(selected.event_ids);
         let mut answer = command_surface::Answer::ok(RowsReply {
             repeat: false,
             population: Some(population),
@@ -118,7 +112,7 @@ impl Api {
             .notes
             .push(sinex_protocol::DATA_NOTICE.into());
         answer.envelope.read_as = Some(read_as);
-        answer.envelope.count = Some(command_surface::Count::exact(count));
+        answer.envelope.count = Some(count);
         answer.envelope.shown = Some(shown);
         if let Some(cursor) = cursor {
             answer.envelope.next.push(command_surface::Next {
@@ -128,104 +122,55 @@ impl Api {
         }
         Ok(answer)
     }
+}
 
-    async fn recall_answer(
-        &self,
-        caller: &Caller,
-        text: &str,
-        page: Page,
-        ctx: Context,
-        budget: usize,
-    ) -> Result<(sinex_model::query_reply::QueryPage, Value)> {
-        let mut conn = self.acquire(caller).await?;
-        let text = text.trim();
-        let selected = sinex_store::query::read_recall(&mut conn, text, &ctx, &page).await?;
-        if selected.historical {
-            return self
-                .recall_preview(&mut conn, caller, selected, budget)
-                .await;
-        }
-        let read = selected.answer;
-        let answer = serde_json::to_value(&read)?;
-        let mut pack = json!({});
-        let parents: Vec<sinex_model::EventId> = read
-            .rows
-            .iter()
-            .filter_map(|row| row["id"].as_str()?.parse::<uuid::Uuid>().ok())
-            .map(sinex_model::EventId)
-            .collect();
-        let versions = sinex_store::derivations::producer_versions(&mut conn, &parents).await?;
-        let presentation = sinex_model::presentation::compile(
-            sinex_model::presentation::Context {
-                citation: None,
-                producer_versions: Some(versions.clone()),
-                title: if read.table == "events" {
-                    "Topic".into()
-                } else {
-                    "Recorded context".into()
-                },
-                evaluated_at: read.resolved.now.clone(),
-                as_of: read.resolved.commit_seq,
-                day_setting: format!("{} {}", read.resolved.day_start, read.resolved.zone),
-            },
-            crate::recall::sections(&answer),
-            budget,
-        );
-        pack["machine"] = json!({"read_as":presentation.context.as_of,
-            "sections":presentation.sections.iter().filter(|section| section.title=="Machine").collect::<Vec<_>>()});
-        pack["text"] = json!(presentation.markdown);
-        pack["presentation"] = json!(presentation);
-        pack["producer_versions"] = versions;
-        Ok((read, pack))
-    }
-
-    async fn recall_preview(
-        &self,
-        conn: &mut sqlx::PgConnection,
-        caller: &Caller,
-        selected: sinex_store::query::RecallRead,
-        budget: usize,
-    ) -> Result<(sinex_model::query_reply::QueryPage, Value)> {
-        let versions = sinex_store::derivations::producer_versions(conn, &selected.parents).await?;
-        let answer = serde_json::to_value(&selected.answer)?;
-        let mut pack = json!({});
-        let sections = crate::recall::sections(&answer);
-        let day_setting = format!(
-            "{} {}",
-            selected.answer.resolved.day_start, selected.answer.resolved.zone
-        );
-        let time_setting_version = blake3::hash(
-            serde_json::to_vec(&json!([
-                selected.answer.resolved.zone,
-                selected.answer.resolved.day_start
-            ]))?
-            .as_slice(),
-        )
+fn recall_pack(
+    selected: &sinex_store::query::RecallRead,
+    caller: &Caller,
+    budget: usize,
+) -> Result<Value> {
+    let read = &selected.answer;
+    let sections = crate::recall::sections(&serde_json::to_value(read)?);
+    let title = if selected.historical_parents.is_some() {
+        "Historical context preview"
+    } else if read.table == "events" {
+        "Topic"
+    } else {
+        "Recorded context"
+    };
+    let presentation = sinex_model::presentation::compile(
+        sinex_model::presentation::Context {
+            citation: None,
+            producer_versions: Some(selected.producer_versions.clone()),
+            title: title.into(),
+            evaluated_at: read.resolved.now.clone(),
+            as_of: read.resolved.commit_seq,
+            day_setting: format!("{} {}", read.resolved.day_start, read.resolved.zone),
+        },
+        sections.all,
+        budget,
+    );
+    let machine = sections.machine.map(|index| &presentation.sections[index]);
+    let mut pack = json!({
+        "machine":{"read_as":presentation.context.as_of, "sections":machine.as_slice()},
+        "text":presentation.markdown,
+        "presentation":presentation,
+        "producer_versions":selected.producer_versions,
+    });
+    if let Some(parents) = &selected.historical_parents {
+        let time_setting_version = blake3::hash(&serde_json::to_vec(&json!([
+            read.resolved.zone,
+            read.resolved.day_start
+        ]))?)
         .to_hex()
         .to_string();
-        let presentation = sinex_model::presentation::compile(
-            sinex_model::presentation::Context {
-                citation: None,
-                producer_versions: Some(versions.clone()),
-                title: "Historical context preview".into(),
-                evaluated_at: selected.answer.resolved.now.clone(),
-                as_of: selected.answer.resolved.commit_seq,
-                day_setting,
-            },
-            sections,
-            budget,
-        );
+        pack["machine"]["historical_preview"] = json!(true);
         pack["historical_preview"] = json!({"materialized":false,
             "reason":"Historical read contexts use an unmaterialized preview because their selected inputs can already be archived.",
-            "read_as":selected.answer.resolved.commit_seq,"zone":selected.answer.resolved.zone,
-            "day_start":selected.answer.resolved.day_start,"time_setting_version":time_setting_version,
+            "read_as":read.resolved.commit_seq,"zone":read.resolved.zone,
+            "day_start":read.resolved.day_start,"time_setting_version":time_setting_version,
             "grants":caller.grants.split(',').filter(|grant| !grant.is_empty()).collect::<Vec<_>>(),
-            "raw_citations":selected.parents.iter().map(|parent| format!("sinex:ev/{parent}")).collect::<Vec<_>>()});
-        pack["text"] = json!(presentation.markdown);
-        pack["machine"] = json!({"read_as":presentation.context.as_of,"historical_preview":true,
-            "sections":presentation.sections.iter().filter(|section| section.title=="Machine").collect::<Vec<_>>()});
-        pack["presentation"] = json!(presentation);
-        pack["producer_versions"] = versions;
-        Ok((selected.answer, pack))
+            "raw_citations":super::surface::event_references(parents.iter().copied())});
     }
+    Ok(pack)
 }

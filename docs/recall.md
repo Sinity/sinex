@@ -110,9 +110,14 @@ agents can add their own.
 
 The day pack's sections, each with its drill-down: data quality (coverage from the read model, expected sources only); activity composition with unallocated and unknown time; projects and episodes; outcomes and open work; rest and rhythm; machine incidents; "Worth a look", with the selection rule named on each line ([descriptions](higher-layer.md#descriptions-not-insights)); unresolved gaps. Time at the machine comes from presence, or is unknown; it is never reported as zero over a span with presence evidence. A historical day is read either as known then or recomputed from current readings, and says which; a failed rebuild leaves the previous pack, labelled with its day, revision and reason. A scheduled delivery of the day pack is a watch firing `at` a local time.
 
+Page references identify the selected events even when `fields` omits or
+renames `id`. A live page reports the producer versions behind those events.
+A group has no single event reference. The answer counts groups for grouped
+queries and marks a partial count as a lower bound.
+
 ### Historical previews
 
-`--at then` (or an explicit `as of`) reads its historical position through the usual query compiler and returns a labelled `historical_preview`: an on-request, unmaterialized presentation, because historical inputs can already be archived and a new live product cannot cite archived parents. The response carries the exact read position, evaluation clock, time-setting version, current grants, source account and raw event citations. Current visibility rules and permanent removal still apply; a historical position grants no additional access. A day pack can show what Sinex knew at the end of that day beside what it knows now, with the replays that changed it.
+`--at then` (or an explicit `as of`) reads its historical position through the usual query compiler and returns a labelled `historical_preview`: an on-request, unmaterialized presentation, because historical inputs can already be archived and a new live product cannot cite archived parents. The response carries the exact read position, evaluation clock, time-setting version, current grants, source account and raw event citations. The raw citations and producer versions cover the full selection across pages, including the mark or session that sets the window. Current visibility rules and permanent removal still apply; a historical position grants no additional access. A day pack can show what Sinex knew at the end of that day beside what it knows now, with the replays that changed it.
 
 ## Recall classes
 

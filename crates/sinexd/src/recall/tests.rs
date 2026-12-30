@@ -26,11 +26,9 @@ fn recall_presentation_uses_its_selected_zone_and_keeps_raw_utc_rows() {
     let parent = EventId::new();
     let answer = json!({"resolved":{"zone":"Europe/Warsaw"},"rows":[{"id":parent,"event_type":"command.executed","source":"synthetic.shell","when":"2026-09-14T08:00:00Z","payload":{"command":"synthetic command"}}]});
     let sections = sections(&answer);
-    let finding = &sections
-        .iter()
-        .find(|section| section.title == "Machine")
-        .unwrap()
-        .findings[0];
+    let machine = &sections.all[sections.machine.unwrap()];
+    assert_eq!(machine.title, "Machine");
+    let finding = &machine.findings[0];
     let Recorded::Observation {
         when: Some(when), ..
     } = finding
@@ -58,7 +56,7 @@ fn recall_budget_cuts_whole_lines_with_handles() {
                 as_of: 7,
                 day_setting: "04:00 UTC".into(),
             },
-            sections(&answer),
+            sections(&answer).all,
             budget,
         )
     };
@@ -95,8 +93,10 @@ fn topic_recall_groups_read_did_noted() {
         {"event_type":"outside.action","recall_class":"act","payload":{"text":"did second"}}
     ]});
     let groups = sections(&answer);
+    assert!(groups.machine.is_none());
     let descriptions = |title: &str| {
         groups
+            .all
             .iter()
             .find(|s| s.title == title)
             .unwrap()

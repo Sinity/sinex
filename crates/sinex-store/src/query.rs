@@ -751,11 +751,6 @@ async fn run_in_snapshot(
             "windows needs an ungrouped table query".into(),
         ));
     }
-    let capture_selection = recall_only
-        && query
-            .stages
-            .iter()
-            .any(|stage| matches!(stage, Stage::AsOf(_)));
     let scope = sqlx::query!(
         r#"SELECT current_user::text AS "user!", coalesce(current_setting('sinex.grants', true), '') AS "grants!""#,
     )
@@ -835,9 +830,7 @@ async fn run_in_snapshot(
             "recall".to_string()
         }
     };
-    let mut captured = None;
-    let mut selected_parents = Vec::new();
-    let mut selected_class = sinex_model::Class::Open;
+    let mut historical_parents = None;
     let (answer, event_ids) = match &query.source {
         Source::Walk { walk, reference } => {
             let options = match read_input {
@@ -980,27 +973,11 @@ async fn run_in_snapshot(
                     entry.as_object_mut().expect("class entry").remove("query");
                 }
             }
-            if capture_selection {
-                let (context, parents, class) = selected::capture(
-                    tx,
-                    text,
-                    execution.expect("recall template"),
-                    query,
-                    &read.ctx,
-                    read.seq,
-                    &scope.1,
-                    &selection,
-                    &as_events,
-                    &account,
-                )
-                .await?;
-                let mut context = context;
-                if let Some(definitions) = saved_context {
-                    context.definitions = definitions.clone();
-                }
-                captured = Some(context);
-                selected_parents = parents;
-                selected_class = class;
+            if recall_only && query.has_as_of() {
+                historical_parents = Some(
+                    selected::historical_parents(tx, &read.ctx, read.seq, &selection, &as_events)
+                        .await?,
+                );
             }
             let seq = read.seq;
             let ctx = read.ctx.clone();
@@ -1040,9 +1017,7 @@ async fn run_in_snapshot(
     Ok(selected::SelectedPage {
         answer,
         event_ids,
-        selection: captured,
-        parents: selected_parents,
-        class: selected_class,
+        historical_parents,
     })
 }
 

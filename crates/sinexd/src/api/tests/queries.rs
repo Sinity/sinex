@@ -49,6 +49,27 @@ async fn moment_notes_are_authored_material_records_recalled_by_number_and_visib
             note
         );
     }
+    // No activity matches. The historical mark still anchors the selection,
+    // but only for the reader who can see it.
+    let cut = sinex_store::query::current_seq(&mut w.reads.acquire().await.unwrap())
+        .await
+        .unwrap();
+    let marked = json!({"selection":format!("mark | where source = synthetic.missing | fields source | as of seq {cut}")});
+    let (_, latest) = read_event(&w, OPERATOR, citations[1].as_str().unwrap()).await;
+    let mark_id = event(&latest)["id"].as_str().unwrap();
+    let (_, anchored) = recall(&w, OPERATOR, marked.clone()).await;
+    assert_eq!(
+        pack(&anchored)["historical_preview"]["raw_citations"],
+        json!([format!("sinex:ev/{mark_id}")]),
+        "{anchored}"
+    );
+    let (_, hidden) = recall(&w, READ, marked).await;
+    assert_eq!(
+        pack(&hidden)["historical_preview"]["raw_citations"],
+        json!([]),
+        "{hidden}"
+    );
+    assert_eq!(pack(&hidden)["producer_versions"], json!([]));
     let (_, archived) = surface::rows_as(
         &w,
         OPERATOR,
@@ -316,6 +337,74 @@ async fn context_digest_keeps_the_latest_observation_of_each_source_beyond_the_p
         digest
             .iter()
             .any(|r| r["payload"]["command"] == "synthetic other source")
+    );
+}
+
+#[devkit::test]
+async fn recall_references_versions_and_counts_follow_subjects_across_projections(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    let events = (0..4)
+        .map(|i| {
+            let mut event = command("synthetic recall", i);
+            event.source = format!("synthetic.source{i}");
+            event
+        })
+        .collect();
+    admit_events(&w, events).await;
+    let (_, full) = recall(&w, READ, json!({"selection":"2026-09-14","page_size":1})).await;
+    let references = &full["value"]["references"];
+    assert_eq!(references.as_array().unwrap().len(), 1);
+    let versions = &pack(&full)["producer_versions"];
+    assert_eq!(versions.as_array().unwrap().len(), 1);
+    for fields in ["source", "source as id"] {
+        let (_, projected) = recall(
+            &w,
+            READ,
+            json!({"selection":format!("2026-09-14 | fields {fields}"),"page_size":1}),
+        )
+        .await;
+        assert_eq!(&projected["value"]["references"], references, "{projected}");
+        assert_eq!(&pack(&projected)["producer_versions"], versions);
+    }
+    let (_, grouped) = recall(
+        &w,
+        READ,
+        json!({"selection":"2026-09-14 | group by source | count","page_size":1}),
+    )
+    .await;
+    assert_eq!(grouped["value"]["references"], json!([]), "{grouped}");
+    assert_eq!(pack(&grouped)["producer_versions"], json!([]));
+    assert_eq!(grouped["value"]["population"]["total_exact"], false);
+    assert_eq!(
+        grouped["count"],
+        json!({"value":2,"lower_bound":true}),
+        "{grouped}"
+    );
+    let cut = full["value"]["population"]["resolved"]["commit_seq"]
+        .as_i64()
+        .unwrap();
+    let (_, preview) = recall(
+        &w,
+        READ,
+        json!({"selection":format!("2026-09-14 | fields source | as of seq {cut}"),"page_size":1}),
+    )
+    .await;
+    assert_eq!(&preview["value"]["references"], references);
+    assert_eq!(
+        pack(&preview)["historical_preview"]["raw_citations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(
+        pack(&preview)["producer_versions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
     );
 }
 
