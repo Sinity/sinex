@@ -720,7 +720,7 @@ async fn a_failed_sync_group_crossed_by_another_admission_stays_private_until_re
         .fetch_all(&mut *writer)
         .await
         .unwrap();
-    assert_eq!(catalog, [b.blob.clone()]);
+    assert_eq!(catalog, std::slice::from_ref(&b.blob));
     let end = std::fs::metadata(root.path().join(SEGMENT)).unwrap().len();
     let mut retry = writer.begin().await.unwrap();
     retry.register_unparsed(&a).await.unwrap();
