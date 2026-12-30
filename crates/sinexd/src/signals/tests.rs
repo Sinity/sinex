@@ -147,26 +147,76 @@ fn output(deliveries: Vec<::signals::Delivery>) -> ::signals::AdvanceOutput {
     }
 }
 
+async fn signal_api(
+    url: &str,
+    dir: &std::path::Path,
+    context: &crate::reader_context::ReaderContext,
+    config: &Config,
+) -> Api {
+    let (_stop, stop) = watch::channel(false);
+    Api {
+        reads: sqlx::PgPool::connect(url).await.unwrap(),
+        writer: Some(context.writer.clone()),
+        changes: None,
+        backup_copy: Default::default(),
+        backup_producers: None,
+        blobs: context.blobs.clone(),
+        zone: jiff::tz::TimeZone::get("UTC").unwrap(),
+        day_start: jiff::civil::Time::constant(4, 0, 0, 0),
+        derivations: crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),
+        agent_grants: vec![],
+        unlock: Default::default(),
+        host: "synthetic".into(),
+        source_config: Arc::new(crate::binding_runner::Config {
+            signals: Some(config.clone()),
+            ..Default::default()
+        }),
+        source_status: Default::default(),
+        sampler: Default::default(),
+        running_stages: Default::default(),
+        stop,
+        library_cache: dir.join("library-cache"),
+        library_roots: vec![],
+        sql_cursors: Default::default(),
+    }
+}
+
 async fn pulse_event(
     conn: &mut sqlx::PgConnection,
     writer: &crate::writer::WriterHandle,
     source: &str,
     pulse: i64,
 ) -> EventId {
-    use crate::writer::Priority;
-    use sinex_model::event_types::telemetry::SinexTelemetry;
-    use sinex_model::{
-        Batch, BatchKind, Event, MaterialId, Origin, ReadingOrder, RecordLocation, RecordOutcome,
-        RunId,
-    };
-
-    let mut event = Event::build(
-        &SinexTelemetry {
+    telemetry_event(
+        conn,
+        writer,
+        source,
+        sinex_model::RunId::new(),
+        sinex_store::telemetry::Sample {
             component: "source".into(),
             name: source.into(),
             sampled_at: timestamp(pulse).unwrap(),
             measures: Default::default(),
         },
+    )
+    .await
+}
+
+async fn telemetry_event(
+    conn: &mut sqlx::PgConnection,
+    writer: &crate::writer::WriterHandle,
+    source: &str,
+    run: sinex_model::RunId,
+    sample: sinex_store::telemetry::Sample,
+) -> EventId {
+    use crate::writer::Priority;
+    use sinex_model::{
+        Batch, BatchKind, Event, MaterialId, Origin, ReadingOrder, RecordLocation, RecordOutcome,
+    };
+
+    let pulse = millis(sample.sampled_at).unwrap();
+    let mut event = Event::build(
+        &sample,
         source,
         Origin::Record {
             location: RecordLocation {
@@ -193,7 +243,7 @@ async fn pulse_event(
         .submit(
             Priority::Live,
             Batch {
-                run: RunId::new(),
+                run,
                 kind: BatchKind::Api {
                     actor: "test".into(),
                 },
@@ -364,32 +414,8 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
         .unwrap();
 
     let config = config(false);
-    let (_stop, stop) = watch::channel(false);
-    let api = Api {
-        reads: sqlx::PgPool::connect(&url).await.unwrap(),
-        writer: Some(context.writer.clone()),
-        changes: None,
-        backup_copy: Default::default(),
-        backup_producers: None,
-        blobs: context.blobs.clone(),
-        zone: jiff::tz::TimeZone::get("UTC").unwrap(),
-        day_start: jiff::civil::Time::constant(4, 0, 0, 0),
-        derivations: crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),
-        agent_grants: vec![],
-        unlock: Default::default(),
-        host: "synthetic".into(),
-        source_config: Arc::new(crate::binding_runner::Config {
-            signals: Some(config.clone()),
-            ..Default::default()
-        }),
-        source_status: Default::default(),
-        sampler: Default::default(),
-        running_stages: Default::default(),
-        stop,
-        library_cache: dir.path().join("library-cache"),
-        library_roots: vec![],
-        sql_cursors: Default::default(),
-    };
+    let api = signal_api(&url, dir.path(), &context, &config).await;
+    let conn = &mut context.read_conn;
     let run = sinex_store::runs::start(
         conn,
         &sinex_store::runs::Manifest {
@@ -1248,32 +1274,7 @@ async fn slow_outlet_does_not_hold_the_writer_and_unknown_attempt_is_not_resent_
         "deadline_ms":1000}
     }))
     .unwrap();
-    let (_stop, stop) = watch::channel(false);
-    let api = Api {
-        reads: sqlx::PgPool::connect(&url).await.unwrap(),
-        writer: Some(context.writer.clone()),
-        changes: None,
-        backup_copy: Default::default(),
-        backup_producers: None,
-        blobs: context.blobs.clone(),
-        zone: jiff::tz::TimeZone::get("UTC").unwrap(),
-        day_start: jiff::civil::Time::constant(4, 0, 0, 0),
-        derivations: crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),
-        agent_grants: vec![],
-        unlock: Default::default(),
-        host: "synthetic".into(),
-        source_config: Arc::new(crate::binding_runner::Config {
-            signals: Some(config.clone()),
-            ..Default::default()
-        }),
-        source_status: Default::default(),
-        sampler: Default::default(),
-        running_stages: Default::default(),
-        stop,
-        library_cache: dir.path().join("library-cache"),
-        library_roots: vec![],
-        sql_cursors: Default::default(),
-    };
+    let api = signal_api(&url, dir.path(), &context, &config).await;
     let calendar = calendar();
     let host = Host {
         api: &api,
@@ -1824,4 +1825,109 @@ fn authored_rule_replaces_shipped_and_withdrawal_restores_it() {
     assert!(!state.rules.contains_key(&key));
     tick_source(&mut state, &watch, 3, &BTreeMap::new());
     assert!(state.rules.contains_key(&key));
+}
+
+/// Drive the same snapshot reader, host policy and durable writer as the daemon.
+/// A sample for the same filesystem on another host must not clear our warning.
+#[devkit::test]
+async fn committed_disk_warnings_follow_the_local_host_across_restart(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_store::{runs, telemetry::Sample};
+    let url = db.url(None);
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = crate::reader_context::ReaderContext::open_with_keys(
+        &url,
+        dir.path(),
+        crate::dirty_keys::Registered::new(
+            &[],
+            sinex_model::time_settings::TimeSettings::new("UTC", 4, 0).unwrap(),
+        ),
+        false,
+    )
+    .await
+    .unwrap();
+    let config = config(false);
+    let api = signal_api(&url, dir.path(), &context, &config).await;
+    let conn = &mut context.read_conn;
+    sinex_store::registry::write_sources(conn, &crate::catalog::registry_sources())
+        .await
+        .unwrap();
+    let capture = runs::Manifest {
+        name: Sample::EVENT_TYPE,
+        kind: "source",
+        version: "1",
+        build: "synthetic",
+        emits: &[Sample::EVENT_TYPE],
+    };
+    let local = runs::start(conn, &capture, &api.host).await.unwrap();
+    let other = runs::start(conn, &capture, "other").await.unwrap();
+    let run = runs::start(
+        conn,
+        &runs::Manifest {
+            name: DELIVERIES,
+            kind: "derivation",
+            version: "1",
+            build: "synthetic",
+            emits: &[DeliveryRecorded::EVENT_TYPE],
+        },
+        &api.host,
+    )
+    .await
+    .unwrap();
+    let calendar = calendar();
+    let host = Host {
+        api: &api,
+        config: &config,
+        calendar: &calendar,
+        settings_identity: "synthetic",
+        run,
+    };
+    let start = millis(Timestamp::now()).unwrap() - 10_000;
+    let mut expected = Vec::new();
+    for (i, (owner, days, decision)) in [
+        (local, 15, None),
+        (local, 13, Some("passive")),
+        (other, 16, None),
+        (local, 12, None),
+        (local, 2, Some("show")),
+        (local, 1, None),
+        (local, 16, None),
+        (local, 13, Some("passive")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = start + i as i64 * 1000;
+        let id = telemetry_event(
+            conn,
+            &context.writer,
+            Sample::EVENT_TYPE,
+            owner,
+            Sample {
+                component: "filesystem".into(),
+                name: "7".into(),
+                sampled_at: timestamp(at).unwrap(),
+                measures: BTreeMap::from([("seconds_left".into(), f64::from(days) * 86400.)]),
+            },
+        )
+        .await;
+        // Forget all process state between samples, just as on restart.
+        step(&host, false, false, &mut BTreeMap::new(), &mut None, || {
+            timestamp(at).unwrap()
+        })
+        .await
+        .unwrap();
+        if let Some(decision) = decision {
+            expected.push((decision.to_owned(), vec![id.0]));
+        }
+        let actual: Vec<(String, Vec<uuid::Uuid>)> = sqlx::query_as(
+            "SELECT payload#>>'{delivery,decision,decision}', core.event_parent_ids(id)
+             FROM core.events WHERE event_type='signal.delivery' ORDER BY commit_seq",
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(actual, expected, "sample {i}");
+    }
 }

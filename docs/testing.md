@@ -224,6 +224,7 @@ one changes:
   at the same sequence even when the original dump contains the cursor key.
   A fresh cursor works and the enduring store identity and wrapped key survive
   (`legacy_restore_refuses_a_cursor_from_a_divergent_history`).
+- Disk warnings use committed samples from the local host. Reopening the evaluator keeps the original evidence, fires once per threshold and rearms after recovery (`committed_disk_warnings_follow_the_local_host_across_restart`, `storage_crossings_reach_the_host_once_and_rearm_on_recovery`).
 - One writer: a second claim is refused (`only_one_connection_can_claim_the_writer`).
 - A crash at every point between segment append, sync, commit and truncate leaves no committed row citing missing bytes, and a normal restart reaches the uninterrupted run's state (`sinexd/tests/integration/crash.rs`: `synced_uncommitted_segment_tail_is_truncated_on_restart`, `partial_segment_append_recovers_without_advancing_its_cursor`, the `stage_killed_*`, `replay_killed_*` and `publisher_killed_*` cases).
 - A frame from the ingress is admitted in one transaction and acknowledged once (`materials_then_events_are_admitted_and_acknowledged_once`). While the daemon stays up, one lost publish, acknowledgment, hint or fetch, or one failed admission transaction, leaves every frame one outcome with its bytes readable (`one_lost_command_or_failed_transaction_leaves_each_frame_one_outcome`).
