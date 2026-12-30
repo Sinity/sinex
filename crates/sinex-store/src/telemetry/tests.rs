@@ -3,6 +3,60 @@ use sqlx::Executor;
 use std::time::Duration;
 
 #[devkit::test]
+async fn one_sample_visits_the_dirty_queue_at_most_once(db: devkit::pg::TestDatabase) {
+    // The sample and the statistics flush use the same private backend.
+    async fn visits(conn: &mut PgConnection) -> i64 {
+        conn.execute("SELECT pg_stat_force_next_flush()")
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT seq_tup_read + coalesce((SELECT sum(idx_tup_read)::bigint
+             FROM pg_stat_user_indexes WHERE relid=t.relid), 0)
+             FROM pg_stat_user_tables t WHERE relid='derivation.dirty'::regclass",
+        )
+        .fetch_one(conn)
+        .await
+        .unwrap()
+    }
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    for name in ["busy", "other", "empty"] {
+        crate::registry::register_derivation(
+            &mut conn,
+            &crate::registry::Derivation {
+                name: name.into(),
+                kind: "keyed",
+                version: 1,
+                inputs: vec![],
+                outputs: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO derivation.dirty (derivation, key, first_dirty_seq, last_dirty_seq)
+         SELECT 'busy', to_jsonb(i), i, 1024 FROM generate_series(3, 1024) i
+         UNION ALL VALUES ('other', '1'::jsonb, 2, 4), ('paused', '1'::jsonb, 1, 1)",
+    )
+    .await
+    .unwrap();
+    let before = visits(&mut conn).await;
+    let pending = read(&mut conn, None, &[]).await.unwrap();
+    let visited = visits(&mut conn).await - before;
+    assert!(
+        (1023..=1024).contains(&visited),
+        "{visited} dirty keys visited"
+    );
+    let measures = |name| &pending.iter().find(|r| r.name == name).unwrap().measures;
+    assert_eq!(measures("busy")[DIRTY_KEYS], 1022.0);
+    assert_eq!(measures("busy")[OLDEST_DIRTY], 3.0);
+    assert_eq!(measures("other")[OLDEST_DIRTY], 2.0);
+    assert_eq!(measures("empty")[DIRTY_KEYS], 0.0);
+    assert!(!measures("empty").contains_key(OLDEST_DIRTY));
+    assert!(!pending.iter().any(|r| r.name == "paused"));
+}
+
+#[devkit::test]
 async fn a_sample_keeps_one_snapshot_while_admission_commits(db: devkit::pg::TestDatabase) {
     let url = db.url(None);
     let mut writer = PgConnection::connect(&url).await.unwrap();

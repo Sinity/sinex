@@ -102,16 +102,22 @@ pub async fn read(
             ],
         ),
     ];
+    // A paused derivation can hold most of the queue. Read that backlog
+    // once for the whole sample, including the oldest pending position.
     let derivations = sqlx::query!(
         r#"SELECT d.name AS "name!",
-             (SELECT count(*) FROM derivation.dirty k WHERE k.derivation = d.name) AS "dirty!",
+             coalesce(k.dirty, 0) AS "dirty!",
              (SELECT count(*) FROM derivation.waiting w WHERE w.derivation = d.name) AS "waiting!",
              (SELECT count(*) FROM derivation.refusals f WHERE f.derivation = d.name) AS "refused!",
              (SELECT count(*) FROM core.operations o WHERE o.kind = 'derivation_recompute'
                 AND o.result IS NULL AND o.scope->>'derivation' = d.name) AS "recomputes!",
-             (SELECT min(k.first_dirty_seq) FROM derivation.dirty k WHERE k.derivation = d.name) AS oldest_dirty,
+             k.oldest_dirty AS "oldest_dirty?",
              coalesce(p.commit_seq, 0) AS "position!"
            FROM registry.derivations d
+             LEFT JOIN (
+               SELECT derivation, count(*) AS dirty, min(first_dirty_seq) AS oldest_dirty
+               FROM derivation.dirty GROUP BY derivation
+             ) k ON k.derivation = d.name
              LEFT JOIN core.consumer_positions p ON p.consumer = 'derivation/' || d.name
            ORDER BY d.name"#,
     )

@@ -48,7 +48,7 @@ Each derivation declares:
 
 A supplied daemon configuration names every built derivation explicitly as enabled or disabled; missing names are refused together. With no configuration file the daemon runs no derivations. The NixOS deployment enables each derivation by default and writes every choice. Empty tag rules omit the tag applier from the running set.
 
-A derivation turned off is paused, not absent. Admission marks the keys of every keyed derivation the build has, whether the runner computes it or not, so the keys whose inputs arrive while a derivation is off wait as dirty keys and are computed when it runs again. A per-event derivation resumes from its saved position.
+A derivation turned off is paused, not absent. Admission marks the keys of every keyed derivation the build has, whether the runner computes it or not, so the keys whose inputs arrive while a derivation is off wait as dirty keys and are computed when it runs again. Keeping those keys preserves exactly which work to resume, including changes to old inputs. A status or telemetry sample counts pending keys and finds their oldest position in one pass over the queue. Its cost grows with the total number of pending keys, including paused work. A per-event derivation resumes from its saved position.
 
 Registration is validated at start. Unknown types, dependency cycles and unimplemented operations refuse to start the runner, naming the derivation and the reason. Derivations run in dependency order.
 
