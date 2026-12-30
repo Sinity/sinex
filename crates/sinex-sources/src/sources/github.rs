@@ -300,8 +300,8 @@ fn issue(repository: &str, item: &Map<String, Value>) -> Result<GithubRecord, Re
 }
 
 /// How far a list ordered by update time was read: the newest update read,
-/// and the items read at exactly that time (GitHub's times are whole seconds,
-/// and `since` includes its own second).
+/// and the items read at exactly that time. REST `since` is exclusive, so
+/// read the newest whole second again and suppress only known identities.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Since {
     pub at: Option<Timestamp>,
@@ -837,6 +837,7 @@ impl Github {
     ) -> Result<(Since, Vec<Value>), DriverError> {
         let mut traversed = previous.clone();
         let mut issues = Vec::new();
+        let mut emitted = BTreeSet::new();
         let mut next = Some(url);
         let mut seen = BTreeSet::new();
         while let Some(url) = next {
@@ -847,11 +848,12 @@ impl Github {
             for item in array(&page, "REST list")? {
                 let number = item_number(item, "number")?;
                 let updated = item_time(item, "updated_at")?;
-                if traversed.is_new(number, updated) {
-                    traversed.advance(number, updated);
-                    if item.get("pull_request").is_none() {
-                        issues.push(item.clone());
-                    }
+                traversed.advance(number, updated);
+                if item.get("pull_request").is_none()
+                    && previous.is_new(number, updated)
+                    && emitted.insert((number, updated))
+                {
+                    issues.push(item.clone());
                 }
             }
             next = link;
@@ -1033,7 +1035,13 @@ impl Github {
             "{}/repos/{repository}/issues?state=all&sort=updated&direction=asc&per_page=100",
             self.api
         );
-        if let Some(at) = position.issues.at {
+        // An issue can first appear in the same second as a pull request
+        // from the previous ask. If subtraction underflows, omit the bound.
+        if let Some(at) = position
+            .issues
+            .at
+            .and_then(|at| Timestamp::from_unix_ns(at.unix_ns().checked_sub(1_000_000_000)?).ok())
+        {
             // RFC 3339 in UTC (`...Z`): nothing in it needs escaping.
             let at =
                 serde_json::to_value(at).map_err(|error| DriverError::Read(error.to_string()))?;

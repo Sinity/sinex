@@ -382,7 +382,7 @@ fn asks_follow_what_changed() {
         .map(|a| a.path.clone())
         .collect::<Vec<_>>();
     assert!(
-        issues[1].ends_with("&since=2026-01-01T09:00:00Z"),
+        issues[1].ends_with("&since=2026-01-01T08:59:59Z"),
         "{issues:?}"
     );
 
@@ -420,10 +420,16 @@ fn rest_only_pull_requests_advance_after_complete_pages_and_keep_timestamp_ties(
             }
             return ok(json!([pr]));
         }
-        if request.path.contains("&since=") {
+        if let Some((_, since)) = request.path.split_once("&since=") {
+            // Once the PR-only poll has finished, issues at its exact update
+            // time become visible. REST returns strictly newer rows.
             let mut newer = pr.clone();
             newer["updated_at"] = json!("2026-01-01T10:00:00Z");
-            return ok(json!([pr, issue(3), issue(4), newer]));
+            let visible = [pr, issue(3), issue(3), issue(4), newer]
+                .into_iter()
+                .filter(|item| item["updated_at"].as_str().unwrap() > since)
+                .collect();
+            return ok(Value::Array(visible));
         }
         pr["number"] = json!(6);
         pr["updated_at"] = json!("2026-01-01T08:30:00Z");
@@ -466,8 +472,8 @@ fn rest_only_pull_requests_advance_after_complete_pages_and_keep_timestamp_ties(
     assert_eq!(starts.len(), 4);
     assert!(!starts[0].contains("&since="));
     assert_eq!(starts[0], starts[1]);
-    assert!(starts[2].ends_with("&since=2026-01-01T09:00:00Z"));
-    assert!(starts[3].ends_with("&since=2026-01-01T10:00:00Z"));
+    assert!(starts[2].ends_with("&since=2026-01-01T08:59:59Z"));
+    assert!(starts[3].ends_with("&since=2026-01-01T09:59:59Z"));
     assert_eq!(
         requests
             .iter()
