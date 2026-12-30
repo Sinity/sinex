@@ -120,3 +120,17 @@ fn corrupt_stored_bytes_are_a_refused_input_and_io_stays_retryable() {
         sinex_derivations::ComputationError::Unavailable(_)
     ));
 }
+
+#[test]
+fn status_shows_only_the_fixed_stage_of_a_source_read_error() {
+    use sinex_source_core::DriverError;
+    let read = || DriverError::Read("synthetic private URL and response".into());
+    assert_eq!(Error::from(read()).category(), "source read failed");
+    let staged = read()
+        .at_stage("GitHub issue listing")
+        .at_stage("GitHub poll");
+    assert_eq!(
+        Error::from(staged).category(),
+        "GitHub issue listing failed"
+    );
+}

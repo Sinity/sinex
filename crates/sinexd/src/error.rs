@@ -156,6 +156,7 @@ impl Error {
             Self::Io(source)
             | Self::File { source, .. }
             | Self::Source(DriverError::Io { source, .. }) => return source.kind().to_string(),
+            Self::Source(DriverError::ReadAt { stage, .. }) => return format!("{stage} failed"),
             Self::Source(DriverError::Cursor(_)) => "invalid saved cursor",
             Self::Source(DriverError::Carry(_)) => "invalid parser carry",
             Self::Source(DriverError::InvalidMaterial(_)) => "invalid material",

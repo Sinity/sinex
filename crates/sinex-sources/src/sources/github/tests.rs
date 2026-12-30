@@ -395,6 +395,89 @@ fn asks_follow_what_changed() {
 }
 
 #[devkit::test]
+fn rest_only_pull_requests_advance_after_complete_pages_and_keep_timestamp_ties() {
+    let second_page = Arc::new(std::sync::OnceLock::<String>::new());
+    let link = second_page.clone();
+    let attempts = AtomicUsize::new(0);
+    let (url, asked) = serve(move |request| {
+        if request.path == "/graphql" {
+            return ok(json!({"data":{"repository":{"pullRequests":{
+                "pageInfo":{"hasNextPage":false}, "nodes":[]
+            }}}}));
+        }
+        if request.path.starts_with("/repos/o/r/actions/runs") {
+            return ok(json!({"workflow_runs":[]}));
+        }
+        let mut pr = issue(7);
+        pr["pull_request"] = json!({});
+        if request.path == "/issues-page-two" {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                return (
+                    500,
+                    Vec::new(),
+                    json!({"message":"private response"}).to_string(),
+                );
+            }
+            return ok(json!([pr]));
+        }
+        if request.path.contains("&since=") {
+            let mut newer = pr.clone();
+            newer["updated_at"] = json!("2026-01-01T10:00:00Z");
+            return ok(json!([pr, issue(3), issue(4), newer]));
+        }
+        pr["number"] = json!(6);
+        pr["updated_at"] = json!("2026-01-01T08:30:00Z");
+        (
+            200,
+            vec![("link", format!("<{}>; rel=\"next\"", link.get().unwrap()))],
+            json!([pr]).to_string(),
+        )
+    });
+    second_page.set(format!("{url}/issues-page-two")).unwrap();
+    let mut reader = ApiCursor { api: github(&url) };
+    assert!(matches!(
+        reader.poll(&Value::Null),
+        Err(DriverError::ReadAt {
+            stage: "GitHub issue listing",
+            ..
+        })
+    ));
+    let first = reader.poll(&Value::Null).unwrap();
+    assert!(first.material.is_none());
+    let before = cursor(&first);
+    assert_eq!(before["api"]["issues"]["read_at"], json!([7]));
+    assert!(before["api"]["pull_requests"]["at"].is_null());
+    let second = reader.poll(&before).unwrap();
+    assert_eq!(kinds(&records(&second)), ["issue", "issue"]);
+    let material = second.material.as_ref().unwrap();
+    assert_eq!(
+        (material.cursor_at)(material.records[0].1).unwrap()["api"],
+        before["api"]
+    );
+    let after = cursor(&second);
+    assert_eq!(after["api"]["issues"]["at"], json!("2026-01-01T10:00:00Z"));
+    assert!(reader.poll(&after).unwrap().material.is_none());
+    let requests = asked.lock().unwrap();
+    let starts: Vec<_> = requests
+        .iter()
+        .filter(|r| r.path.starts_with("/repos/o/r/issues"))
+        .map(|r| r.path.as_str())
+        .collect();
+    assert_eq!(starts.len(), 4);
+    assert!(!starts[0].contains("&since="));
+    assert_eq!(starts[0], starts[1]);
+    assert!(starts[2].ends_with("&since=2026-01-01T09:00:00Z"));
+    assert!(starts[3].ends_with("&since=2026-01-01T10:00:00Z"));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.path == "/issues-page-two")
+            .count(),
+        2
+    );
+}
+
+#[devkit::test]
 fn the_interval_holds_asks() {
     let (url, asked) = serve(|_| (500, Vec::new(), String::new()));
     let mut github = github(&url);
@@ -476,7 +559,11 @@ fn malformed_lists_and_page_information_are_errors() {
             .is_err()
     );
     assert!(github.open_checks("synthetic", "o", "r").is_err());
-    assert!(github.list("synthetic", format!("{url}/issues")).is_err());
+    assert!(
+        github
+            .issues("synthetic", format!("{url}/issues"), &Since::default())
+            .is_err()
+    );
     assert!(github.runs("synthetic", "o/r", None).is_err());
     let mut seen = BTreeSet::new();
     assert!(
@@ -500,7 +587,11 @@ fn pagination_never_sends_the_token_to_another_api() {
     let github = github("https://api.github.com");
     assert!(
         github
-            .list("synthetic-secret", format!("{url}/issues"))
+            .issues(
+                "synthetic-secret",
+                format!("{url}/issues"),
+                &Since::default()
+            )
             .is_err()
     );
     assert!(asked.lock().unwrap().is_empty());

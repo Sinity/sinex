@@ -54,6 +54,10 @@ pub enum DriverError {
     /// service's answer it cannot use, a database file it cannot query.
     #[error("{0}")]
     Read(String),
+    /// A fixed description for unclassified status. The detail can contain
+    /// private paths, URLs or response text and belongs only to the caller.
+    #[error("{stage}: {detail}")]
+    ReadAt { stage: &'static str, detail: String },
     #[error("stored cursor does not decode: {0}")]
     Cursor(String),
     #[error("content store: {0}")]
@@ -69,6 +73,14 @@ impl From<std::io::Error> for DriverError {
 }
 
 impl DriverError {
+    /// Label a plain read error without erasing a more specific cause.
+    pub fn at_stage(self, stage: &'static str) -> Self {
+        match self {
+            Self::Read(detail) => Self::ReadAt { stage, detail },
+            other => other,
+        }
+    }
+
     /// A file error at `path`.
     pub fn file(path: impl AsRef<std::path::Path>, source: std::io::Error) -> Self {
         Self::Io {

@@ -12,7 +12,8 @@
 //! update the previous ask read; their reviews and checks are paged to the
 //! end. Checks can finish without the pull request changing, so the open pull
 //! requests' checks are asked for at every ask and recorded when they differ
-//! from the last recorded ones. Issues come from the REST API by update time.
+//! from the last recorded ones. The REST issue list advances by update time
+//! across both issues and pull requests. Only issues emit records from it.
 //! Workflow runs come newest first, down to the oldest run that was
 //! unfinished at the previous ask; a run is recorded when its attempt, status
 //! or update time changes. A re-run of a run older than that is seen through
@@ -825,20 +826,37 @@ impl Github {
         }
     }
 
-    /// Every page of a REST list.
-    fn list(&self, token: &str, url: String) -> Result<Vec<Value>, DriverError> {
-        let mut out = Vec::new();
+    /// The REST issues endpoint includes pull requests. They count toward
+    /// traversal even though GraphQL owns their records. Keep the candidate
+    /// cursor local until every page has been read and validated.
+    fn issues(
+        &self,
+        token: &str,
+        url: String,
+        previous: &Since,
+    ) -> Result<(Since, Vec<Value>), DriverError> {
+        let mut traversed = previous.clone();
+        let mut issues = Vec::new();
         let mut next = Some(url);
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         while let Some(url) = next {
             if !seen.insert(url.clone()) {
                 return Err(DriverError::Read("GitHub repeated a page URL".into()));
             }
             let (page, link) = self.get(token, &url)?;
-            out.extend(array(&page, "REST list")?.iter().cloned());
+            for item in array(&page, "REST list")? {
+                let number = item_number(item, "number")?;
+                let updated = item_time(item, "updated_at")?;
+                if traversed.is_new(number, updated) {
+                    traversed.advance(number, updated);
+                    if item.get("pull_request").is_none() {
+                        issues.push(item.clone());
+                    }
+                }
+            }
             next = link;
         }
-        Ok(out)
+        Ok((traversed, issues))
     }
 
     /// Workflow runs, newest first, down to the first page reaching below
@@ -947,7 +965,7 @@ impl Api for Github {
                 *wait = Some(deadline);
             }
         }
-        let records = result?;
+        let records = result.map_err(|error| error.at_stage("GitHub poll"))?;
         Ok(Page {
             records,
             next: json!(position),
@@ -974,7 +992,9 @@ impl Github {
         })?;
         let mut records = Vec::new();
 
-        let pull_requests = self.pull_requests(&token, owner, name, &position.pull_requests)?;
+        let pull_requests = self
+            .pull_requests(&token, owner, name, &position.pull_requests)
+            .map_err(|error| error.at_stage("GitHub pull request listing"))?;
         let mut checked = BTreeMap::new();
         for node in &pull_requests {
             let number = item_number(node, "number")?;
@@ -985,7 +1005,10 @@ impl Github {
             records.push(record("pull_request", &repository, json!({"item": node})));
         }
         let mut open_checks = BTreeMap::new();
-        for node in self.open_checks(&token, owner, name)? {
+        for node in self
+            .open_checks(&token, owner, name)
+            .map_err(|error| error.at_stage("GitHub open checks"))?
+        {
             let number = item_number(&node, "number")?;
             let hash = checks_hash(&node);
             let recorded = checked.get(&number).or(position.open_checks.get(&number));
@@ -1016,16 +1039,12 @@ impl Github {
                 serde_json::to_value(at).map_err(|error| DriverError::Read(error.to_string()))?;
             url.push_str(&format!("&since={}", at.as_str().unwrap_or_default()));
         }
-        for item in self.list(&token, url)? {
-            if item.get("pull_request").is_some() {
-                continue;
-            }
-            let number = item_number(&item, "number")?;
-            let updated = item_time(&item, "updated_at")?;
-            if position.issues.is_new(number, updated) {
-                position.issues.advance(number, updated);
-                records.push(record("issue", &repository, json!({"item": item})));
-            }
+        let (traversed, issues) = self
+            .issues(&token, url, &position.issues)
+            .map_err(|error| error.at_stage("GitHub issue listing"))?;
+        position.issues = traversed;
+        for item in issues {
+            records.push(record("issue", &repository, json!({"item": item})));
         }
 
         // A run below the floor is finished, and can still get a new attempt
@@ -1034,7 +1053,9 @@ impl Github {
             let window = i128::try_from(RERUN_WINDOW.as_nanos()).ok()?;
             Timestamp::from_unix_ns(floor.unix_ns().checked_sub(window)?).ok()
         });
-        let runs = self.runs(&token, &repository, walk_floor)?;
+        let runs = self
+            .runs(&token, &repository, walk_floor)
+            .map_err(|error| error.at_stage("GitHub workflow listing"))?;
         let mut states = BTreeMap::new();
         let mut unfinished: Option<Timestamp> = None;
         let mut newest = position.runs.floor;
