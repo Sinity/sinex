@@ -1406,12 +1406,16 @@ async fn a_configuration_refusal_reconnects_and_recovers_the_saved_batch() {
     })
     .await;
     assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 2);
-    assert!(
-        Position::load(&positions, &binding.name)
-            .unwrap()
-            .cursor
-            .is_null()
-    );
+    // A poll can see the empty segment between creation and the first
+    // append. It may remember that segment, but no bytes or material.
+    let cursor = Position::load(&positions, &binding.name).unwrap().cursor;
+    assert!(cursor.is_null() || cursor["segment"] == 0, "{cursor}");
+    assert!(cursor["last_material"].is_null(), "{cursor}");
+    let offset = || {
+        let cursor = Position::load(&positions, &binding.name).unwrap().cursor;
+        sinex_source_core::drivers::spool_health::line_offset(&cursor)
+    };
+    assert_eq!(offset(), 0, "{cursor}");
     assert!(
         !order
             .lock()
@@ -1420,13 +1424,7 @@ async fn a_configuration_refusal_reconnects_and_recovers_the_saved_batch() {
             .any(|frame| matches!(frame, Ingress::Events { .. }))
     );
     release_events.send(true).unwrap();
-    wait_for_daemon(&mut running, &mut ingress, || {
-        !Position::load(&positions, &binding.name)
-            .unwrap()
-            .cursor
-            .is_null()
-    })
-    .await;
+    wait_for_daemon(&mut running, &mut ingress, || offset() > 0).await;
     std::fs::write(spool.join("finished"), b"").unwrap();
     wait_for_daemon(&mut running, &mut ingress, || spool.join("paused").exists()).await;
     let segment = spool.join("000000000000.stream");
@@ -1453,12 +1451,7 @@ async fn a_configuration_refusal_reconnects_and_recovers_the_saved_batch() {
     })
     .await;
     assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 2);
-    assert!(
-        !Position::load(&positions, &binding.name)
-            .unwrap()
-            .cursor
-            .is_null()
-    );
+    assert_eq!(offset(), captured_bytes);
     {
         let frames = order.lock().unwrap();
         assert!(frames.iter().any(|frame| frame.frame().contains("/retry/")));
