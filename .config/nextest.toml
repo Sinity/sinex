@@ -24,3 +24,10 @@ slow-timeout = { period = "60s" }
 [[profile.default.overrides]]
 filter = "test(/(every_moved_read_command_has_a_line|shipped_source_checkpoint_size_tracks_sources_not_observations)$/)"
 junit.store-success-output = true
+
+# A copied history needs two full admissions before the comparison ends.
+# At the one-second target the 100 sequential live waits alone can use
+# nearly all of the ordinary two-minute timeout. Keep synthetic tests bounded.
+[[profile.default.overrides]]
+filter = "test(/::paired_live_admission_on_copied_(part|atuin)$/)"
+slow-timeout = { period = "60s" }

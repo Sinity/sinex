@@ -457,9 +457,9 @@ performance is measured, never asserted: no test checks elapsed time.
 
 ### Live admission during split replay
 
-The daemon test `paired_live_admission_during_split_replay` exercises the
-real writer against two disposable PostgreSQL databases. Both start with
-the same zsh history part. A second binding submits 100 one-command source
+The paired admission tests run the real writer against two disposable
+PostgreSQL databases. Both start with the same zsh or Atuin history part.
+A second binding submits 100 one-command source
 batches, one outstanding at a time, first alone and then from the start of
 the first replay transaction. The batch limit is the reading count divided
 by 101, rounded down, so a normal part has at least 101 turns. The test
@@ -479,8 +479,16 @@ SINEX_TEST_HISTORY_DIR=/path/to/private-copy agentctl job start \
   -E 'test(paired_live_admission_on_copied_part)'
 ```
 
+To replay Atuin instead, supply a standalone `history.db` made by SQLite
+backup in the private directory and select
+`test(paired_live_admission_on_copied_atuin)`. Keep the backup closed.
+The test refuses a WAL or rollback journal beside it. Each run uses the
+Atuin driver to turn the same snapshot into one full pass. The reported
+digest, bytes and records describe the resulting row material. A database
+file and a linked sequence of incremental passes have different identities.
+
 Record the tested revision and host conditions with the job. Its JSON
-reports the part digest, bytes, record and reading counts, explicit limit,
+reports the parser, part digest, bytes, record and reading counts, limit,
 turn count, longest writer hold with its input bytes, and the
 [submission-to-commit p99](admission.md) for each run.
 The producer prepares its input before submission. This measures writer

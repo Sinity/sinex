@@ -98,7 +98,8 @@ async fn ingest_as(
     ctx: &mut ReaderContext,
     source: &dyn Source,
     mut poll: impl FnMut(&Value) -> drivers::Acquired,
-) {
+) -> usize {
+    let mut records = 0;
     let sink = Sink(ctx.blobs.clone());
     loop {
         let (cursor, carry) = positions::load(&mut ctx.read_conn, "zsh@h")
@@ -108,6 +109,9 @@ async fn ingest_as(
         let mut acquired = poll(&cursor);
         drivers::note_previous_through(&cursor, &mut acquired);
         let more = acquired.material.is_some();
+        if let Some(part) = &acquired.material {
+            records += part.records.len();
+        }
         for batch in drivers::batches(
             source,
             "zsh@h",
@@ -122,7 +126,7 @@ async fn ingest_as(
             ctx.writer.submit(Priority::Bulk, batch).await.unwrap();
         }
         if !more {
-            break;
+            return records;
         }
     }
 }

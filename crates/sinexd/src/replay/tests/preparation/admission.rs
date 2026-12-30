@@ -10,19 +10,78 @@ async fn paired_live_admission_during_split_replay(db: devkit::pg::TestDatabase)
     let text: String = (0..256)
         .map(|i| format!(": {i}:0;original-{i}\n"))
         .collect();
-    paired(db, history(dir.path(), &text)).await;
+    paired(db, Part::Zsh(history(dir.path(), &text))).await;
+}
+
+#[devkit::test]
+async fn paired_live_admission_during_atuin_replay(db: devkit::pg::TestDatabase) {
+    let dir = tempfile::tempdir().unwrap();
+    let (sqlite, driver) = sqlite_history(dir.path());
+    sqlite.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM n WHERE i<256)
+         INSERT INTO history SELECT 'id-'||i, i, 123, 0, 'original-'||i, '/synthetic', 's', 'h' FROM n"
+    ).unwrap();
+    drop(sqlite);
+    paired(db, Part::Atuin(driver.path)).await;
 }
 
 #[devkit::test]
 #[ignore = "requires a private copy of one complete zsh history part"]
 async fn paired_live_admission_on_copied_part(db: devkit::pg::TestDatabase) {
-    let dir = PathBuf::from(
-        std::env::var_os("SINEX_TEST_HISTORY_DIR").expect("supply a private fixture directory"),
-    );
     let copy = tempfile::tempdir().unwrap();
     let path = copy.path().join("zsh_history");
-    std::fs::copy(dir.join("zsh_history"), &path).unwrap();
-    paired(db, path).await;
+    std::fs::copy(private_fixture().join("zsh_history"), &path).unwrap();
+    paired(db, Part::Zsh(path)).await;
+}
+
+#[devkit::test]
+#[ignore = "requires a private standalone SQLite backup of Atuin history"]
+async fn paired_live_admission_on_copied_atuin(db: devkit::pg::TestDatabase) {
+    let dir = private_fixture();
+    for file in ["history.db-wal", "history.db-journal"] {
+        assert!(
+            !dir.join(file).try_exists().unwrap(),
+            "supply a standalone SQLite backup"
+        );
+    }
+    let copy = tempfile::tempdir().unwrap();
+    let path = copy.path().join("history.db");
+    std::fs::copy(dir.join("history.db"), &path).unwrap();
+    paired(db, Part::Atuin(path)).await;
+}
+
+fn private_fixture() -> PathBuf {
+    PathBuf::from(
+        std::env::var_os("SINEX_TEST_HISTORY_DIR").expect("supply a private fixture directory"),
+    )
+}
+
+enum Part {
+    Zsh(PathBuf),
+    Atuin(PathBuf),
+}
+
+impl Part {
+    async fn stage(&self, context: &mut ReaderContext) -> usize {
+        match self {
+            Self::Zsh(path) => {
+                let driver = zsh::driver(path.clone(), "h".into());
+                let mut state = AppendState::default();
+                ingest_as(context, &zsh::source("h".into()), |cursor| {
+                    driver.poll(cursor, &mut state).unwrap()
+                })
+                .await
+            }
+            Self::Atuin(path) => {
+                let driver = atuin::driver(path.clone(), "h".into());
+                let mut state = RowState::default();
+                ingest_as(context, &atuin::source(), |cursor| {
+                    driver.poll(cursor, &mut state).unwrap()
+                })
+                .await
+            }
+        }
+    }
 }
 
 const SAMPLES: usize = 100;
@@ -67,20 +126,10 @@ async fn live(writer: &WriterHandle, batches: Vec<Batch>) -> (Vec<Uuid>, f64) {
     (ids, p99.as_secs_f64() * 1000.)
 }
 
-async fn paired(db: devkit::pg::TestDatabase, path: PathBuf) {
+async fn paired(db: devkit::pg::TestDatabase, part: Part) {
     let dir = tempfile::tempdir().unwrap();
     let mut control = open_context(&db, dir.path()).await;
-    let mut records = 0;
-    let driver = zsh::driver(path.clone(), "h".into());
-    let mut state = AppendState::default();
-    ingest_with(&mut control, |cursor| {
-        let acquired = driver.poll(cursor, &mut state).unwrap();
-        if let Some(part) = &acquired.material {
-            records += part.records.len();
-        }
-        acquired
-    })
-    .await;
+    let records = part.stage(&mut control).await;
     let readings = live_ids(&mut control.read_conn).await.len();
     // Request enough explicit turns to keep the live stream inside replay.
     // Key groups can still coalesce cuts. Verify the actual overlap below.
@@ -94,7 +143,11 @@ async fn paired(db: devkit::pg::TestDatabase, path: PathBuf) {
     assert_eq!(reader.sequence.len(), 1);
     let digest = reader.sequence[0].blob.clone();
     let bytes = reader.sequence[0].length;
-    assert_eq!(bytes as u64, path.metadata().unwrap().len());
+    let parser = reader.sequence[0].parser.clone().unwrap();
+    // Atuin stores framed rows from a committed view, not the database file.
+    if let Part::Zsh(path) = &part {
+        assert_eq!(bytes as u64, path.metadata().unwrap().len());
+    }
     drop(reader);
     let (_, idle) = live(&control.writer, live_batches(&control, dir.path())).await;
     control.close().await.unwrap();
@@ -102,7 +155,7 @@ async fn paired(db: devkit::pg::TestDatabase, path: PathBuf) {
     let db = devkit::pg::test_database().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut context = open_context(&db, dir.path()).await;
-    ingest(&mut context, &path, &mut AppendState::default()).await;
+    assert_eq!(part.stage(&mut context).await, records);
     let batches = live_batches(&context, dir.path());
     let (reader, saved) = reader_for(&mut context, scope).await;
     assert_eq!(reader.sequence.len(), 1);
@@ -189,7 +242,7 @@ async fn paired(db: devkit::pg::TestDatabase, path: PathBuf) {
         "{}",
         json!({
             "split_replay": {
-                "part": digest, "bytes": bytes, "records": records, "readings": readings,
+                "parser": parser, "part": digest, "bytes": bytes, "records": records, "readings": readings,
                 "batch_events": limit, "transactions": holds.len(),
                 "longest_hold_ms": longest.as_secs_f64() * 1000., "longest_hold_bytes": held_bytes,
             },
