@@ -199,9 +199,7 @@ impl Library<'_> {
                     Some(unchanged_since(planned.planned_read)),
                 )
                 .await?;
-            return admitted
-                .reply
-                .ok_or_else(|| Error::internal("a curation request has no reply"));
+            return Ok(admitted.reply);
         }
         let planned_read = planned.planned_read;
         let records: Vec<LibraryRecord> = planned

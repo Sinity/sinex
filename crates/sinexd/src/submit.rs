@@ -13,7 +13,16 @@ use std::time::Instant;
 pub(crate) struct Submission {
     pub outcome: Outcome,
     pub material: Option<MaterialId>,
-    pub reply: Option<Value>,
+    reply: Option<Value>,
+}
+
+impl Submission {
+    /// Return the committed step answer, including a previous attempt's
+    /// receipt. Never synthesize one from the newly prepared acquisition.
+    pub(crate) fn into_reply(self) -> Result<Value> {
+        self.reply
+            .ok_or_else(|| Error::internal("request step did not commit an answer"))
+    }
 }
 
 pub(crate) struct Submitter<'a> {
@@ -264,7 +273,7 @@ pub(crate) async fn request(
             registered: None,
         };
         let mut plan = Some(admission);
-        submitter
+        let done = submitter
             .submit_using(
                 acquired,
                 Value::Null,
@@ -291,7 +300,7 @@ pub(crate) async fn request(
                                         precondition,
                                     )
                                     .await?;
-                                Ok((done.outcome, done.reply))
+                                Ok((done.outcome, Some(done.reply)))
                             }
                             Admission::Plain(precondition) => {
                                 let outcome = writer
@@ -303,7 +312,11 @@ pub(crate) async fn request(
                     }
                 },
             )
-            .await
+            .await?;
+        if plan.is_some() {
+            return Err(Error::internal("an atomic request produced no batch"));
+        }
+        Ok(done)
     }
     .await;
     if durable && result.is_ok() {

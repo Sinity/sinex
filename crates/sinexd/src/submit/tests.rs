@@ -51,6 +51,74 @@ async fn request_run(conn: &mut PgConnection, expected_events: i64) {
     );
 }
 
+/// Two callers can both prepare material before the writer accepts either.
+/// Only the winning run produces an event. The retry returns that material's
+/// identity and closes its own run without evaluating the reply again.
+#[devkit::test]
+async fn a_prepared_retry_finishes_its_run_with_the_original_receipt(db: devkit::pg::TestDatabase) {
+    use crate::writer::{NewRequest, RequestStep, StepRequest};
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = crate::reader_context::ReaderContext::open(
+        &db.url(None),
+        dir.path(),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    )
+    .await
+    .unwrap();
+    let first = acquisition("same");
+    let retry = acquisition("same");
+    let original = first.material.as_ref().unwrap().id;
+    assert_ne!(original, retry.material.as_ref().unwrap().id);
+    let mut receipt = None;
+    for acquired in [first, retry] {
+        let material = acquired.material.as_ref().unwrap().id;
+        let step = RequestStep {
+            request: StepRequest::Whole(NewRequest {
+                caller: "agent".into(),
+                id: "same".into(),
+                actor: "agent".into(),
+                arguments: json!({"operation":"forecast","arguments":{"forecast":"same"}}),
+            }),
+            index: 0,
+            response: Arc::new(move |outcome| {
+                assert_eq!(material, original);
+                Ok(json!({"material":material, "events":outcome.admitted_ids}))
+            }),
+        };
+        let answer = request(
+            &mut ctx.read_conn,
+            &ctx.writer,
+            &ctx.blobs,
+            Arc::new(forecast::request_source()),
+            "synthetic-request",
+            "synthetic",
+            acquired,
+            Admission::Step(step, None),
+        )
+        .await
+        .unwrap()
+        .into_reply()
+        .unwrap();
+        assert_eq!(answer["material"], json!(original));
+        if let Some(first) = receipt {
+            assert_eq!(answer, first);
+        }
+        receipt = Some(answer);
+    }
+    let runs: Vec<(i64,bool)> = sqlx::query_as(
+        "SELECT events, ended_at IS NOT NULL FROM core.runs WHERE name='forecast.request' ORDER BY events"
+    ).fetch_all(&mut ctx.read_conn).await.unwrap();
+    assert_eq!(runs, [(0, true), (1, true)]);
+    let events: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM core.events")
+        .fetch_all(&mut ctx.read_conn)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(receipt.unwrap()["events"], json!(events));
+    ctx.close().await.unwrap();
+}
+
 #[devkit::test]
 async fn request_refuses_all_records_when_one_does_not_parse(db: devkit::pg::TestDatabase) {
     let dir = tempfile::tempdir().unwrap();

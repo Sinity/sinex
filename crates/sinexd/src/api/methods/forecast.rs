@@ -279,8 +279,7 @@ impl Api {
             crate::submit::Admission::Step(step, None),
         )
         .await?
-        .reply
-        .ok_or_else(|| Error::internal("a forecast request has no reply"))
+        .into_reply()
     }
 }
 

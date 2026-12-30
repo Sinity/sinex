@@ -111,14 +111,13 @@ impl Api {
                     conflict: "the saved question changed while checking its definition",
                 },
             );
-            return self
+            return Ok(self
                 .writer
                 .as_ref()
                 .ok_or_else(Error::no_writer)?
                 .submit_request(Priority::Live, None, step, Arc::new(|| Ok(())), Some(check))
                 .await?
-                .reply
-                .ok_or_else(|| Error::internal("a saved question has no receipt"));
+                .reply);
         }
         let record = QueryRecord::Saved(Saved {
             template: definition.template,
@@ -169,10 +168,7 @@ impl Api {
             ),
         )
         .await?;
-        if let Some(reply) = done.reply {
-            return Ok(reply);
-        }
-        authored_reply(material, &done.outcome)
+        done.into_reply()
     }
 }
 

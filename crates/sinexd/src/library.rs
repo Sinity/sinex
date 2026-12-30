@@ -195,9 +195,7 @@ impl Library<'_> {
         ))
         .await?;
         if planned {
-            return result
-                .reply
-                .ok_or_else(|| Error::internal("a curation request has no reply"));
+            return result.into_reply();
         }
         if result.outcome.failures > 0 {
             return Err(Error::bad_request(format!(

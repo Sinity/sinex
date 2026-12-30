@@ -206,5 +206,5 @@ async fn requests_planned_at_one_position_commit_only_the_winning_step(
         .await
         .unwrap();
     assert_eq!(events.len(), 1);
-    assert_eq!(committed.reply, Some(serde_json::json!(events)));
+    assert_eq!(committed.reply, serde_json::json!(events));
 }
