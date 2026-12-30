@@ -423,7 +423,7 @@ performance is measured, never asserted: no test checks elapsed time.
   with an empty message and a 32,776-byte message. Each subsequent
   hundred has 92 messages below 256 bytes, six from 256 through 511
   and two from 512 through 720. The 10th, 50th, 75th, 90th and 99th
-  percentiles are 30, 80, 149, 190 and 550 bytes. This models journal
+  percentiles are 32, 80, 149, 190 and 550 bytes. This models journal
   text length only. The synthetic metadata is shorter than a full
   system journal envelope. Keep older uniform-padding runs separate.
   Partial cycles and prefill count separately. A mismatch

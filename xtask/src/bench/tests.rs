@@ -505,7 +505,7 @@ fn journal_text_tracks_the_short_body_and_long_tail_at_each_scale() {
         lengths.sort_unstable();
         assert_eq!(
             [9, 49, 74, 89, 98].map(|i| lengths[i]),
-            [30, 80, 149, 190, 550]
+            [32, 80, 149, 190, 550]
         );
         assert!((10_900..11_100).contains(&lengths.iter().sum::<usize>()));
     }

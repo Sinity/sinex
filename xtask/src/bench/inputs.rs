@@ -179,8 +179,7 @@ pub(super) fn journal_message(i: u64) -> String {
         _ => {}
     }
     let bytes: usize = match ((i - 2) % 100) * 37 % 100 {
-        0..20 => 30,
-        20..30 => 32,
+        0..30 => 32,
         30..40 => 50,
         40..49 => 59,
         49 => 80,
