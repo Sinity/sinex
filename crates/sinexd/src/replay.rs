@@ -497,9 +497,10 @@ impl ReplayBindings {
         if !names.is_empty() {
             for s in bindings::named(conn, &names).await? {
                 let name = s.binding.clone();
-                let binding = serde_json::from_value(s.settings)
-                    .map_err(|_invalid_settings| "invalid stored parser settings")
-                    .map(|settings| sinex_source_core::Binding {
+                // Both construction stages can quote private settings.
+                let binding = match serde_json::from_value(s.settings) {
+                    Err(_) => Err("invalid stored parser settings"),
+                    Ok(settings) => Ok(sinex_source_core::Binding {
                         parser: parsers[&name].clone(),
                         name: s.binding,
                         source: s.source,
@@ -510,7 +511,8 @@ impl ReplayBindings {
                         part: s.part,
                         input: s.input.into(),
                         settings,
-                    });
+                    }),
+                };
                 bound.insert(name, binding);
             }
         }
@@ -560,13 +562,14 @@ impl ReplayBindings {
                     })?,
             },
         };
+        let Ok(source) = sources::source_for(&binding) else {
+            return Err(Error::bad_request(format!(
+                "material {}: cannot initialize the recorded parser with its saved settings",
+                m.id
+            )));
+        };
         Ok(LocalReplaySource {
-            source: sources::source_for(&binding).map_err(|_invalid_source| {
-                Error::bad_request(format!(
-                    "material {}: cannot initialize the recorded parser with its saved settings",
-                    m.id
-                ))
-            })?,
+            source,
             host: stored.map(|_| binding.settings.host),
         })
     }
