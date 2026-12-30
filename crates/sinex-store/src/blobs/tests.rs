@@ -668,6 +668,84 @@ async fn new_extents_inherit_only_their_own_catalog_deletion_marker(db: devkit::
 }
 
 #[devkit::test]
+async fn a_failed_sync_group_crossed_by_another_admission_stays_private_until_retry(
+    db: devkit::pg::TestDatabase,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(root.path()).unwrap();
+    let mut writer = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap()
+        .with_blobs(Some(blobs.clone()));
+    let first = b"first pending source";
+    let second = b"unrelated admission";
+    let a = material(&blobs.put(first).unwrap(), first.len() as u64);
+    let b = material(&blobs.put(second).unwrap(), second.len() as u64);
+    sqlx::raw_sql(
+        "CREATE FUNCTION core.refuse_group() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN RAISE EXCEPTION 'fixture refused commit'; END $$;
+         CREATE CONSTRAINT TRIGGER refuse_group AFTER INSERT ON core.blob_extents
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION core.refuse_group()",
+    )
+    .execute(&mut *writer)
+    .await
+    .unwrap();
+    let mut failed = writer.begin().await.unwrap();
+    failed.register_unparsed(&a).await.unwrap();
+    assert!(
+        failed
+            .commit()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("fixture refused commit")
+    );
+    sqlx::query("DROP TRIGGER refuse_group ON core.blob_extents")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    assert_eq!(blobs.state().unwrap().groups.len(), 1);
+    writer.begin().await.unwrap().commit().await.unwrap();
+    let empty: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT FROM core.blob_extents) AND NOT EXISTS(SELECT FROM core.blob_segments)"
+    ).fetch_one(&mut *writer).await.unwrap();
+    assert!(
+        empty,
+        "an empty transaction must not publish the failed group"
+    );
+    let mut next = writer.begin().await.unwrap();
+    next.register_unparsed(&b).await.unwrap();
+    next.commit().await.unwrap();
+    let catalog: Vec<String> = sqlx::query_scalar("SELECT hash FROM core.blob_extents")
+        .fetch_all(&mut *writer)
+        .await
+        .unwrap();
+    assert_eq!(catalog, [b.blob.clone()]);
+    let end = std::fs::metadata(root.path().join(SEGMENT)).unwrap().len();
+    let mut retry = writer.begin().await.unwrap();
+    retry.register_unparsed(&a).await.unwrap();
+    retry.commit().await.unwrap();
+    assert_eq!(
+        std::fs::metadata(root.path().join(SEGMENT)).unwrap().len(),
+        end
+    );
+    assert!(blobs.state().unwrap().crossed.is_empty());
+    drop(writer);
+    drop(blobs);
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let reopened = Blobs::open(root.path()).unwrap();
+    reopened.recover(&mut conn).await.unwrap();
+    for (name, bytes) in [(&a.blob, first.as_slice()), (&b.blob, second.as_slice())] {
+        assert_eq!(
+            reopened
+                .read(&reopened.locate(&mut conn, name).await.unwrap())
+                .unwrap(),
+            bytes
+        );
+    }
+}
+
+#[devkit::test]
 async fn admission_commits_only_its_material_and_empty_drain_keeps_unadmitted_bytes(
     db: devkit::pg::TestDatabase,
 ) {

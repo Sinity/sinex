@@ -299,16 +299,6 @@ async fn serve(
     let mut writer_conn = writer::claim(writer_conn).await?;
     crate::backup::policy::recover(&mut writer_conn).await?;
     blobs.recover(&mut writer_conn).await?;
-    // Remove committed extents whose admission left no catalog row.
-    let without_rows = sinex_store::blobs::delete_unreferenced_extents(&mut writer_conn, &blobs)
-        .await
-        .map_err(|e| Error::from(e).within("deleting extents without a row"))?;
-    if !without_rows.is_empty() {
-        eprintln!(
-            "sinexd: deleted {} unreferenced byte extents",
-            without_rows.len()
-        );
-    }
     crate::catalog::install_built_in_sources(&mut writer_conn).await?;
     for grant in o
         .producer_grants

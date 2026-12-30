@@ -1,5 +1,6 @@
 //! SQL decides which extents and segment boundaries exist.
 use super::*;
+#[cfg(any(test, feature = "test-faults"))]
 use sqlx::Connection;
 
 /// Admit catalog names in the owning transaction. Readmission can reclaim
@@ -40,8 +41,9 @@ pub(crate) async fn changed_in_transaction(conn: &mut sqlx::PgConnection) -> Res
 }
 
 /// Groups covered by one database transaction. Acknowledgment follows its commit.
-pub struct Commit {
+pub(crate) struct Commit {
     groups: Vec<Arc<SyncedGroup>>,
+    published: BTreeSet<Hash>,
     chunk_lists: Vec<Hash>,
 }
 impl Blobs {
@@ -108,12 +110,22 @@ impl Blobs {
             let mut state = self.state()?;
             self.open_writer(&mut state)?;
         }
+        if !self.state()?.cited {
+            // A legacy writer could publish uncited extents. A restored dump
+            // has a different database identity or no owner file. Commit the
+            // marks before recording the new invariant, then replay them by
+            // the same path as an interrupted tombstone.
+            super::reclaim::mark_legacy_orphans(conn).await?;
+            let mut state = self.state()?;
+            state.cited = true;
+            self.replace_owner(&state)?;
+        }
         crate::lifecycle::remove_unreferenced(conn, self).await?;
         Ok(())
     }
     /// The caller owns the database writer claim. Its serialized admissions
     /// deduplicate and append these names, then publish their durable prefix.
-    pub async fn commit_extents(
+    pub(crate) async fn commit_extents(
         &self,
         conn: &mut sqlx::PgConnection,
         names: &[String],
@@ -207,24 +219,34 @@ impl Blobs {
                 .await
                 .map_err(|error| crate::Error::Invalid(error.to_string()))??;
         }
-        let groups = {
+        // A synced group may belong to a rolled-back admission. The segment
+        // boundary advances in append order, ownership only by citation.
+        let (groups, selected) = {
             let state = self.state()?;
+            let mut selected = Vec::new();
             for hash in &parts {
-                if !known.contains_key(hash) && state.pending_extent(hash).is_none() {
+                if let Some(extent) = state.pending_extent(hash) {
+                    selected.push(extent);
+                } else if !known.contains_key(hash) {
                     return Err(hashed_blobs::Error::Refused(format!(
                         "admitted blob {hash} has no synced extent"
                     ))
                     .into());
                 }
             }
-            state.groups.clone()
+            let through = state
+                .groups
+                .iter()
+                .rposition(|group| group.extents.iter().any(|e| parts.contains(&e.hash)))
+                .map_or(0, |i| i + 1);
+            (state.groups[..through].to_vec(), selected)
         };
-        for group in &groups {
-            for extent in &group.extents {
-                let name = extent.hash.to_string();
-                let descriptor = extent.encode();
-                sqlx::query!("INSERT INTO core.blob_extents(hash,descriptor,deleting) VALUES($1,$2,COALESCE((SELECT status='deleting' FROM core.blobs WHERE hash=$1),false) AND NOT EXISTS(SELECT 1 FROM core.blob_chunks c JOIN core.blobs b ON b.hash=c.blob WHERE c.chunk=$1 AND c.blob<>$1 AND b.status<>'removed')) ON CONFLICT(hash) DO UPDATE SET descriptor=EXCLUDED.descriptor,deleting=EXCLUDED.deleting",name,descriptor).execute(&mut *conn).await?;
-            }
+        for extent in &selected {
+            let name = extent.hash.to_string();
+            let descriptor = extent.encode();
+            sqlx::query!("INSERT INTO core.blob_extents(hash,descriptor,deleting) VALUES($1,$2,COALESCE((SELECT status='deleting' FROM core.blobs WHERE hash=$1),false) AND NOT EXISTS(SELECT 1 FROM core.blob_chunks c JOIN core.blobs b ON b.hash=c.blob WHERE c.chunk=$1 AND c.blob<>$1 AND b.status<>'removed')) ON CONFLICT(hash) DO UPDATE SET descriptor=EXCLUDED.descriptor,deleting=EXCLUDED.deleting",name,descriptor).execute(&mut *conn).await?;
+        }
+        if let Some(group) = groups.last() {
             let end = i64::try_from(group.end).map_err(|error| {
                 crate::Error::Invalid(format!("segment end exceeds i64: {error}"))
             })?;
@@ -258,14 +280,18 @@ impl Blobs {
         }
         Ok(Commit {
             groups,
+            published: selected.iter().map(|e| e.hash).collect(),
             chunk_lists: pending_lists.into_iter().map(|(blob, _)| blob).collect(),
         })
     }
-    pub fn acknowledge(&self, commit: Commit) -> Result<()> {
+    pub(crate) fn acknowledge(&self, commit: Commit) -> Result<()> {
         self.refuse_if_owner_unsynced()?;
         let mut state = self.state()?;
         for blob in &commit.chunk_lists {
             state.unrecorded_chunk_lists.remove(blob);
+        }
+        for hash in &commit.published {
+            state.crossed.remove(hash);
         }
         let mut advanced = false;
         for group in commit.groups {
@@ -285,6 +311,11 @@ impl Blobs {
                 return Err(crate::Error::Invalid(
                     "segment groups acknowledged out of order".into(),
                 ));
+            }
+            for extent in &group.extents {
+                if !commit.published.contains(&extent.hash) {
+                    state.crossed.insert(extent.hash, extent.clone());
+                }
             }
             state.groups.remove(0);
             state.recorded = true;
@@ -313,6 +344,7 @@ async fn database_identity(conn: &mut sqlx::PgConnection) -> Result<String> {
     .await?)
 }
 /// Bytes already committed by admission need no separate filesystem marker ledger.
+#[cfg(any(test, feature = "test-faults"))]
 pub async fn commit_pending_extents(
     conn: &mut sqlx::PgConnection,
     blobs: &Blobs,

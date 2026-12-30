@@ -36,11 +36,13 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 mod database;
 mod located;
 mod reclaim;
+#[cfg(any(test, feature = "test-faults"))]
 pub use database::commit_pending_extents;
 pub(crate) use database::{changed_in_transaction, register};
 pub use hashed_blobs::DEFAULT_FRAME as BLOB_FRAME_BYTES;
 pub(crate) use located::committed_lengths;
 pub use located::{ChunkBytes, Located};
+#[cfg(any(test, feature = "test-faults"))]
 pub use reclaim::delete_unreferenced_extents;
 pub(crate) use reclaim::{finish_deleting_extents, mark_detached_extents};
 
@@ -75,6 +77,7 @@ const WRITER_LOCK: &str = "segments/current.lock";
 struct SegmentOwner {
     database: String,
     committed: u64,
+    cited: bool,
 }
 struct PendingChunk {
     hash: Hash,
@@ -89,9 +92,16 @@ struct State {
     /// Only chunk lists not yet recorded by an admission.
     unrecorded_chunk_lists: BTreeMap<Hash, Vec<PendingChunk>>,
     groups: Vec<Arc<SyncedGroup>>,
+    /// A later append crossed these synced bytes after their admission
+    /// rolled back. Keep the writer's pending claim for a retry, never a
+    /// catalog row. Reopening leaves any unclaimed bytes as segment holes.
+    crossed: BTreeMap<Hash, Extent>,
     committed_end: u64,
     /// Whether the database has a committed-end row for [`SEGMENT`].
     recorded: bool,
+    /// The owner belongs to this database and legacy orphan discovery has
+    /// committed. Old writers replace the record without this field.
+    cited: bool,
     /// The connected database's identity, read before the first append.
     database: Option<String>,
     initialized: bool,
@@ -505,6 +515,12 @@ impl Blobs {
             // between the check and the truncation in `SegmentWriter::open`.
             let lock = self.lock_writer()?;
             self.refuse_foreign_tail(state)?;
+            state.cited = !state.recorded
+                || self.read_owner().ok().flatten().is_some_and(|owner| {
+                    owner.cited
+                        && Some(&owner.database) == state.database.as_ref()
+                        && owner.committed == state.committed_end
+                });
             let writer =
                 SegmentWriter::open(self.root(), SEGMENT, state.committed_end, &[], 0o600)?;
             // A writer is installed only once its owner record is durable.
@@ -610,6 +626,7 @@ impl Blobs {
             (Some(database), Some(committed)) => Ok(Some(SegmentOwner {
                 database,
                 committed,
+                cited: text.lines().any(|line| line == "citations 1"),
             })),
             _ => Err(crate::Error::Invalid(format!(
                 "{} is not a segment owner record",
@@ -637,6 +654,11 @@ impl Blobs {
             &mut file,
             Self::owner_text(database, state.committed_end).as_bytes(),
         )?;
+        // advance_owner overwrites only the fixed-width prefix. A failed
+        // migration or an older writer leaves no proof for the next opener.
+        if state.cited {
+            std::io::Write::write_all(&mut file, b"citations 1\n")?;
+        }
         file.sync_all()?;
         std::fs::rename(&partial, &path)?;
         std::fs::File::open(path.parent().expect("owner parent"))?.sync_all()?;
@@ -741,6 +763,7 @@ impl State {
         self.writer
             .as_ref()
             .and_then(|writer| writer.uncommitted(hash))
+            .or_else(|| self.crossed.get(hash).cloned())
     }
     fn pending_stored(&self, hashes: &BTreeSet<Hash>) -> BTreeMap<Hash, Extent> {
         let mut found: BTreeMap<_, _> = hashes

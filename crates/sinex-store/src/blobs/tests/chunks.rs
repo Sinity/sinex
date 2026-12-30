@@ -112,6 +112,12 @@ async fn start_reads_no_extent_rows_and_cold_lookup_preserves_chunk_order(
         .fetch_one(&mut *tx).await.unwrap();
     assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
     tx.rollback().await.unwrap();
+    // Actual writer startup (not just the boundary load) must skip discovery.
+    // The malformed unrelated rows would fail descriptor decoding if marked.
+    let active = Blobs::open(dir.path()).unwrap();
+    active.recover(&mut conn).await.unwrap();
+    assert!(active.read_owner().unwrap().unwrap().cited);
+    drop(active);
     let located = reopened.locate(&mut conn, &blob).await.unwrap();
     assert_eq!(reopened.descriptors(&located).unwrap(), expected);
     assert_eq!(reopened.read(&located).unwrap(), bytes);

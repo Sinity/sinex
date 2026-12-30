@@ -348,14 +348,7 @@ pub(crate) async fn admit(
         .timings
         .insert("removed_at_source", started.elapsed());
 
-    // This batch owns the offered bytes even when classification suppresses
-    // a reading. Kind evaluation, not producer metadata, supplies the names.
     crate::lifecycle::respect_released_blobs(conn, &mut events).await?;
-    required_blobs.extend(
-        events
-            .iter()
-            .flat_map(|event| event.owned_blobs.iter().map(|blob| blob.blob.clone())),
-    );
     if !events.is_empty() {
         let select_outputs = matches!(
             &batch.kind,
@@ -400,16 +393,18 @@ pub(crate) async fn admit(
         classify::keep_known(conn, &mut events, &classified.replaced, &declarations).await?;
         outcome.timings.insert("keep_known", started.elapsed());
         if !classified.admit.is_empty() {
-            write::insert_admitted(
-                conn,
-                batch,
-                &events,
-                &classified,
-                keys,
-                &mut outcome,
-                &provenance,
-            )
-            .await?;
+            required_blobs.extend(
+                write::insert_admitted(
+                    conn,
+                    batch,
+                    &events,
+                    &classified,
+                    keys,
+                    &mut outcome,
+                    &provenance,
+                )
+                .await?,
+            );
         }
         if matches!(&batch.kind, BatchKind::Derived { .. }) {
             admitted_reading_order = classified

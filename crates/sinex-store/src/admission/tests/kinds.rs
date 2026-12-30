@@ -736,10 +736,12 @@ async fn admission_syncs_normalized_owned_bytes_without_draining_other_preparati
             .fetch_one(&mut *conn)
             .await
             .unwrap();
-    assert!(
-        stored,
-        "suppression does not omit this batch's offered bytes"
-    );
+    assert!(!stored, "a suppressed offer has no event to own its bytes");
+    let boundary: i64 = sqlx::query_scalar("SELECT committed_end FROM core.blob_segments")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(boundary, end);
     conn.close().await.unwrap();
     drop(blobs);
     let reopened = crate::Blobs::open(root.path()).unwrap();
@@ -751,11 +753,6 @@ async fn admission_syncs_normalized_owned_bytes_without_draining_other_preparati
             .unwrap(),
         bytes
     );
-    assert_eq!(
-        reopened
-            .read(&reopened.locate(&mut conn, &older_blob).await.unwrap())
-            .unwrap(),
-        older_bytes
-    );
+    assert!(!reopened.contains(&mut conn, &older_blob).await.unwrap());
     assert!(!reopened.contains(&mut conn, &unrelated).await.unwrap());
 }

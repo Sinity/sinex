@@ -92,6 +92,55 @@ async fn two_holds_protect_a_prefix_across_restart_until_last_release(
 }
 
 #[devkit::test]
+async fn legacy_orphan_discovery_runs_once_and_a_restored_hold_defers_the_punch(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let owner = dir.path().join("segments/current.owner");
+    let blobs = Blobs::open(dir.path()).unwrap();
+    blobs.recover(&mut conn).await.unwrap();
+    let name = stored(&mut conn, &blobs, b"old orphan under an exported prefix").await;
+    let id = OperationId::new();
+    hold(&mut conn, id, "test").await.unwrap();
+    let segment = dir.path().join("segments/current.hb");
+    let before = std::fs::read(&segment).unwrap();
+    drop(blobs);
+    // An older writer replaces the owner with just the database and end.
+    let old = std::fs::read_to_string(&owner).unwrap();
+    assert!(old.ends_with("citations 1\n"));
+    std::fs::write(&owner, old.trim_end_matches("citations 1\n")).unwrap();
+    let reopened = Blobs::open(dir.path()).unwrap();
+    reopened.recover(&mut conn).await.unwrap();
+    assert_eq!(std::fs::read(&segment).unwrap(), before);
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT deleting FROM core.blob_extents WHERE hash=$1")
+            .bind(&name)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+    );
+    assert_eq!(std::fs::read_to_string(&owner).unwrap(), old);
+    drop(reopened);
+    // A restore carries the dump and segment prefix, not this writer's owner.
+    std::fs::remove_file(&owner).unwrap();
+    let restored = Blobs::open(dir.path()).unwrap();
+    restored.recover(&mut conn).await.unwrap();
+    assert_eq!(std::fs::read(&segment).unwrap(), before);
+    release(&mut conn, id, OperationId::new(), "test")
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::blobs::finish_deleting_extents(&mut conn, &restored)
+            .await
+            .unwrap()
+            .punched,
+        [name]
+    );
+    assert!(std::fs::read(&segment).unwrap().iter().all(|&b| b == 0));
+}
+
+#[devkit::test]
 async fn a_prefix_hold_defers_orphan_cleanup_but_not_newer_appends(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let dir = tempfile::tempdir().unwrap();

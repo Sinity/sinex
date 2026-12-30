@@ -26,13 +26,17 @@ pub(crate) async fn mark_detached_extents(conn: &mut PgConnection, names: &[Stri
 
 /// The caller owns the writer claim. Discover previously unowned extents,
 /// independently of retrying work that already has a committed mark.
+#[cfg(any(test, feature = "test-faults"))]
 pub async fn delete_unreferenced_extents(
     conn: &mut PgConnection,
     blobs: &Blobs,
 ) -> Result<Vec<String>> {
-    // Finish already synced bytes; unadmitted preparations retain their owner.
+    mark_legacy_orphans(conn).await?;
+    Ok(finish_deleting_extents(conn, blobs).await?.punched)
+}
+
+pub(super) async fn mark_legacy_orphans(conn: &mut PgConnection) -> Result<()> {
     let mut tx = conn.begin().await?;
-    let extent_commit = blobs.commit_extents(&mut tx, &[]).await?;
     sqlx::query!(
         "DELETE FROM core.blob_chunks c WHERE NOT EXISTS (
            SELECT 1 FROM core.blobs b WHERE b.hash=c.blob AND b.status<>'removed'
@@ -48,8 +52,7 @@ pub async fn delete_unreferenced_extents(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    blobs.acknowledge(extent_commit)?;
-    Ok(finish_deleting_extents(conn, blobs).await?.punched)
+    Ok(())
 }
 
 #[derive(Default)]

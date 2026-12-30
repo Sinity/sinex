@@ -1,9 +1,9 @@
 //! Shared context for readers and commands: the
 //! schema checked, the content store open, and the one writer task. Reads go
 //! through `read_conn`, never the writer's connection.
+use crate::Result;
 use crate::dirty_keys::Registered;
 use crate::writer::{self, WriterHandle};
-use crate::{Error, Result};
 use sinex_store::Blobs;
 use sqlx::{Connection, PgConnection};
 use std::path::Path;
@@ -33,7 +33,6 @@ impl ReaderContext {
         let mut writer_conn = writer::claim(writer_conn).await?;
         crate::catalog::install_built_in_sources(&mut writer_conn).await?;
         blobs.recover(&mut writer_conn).await?;
-        sinex_store::blobs::delete_unreferenced_extents(&mut writer_conn, &blobs).await?;
         let (writer, queues) = writer::channels();
         let task = tokio::spawn(writer::run(
             database.to_owned(),
@@ -54,10 +53,8 @@ impl ReaderContext {
     pub(crate) async fn close(self) -> Result<()> {
         drop(self.writer);
         self.task.await??;
-        let mut conn = writer::claim(self.read_conn).await?;
-        sinex_store::blobs::commit_pending_extents(&mut conn, &self.blobs, &[])
-            .await
-            .map_err(Error::from)
+        // Closing has no admission and therefore no bytes to publish.
+        Ok(())
     }
 }
 

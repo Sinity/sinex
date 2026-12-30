@@ -71,7 +71,7 @@ pub(super) async fn insert_admitted(
     keys: &dyn DirtyKeys,
     outcome: &mut Outcome,
     provenance: &super::register::Provenance,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let admit_ords = &classified.admit;
     let replaced = &classified.replaced;
     let n = i64::try_from(admit_ords.len())
@@ -272,9 +272,11 @@ pub(super) async fn insert_admitted(
         dirty.push(input);
     }
     outcome.dirty_keys += mark_inputs_dirty(conn, &dirty, last, keys).await?;
-    record_citations(conn, events, admit_ords).await?;
+    // Publish exactly the names cited here. Suppressed offers never acquire
+    // ownership, even if they arrived with newly prepared bytes.
+    let cited = record_citations(conn, events, admit_ords).await?;
     outcome.timings.insert("citations", started.elapsed());
-    Ok(())
+    Ok(cited)
 }
 
 /// Only locations checked in the admission transaction reach this write.
@@ -348,7 +350,11 @@ pub(super) async fn save_position(
 
 /// Register the stored bytes admitted events own beyond their materials, so
 /// a tombstone can find and remove them (`core.event_blobs`).
-async fn record_citations(conn: &mut PgConnection, events: &[Event], ords: &[i64]) -> Result<()> {
+async fn record_citations(
+    conn: &mut PgConnection,
+    events: &[Event],
+    ords: &[i64],
+) -> Result<Vec<String>> {
     let (mut ids, mut blobs, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
     for ord in ords {
         let event = &events[usize::try_from(*ord).expect("ord is non-negative")];
@@ -362,7 +368,7 @@ async fn record_citations(conn: &mut PgConnection, events: &[Event], ords: &[i64
         }
     }
     if ids.is_empty() {
-        return Ok(());
+        return Ok(blobs);
     }
     crate::blobs::register(conn, &blobs, &sizes).await?;
     sqlx::query!(
@@ -373,5 +379,5 @@ async fn record_citations(conn: &mut PgConnection, events: &[Event], ords: &[i64
     )
     .execute(&mut *conn)
     .await?;
-    Ok(())
+    Ok(blobs)
 }
