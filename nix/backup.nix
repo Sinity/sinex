@@ -207,6 +207,9 @@ in {
       cat >> "$PGDATA/postgresql.conf" <<EOF
       listen_addresses = ${"''"}
       unix_socket_directories = '$PGHOST'
+      # This new cluster is discarded after verification. Vacuuming each
+      # freshly loaded chunk competes with the rest of the restore for WAL.
+      autovacuum = off
       shared_preload_libraries = 'timescaledb'
       timescaledb.telemetry_level = 'off'
       timescaledb.enable_chunk_skipping = on
