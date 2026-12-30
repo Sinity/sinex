@@ -871,7 +871,7 @@ fn generated(options: Generated, scenario: Scenario) -> Result<(), String> {
         && correctness["key_counts_match"] == true
         && (consumers || totals["admitted"].as_u64() == Some(events));
     let batches = totals["batches"].as_u64();
-    let syncs = measurements::wal_delta(&before, &after, "wal_sync");
+    let syncs = measurements::wal_syncs(&before, &after);
     let syncs_per_batch = syncs
         .zip(stages["admission"]["totals"]["batches"].as_u64())
         .filter(|&(_, batches)| batches > 0)
@@ -922,6 +922,8 @@ fn generated(options: Generated, scenario: Scenario) -> Result<(), String> {
     metrics["batch_limits"] = json!({"events":10000,"bytes":16777216});
     metrics["wal_bytes"] = json!(wal);
     metrics["wal_bytes_per_event"] = json!(wal.map(|b| b as f64 / events as f64));
+    metrics["wal_full_page_images"] = json!(measurements::wal_delta(&before, &after, "wal_fpi"));
+    metrics["wal_syncs"] = json!(syncs);
     metrics["wal_syncs_per_admission_batch"] = json!(syncs_per_batch);
     metrics["stored_bytes"] = measurements::stored_bytes(&before, &after, events);
     for (name, field) in [

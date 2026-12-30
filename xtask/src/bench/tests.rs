@@ -510,3 +510,37 @@ fn journal_text_tracks_the_short_body_and_long_tail_at_each_scale() {
         assert!((10_900..11_100).contains(&lengths.iter().sum::<usize>()));
     }
 }
+
+#[devkit::test]
+fn wal_syncs_follow_each_backend_and_context_through_the_window() {
+    use measurements::wal_syncs;
+    let before = json!({"io":[
+        {"object":"wal","backend_type":"client backend","context":"init","fsyncs":2,"stats_reset":"a"},
+        {"object":"wal","backend_type":"client backend","context":"normal","fsyncs":10,"stats_reset":"a"},
+        {"object":"wal","backend_type":"walwriter","context":"normal","fsyncs":3,"stats_reset":"b"},
+        {"object":"relation","fsyncs":400}
+    ]});
+    let mut after = before.clone();
+    after["io"][0]["fsyncs"] = json!(4);
+    after["io"][1]["fsyncs"] = json!(20);
+    after["io"][2]["fsyncs"] = json!(5);
+    after["io"][3]["fsyncs"] = json!(700);
+    after["io"].as_array_mut().unwrap().reverse();
+    assert_eq!(wal_syncs(&before, &after), Some(14));
+    assert_eq!(wal_syncs(&before, &before), Some(0));
+    for (field, value) in [
+        ("stats_reset", json!("c")),
+        ("fsyncs", json!(2)),
+        ("fsyncs", Value::Null),
+        ("context", json!("init")),
+    ] {
+        let mut bad = after.clone();
+        bad["io"][1][field] = value;
+        assert_eq!(wal_syncs(&before, &bad), None);
+    }
+    after["io"].as_array_mut().unwrap().pop();
+    assert_eq!(wal_syncs(&before, &after), None);
+    assert_eq!(wal_syncs(&after, &before), None);
+    let absent = json!({"io":[]});
+    assert_eq!(wal_syncs(&absent, &absent), None);
+}

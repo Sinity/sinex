@@ -200,6 +200,43 @@ pub(super) fn wal_delta(before: &Value, after: &Value, counter: &str) -> Option<
         .checked_sub(before["wal"][counter].as_u64()?)
 }
 
+/// PostgreSQL 18 reports WAL fsyncs by backend and context in pg_stat_io.
+/// Compare each counter before summing so growth elsewhere cannot mask a reset.
+pub(super) fn wal_syncs(before: &Value, after: &Value) -> Option<u64> {
+    let mut baseline = BTreeMap::new();
+    for row in before["io"]
+        .as_array()?
+        .iter()
+        .filter(|r| r["object"] == "wal")
+    {
+        let key = (row["backend_type"].as_str()?, row["context"].as_str()?);
+        if baseline.insert(key, row).is_some() {
+            return None;
+        }
+    }
+    if baseline.is_empty() {
+        return None;
+    }
+    let mut total = 0u64;
+    for row in after["io"]
+        .as_array()?
+        .iter()
+        .filter(|r| r["object"] == "wal")
+    {
+        let key = (row["backend_type"].as_str()?, row["context"].as_str()?);
+        let prior = baseline.remove(&key)?;
+        if row["stats_reset"].as_str()? != prior["stats_reset"].as_str()? {
+            return None;
+        }
+        total = total.checked_add(
+            row["fsyncs"]
+                .as_u64()?
+                .checked_sub(prior["fsyncs"].as_u64()?)?,
+        )?;
+    }
+    baseline.is_empty().then_some(total)
+}
+
 pub(super) fn environment(out: &Path) -> Value {
     let command = |name: &str, args: &[&str]| -> Option<String> {
         let output = Command::new(name).args(args).output().ok()?;

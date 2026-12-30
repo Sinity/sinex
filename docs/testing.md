@@ -389,8 +389,11 @@ performance is measured, never asserted: no test checks elapsed time.
   through each consumer's observed completion, excluding prefill from the
   numerator. Both positions must cover the same head. The last confirmed
   stream sequence includes any discarded prefix. Retained message counts
-  describe only the part still in the stream. WAL syncs per admission
-  batch include background activity and are unknown without the counter.
+  describe only the part still in the stream. WAL bytes, full-page images
+  and syncs include background activity. Syncs per admission batch divide
+  the WAL fsyncs across all backend types and contexts in PostgreSQL 18’s
+  pg_stat_io by the measured admission batches. A missing, reset or
+  decreasing counter makes the sync count unknown.
 - `bench catchup --events N` exercises new, repeated, archived and replaced
   Takeout readings. It replays the first generation, checking that every
   live record has one archived counterpart with the same material, location,
