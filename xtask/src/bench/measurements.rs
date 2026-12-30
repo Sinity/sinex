@@ -239,13 +239,21 @@ pub(super) fn hash_file(hash: &mut blake3::Hasher, role: &str, path: &Path) -> R
     Ok(())
 }
 
+fn generated_file(format: &str, root: &Path) -> PathBuf {
+    match format {
+        "journald" | "integration-socket" => root.join(inputs::SPOOL),
+        "sinnix-lake" => root.join(inputs::FLOWS),
+        "asciinema" => root.join(inputs::CAST),
+        _ => root.to_owned(),
+    }
+}
+
 pub(super) fn hash_input(hash: &mut blake3::Hasher, input: &SyntheticInput) -> Result<(), String> {
-    let path = match input.format {
-        "journald" | "integration-socket" => input.path.join(inputs::SPOOL),
-        "sinnix-lake" => input.path.join(inputs::FLOWS),
-        _ => input.path.clone(),
-    };
-    hash_file(hash, input.format, &path)
+    hash_file(
+        hash,
+        input.format,
+        &generated_file(input.format, &input.path),
+    )
 }
 
 pub(super) fn source_totals(result: &Value) -> Value {
@@ -576,6 +584,7 @@ pub(crate) fn consumer_sources(
             .any(|format| {
                 discovered.contains_key(format)
                     && (format != "sinnix-lake" || name == "network.netflow")
+                    && (format != "asciinema" || name == "terminal.asciinema")
             })
         {
             sources.insert(name.into(), json!({"class":"open"}));
@@ -653,11 +662,13 @@ pub(super) fn with_consumers(
     for input in inputs {
         // Discovery defers existing history for operator acceptance. Bind
         // an empty file first, then append the generated records as live data.
-        let path = if input.format == "zsh" {
-            let path = input.path.with_extension("live");
+        let path = if matches!(input.format, "zsh" | "asciinema" | "sinnix-lake") {
+            let root = input.path.with_extension("live");
+            let path = generated_file(input.format, &root);
+            fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
             fs::File::create_new(&path).map_err(|e| e.to_string())?;
-            histories.push((&input.path, path.clone()));
-            path
+            histories.push((generated_file(input.format, &input.path), path));
+            root
         } else {
             input.path.clone()
         };
@@ -742,7 +753,7 @@ pub(super) fn with_consumers(
         if !histories.is_empty() {
             while query(
                 cluster,
-                "SELECT count(*) FROM raw.bindings WHERE source = 'terminal.zsh-history'",
+                "SELECT count(*) FROM raw.bindings WHERE source IN ('terminal.zsh-history', 'terminal.asciinema', 'network.netflow')",
             )?
             .as_u64()
                 != Some(histories.len() as u64)

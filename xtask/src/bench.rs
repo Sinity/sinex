@@ -308,16 +308,15 @@ fn sinexd_binary_measured(out: &Path) -> Result<(PathBuf, Value), String> {
         "SELECT json_build_object('version',(SELECT max(version) FROM sinex_schema.applied),
         'live_key_type',(SELECT data_type FROM information_schema.columns WHERE table_schema='core' AND table_name='live_equivalence' AND column_name='equivalence_key'))")?;
     measurements::save(out, "compiler-schema.json", &compiler_schema)?;
+    let hash = crate::database::schema_hash(&root, &tool)?;
+    let names = devkit::pg::SchemaDatabases::new("sinex", &hash)?;
     let schema_setup_s = schema_started.elapsed().as_secs_f64();
     let compile_started = Instant::now();
     let mut build = devkit::cargo_command();
     build.args(["build", "--locked", "--release", "-p", "sinexd"]);
     let built = build
         .env("CARGO_TARGET_DIR", &target)
-        .env(
-            "DATABASE_URL",
-            crate::database::checked_url(&compiler.url()),
-        )
+        .envs(crate::database::checked_env(&compiler.url(), &names))
         .status()
         .map_err(|e| e.to_string())?;
     if !built.success() {
@@ -330,7 +329,7 @@ fn sinexd_binary_measured(out: &Path) -> Result<(PathBuf, Value), String> {
         json!({
             "compile_s": compile_s, "schema_setup_s": schema_setup_s,
             "schema_teardown_s": schema_teardown_s, "compiler_schema": compiler_schema,
-            "target": target,
+            "target": target, "schema_identity": names.schema,
         }),
     ))
 }
@@ -364,6 +363,7 @@ impl Cluster {
             .args([
                 "--no-sync",
                 "--no-locale",
+                "--encoding=UTF8",
                 "--auth=trust",
                 "-U",
                 "sinex",
@@ -677,7 +677,7 @@ pub struct Generated {
     /// Populate and consume this many live keyed journal events before measurement.
     #[arg(long, default_value_t = 0)]
     prefill_keys: u64,
-    /// Relative counts of commands, journal entries, netflows and editor reports.
+    /// Relative counts of commands, journal entries, netflows, editor reports and optional cast events (including the header).
     #[arg(long, value_delimiter = ',', default_value = "1,0,0,0")]
     mix: Vec<u32>,
 }

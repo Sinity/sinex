@@ -235,6 +235,7 @@ fn synthetic_consumers_only_follow_the_generated_inputs() {
         ("journald", "machine.journald"),
         ("sinnix-lake", "network.netflow"),
         ("integration-socket", "session.integrations"),
+        ("asciinema", "terminal.asciinema"),
     ] {
         let path = PathBuf::from(format!("/fixture/{format}"));
         inputs.insert(format, vec![path.clone()]);
@@ -343,6 +344,7 @@ fn the_requested_mix_controls_each_source_and_detects_a_substitution() {
                 commands: unit,
                 journals: unit * 2,
                 flows: unit * 3,
+                terminal: 0,
                 editor: unit * 4
             }
         );
@@ -411,5 +413,38 @@ fn the_requested_mix_controls_each_source_and_detects_a_substitution() {
                 );
             }
         }
+    }
+}
+
+#[devkit::test]
+fn a_cast_includes_one_header_in_the_requested_population() {
+    for size in [1, 2, 101] {
+        let mix = Mix::from_weights(size, &[0, 0, 0, 0, 1]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let generated = mix.generate(dir.path()).unwrap();
+        let [input] = generated.as_slice() else {
+            panic!("expected one cast")
+        };
+        assert_eq!(input.format, "asciinema");
+        let file = input.path.join("20251009/bench/session.cast");
+        let text = fs::read_to_string(&file).unwrap();
+        let rows: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len() as u64, size);
+        assert_eq!(rows[0]["version"], 3);
+        assert!(
+            rows[1..]
+                .iter()
+                .all(|r| r[0] == 0.01 && r[1] == "o" && r[2].is_string())
+        );
+        assert!(mix.matches(&json!({"terminal.session":1,"terminal.output":size-1}), 0));
+        assert!(!mix.matches(&json!({"terminal.output":size}), 0));
+        let mut digest = blake3::Hasher::new();
+        measurements::hash_input(&mut digest, input).unwrap();
+        let mut expected = blake3::Hasher::new();
+        measurements::hash_file(&mut expected, "asciinema", &file).unwrap();
+        assert_eq!(digest.finalize(), expected.finalize());
     }
 }

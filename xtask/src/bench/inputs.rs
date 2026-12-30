@@ -10,12 +10,19 @@ pub(super) struct Mix {
     pub journals: u64,
     pub flows: u64,
     pub editor: u64,
+    pub terminal: u64,
 }
 
 impl Mix {
     pub fn from_weights(events: u64, weights: &[u32]) -> Result<Self, String> {
-        let [a, b, c, d] = weights else {
-            return Err("expected weights for commands,journals,flows,editor".into());
+        let (a, b, c, d, e) = match weights {
+            [a, b, c, d] => (a, b, c, d, &0),
+            [a, b, c, d, e] => (a, b, c, d, e),
+            _ => {
+                return Err(
+                    "expected weights for commands,journals,flows,editor[,terminal]".into(),
+                );
+            }
         };
         let total = weights.iter().copied().map(u128::from).sum::<u128>();
         if total == 0 {
@@ -35,11 +42,12 @@ impl Mix {
             journals: count(b),
             flows: count(c),
             editor: count(d),
+            terminal: count(e),
         })
     }
 
     pub fn mixed(self) -> bool {
-        self.journals > 0 || self.flows > 0 || self.editor > 0
+        self.journals > 0 || self.flows > 0 || self.editor > 0 || self.terminal > 0
     }
 
     pub fn matches(self, kinds: &Value, prefill: u64) -> bool {
@@ -48,6 +56,8 @@ impl Mix {
             ("journal.entry", self.journals + prefill),
             ("lake.observed", self.flows),
             ("editor.reported", self.editor),
+            ("terminal.session", u64::from(self.terminal > 0)),
+            ("terminal.output", self.terminal.saturating_sub(1)),
         ]
         .iter()
         .all(|&(kind, n)| kinds.get(kind).map_or(n == 0, |v| v.as_u64() == Some(n)))
@@ -99,10 +109,40 @@ impl Mix {
                 path,
             });
         }
+        if self.terminal > 0 {
+            let path = out.join("recordings");
+            write_records(&path.join(CAST), self.terminal, |file, i| {
+                if i == 0 {
+                    return writeln!(
+                        file,
+                        "{}",
+                        json!({"version":3,"timestamp":1760000000,
+                        "term":{"cols":120,"rows":40,"type":"xterm-256color"}})
+                    );
+                }
+                // Independent of the chosen population size. Interleave short
+                // writes, ordinary lines and bursts in a reproducible order.
+                let rank = (i % 100) * 37 % 100;
+                let bytes = match rank {
+                    0..10 => 8 + rank,
+                    10..50 => 18 + (rank - 10) * 8 / 5,
+                    50..75 => 80 + (rank - 50) / 2,
+                    75..90 => 96 + (rank - 75) * 8,
+                    90..99 => 224 + (rank - 90) * 44,
+                    _ => 1024,
+                };
+                writeln!(file, "{}", json!([0.01, "o", "x".repeat(bytes as usize)]))
+            })?;
+            inputs.push(SyntheticInput {
+                format: "asciinema",
+                path,
+            });
+        }
         Ok(inputs)
     }
 }
 
+pub(super) const CAST: &str = "20251009/bench/session.cast";
 pub(super) const FLOWS: &str = "device/bench/netflow/netflow-20251009.jsonl";
 pub(super) const SPOOL: &str = "000000000000.stream";
 

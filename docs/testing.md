@@ -60,7 +60,9 @@ combined with the PostgreSQL server version. A change that alters DDL
 produces a new database and recompiles only the query-checking crates. After
 preparing that database, xtask supplies its content-addressed name as
 `SINEX_SCHEMA_IDENTITY`; checked-query builds track that identity instead of
-the server's transport address. Restarting a disposable server at another
+the server's transport address. Benchmark clusters use UTF-8 like production
+and record the schema identity in build measurements. Restarting a disposable
+server at another
 socket therefore reuses the same checked queries. Both `sinex-store` and
 `sinexd` pass the schema identity to rustc as a configuration argument, so
 a compiler cache sees a different invocation when the DDL changes. For
@@ -374,6 +376,10 @@ performance is measured, never asserted: no test checks elapsed time.
   `--concurrent` to append to a bound live source while search and confirmed
   publication run. `--mix 1,2,3,4` sets the relative counts of shell commands,
   journal entries, remote netflows and session editor reports, in that order.
+  An optional fifth weight adds terminal recording events. For example,
+  `--mix 1,1,0,0,8` gives the cast four fifths of the population. Its first
+  event is the session header. The rest are output records of varying sizes
+  in sequence. Only the cast is generated, without a companion event log.
   Counts use cumulative shares rounded down, so each differs by less than
   one event from its requested share. The default is `1,0,0,0`.
   Mixed histories alternate untimed and timed commands. The first two journal entries have zero

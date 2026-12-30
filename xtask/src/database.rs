@@ -100,7 +100,7 @@ pub fn cluster_options() -> ClusterOptions {
 /// The schema is declared in `crates/sinex-schema`, with its CHECK lists and
 /// typed views generated from `crates/sinex-model`; the server version is part
 /// of its identity because it decides the catalog.
-fn schema_hash(root: &Path, tool: &Path) -> Result<String> {
+pub(crate) fn schema_hash(root: &Path, tool: &Path) -> Result<String> {
     let version = Command::new("postgres")
         .arg("--version")
         .output()
@@ -209,16 +209,18 @@ pub fn checked_url(url: &str) -> String {
     format!("{url}{separator}options=-csearch_path%3Dcore%2Cpublic")
 }
 
+/// The server may move between sockets without changing the checked queries.
+pub(crate) fn checked_env(url: &str, databases: &SchemaDatabases) -> Vec<(String, String)> {
+    vec![
+        ("DATABASE_URL".into(), checked_url(url)),
+        ("SINEX_SCHEMA_IDENTITY".into(), databases.schema.clone()),
+    ]
+}
+
 /// `DATABASE_URL` for compile-time checks against the schema database, and
 /// what tests need to clone the template (`devkit::pg::test_database`).
 pub fn env(server: &Server, databases: &SchemaDatabases) -> Vec<(String, String)> {
-    let mut env = vec![
-        (
-            "DATABASE_URL".into(),
-            checked_url(&server.url(&databases.schema, None)),
-        ),
-        ("SINEX_SCHEMA_IDENTITY".into(), databases.schema.clone()),
-    ];
+    let mut env = checked_env(&server.url(&databases.schema, None), databases);
     env.extend(server.test_env(&databases.template));
     env.extend(server.pg_env());
     env
