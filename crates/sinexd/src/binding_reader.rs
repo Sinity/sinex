@@ -99,6 +99,18 @@ impl BindingReader {
         matches!(&self.reading, Reading::Polled(reader) if reader.spool().is_some())
     }
 
+    pub(crate) fn shared(&self) -> bool {
+        matches!(self.reading, Reading::Shared(_))
+    }
+
+    /// A scheduling hint only. The actual poll must still take fresh facts.
+    pub(crate) fn append_mtime(&self) -> Option<i128> {
+        match &self.reading {
+            Reading::Polled(reader) => reader.append_file_facts()?.mtime_ns,
+            Reading::Shared(_) => None,
+        }
+    }
+
     /// Whether reading this binding waits for a service on the network.
     pub(crate) fn remote(&self) -> bool {
         matches!(&self.reading, Reading::Polled(reader) if reader.remote)

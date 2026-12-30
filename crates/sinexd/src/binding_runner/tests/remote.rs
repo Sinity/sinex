@@ -474,7 +474,7 @@ struct Planned {
     coverage: Coverage,
     reads: Reads,
     remote: RemoteReads,
-    _stop: watch::Sender<bool>,
+    stop: watch::Sender<bool>,
 }
 
 impl Planned {
@@ -494,7 +494,7 @@ impl Planned {
             },
             remote: RemoteReads::new(url.clone()),
             coverage: Coverage::default(),
-            _stop: stop,
+            stop,
             context,
             url,
             host,
@@ -685,6 +685,86 @@ async fn a_panicked_remote_round_is_reported_and_leaves_local_reading_alone(
     // The next plan reads the binding again.
     runner.plan().await;
     assert_eq!(runner.readers(&github.name), [true]);
+    let Planned {
+        mut context,
+        coverage,
+        reads,
+        remote,
+        ..
+    } = runner;
+    remote.end().await.unwrap();
+    rounds.end(&mut context.read_conn).await.unwrap();
+    coverage.end(&mut context.read_conn).await.unwrap();
+    drop(reads);
+    context.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn current_local_readers_get_another_turn_during_a_long_history_walk(
+    db: devkit::pg::TestDatabase,
+) {
+    struct Record {
+        number: usize,
+        seen: Arc<Mutex<Vec<usize>>>,
+        stop: watch::Sender<bool>,
+    }
+    impl Reader for Record {
+        fn append_file_facts(&self) -> Option<ObservationFacts> {
+            Some(ObservationFacts {
+                mtime_ns: Some(self.number as i128),
+                ..Default::default()
+            })
+        }
+        fn poll(&mut self, _: &Value) -> Result<Acquired, DriverError> {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(self.number);
+            if seen.len() == 6 {
+                self.stop.send_replace(true);
+            }
+            Err(DriverError::Read("synthetic end of poll".into()))
+        }
+    }
+
+    let mut runner = Planned::new(db.url(None)).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let file = runner.planned(zsh::SPEC.name);
+    let stream = runner.planned("sinex.telemetry");
+    let mut readers = Vec::new();
+    for number in 0..=2001 {
+        let mut binding = if number == 2001 {
+            stream.clone()
+        } else {
+            file.clone()
+        };
+        if number < 2000 {
+            binding.name = format!("history-{number}");
+            binding.input = runner.host.path(&binding.name);
+            binding.key_input = binding.input.clone();
+        }
+        let format = sources::format_of_source(&binding.source, &binding.parser).unwrap();
+        let driver = Record {
+            number,
+            seen: seen.clone(),
+            stop: runner.stop.clone(),
+        };
+        readers.push(
+            BindingReader::with_reading(format, binding, Reading::Polled(Box::new(driver)))
+                .unwrap(),
+        );
+    }
+    let current = local::order(&mut readers);
+    let mut rounds = Rounds::default();
+    runner
+        .reads
+        .local_round(
+            &mut runner.context.read_conn,
+            &mut rounds,
+            &mut readers,
+            current,
+            Duration::ZERO,
+        )
+        .await;
+    assert_eq!(*seen.lock().unwrap(), [2000, 2001, 0, 2000, 2001, 1]);
     let Planned {
         mut context,
         coverage,

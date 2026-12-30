@@ -5,8 +5,9 @@
 //! Inputs whose reads wait for a service on the network are read in rounds of
 //! their own ([`remote`]), so local capture never waits for a provider.
 //!
-//! A read round completes one driver poll per polled binding, every
-//! admission reply and the driver acknowledgment included, before the next
+//! The local round starts with continuous inputs and returns to them between
+//! file polls when their interval elapses. Each driver poll completes,
+//! every admission reply and the driver acknowledgment included, before the next
 //! binding. Live-stream inputs submit on the live lane, other polls and all
 //! staging and replay on the bulk lane. Startup copies configured exclusions
 //! to `registry.sources.exclusion` and clears those no longer excluded.
@@ -531,11 +532,20 @@ impl Bindings {
         coverage.retire_unplanned(host, &sources, &named);
         // A binding whose parser changed gets a new reader below; keeping the
         // old one as well would read the input twice.
-        self.readers.retain(|reader| {
-            planned.bindings.iter().any(|(_, binding)| {
-                binding.name == reader.binding.name && binding.parser == reader.binding.parser
-            })
+        let planned_keys: BTreeSet<_> = planned
+            .bindings
+            .iter()
+            .map(|(_, b)| (b.name.as_str(), b.parser.as_str()))
+            .collect();
+        self.readers.retain(|r| {
+            planned_keys.contains(&(r.binding.name.as_str(), r.binding.parser.as_str()))
         });
+        let mut positions: BTreeMap<_, _> = self
+            .readers
+            .iter()
+            .enumerate()
+            .map(|(i, r)| ((r.binding.name.clone(), r.binding.parser.clone()), i))
+            .collect();
         let away: BTreeSet<&str> = self.away.iter().map(|b| b.name.as_str()).collect();
         for (binding, error) in planned.unavailable {
             if away.contains(binding.name.as_str()) {
@@ -551,9 +561,9 @@ impl Bindings {
             if away.contains(binding.name.as_str()) {
                 continue;
             }
-            if let Some(old) = self.readers.iter_mut().find(|reader| {
-                reader.binding.name == binding.name && reader.binding.parser == binding.parser
-            }) {
+            let key = (binding.name.clone(), binding.parser.clone());
+            if let Some(&i) = positions.get(&key) {
+                let old = &mut self.readers[i];
                 if old.binding.settings == binding.settings {
                     continue;
                 }
@@ -581,6 +591,7 @@ impl Bindings {
             };
             if let Some(mut reader) = self.reader(format, binding, coverage) {
                 reader.start_from(start);
+                positions.insert(key, self.readers.len());
                 self.readers.push(reader);
             }
         }
@@ -833,6 +844,7 @@ pub(crate) async fn run(
     let mut planned_at: Option<std::time::Instant> = None;
     // The bindings a remote round held during a plan are planned when back.
     let mut missed_plan = false;
+    let mut current = 0;
     loop {
         let back = remote
             .take_back(&mut read_conn, &host, &mut bindings, &mut rounds.coverage)
@@ -840,7 +852,8 @@ pub(crate) async fn run(
         if back && std::mem::take(&mut missed_plan) {
             planned_at = None;
         }
-        if planned_at.is_none_or(|at| at.elapsed() >= PLAN_EVERY) {
+        let replan = planned_at.is_none_or(|at| at.elapsed() >= PLAN_EVERY);
+        if replan {
             let before = bindings.readers.len();
             let known = match saved(&mut read_conn, &database, &host).await {
                 Ok(saved) => FirstSight::load(&mut read_conn, &host)
@@ -873,8 +886,12 @@ pub(crate) async fn run(
             missed_plan = !bindings.away.is_empty();
         }
         let local = remote.start(&reads, &mut bindings, &mut rounds.coverage);
+        let readers = &mut bindings.readers[..local];
+        if replan {
+            current = local::order(readers);
+        }
         reads
-            .round(&mut read_conn, &mut rounds, &mut bindings.readers[..local])
+            .local_round(&mut read_conn, &mut rounds, readers, current, interval)
             .await;
         tokio::select! {
             _ = tokio::time::sleep(interval) => {}
@@ -887,6 +904,7 @@ pub(crate) async fn run(
     remote.end().await.and(local)
 }
 
+mod local;
 mod remote;
 use remote::RemoteReads;
 
