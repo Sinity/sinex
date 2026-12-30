@@ -129,7 +129,8 @@ impl World {
     ) -> T {
         let mut child = devkit::daemon::Daemon::spawn(
             self.cli(token)
-                .arg("mcp")
+                // Exercise the advertised calls verbatim, independent of runner latency.
+                .args(["--deadline", "none", "mcp"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null()),
