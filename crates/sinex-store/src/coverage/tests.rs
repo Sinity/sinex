@@ -1,6 +1,6 @@
 use super::*;
 use crate::NoDerivations;
-use crate::lifecycle::{Ended, Progress, begin, drive_on};
+use crate::lifecycle::{Ended, begin, drive_on};
 use crate::query::tests::{admit_commands, admit_commands_at};
 use sinex_model::lifecycle::{Act, Scope};
 use sinex_model::{
@@ -46,9 +46,7 @@ async fn tombstone(conn: &mut PgConnection, event: Uuid) {
     };
     for act in [Act::Archive, Act::Tombstone] {
         let op = begin(conn, act, "agent:test", scope.clone()).await.unwrap();
-        let ended = drive_on(conn, &op, Progress::default(), 16, &NoDerivations)
-            .await
-            .unwrap();
+        let ended = drive_on(conn, &op, 16, &NoDerivations).await.unwrap();
         assert!(matches!(ended, Ended::Ok { .. }), "{ended:?}");
     }
 }

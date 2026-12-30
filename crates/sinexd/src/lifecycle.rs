@@ -83,7 +83,7 @@ pub(crate) async fn run_operation(
     }
     crate::request_deadline::release_read_deadline(read).await?;
     let source = source_roots(read, op, None)?;
-    drive(writer, op, Progress::default(), source, None).await
+    drive(writer, op, source, None).await
 }
 
 fn source_roots<'a>(
@@ -194,22 +194,11 @@ pub(crate) async fn resume(
     } else {
         None
     };
-    let answer = drive(writer, &op, progress, source, grants).await?;
-    if let Some(recorded) = lifecycle::recorded(read, op.id).await? {
-        if grants.is_some() {
-            lifecycle::check_receipt_grants(read, &op, &recorded.refusals).await?;
-        }
-        let receipt = report(
-            &op,
-            &recorded.progress,
-            &recorded.counts,
-            &recorded.refusals,
-        );
-        return Ok(match answer {
-            Answer::Done(_) => Answer::Done(receipt),
-            Answer::StoppedEarly(reason, _) => Answer::StoppedEarly(reason, receipt),
-            refused => refused,
-        });
+    let answer = drive(writer, &op, source, grants).await?;
+    if let Some(recorded) = lifecycle::recorded(read, op.id).await?
+        && let Some(receipt) = recorded_answer(read, &op, &recorded, grants.is_some()).await?
+    {
+        return Ok(receipt);
     }
     Ok(answer)
 }
@@ -221,18 +210,21 @@ pub(crate) async fn committed_granted(
     let Some(recorded) = lifecycle::recorded(read, op.id).await? else {
         return Ok(None);
     };
-    granted_answer(read, op, &recorded).await
+    recorded_answer(read, op, &recorded, true).await
 }
 
-async fn granted_answer(
+async fn recorded_answer(
     read: &mut PgConnection,
     op: &Operation,
     recorded: &lifecycle::RecordedOperation,
+    check_grants: bool,
 ) -> Result<Option<Answer>> {
     let Some(result) = &recorded.result else {
         return Ok(None);
     };
-    lifecycle::check_receipt_grants(read, op, &recorded.refusals).await?;
+    if check_grants {
+        lifecycle::check_receipt_grants(read, op, &recorded.refusals).await?;
+    }
     let value = report(op, &recorded.progress, &recorded.counts, &recorded.refusals);
     Ok(Some(if result == "ok" {
         Answer::Done(value)
@@ -252,7 +244,7 @@ pub(crate) async fn retry(
     loop {
         let stored = lifecycle::recorded(read, op.id).await?;
         let progress = if let Some(stored) = stored {
-            if let Some(answer) = granted_answer(read, op, &stored).await? {
+            if let Some(answer) = recorded_answer(read, op, &stored, true).await? {
                 return Ok(answer);
             }
             // A retry may have less access even while the operation is still unfinished.
@@ -267,7 +259,7 @@ pub(crate) async fn retry(
         } else {
             None
         };
-        let result = drive(writer, op, progress, source, Some(grants)).await?;
+        let result = drive(writer, op, source, Some(grants)).await?;
         if matches!(result, Answer::Refused(_)) {
             return Ok(result);
         }
@@ -304,14 +296,6 @@ impl lifecycle::Batches for ThroughWriter<'_> {
         matches!(error, WriteError::LifecycleBatchTimeout)
     }
 
-    async fn stop(
-        &mut self,
-        op: OperationId,
-        refusals: Vec<Refusal>,
-    ) -> std::result::Result<(), WriteError> {
-        self.writer.lifecycle_stopped(op, refusals).await
-    }
-
     fn next_roots(&self, roots: i64, held: std::time::Duration) -> i64 {
         i64::try_from(crate::writer::next_bulk_size(
             usize::try_from(roots).unwrap_or(1),
@@ -324,7 +308,6 @@ impl lifecycle::Batches for ThroughWriter<'_> {
 async fn drive(
     writer: &WriterHandle,
     op: &Operation,
-    progress: Progress,
     source: Option<SourceRoots<'_>>,
     grants: Option<&str>,
 ) -> Result<Answer> {
@@ -334,20 +317,15 @@ async fn drive(
         FIRST_ROOTS
     };
     let mut unended = Unended {
-        writer: Some(writer.clone()),
+        // An abandoned attempt owns its holds until its queued release runs.
+        // Another driver for this operation must not acquire holds meanwhile.
+        owner: Some((writer.clone(), writer.lock_lifecycle(op.id).await)),
         op: op.clone(),
     };
-    let ended = lifecycle::drive(
-        &mut ThroughWriter { writer, grants },
-        op,
-        progress,
-        roots,
-        source,
-    )
-    .await?;
+    let ended = lifecycle::drive(&mut ThroughWriter { writer, grants }, op, roots, source).await?;
     // Every `Ended` either released the holds in its last batch, held none or
     // recorded the stop, which released them.
-    unended.writer = None;
+    unended.owner = None;
     Ok(match ended {
         lifecycle::Ended::Ok {
             progress, counts, ..
@@ -377,18 +355,19 @@ async fn drive(
 /// after any batch it already queued, so the held keys are computed as after
 /// a restart; the operation itself stays resumable.
 struct Unended {
-    writer: Option<WriterHandle>,
+    owner: Option<(WriterHandle, tokio::sync::OwnedMutexGuard<()>)>,
     op: Operation,
 }
 
 impl Drop for Unended {
     fn drop(&mut self) {
-        let Some(writer) = self.writer.take() else {
+        let Some((writer, turn)) = self.owner.take() else {
             return;
         };
         let op = self.op.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
+                let _turn = turn;
                 if let Err(error) = writer.lifecycle_release(&op).await {
                     eprintln!(
                         "sinexd: releasing the holds of operation {}: {error}",

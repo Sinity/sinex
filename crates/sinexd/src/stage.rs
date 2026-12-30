@@ -245,6 +245,22 @@ impl Request {
         settings
     }
 
+    /// The operator may have moved a completed export. Do not inspect
+    /// its bytes again to recover a binding we will never run. Directory
+    /// plans with pending members still need their original parser scope.
+    pub(crate) fn retain_unfinished(&mut self, inventory: &Inventory) {
+        if inventory.files.iter().all(File::finished) {
+            self.items.clear();
+            return;
+        }
+        let mut finished = BTreeMap::new();
+        for file in &inventory.files {
+            *finished.entry(&file.path).or_insert(true) &= file.finished();
+        }
+        self.items
+            .retain(|item| finished.get(&item.path) != Some(&true));
+    }
+
     /// Planning can inspect a database or convert an archive, so callers
     /// run it off the async workers.
     pub(crate) fn plan(&self) -> Result<StagePlan> {
@@ -307,116 +323,160 @@ impl Request {
     }
 }
 
-/// A stage's progress: the plan, each file's products, the material a file
-/// with no parser was stored as, and what each binding's committed batches
-/// accounted for before the stage was interrupted.
+/// The inventory owns file facts and accounting. Only unfinished inputs
+/// need executable bindings, indexed by their position in that inventory.
 struct Progress {
-    plan: StagePlan,
-    products: Vec<BTreeMap<String, Product>>,
-    stored: Vec<Option<MaterialId>>,
+    inventory: Inventory,
+    pending: Vec<PendingFile>,
     checkpoints: BTreeMap<String, Accounting>,
+}
+
+struct PendingFile {
+    index: usize,
+    bindings: Vec<(&'static sinex_source_core::binding::InputFormat, Binding)>,
 }
 
 impl Progress {
     fn new(plan: StagePlan) -> Self {
-        let products = plan
-            .files
-            .iter()
-            .map(|file| {
-                file.bindings
-                    .iter()
-                    .map(|(_, b)| (b.source.clone(), Product::default()))
-                    .collect()
-            })
-            .collect();
-        let stored = vec![None; plan.files.len()];
-        Self {
-            plan,
-            products,
-            stored,
+        let mut progress = Self {
+            inventory: Inventory { files: Vec::new() },
+            pending: Vec::new(),
             checkpoints: BTreeMap::new(),
-        }
-    }
-
-    /// The progress a stage saved before it was interrupted: what each
-    /// file's products read, which files it stored, and each binding's
-    /// checkpoint. A file whose products all read is not read again; a
-    /// product read in part continues from its bindings' committed cursors,
-    /// starting from the accounting committed with them.
-    fn resumed(plan: StagePlan, saved: &SavedProgress) -> Self {
-        let mut progress = Self::new(plan);
-        progress.checkpoints = saved
-            .checkpoints
-            .iter()
-            .map(|(binding, checkpoint)| (binding.clone(), checkpoint.accounting.clone()))
-            .collect();
-        let mut previous = BTreeMap::<_, VecDeque<_>>::new();
-        for file in &saved.inventory.files {
-            previous.entry(&file.path).or_default().push_back(file);
-        }
-        for (index, file) in progress.plan.files.iter().enumerate() {
-            let Some(before) = previous.get_mut(&file.path).and_then(VecDeque::pop_front) else {
-                continue;
-            };
-            progress.stored[index] = before.material;
-            for (source, product) in &before.products {
-                if product.state == ProductState::Read
-                    && let Some(current) = progress.products[index].get_mut(source)
-                {
-                    *current = product.clone();
-                }
-            }
-        }
-        // A product read in part starts from what its bindings committed.
-        for (file, products) in progress.plan.files.iter().zip(&mut progress.products) {
-            for (_, binding) in &file.bindings {
-                if let Some(product) = products.get_mut(&binding.source)
-                    && product.state != ProductState::Read
-                    && let Some(committed) = progress.checkpoints.get(&binding.name)
-                {
-                    product.accounting.add(committed);
-                }
-            }
+        };
+        for file in plan.files {
+            progress.schedule(file, BTreeMap::new());
         }
         progress
     }
 
-    /// Whether every product of file `index` has been read.
-    fn file_read(&self, index: usize) -> bool {
-        self.products[index]
-            .values()
-            .all(|p| p.state == ProductState::Read)
+    fn schedule(
+        &mut self,
+        mut file: sinex_sources::stage::StagedFile,
+        mut products: BTreeMap<String, Product>,
+    ) {
+        products.retain(|_, product| product.state == ProductState::Read);
+        file.bindings
+            .retain(|(_, binding)| !products.contains_key(&binding.source));
+        for (_, binding) in &file.bindings {
+            let product = products.entry(binding.source.clone()).or_default();
+            if let Some(committed) = self.checkpoints.get(&binding.name) {
+                product.accounting.add(committed);
+            }
+        }
+        self.pending.push(PendingFile {
+            index: self.inventory.files.len(),
+            bindings: file.bindings,
+        });
+        self.inventory.files.push(File {
+            path: file.path,
+            container: file.container,
+            size: file.size,
+            reading: file.reading,
+            members: file.members,
+            products,
+            material: None,
+        });
     }
 
-    /// The inventory as the operations log and `stage-show` hold it.
-    fn inventory(&self) -> Inventory {
-        Inventory {
-            files: self
-                .plan
+    /// Keep the accepted order and membership even when the directory changes.
+    /// A later listing can supply bindings, never relabel a committed reading.
+    fn resumed(
+        plan: StagePlan,
+        saved: SavedProgress,
+        prior_bindings: &[bindings::Stored],
+    ) -> Result<Self> {
+        let mut progress = Self {
+            inventory: Inventory { files: Vec::new() },
+            pending: Vec::new(),
+            checkpoints: saved
+                .checkpoints
+                .into_iter()
+                .map(|(binding, checkpoint)| (binding, checkpoint.accounting))
+                .collect(),
+        };
+        let mut available = BTreeMap::<_, VecDeque<_>>::new();
+        for file in plan.files {
+            available
+                .entry(file.path.clone())
+                .or_default()
+                .push_back(file);
+        }
+        for mut before in saved.inventory.files {
+            let current = available
+                .get_mut(&before.path)
+                .and_then(VecDeque::pop_front);
+            if before.finished() {
+                progress.inventory.files.push(before);
+                continue;
+            }
+            let file = current.ok_or_else(|| {
+                Error::conflict("an unfinished staged input is no longer available")
+            })?;
+            let committed = before
+                .products
+                .values()
+                .any(|product| product.state == ProductState::Read)
+                || file
+                    .bindings
+                    .iter()
+                    .any(|(_, b)| progress.checkpoints.contains_key(&b.name));
+            if prior_bindings
+                .iter()
+                .any(|b| Path::new(&b.input) == before.path)
+            {
+                return Err(Error::conflict(
+                    "a committed binding is missing from the new stage plan",
+                ));
+            }
+            if committed {
+                // A failed attempt can change a member's outcome, never the
+                // original member list or the sources assigned to it.
+                use sinex_model::stage::Outcome;
+                for member in &mut before.members {
+                    if let Outcome::Failed { sources, .. } = &member.outcome {
+                        member.outcome = Outcome::Read {
+                            sources: sources.clone(),
+                        };
+                    }
+                }
+                let sources: BTreeSet<_> = file
+                    .bindings
+                    .iter()
+                    .map(|(_, binding)| &binding.source)
+                    .collect();
+                if before.size != file.size
+                    || before.container != file.container
+                    || before.reading != file.reading
+                    || before.members != file.members
+                    || !sources.into_iter().eq(before.products.keys())
+                {
+                    return Err(Error::conflict(
+                        "a partially read input no longer matches the accepted inventory",
+                    ));
+                }
+            }
+            progress.schedule(file, before.products);
+        }
+        Ok(progress)
+    }
+
+    fn counts(&self) -> Counts {
+        let mut accounting = Accounting::default();
+        for file in &self.inventory.files {
+            for product in file.products.values() {
+                accounting.add(&product.accounting);
+            }
+        }
+        Counts {
+            files: self.inventory.files.len(),
+            stored_without_parser: self
+                .inventory
                 .files
                 .iter()
-                .zip(&self.products)
-                .zip(&self.stored)
-                .map(|((file, products), stored)| File {
-                    path: file.path.clone(),
-                    container: file.container,
-                    size: file.size,
-                    reading: file.reading.clone(),
-                    members: file.members.clone(),
-                    products: products.clone(),
-                    material: *stored,
-                })
-                .collect(),
+                .filter(|file| file.material.is_some())
+                .count(),
+            accounting,
         }
-    }
-
-    /// The whole stage's accounting.
-    fn total(&self) -> Accounting {
-        let mut total = Accounting::default();
-        for product in self.products.iter().flat_map(BTreeMap::values) {
-            total.add(&product.accounting);
-        }
-        total
     }
 }
 
@@ -452,7 +512,7 @@ impl Staging<'_> {
                 operation,
                 actor: actor.to_owned(),
                 scope: request.scope(),
-                inventory: progress.inventory(),
+                inventory: progress.inventory.clone(),
             })
             .await?;
         self.read(operation, request, progress, begun).await
@@ -467,13 +527,27 @@ impl Staging<'_> {
         plan: StagePlan,
         begun: tokio::sync::oneshot::Sender<Report>,
     ) -> Result<Report> {
-        self.writer.stage(StageWrite::Reopen { operation }).await?;
         // Read progress under the stage's claim, after any previous attempt
         // has released it. Initial request lookup may predate those commits.
         let stored = sinex_store::stages::show(self.read_conn, operation)
             .await?
             .ok_or_else(|| Error::not_found(format!("no stage operation {operation}")))?;
-        let progress = Progress::resumed(plan, &stored.inventory);
+        let planned: BTreeSet<_> = plan.bindings().map(|(_, b)| &b.name).collect();
+        let missing: Vec<_> = stored
+            .inventory
+            .checkpoints
+            .keys()
+            .filter(|name| !planned.contains(name))
+            .cloned()
+            .collect();
+        let prior_bindings =
+            if missing.is_empty() || stored.inventory.inventory.files.iter().all(File::finished) {
+                Vec::new()
+            } else {
+                bindings::named(self.read_conn, &missing).await?
+            };
+        let progress = Progress::resumed(plan, stored.inventory, &prior_bindings)?;
+        self.writer.stage(StageWrite::Reopen { operation }).await?;
         self.read(operation, request, progress, begun).await
     }
 
@@ -489,7 +563,7 @@ impl Staging<'_> {
             .send(Report {
                 operation,
                 result: None,
-                inventory: progress.inventory(),
+                inventory: progress.inventory.clone(),
                 counts: None,
                 sources: BTreeMap::new(),
                 failures: Vec::new(),
@@ -499,19 +573,19 @@ impl Staging<'_> {
         let mut per_source: Vec<(String, Totals)> = Vec::new();
         // One run per source, parser version and host for the whole stage.
         let mut rounds = crate::binding_reader::Rounds::default();
-        for index in 0..progress.plan.files.len() {
-            let path = progress.plan.files[index].path.clone();
-            let planned = progress.plan.files[index].bindings.clone();
+        for PendingFile {
+            index,
+            bindings: planned,
+        } in std::mem::take(&mut progress.pending)
+        {
+            let path = progress.inventory.files[index].path.clone();
             let unparsed = if planned.is_empty() {
-                if progress.stored[index].is_some() {
-                    continue;
-                }
                 match self
-                    .prepare_unparsed(request, &progress.plan.files[index])
+                    .prepare_unparsed(request, &progress.inventory.files[index])
                     .await
                 {
                     Ok(unparsed) => {
-                        progress.stored[index] = Some(unparsed.id);
+                        progress.inventory.files[index].material = Some(unparsed.id);
                         Some(Box::new(unparsed))
                     }
                     Err(error) => {
@@ -520,9 +594,6 @@ impl Staging<'_> {
                     }
                 }
             } else {
-                if progress.file_read(index) {
-                    continue;
-                }
                 // Checked again just before reading: a path changed into a
                 // link since the plan is refused here.
                 if let Some(roots) = &self.confine
@@ -584,8 +655,10 @@ impl Staging<'_> {
                 for (source, result) in results {
                     match result {
                         Ok(totals) => {
-                            let product =
-                                progress.products[index].entry(source.clone()).or_default();
+                            let product = progress.inventory.files[index]
+                                .products
+                                .entry(source.clone())
+                                .or_default();
                             // Another binding of the same source may have failed.
                             if product.state != ProductState::Failed {
                                 product.state = ProductState::Read;
@@ -622,7 +695,7 @@ impl Staging<'_> {
                 .writer
                 .stage(StageWrite::Progress {
                     operation,
-                    inventory: progress.inventory(),
+                    inventory: progress.inventory.clone(),
                     unparsed,
                 })
                 .await
@@ -636,7 +709,7 @@ impl Staging<'_> {
                     else {
                         return Err(error.into());
                     };
-                    progress.stored[index] = saved
+                    progress.inventory.files[index].material = saved
                         .inventory
                         .inventory
                         .files
@@ -656,13 +729,8 @@ impl Staging<'_> {
         } else {
             OperationResult::StoppedEarly
         };
-        let total = progress.total();
-        let counts = Counts {
-            files: progress.plan.files.len(),
-            stored_without_parser: progress.stored.iter().flatten().count(),
-            accounting: total,
-        };
-        let inventory = progress.inventory();
+        let counts = progress.counts();
+        let inventory = progress.inventory;
         if let Err(error) = self
             .writer
             .stage(StageWrite::End {
@@ -674,20 +742,26 @@ impl Staging<'_> {
             })
             .await
         {
-            if result == OperationResult::StoppedEarly {
+            // The writer can lose the acknowledgement after committing.
+            // Only a still-open stage needs a fallback terminal write.
+            let Some(saved) = sinex_store::stages::show(self.read_conn, operation).await? else {
+                return Err(error.into());
+            };
+            if saved.result.is_none() && result == OperationResult::Ok {
+                failures.push(error.to_string());
+                result = OperationResult::StoppedEarly;
+                self.writer
+                    .stage(StageWrite::End {
+                        operation,
+                        result,
+                        counts: counts.clone(),
+                        inventory: inventory.clone(),
+                        refusals: failures.clone(),
+                    })
+                    .await?;
+            } else if saved.result != Some(result) {
                 return Err(error.into());
             }
-            failures.push(error.to_string());
-            result = OperationResult::StoppedEarly;
-            self.writer
-                .stage(StageWrite::End {
-                    operation,
-                    result,
-                    counts: counts.clone(),
-                    inventory: inventory.clone(),
-                    refusals: failures.clone(),
-                })
-                .await?;
         }
         let sources: BTreeMap<String, SourceTotals> = per_source
             .iter()
@@ -708,7 +782,7 @@ impl Staging<'_> {
     async fn prepare_unparsed(
         &mut self,
         request: &Request,
-        file: &sinex_sources::stage::StagedFile,
+        file: &File,
     ) -> Result<sinex_store::stages::Unparsed> {
         let candidates = match &file.reading {
             FileReading::Unparsed { candidates } => candidates.clone(),
@@ -807,11 +881,9 @@ fn fail(
     (category, error): (&str, &str),
     failures: &mut Vec<String>,
 ) {
-    let file = &mut progress.plan.files[index];
-    file.mark_failed(source, error);
-    let product = progress.products[index]
-        .entry(source.to_owned())
-        .or_default();
+    let file = &mut progress.inventory.files[index];
+    sinex_sources::stage::mark_failed(&mut file.members, source, error);
+    let product = file.products.entry(source.to_owned()).or_default();
     product.state = ProductState::Failed;
     product.error = Some(error.to_owned());
     product.category = Some(category.to_owned());

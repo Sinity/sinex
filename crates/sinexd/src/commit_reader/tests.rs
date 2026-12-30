@@ -210,15 +210,9 @@ async fn tombstoned_events_never_reach_consumers(db: devkit::pg::TestDatabase) {
         let op = lifecycle::begin(&mut connection, act, "agent:test", scope)
             .await
             .unwrap();
-        let ended = lifecycle::drive_on(
-            &mut connection,
-            &op,
-            lifecycle::Progress::default(),
-            64,
-            &sinex_store::NoDerivations,
-        )
-        .await
-        .unwrap();
+        let ended = lifecycle::drive_on(&mut connection, &op, 64, &sinex_store::NoDerivations)
+            .await
+            .unwrap();
         assert!(matches!(ended, lifecycle::Ended::Ok { .. }), "{ended:?}");
     }
     let mut conn = PgConnection::connect(&url).await.unwrap();

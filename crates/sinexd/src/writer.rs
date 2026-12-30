@@ -183,11 +183,6 @@ enum WriterJob {
         grants: Option<String>,
         reply: Reply<LifecycleStep>,
     },
-    LifecycleEnd {
-        operation: OperationId,
-        refusals: Vec<Refusal>,
-        reply: Reply<()>,
-    },
     LifecycleRelease {
         operation: OperationId,
         reply: Reply<()>,
@@ -568,6 +563,14 @@ impl WriterHandle {
         .await
     }
 
+    pub(crate) async fn lock_lifecycle(
+        &self,
+        operation: OperationId,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.lock_request("sinexd:lifecycle", &operation.to_string())
+            .await
+    }
+
     pub(crate) async fn lifecycle_batch(
         &self,
         operation: &lifecycle::Operation,
@@ -591,20 +594,6 @@ impl WriterHandle {
     ) -> Result<ReleasedBlob, WriteError> {
         self.ask(Priority::Derived, |reply| {
             WriterJob::ReleaseOwnedBlob(Box::new(release), reply)
-        })
-        .await
-    }
-
-    /// End an operation stopped early, recording what refused it.
-    pub(crate) async fn lifecycle_stopped(
-        &self,
-        operation: OperationId,
-        refusals: Vec<Refusal>,
-    ) -> Result<(), WriteError> {
-        self.ask(Priority::Derived, |reply| WriterJob::LifecycleEnd {
-            operation,
-            refusals,
-            reply,
         })
         .await
     }
@@ -870,16 +859,6 @@ pub(crate) async fn run_notifying(
                         grants.as_deref()
                     )
                     .await
-                );
-            }
-            WriterJob::LifecycleEnd {
-                operation,
-                refusals,
-                reply,
-            } => {
-                answer!(
-                    reply,
-                    lifecycle_end(&mut connection, operation, &refusals).await
                 );
             }
             WriterJob::LifecycleRelease { operation, reply } => {
@@ -1424,21 +1403,42 @@ async fn lifecycle_step(
         // than the previous batch. Roll it back and retry fewer roots.
         lifecycle::set_batch_statement_timeout(tx.connection(), Duration::from_secs(2)).await?;
     }
+    let single_root = match &roots {
+        lifecycle::Roots::Source { ids, .. } if ids.len() == 1 => Some(ids[0]),
+        _ => None,
+    };
     let step = match tx
         .lifecycle_step(operation, progress, roots, keys, grants)
         .await
     {
         Ok(step) => step,
-        Err(error) => {
-            tx.rollback().await?;
+        Err(error)
             if material_only
                 && matches!(
                     sinex_store::failure::admission_database_failure(&error),
                     Some(sinex_store::failure::AdmissionDatabaseFailure::Cancelled(_))
-                )
+                ) =>
+        {
+            // A single root cannot be split. Record its refusal through the
+            // same rollback and stop as any other refused committed prefix.
+            if let Some(member) = single_root
+                && progress.batches > 0
             {
+                Step::Refused {
+                    progress,
+                    refusals: vec![Refusal {
+                        member,
+                        related_event: None,
+                        reason: "one root exceeded the database statement timeout".into(),
+                    }],
+                }
+            } else {
+                tx.rollback().await?;
                 return Err(WriteError::LifecycleBatchTimeout);
             }
+        }
+        Err(error) => {
+            tx.rollback().await?;
             return Err(WriteError::from(error));
         }
     };

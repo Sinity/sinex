@@ -98,7 +98,7 @@ pub async fn checkpoint(
 /// until it ends again. A stage that ended ok is not reopened.
 pub async fn reopen(conn: &mut PgConnection, operation: OperationId) -> Result<()> {
     let updated = sqlx::query!(
-        r#"UPDATE core.operations SET result = NULL, refusals = '[]'::jsonb, end_seq = NULL
+        r#"UPDATE core.operations SET result = NULL, counts = '{}'::jsonb, refusals = '[]'::jsonb, end_seq = NULL
            WHERE id = $1 AND kind = $2 AND (result IS NULL OR result <> $3)"#,
         operation.0,
         KIND,
@@ -134,7 +134,7 @@ pub async fn end(
              progress = CASE WHEN $2 <> $7 AND progress ? 'checkpoints'
                THEN $4 || jsonb_build_object('checkpoints', progress->'checkpoints') ELSE $4 END,
              end_seq = (SELECT value FROM core.counters WHERE name = 'commit_seq')
-           WHERE id = $1 AND kind = $6"#,
+           WHERE id = $1 AND kind = $6 AND result IS NULL"#,
         operation.0,
         result.as_db(),
         serde_json::to_value(counts).map_err(|e| Error::Invalid(e.to_string()))?,
@@ -147,7 +147,7 @@ pub async fn end(
     .await?;
     if updated.rows_affected() != 1 {
         return Err(Error::Invalid(format!(
-            "no stage operation {}",
+            "operation {} is not a running stage",
             operation.0
         )));
     }

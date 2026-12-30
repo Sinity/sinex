@@ -223,9 +223,7 @@ async fn release_matches_the_exact_record_kind_and_digest_in_a_mixed_batch(
 
 async fn operate(conn: &mut PgConnection, act: Act, scope: Scope, roots: i64) -> Ended {
     let op = begin(conn, act, "agent:test", scope).await.unwrap();
-    drive_on(conn, &op, Progress::default(), roots, &NoDerivations)
-        .await
-        .unwrap()
+    drive_on(conn, &op, roots, &NoDerivations).await.unwrap()
 }
 
 fn events(list: &[&Event]) -> Scope {
@@ -601,9 +599,7 @@ async fn archive_moves_whole_chains(db: devkit::pg::TestDatabase) {
     );
     let Ended::Ok {
         counts, operation, ..
-    } = drive_on(&mut conn, &op, Progress::default(), 16, &NoDerivations)
-        .await
-        .unwrap()
+    } = drive_on(&mut conn, &op, 16, &NoDerivations).await.unwrap()
     else {
         panic!("archive refused");
     };
@@ -838,9 +834,7 @@ async fn refusal_per_batch(db: devkit::pg::TestDatabase) {
     operate(&mut conn, Act::Archive, events(&[&blocker]), 1).await;
     let (op, progress) = stored(&mut conn, restore).await.unwrap();
     assert_eq!(progress.batches, 1);
-    let ended = drive_on(&mut conn, &op, progress, 1, &NoDerivations)
-        .await
-        .unwrap();
+    let ended = drive_on(&mut conn, &op, 1, &NoDerivations).await.unwrap();
     assert!(matches!(ended, Ended::Ok { .. }), "{ended:?}");
     for r in &readings {
         assert_eq!(state(&mut conn, r).await, "live");
@@ -1447,12 +1441,13 @@ impl crate::admission::DirtyKeys for OneKey {
     }
 }
 
-/// One reading of each of two sources' records, and an archive of the
+/// Three records of one source, and an archive of the
 /// source whose first batch of one root has committed.
 async fn archive_after_its_first_batch(conn: &mut AdmissionContext) -> (Operation, Progress) {
     let a = reading("held", 1, 1, MaterialId::new(), 0);
     let b = reading("held", 2, 2, MaterialId::new(), 0);
-    admit(conn, &batch(vec![a, b])).await;
+    let c = reading("held", 3, 3, MaterialId::new(), 0);
+    admit(conn, &batch(vec![a, b, c])).await;
     sqlx::query("DELETE FROM derivation.dirty")
         .execute(&mut **conn)
         .await
@@ -1530,6 +1525,31 @@ async fn dirty_keys_wait_for_operation(db: devkit::pg::TestDatabase) {
     }
     assert_eq!(held.now(), crate::Holds::default(), "released at its end");
     assert_eq!(dirty_keys(&mut conn, &held).await, 1);
+}
+
+#[devkit::test]
+async fn resumed_lifecycle_progress_clears_the_previous_end_position(db: devkit::pg::TestDatabase) {
+    let mut conn = context(&db).await;
+    let (op, progress) = archive_after_its_first_batch(&mut conn).await;
+    let mut tx = conn.begin().await.unwrap();
+    tx.end_operation(op.id, OperationResult::StoppedEarly, &[])
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    let step = tx
+        .lifecycle_step(&op, progress, Roots::Query(1), &OneKey, None)
+        .await
+        .unwrap();
+    assert!(matches!(step, Step::Moved { done: false, .. }));
+    tx.commit().await.unwrap();
+    let state: (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT result, end_seq FROM core.operations WHERE id = $1")
+            .bind(op.id.0)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(state, (None, None));
 }
 
 /// An operation stopped early releases what it held with its end.
@@ -2339,7 +2359,5 @@ pub(crate) async fn move_events(
     )
     .await
     .unwrap();
-    drive_on(conn, &op, Progress::default(), 64, keys)
-        .await
-        .unwrap()
+    drive_on(conn, &op, 64, keys).await.unwrap()
 }

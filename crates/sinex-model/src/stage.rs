@@ -100,6 +100,17 @@ pub struct File {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub material: Option<MaterialId>,
 }
+impl File {
+    /// An unparsed file is complete only once its material is committed.
+    pub fn finished(&self) -> bool {
+        self.material.is_some()
+            || (!self.products.is_empty()
+                && self
+                    .products
+                    .values()
+                    .all(|product| product.state == ProductState::Read))
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counts {
     pub files: usize,

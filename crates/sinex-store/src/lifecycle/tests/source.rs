@@ -334,9 +334,7 @@ async fn archive_reads_consumed_payloads_and_marks_unconsumed_output_keys(
         .await
         .unwrap();
     assert!(matches!(
-        drive_on(&mut writer, &op, Progress::default(), 16, &TextKeys)
-            .await
-            .unwrap(),
+        drive_on(&mut writer, &op, 16, &TextKeys).await.unwrap(),
         Ended::Ok { .. }
     ));
     let dirty: Vec<(String, Value)> =
@@ -421,9 +419,7 @@ async fn restore_crosses_a_read_group_with_one_position_and_complete_neighbours(
     let keys = Overlap::default();
     let Ended::Ok {
         operation, counts, ..
-    } = drive_on(&mut conn, &op, Progress::default(), 1024, &keys)
-        .await
-        .unwrap()
+    } = drive_on(&mut conn, &op, 1024, &keys).await.unwrap()
     else {
         panic!("restore refused")
     };
@@ -565,9 +561,7 @@ async fn restore_refuses_two_readings_of_one_physical_slot_across_sources(
     assert_eq!(preview.counts.restored[LogEntry::EVENT_TYPE], 2);
     assert_eq!(preview.refusals.len(), 1);
     assert_eq!(preview.refusals[0].related_event, Some(second.id.0));
-    let ended = drive_on(&mut conn, &op, Progress::default(), 16, &NoDerivations)
-        .await
-        .unwrap();
+    let ended = drive_on(&mut conn, &op, 16, &NoDerivations).await.unwrap();
     assert!(matches!(ended, Ended::Refused(r) if r == preview.refusals));
     assert_eq!(crate::commit_log::latest(&mut conn).await.unwrap(), before);
 }

@@ -178,7 +178,11 @@ fn a_failed_binding_marks_exactly_its_members_failed() {
     )
     .unwrap();
     let file = &mut plan.files[0];
-    file.mark_failed(google_takeout::keep::SPEC.name, "synthetic read error");
+    mark_failed(
+        &mut file.members,
+        google_takeout::keep::SPEC.name,
+        "synthetic read error",
+    );
     assert_eq!(
         outcome(file, "Takeout/Keep/First note.json"),
         &Outcome::Failed {

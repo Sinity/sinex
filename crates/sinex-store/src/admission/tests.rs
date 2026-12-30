@@ -558,7 +558,7 @@ async fn admitted_and_archived_readings_mark_dirty_keys(db: devkit::pg::TestData
     )
     .await
     .unwrap();
-    let ended = crate::lifecycle::drive_on(&mut conn, &op, Default::default(), 16, &ByDay)
+    let ended = crate::lifecycle::drive_on(&mut conn, &op, 16, &ByDay)
         .await
         .unwrap();
     assert!(
@@ -747,7 +747,7 @@ async fn derived_outputs_require_committed_live_parents(db: devkit::pg::TestData
             )
             .await
             .unwrap();
-            crate::lifecycle::drive_on(&mut conn, &op, Default::default(), 16, &NoDerivations)
+            crate::lifecycle::drive_on(&mut conn, &op, 16, &NoDerivations)
                 .await
                 .unwrap();
         }

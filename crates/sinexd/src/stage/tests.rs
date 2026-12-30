@@ -143,6 +143,67 @@ fn accounting(file: &Value, source: &str) -> Accounting {
 }
 
 #[devkit::test]
+fn a_partly_read_takeout_cannot_relabel_finished_or_checkpointed_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = multipart_takeout(dir.path());
+    let request = request(vec![detected(&parts[0])]);
+    let original = request.plan().unwrap();
+    let binding = original
+        .bindings()
+        .find(|(_, b)| b.source == "google.keep")
+        .unwrap()
+        .1
+        .name
+        .clone();
+    let empty = Progress::new(original).inventory;
+    let mut partial = empty.clone();
+    let file = &mut partial.files[0];
+    file.products
+        .get_mut("browser.takeout-chrome-history")
+        .unwrap()
+        .state = ProductState::Read;
+    file.products.get_mut("google.keep").unwrap().state = ProductState::Failed;
+    sinex_sources::stage::mark_failed(&mut file.members, "google.keep", "synthetic failure");
+    let retry = Progress::resumed(request.plan().unwrap(), partial.clone().into(), &[]).unwrap();
+    assert_eq!(retry.pending.len(), 1);
+    assert!(
+        retry.pending[0]
+            .bindings
+            .iter()
+            .all(|(_, binding)| binding.source == "google.keep")
+    );
+    zip(
+        &parts[0],
+        &[
+            (
+                "Takeout/Keep/First.json",
+                note("first", 1_739_887_192_500_000),
+            ),
+            ("Takeout/Chrome/BrowserHistory.json", chrome_history()),
+        ],
+    );
+    let fresh = Progress::new(request.plan().unwrap());
+    assert!(
+        fresh.inventory.files[0]
+            .products
+            .keys()
+            .eq(empty.files[0].products.keys())
+    );
+    let mut checkpointed: SavedProgress = empty.clone().into();
+    checkpointed.checkpoints.insert(
+        binding,
+        sinex_model::stage::Checkpoint {
+            accounting: Accounting::default(),
+        },
+    );
+    for saved in [partial.into(), checkpointed] {
+        assert!(Progress::resumed(request.plan().unwrap(), saved, &[]).is_err());
+    }
+    let retry = Progress::resumed(request.plan().unwrap(), empty.into(), &[]).unwrap();
+    assert_eq!(retry.inventory, fresh.inventory);
+}
+
+#[devkit::test]
 async fn a_multipart_takeout_is_inventoried_and_accounted(db: devkit::pg::TestDatabase) {
     let dir = tempfile::tempdir().unwrap();
     let export = dir.path().join("export");
@@ -475,12 +536,14 @@ fn a_relative_path_is_refused() {
 #[devkit::test]
 async fn a_resumed_stage_keeps_what_it_finished(db: devkit::pg::TestDatabase) {
     let dir = tempfile::tempdir().unwrap();
-    let history = dir.path().join("history");
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    let history = inputs.join("history");
     std::fs::write(&history, ": 1600000000:0;synthetic one\n").unwrap();
-    let unknown = dir.path().join("unknown.bin");
+    let unknown = inputs.join("unknown.bin");
     std::fs::write(&unknown, b"synthetic bytes no parser declares").unwrap();
     let store = dir.path().join("store");
-    let items = vec![detected(&history), detected(&unknown)];
+    let items = vec![detected(&inputs)];
     let first = stage(&db, &store, items.clone()).await;
 
     // A stage interrupted after it had read and stored everything: its
@@ -500,8 +563,37 @@ async fn a_resumed_stage_keeps_what_it_finished(db: devkit::pg::TestDatabase) {
         })
         .await
         .unwrap();
+    ctx.writer
+        .stage(StageWrite::End {
+            operation: interrupted,
+            result: OperationResult::StoppedEarly,
+            counts: first.counts.clone().unwrap(),
+            inventory: first.inventory.clone(),
+            refusals: vec!["synthetic interruption".into()],
+        })
+        .await
+        .unwrap();
+    ctx.writer
+        .stage(StageWrite::Reopen {
+            operation: interrupted,
+        })
+        .await
+        .unwrap();
+    let running = sinex_store::stages::show(&mut ctx.read_conn, interrupted)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(running.result.is_none() && running.counts.is_none() && running.end_seq.is_none());
+    assert!(running.failures.is_empty());
+    assert_eq!(running.inventory.inventory, first.inventory);
     let before = material_count(&mut ctx.read_conn).await;
+    // A replacement with a different size and parser, a vanished member,
+    // and a late arrival must not rewrite this operation's accepted inventory.
+    std::fs::remove_file(&history).unwrap();
+    std::fs::write(&unknown, ": 1600000001:0;synthetic replacement command\n").unwrap();
+    std::fs::write(inputs.join("later.bin"), b"new arrival").unwrap();
     let plan = request.plan().unwrap();
+    assert_ne!(plan.files[1].size, first.inventory.files[1].size);
     let (begun, _) = tokio::sync::oneshot::channel();
     let (_running, stop) = watch::channel(false);
     let resumed = Staging {
@@ -519,15 +611,30 @@ async fn a_resumed_stage_keeps_what_it_finished(db: devkit::pg::TestDatabase) {
     // Nothing finished is read or stored again, and the accounting is kept.
     assert_eq!(material_count(&mut ctx.read_conn).await, before);
     assert_eq!(resumed.counts, first.counts);
+    assert_eq!(resumed.inventory, first.inventory);
     assert_eq!(
         resumed.inventory.files[1].material,
         first.inventory.files[1].material
     );
+    // A delayed fallback after a lost commit response must not replace ok.
+    let fallback = ctx
+        .writer
+        .stage(StageWrite::End {
+            operation: interrupted,
+            result: OperationResult::StoppedEarly,
+            counts: first.counts.clone().unwrap(),
+            inventory: first.inventory.clone(),
+            refusals: vec!["synthetic lost acknowledgement".into()],
+        })
+        .await;
+    assert!(fallback.is_err());
     let stored = sinex_store::stages::show(&mut ctx.read_conn, interrupted)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(stored.result, Some(OperationResult::Ok));
+    assert_eq!(stored.inventory.inventory, first.inventory);
+    assert!(stored.failures.is_empty());
     ctx.close().await.unwrap();
 }
 

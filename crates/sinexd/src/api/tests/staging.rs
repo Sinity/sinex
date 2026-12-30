@@ -138,5 +138,18 @@ async fn background_stage_writer_failure_ends_stopped_early(db: devkit::pg::Test
         .await
         .unwrap();
         assert_eq!(material_rows, expected_materials);
+        if name == "end" {
+            // The input has left the staging area after the material committed.
+            // Retrying finalization needs only the operation's saved inventory.
+            std::fs::remove_file(&input).unwrap();
+            sqlx::query("DROP TRIGGER reject_stage_write ON core.operations")
+                .execute(&w.reads)
+                .await
+                .unwrap();
+            let (_, resumed) =
+                domain(&w, Some(OPERATOR), "resume", json!({"operation":operation})).await;
+            assert_eq!(resumed["outcome"], "ok", "{resumed}");
+            assert_eq!(resumed["value"]["inventory"], shown["value"]["inventory"]);
+        }
     }
 }

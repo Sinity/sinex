@@ -460,7 +460,7 @@ async fn two_conditions_on_one_field_are_both_required(db: devkit::pg::TestDatab
 
 #[devkit::test]
 async fn delayed_search_page_keeps_only_surviving_commands(db: devkit::pg::TestDatabase) {
-    use crate::lifecycle::{self, Ended, Progress};
+    use crate::lifecycle::{self, Ended};
     use sinex_model::lifecycle::{Act, Scope};
 
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
@@ -488,15 +488,9 @@ async fn delayed_search_page_keeps_only_surviving_commands(db: devkit::pg::TestD
         )
         .await
         .unwrap();
-        let result = lifecycle::drive_on(
-            &mut conn,
-            &operation,
-            Progress::default(),
-            16,
-            &NoDerivations,
-        )
-        .await
-        .unwrap();
+        let result = lifecycle::drive_on(&mut conn, &operation, 16, &NoDerivations)
+            .await
+            .unwrap();
         assert!(matches!(result, Ended::Ok { .. }), "{result:?}");
     }
     catch_up_search_text(&mut conn).await.unwrap();

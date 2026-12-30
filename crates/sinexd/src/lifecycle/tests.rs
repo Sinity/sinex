@@ -226,6 +226,106 @@ async fn a_search_page_does_not_hold_the_writer_behind_a_tombstone(db: devkit::p
 }
 
 #[devkit::test]
+async fn one_root_timeout_stops_before_a_retry_can_advance_or_finish(db: devkit::pg::TestDatabase) {
+    let url = db.url(None);
+    let connection = PgConnection::connect(&url).await.unwrap();
+    let mut read = PgConnection::connect(&url).await.unwrap();
+    let (writer, queues) = channels();
+    let task = tokio::spawn(writer_run(
+        url,
+        claim(connection).await.unwrap(),
+        queues,
+        Arc::new(sinex_store::NoDerivations),
+        None,
+    ));
+    let mut events: Vec<_> = (1..=3).map(|key| reading(key, key)).collect();
+    events.sort_by_key(|event| event.id);
+    let ids: Vec<_> = events.iter().map(|event| event.id.0).collect();
+    writer
+        .submit(Priority::Live, batch(&mut read, events).await)
+        .await
+        .unwrap();
+    let op = lifecycle::begin(
+        &mut read,
+        Act::Tombstone,
+        "operator",
+        Scope::MaterialOnly {
+            source: "ops".into(),
+            parser_version: 1,
+            after: None,
+            before: None,
+        },
+    )
+    .await
+    .unwrap();
+    let root = |index: usize| lifecycle::Roots::Source {
+        operation: op.id,
+        ids: vec![ids[index]],
+        complete: index == 2,
+    };
+    writer.lifecycle_step(&op, root(0)).await.unwrap();
+    assert_eq!(writer.held_keys().now().positions.len(), 1);
+    // Raise the database's statement cancellation at the end of the batch.
+    // The failed movement and its position must roll back together.
+    sqlx::raw_sql(
+        r#"
+        CREATE FUNCTION cancel_move() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'synthetic statement timeout' USING ERRCODE = '57014';
+        END $$;
+        CREATE TRIGGER cancel_move BEFORE UPDATE ON core.operations
+            FOR EACH ROW WHEN (NEW.result IS NULL) EXECUTE FUNCTION cancel_move();
+    "#,
+    )
+    .execute(&mut read)
+    .await
+    .unwrap();
+    let timed_out = writer.lifecycle_step(&op, root(1)).await.unwrap();
+    let Step::Refused { progress, refusals } = timed_out.step else {
+        panic!("expected a stopped prefix")
+    };
+    assert_eq!(progress.batches, 1);
+    assert_eq!(refusals[0].member, ids[1]);
+    let stopped = lifecycle::recorded(&mut read, op.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stopped.result.as_deref(), Some("stopped_early"));
+    assert_eq!(stopped.progress, progress);
+    assert_eq!(stopped.refusals, refusals);
+    assert!(writer.held_keys().now().positions.is_empty());
+    sqlx::query("DROP TRIGGER cancel_move ON core.operations")
+        .execute(&mut read)
+        .await
+        .unwrap();
+    writer.lifecycle_step(&op, root(1)).await.unwrap();
+    let held = writer.held_keys().now();
+    assert_eq!(held.positions.len(), 1);
+    // A delayed retry of the timed-out root can no longer end the operation.
+    writer.lifecycle_step(&op, root(1)).await.unwrap();
+    assert_eq!(writer.held_keys().now(), held);
+    let resumed = lifecycle::recorded(&mut read, op.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resumed.result, None);
+    assert_eq!(resumed.progress.batches, 2);
+    writer.lifecycle_step(&op, root(2)).await.unwrap();
+    let stale = writer.lifecycle_step(&op, root(1)).await.unwrap();
+    assert!(matches!(stale.step, Step::Moved { done: true, .. }));
+    let done = lifecycle::recorded(&mut read, op.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.result.as_deref(), Some("ok"));
+    assert!(done.refusals.is_empty());
+    assert_eq!(done.counts.tombstoned["command.executed"], 3);
+    assert!(writer.held_keys().now().positions.is_empty());
+    drop(writer);
+    task.await.unwrap().unwrap();
+}
+
+#[devkit::test]
 async fn queued_lifecycle_retry_uses_committed_progress_and_completed_counts(
     db: devkit::pg::TestDatabase,
 ) {
@@ -350,10 +450,7 @@ async fn queued_lifecycle_retry_uses_committed_progress_and_completed_counts(
         .await
         .unwrap();
     // A restarted reader can still hold the zero from before that first batch.
-    let Answer::StoppedEarly(_, stopped) =
-        drive(&writer, &restore, Progress::default(), None, None)
-            .await
-            .unwrap()
+    let Answer::StoppedEarly(_, stopped) = drive(&writer, &restore, None, None).await.unwrap()
     else {
         panic!("a refusal after a committed batch must report the moved prefix")
     };
@@ -555,7 +652,7 @@ async fn removed_source_archive_resumes_while_read_waits(db: devkit::pg::TestDat
                 }
             })
             .boxed();
-        drive(&worker, &operation, saved, Some(selected), None).await
+        drive(&worker, &operation, Some(selected), None).await
     });
     waiting.await.unwrap();
     let new = reading(9999, 9999);
@@ -684,21 +781,23 @@ async fn a_failed_driver_releases_what_its_batches_held(db: devkit::pg::TestData
         Box::pin(futures::stream::iter(ids.into_iter().map(Ok).chain([Err(
             sinex_store::Error::Invalid("the root stream failed".into()),
         )])));
-    let failed = drive(&writer, &op, Progress::default(), Some(roots), None).await;
+    let failed = drive(&writer, &op, Some(roots), None).await;
     assert!(failed.is_err(), "{failed:?}");
     assert!(
         live(&mut read).await < 300,
         "the first batch committed before the stream failed"
     );
-    let mut released = false;
-    for _ in 0..500 {
-        if writer.held_keys().now().positions.is_empty() {
-            released = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(released, "the committed batch's positions stay held");
+    // A new driver cannot enter ahead of the abandoned driver's cleanup.
+    let _next = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        writer.lock_lifecycle(op.id),
+    )
+    .await
+    .unwrap();
+    assert!(
+        writer.held_keys().now().positions.is_empty(),
+        "the committed batch's positions stay held"
+    );
     drop(writer);
     task.await.unwrap().unwrap();
 }

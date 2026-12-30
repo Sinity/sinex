@@ -5,7 +5,7 @@ use sinex_model::{
     Batch, BatchKind, Class, Event, EventId, MaterialId, Origin, ReadingOrder, RecordLocation,
     RecordOutcome, RunId, Timestamp, event_types::CommandExecuted,
 };
-use sinex_store::lifecycle::{Ended, Progress};
+use sinex_store::lifecycle::Ended;
 
 #[devkit::test]
 fn publisher_reserves_eight_gib_by_default_and_refuses_an_empty_window() {
@@ -75,15 +75,9 @@ async fn lifecycle(conn: &mut PgConnection, act: Act, events: Vec<EventId>) -> (
     let op = sinex_store::lifecycle::begin(conn, act, "agent:test", scope)
         .await
         .unwrap();
-    let ended = sinex_store::lifecycle::drive_on(
-        conn,
-        &op,
-        Progress::default(),
-        64,
-        &sinex_store::NoDerivations,
-    )
-    .await
-    .unwrap();
+    let ended = sinex_store::lifecycle::drive_on(conn, &op, 64, &sinex_store::NoDerivations)
+        .await
+        .unwrap();
     let Ended::Ok { operation, .. } = ended else {
         panic!("{ended:?}");
     };

@@ -722,7 +722,7 @@ async fn save(
         r#"INSERT INTO core.operations (id, kind, actor, scope, start_seq, counts, progress)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            ON CONFLICT (id) DO UPDATE SET counts = EXCLUDED.counts, progress = EXCLUDED.progress,
-             result = NULL, refusals = '[]'::jsonb"#,
+             result = NULL, end_seq = NULL, refusals = '[]'::jsonb"#,
         op.id.0,
         op.act.as_db(),
         op.actor,
@@ -800,25 +800,18 @@ pub trait Batches {
     /// Whether `error` is a batch that exceeded its statement timeout and
     /// can be retried with fewer roots.
     fn timed_out(error: &Self::Error) -> bool;
-    /// End `op` early after its committed batches.
-    async fn stop(
-        &mut self,
-        op: OperationId,
-        refusals: Vec<Refusal>,
-    ) -> std::result::Result<(), Self::Error>;
     /// The roots of the next batch after one of `roots` that held the writer
     /// for `held`.
     fn next_roots(&self, roots: i64, held: Duration) -> i64;
 }
 
-/// Run `op` from `progress` to its end, starting with `roots` roots per
+/// Run `op` from its committed position to its end, starting with `roots` roots per
 /// batch. With `source`, roots are the streamed identities, else the scope
 /// query selects them. A material-only batch that times out is retried with
 /// half the roots; a single root that times out stops the operation early.
 pub async fn drive<B: Batches>(
     batches: &mut B,
     op: &Operation,
-    mut progress: Progress,
     mut roots: i64,
     source: Option<futures::stream::BoxStream<'_, Result<Uuid>>>,
 ) -> std::result::Result<Ended, B::Error> {
@@ -848,20 +841,6 @@ pub async fn drive<B: Batches>(
                 roots /= 2;
                 continue;
             }
-            Err(error) if material_only && B::timed_out(&error) && progress.batches > 0 => {
-                let refusals = vec![Refusal {
-                    member: pending.front().copied().unwrap_or(op.id.0),
-                    related_event: None,
-                    reason: "one root exceeded the database statement timeout".into(),
-                }];
-                batches.stop(op.id, refusals.clone()).await?;
-                return Ok(Ended::StoppedEarly {
-                    operation: op.id,
-                    progress,
-                    counts: total,
-                    refusals,
-                });
-            }
             result => result?,
         };
         match ran.step {
@@ -874,11 +853,10 @@ pub async fn drive<B: Batches>(
             } => {
                 pending.drain(..pending.len().min(roots as usize));
                 total.add(&counts);
-                progress = saved;
                 if done {
                     return Ok(Ended::Ok {
                         operation: op.id,
-                        progress,
+                        progress: saved,
                         counts: total,
                     });
                 }
@@ -928,7 +906,9 @@ impl Batches for OnConnection<'_> {
             Step::Refused { progress, refusals } => {
                 tx.rollback().await?;
                 if progress.batches > 0 {
-                    self.stop(op.id, refusals.clone()).await?;
+                    let mut tx = self.conn.begin().await?;
+                    end(&mut tx, op.id, OperationResult::StoppedEarly, refusals).await?;
+                    tx.commit().await?;
                 }
             }
         }
@@ -942,14 +922,6 @@ impl Batches for OnConnection<'_> {
         false
     }
 
-    async fn stop(&mut self, op: OperationId, refusals: Vec<Refusal>) -> Result<()> {
-        use sqlx::Connection;
-        let mut tx = self.conn.begin().await?;
-        end(&mut tx, op, OperationResult::StoppedEarly, &refusals).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
     fn next_roots(&self, roots: i64, _: Duration) -> i64 {
         roots
     }
@@ -959,11 +931,10 @@ impl Batches for OnConnection<'_> {
 pub async fn drive_on(
     conn: &mut PgConnection,
     op: &Operation,
-    progress: Progress,
     roots: i64,
     keys: &dyn DirtyKeys,
 ) -> Result<Ended> {
-    drive(&mut OnConnection { conn, keys }, op, progress, roots, None).await
+    drive(&mut OnConnection { conn, keys }, op, roots, None).await
 }
 
 /// What `op` would move, without writing anything: the same selection,

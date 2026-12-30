@@ -474,7 +474,7 @@ impl Api {
             zone: self.zone.iana_name().map(str::to_owned),
             batch_events,
         };
-        self.start_stage(caller, OperationId::new(), request, false, follow)
+        self.start_stage(caller, OperationId::new(), request, None, follow)
             .await
     }
 
@@ -493,8 +493,14 @@ impl Api {
             )));
         }
         let request = crate::stage::Request::from_scope(&stored.scope)?;
-        self.start_stage(caller, operation, request, true, true)
-            .await
+        self.start_stage(
+            caller,
+            operation,
+            request,
+            Some(stored.inventory.inventory),
+            true,
+        )
+        .await
     }
 
     /// Plan and claim the stage, then read in a task of its own.
@@ -503,11 +509,12 @@ impl Api {
         caller: &Caller,
         operation: OperationId,
         request: crate::stage::Request,
-        resume: bool,
+        accepted: Option<sinex_model::stage::Inventory>,
         follow: bool,
     ) -> Result<Answer<Value>> {
         let writer = self.writer()?.clone();
-        let planned = request.clone();
+        let resume = accepted.is_some();
+        let mut planned = request.clone();
         let config = self.source_config.clone();
         let host = self.host.clone();
         // The operator's token stages any path the daemon can read; an
@@ -521,7 +528,12 @@ impl Api {
             };
             let plan = match &confine {
                 Some(roots) => planned.plan_within(roots)?,
-                None => planned.plan()?,
+                None => {
+                    if let Some(inventory) = accepted {
+                        planned.retain_unfinished(&inventory);
+                    }
+                    planned.plan()?
+                }
             };
             crate::stage::not_continuous(&plan, &crate::binding_runner::plan(&config, &host)?)?;
             Ok::<_, Error>((plan, confine))

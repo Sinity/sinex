@@ -59,18 +59,16 @@ impl StagePlan {
     }
 }
 
-impl StagedFile {
-    /// The binding of `source` failed with `reason`: its members are failed.
-    pub fn mark_failed(&mut self, source: &str, reason: &str) {
-        for member in &mut self.members {
-            if let Outcome::Read { sources } = &member.outcome
-                && sources.iter().any(|s| s == source)
-            {
-                member.outcome = Outcome::Failed {
-                    sources: sources.clone(),
-                    reason: reason.to_owned(),
-                };
-            }
+/// The binding of `source` failed with `reason`: its members are failed.
+pub fn mark_failed(members: &mut [InventoryMember], source: &str, reason: &str) {
+    for member in members {
+        if let Outcome::Read { sources } = &member.outcome
+            && sources.iter().any(|s| s == source)
+        {
+            member.outcome = Outcome::Failed {
+                sources: sources.clone(),
+                reason: reason.to_owned(),
+            };
         }
     }
 }

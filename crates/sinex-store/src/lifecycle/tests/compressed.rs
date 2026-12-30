@@ -248,7 +248,7 @@ async fn sparse_tombstone_within_one_uuid_prefix(db: devkit::pg::TestDatabase) {
     .execute(&mut *conn)
     .await
     .unwrap();
-    let failed = drive_on(&mut conn, &op, Progress::default(), 16, &NoDerivations).await;
+    let failed = drive_on(&mut conn, &op, 16, &NoDerivations).await;
     assert!(matches!(failed, Err(Error::Invalid(_))), "{failed:?}");
     sqlx::query("DROP TRIGGER skip_skeleton ON core.event_tombstones")
         .execute(&mut *conn)
@@ -262,9 +262,7 @@ async fn sparse_tombstone_within_one_uuid_prefix(db: devkit::pg::TestDatabase) {
     assert_eq!(count(&mut conn, "SELECT events FROM core.runs").await, 4000);
     assert!(saved_progress(&mut conn, op.id).await.unwrap().is_none());
 
-    let ended = drive_on(&mut conn, &op, Progress::default(), 16, &NoDerivations)
-        .await
-        .unwrap();
+    let ended = drive_on(&mut conn, &op, 16, &NoDerivations).await.unwrap();
     assert!(matches!(ended, Ended::Ok { .. }), "{ended:?}");
     assert_eq!(compressed(&mut conn).await, (2, 2000));
     let gone: Vec<i64> = sqlx::query_scalar(
