@@ -214,6 +214,8 @@ in {
       # Use the product's compression and allow room between checkpoints.
       wal_compression = lz4
       max_wal_size = 8GB
+      # The single restore builds indexes serially over multi-GiB chunks.
+      maintenance_work_mem = 512MB
       shared_preload_libraries = 'timescaledb'
       timescaledb.telemetry_level = 'off'
       timescaledb.enable_chunk_skipping = on
