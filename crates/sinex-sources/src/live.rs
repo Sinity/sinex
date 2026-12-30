@@ -112,10 +112,9 @@ impl Retry {
 struct Live {
     source: Box<dyn Source>,
     binding: Binding,
-    reader: Box<dyn Reader>,
+    spool: SpoolReader,
     capture: CaptureTask,
     retry: Retry,
-    health: Counter,
 }
 
 type WriterFailures = tokio::sync::mpsc::UnboundedSender<(Counter, String)>;
@@ -255,19 +254,12 @@ fn start(
     })?;
     check_spool(&binding.input).map_err(|e| format!("{} spool: {e}", binding.name))?;
     // Construct fallible readers before starting a capture that must be joined.
-    let reader = (k
-        .reader
-        .ok_or_else(|| format!("{}: no spool reader", k.name))?)(&binding)?
-    .into_polled()?;
+    let spool = SpoolReader::open(k, &binding, positions)?;
     let source = sources::source_in_format(k, &binding)?;
-    let spool = reader
-        .spool()
-        .ok_or_else(|| format!("{}: no spool reader", binding.name))?;
-    let health = health::initialize(positions, &binding, spool)?;
     let stop = Arc::new(CaptureStop::new(None));
     let b = binding.clone();
     let thread_stop = stop.clone();
-    let thread_health = health.clone();
+    let thread_health = spool.health.clone();
     let context = context.clone();
     let thread = std::thread::Builder::new()
         .spawn(move || {
@@ -320,9 +312,8 @@ fn start(
         .map_err(|e| e.to_string())?;
     Ok(Live {
         source,
-        health,
         binding,
-        reader,
+        spool,
         retry: Retry::new(backoff),
         capture: CaptureTask {
             stop,
@@ -493,7 +484,7 @@ impl Captures {
     fn monitored(&self) -> Vec<(Binding, Counter)> {
         self.lives
             .iter()
-            .map(|live| (live.binding.clone(), live.health.clone()))
+            .map(|live| (live.binding.clone(), live.spool.health.clone()))
             .chain(self.inactive.iter().cloned())
             .collect()
     }
@@ -651,7 +642,7 @@ where
                         producer = None;
                         if let Some(reason) = configuration_error.take() {
                             for live in &captures.lives {
-                                let mut health = live.health.lock().unwrap();
+                                let mut health = live.spool.health.lock().unwrap();
                                 if health.error.as_ref() == Some(&reason) {
                                     health.error = None;
                                 }
@@ -691,7 +682,8 @@ where
                 }
                 Err(Error::Configuration(reason)) => {
                     for live in lives.iter() {
-                        live.health
+                        live.spool
+                            .health
                             .lock()
                             .unwrap()
                             .error
@@ -709,20 +701,31 @@ where
         }
         let connected = producer.as_mut().expect("connected above");
         for live in lives.iter() {
-            connected.monitor(&live.binding.name, live.health.clone());
+            connected.monitor(&live.binding.name, live.spool.health.clone());
         }
         let mut next_offer = None;
         let mut reconnect = false;
         for live in lives
             .iter_mut()
-            .filter(|live| live.retry.ready() && live.health.lock().unwrap().error.is_none())
+            .filter(|live| live.retry.ready() && live.spool.health.lock().unwrap().error.is_none())
         {
             // A saved batch must finish before its reader advances.
             // Restarted attempts keep their material and record identities.
-            match produce_spool(connected, store, positions, live).await {
+            match live
+                .spool
+                .publish(
+                    connected,
+                    store,
+                    positions,
+                    live.source.as_ref(),
+                    &live.binding,
+                    Mode::Live,
+                )
+                .await
+            {
                 Ok(next) => {
                     next_offer = next_offer.into_iter().chain(next).min();
-                    live.health.lock().unwrap().publisher_error = None;
+                    live.spool.health.lock().unwrap().publisher_error = None;
                     live.retry.recovered(&live.binding.name);
                 }
                 Err(
@@ -749,7 +752,7 @@ where
                     }
                     | Error::Configuration(reason),
                 ) => {
-                    live.health.lock().unwrap().error = Some(reason.clone());
+                    live.spool.health.lock().unwrap().error = Some(reason.clone());
                     notifier::raise(&live.binding.name, &reason, desktop_notifications).await;
                 }
                 Err(error @ (Error::Nats(_) | Error::NoAck(_) | Error::Refused { .. })) => {
@@ -767,6 +770,7 @@ where
                     live.retry
                         .failed(&live.binding.name, "retrying spool", &reason);
                     let first = live
+                        .spool
                         .health
                         .lock()
                         .unwrap()
@@ -791,7 +795,7 @@ where
         } else {
             let next_retry = lives
                 .iter()
-                .filter(|live| live.health.lock().unwrap().error.is_none())
+                .filter(|live| live.spool.health.lock().unwrap().error.is_none())
                 .filter_map(|live| live.retry.after)
                 .chain(next_offer)
                 .min();
@@ -803,182 +807,9 @@ where
     }
 }
 
-async fn produce_spool(
-    producer: &mut Producer,
-    store: &Store,
-    positions: &Path,
-    live: &mut Live,
-) -> Result<Option<Instant>, Error> {
-    let publication = producer.publication();
-    let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
-    let (position, recovering) = producer
-        .position(&live.binding.name, positions, store)
-        .await?;
-    if recovering {
-        remove_passed(live.reader.as_mut(), &live.health, &position)?;
-        return Ok(Some(Instant::now()));
-    }
-    let acquired = match live.reader.poll_live(&position.cursor, Instant::now())? {
-        std::ops::ControlFlow::Break(until) => return Ok(Some(until)),
-        std::ops::ControlFlow::Continue(acquired) => acquired,
-    };
-    let had_material = acquired.material.is_some();
-    let committed = producer
-        .produce(
-            live.source.as_ref(),
-            &live.binding,
-            position,
-            acquired,
-            store,
-            positions,
-        )
-        .await?;
-    remove_passed(live.reader.as_mut(), &live.health, &committed)?;
-    Ok(had_material.then(Instant::now))
-}
-
-fn remove_passed(
-    reader: &mut dyn Reader,
-    counter: &Counter,
-    position: &Position,
-) -> Result<(), Error> {
-    {
-        let mut health = counter.lock().unwrap();
-        health.capture_failures = position.capture_failures.len();
-        health.last_capture_failure = position
-            .capture_failures
-            .last()
-            .map(|failure| failure.reason.clone());
-    }
-    let mut cursor = position.cursor.clone();
-    if !position.capture_failures.is_empty() {
-        cursor["keep_files"] = serde_json::to_value(
-            position
-                .capture_failures
-                .iter()
-                .flat_map(|failure| {
-                    failure
-                        .ranges
-                        .iter()
-                        .map(|range| range.path.as_os_str().as_bytes().to_vec())
-                })
-                .collect::<Vec<_>>(),
-        )
-        .expect("paths serialize");
-    }
-    reader.committed(&cursor)?;
-    Ok(())
-}
-
-/// Drain finished spools without starting capture. The caller stops the producer first.
-pub async fn drain(
-    connection: &Connection,
-    store: &Store,
-    positions: &Path,
-    context: &DiscoveryContext,
-    bindings: Vec<(&'static InputFormat, Binding)>,
-) -> Result<(), String> {
-    use sinex_source_core::drivers::{live_stream, media, spool_health::Spool};
-    let sources = bindings
-        .iter()
-        .map(|(format, binding)| sources::source_in_format(format, binding))
-        .collect::<Result<Vec<_>, _>>()?;
-    let hello = declaration(sources.iter().map(Box::as_ref), context)?;
-    let mut producer = connection
-        .connect(&hello, store)
-        .await
-        .map_err(|e| e.to_string())?;
-    let publication = producer.publication();
-    let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
-    for ((format, binding), source) in bindings.into_iter().zip(sources) {
-        let (mut position, _) = producer
-            .position(&binding.name, positions, store)
-            .await
-            .map_err(|e| e.to_string())?;
-        match std::fs::metadata(&binding.input) {
-            Ok(_) => {}
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && position.cursor.is_null()
-                    && position.carry.is_null()
-                    && position.capture_failures.is_empty() =>
-            {
-                continue;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(format!(
-                    "spool {} is absent after saved progress; restore it before draining",
-                    binding.input.display()
-                ));
-            }
-            Err(error) => return Err(format!("{}: {error}", binding.input.display())),
-        }
-        let mut reader =
-            (format
-                .reader
-                .ok_or_else(|| format!("{}: no spool reader", format.name))?)(&binding)?
-            .into_polled()?;
-        let spool = reader
-            .spool()
-            .ok_or_else(|| format!("{}: no spool reader", binding.name))?;
-        let fault = |e: std::io::Error| format!("{}: {e}", binding.input.display());
-        let _drain = if spool == Spool::Lines {
-            // Close even an interrupted final frame. The empty successor
-            // also gives an old writer a number beyond the committed cursor.
-            Some(live_stream::close_for_drain(&binding.input).map_err(fault)?)
-        } else {
-            None
-        };
-        let counter = health::initialize(positions, &binding, spool)?;
-        producer.monitor(&binding.name, counter.clone());
-        loop {
-            let acquired = reader.poll(&position.cursor).map_err(|e| e.to_string())?;
-            if let Some(reason) = &acquired.observation.unavailable {
-                return Err(format!("{}: {reason}", binding.name));
-            }
-            let had_material = acquired.material.is_some();
-            let previous = position.cursor.clone();
-            let mut committed = producer
-                .produce(
-                    source.as_ref(),
-                    &binding,
-                    position,
-                    acquired,
-                    store,
-                    positions,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            remove_passed(reader.as_mut(), &counter, &committed).map_err(|e| e.to_string())?;
-            if had_material || committed.cursor != previous {
-                position = committed;
-                continue;
-            }
-            if !committed.capture_failures.is_empty() {
-                return Err(format!(
-                    "{}: unresolved capture failures prevent rollback",
-                    binding.name
-                ));
-            }
-            match spool {
-                Spool::Lines => live_stream::prepare_rollback(&binding.input, &committed.cursor)
-                    .map_err(fault)?,
-                Spool::Segments => {
-                    media::prepare_rollback(&binding.input, &mut committed.cursor)
-                        .map_err(fault)?;
-                    if committed.cursor != previous {
-                        committed
-                            .save(positions, &binding.name)
-                            .map_err(|e| e.to_string())?;
-                    }
-                }
-                Spool::Pcapng => {}
-            }
-            break;
-        }
-    }
-    Ok(())
-}
+mod advancement;
+pub use advancement::drain;
+use advancement::{Mode, SpoolReader};
 
 mod backup;
 mod health;

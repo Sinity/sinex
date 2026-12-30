@@ -522,6 +522,126 @@ async fn jetstream_stream(client: &async_nats::Client, subjects: &Subjects) {
 }
 
 #[devkit::test(multi_thread)]
+async fn stopped_drain_recovers_a_lost_live_ack_only_after_sealing_the_spool() {
+    use sinex_source_core::drivers::live_stream;
+
+    let nats = devkit::nats::test_nats().unwrap();
+    let subjects = Subjects::new(nats.prefix());
+    let (available, availability) = tokio::sync::watch::channel(false);
+    let (_, order, ingress) =
+        fake_ingress(nats.url(), &subjects, availability, Arc::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path().join("spool");
+    let positions = dir.path().join("positions");
+    let (format, binding) = binding("hyprland", &spool, "synthetic", Value::Null).unwrap();
+    let store = Store::open(&dir.path().join("store")).unwrap();
+    let connection = Connection {
+        url: nats.url().into(),
+        password_file: None,
+        subjects,
+        producer: "synthetic".into(),
+        upload: false,
+        ack_wait: Duration::from_millis(300),
+        retry: TEST_RETRY,
+    };
+    let context = DiscoveryContext::default();
+    let mut writer = SpoolWriter::open(
+        &spool,
+        Rotation {
+            max_bytes: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for count in 1..=2 {
+        writer
+            .append(
+                sinex_model::Timestamp::now(),
+                format!("workspacev2>>{count},synthetic\n").as_bytes(),
+            )
+            .unwrap();
+    }
+    writer.sync().unwrap();
+    let source = sources::source_in_format(format, &binding).unwrap();
+    let hello = declaration([source.as_ref()], &context).unwrap();
+    let mut producer = connection.connect(&hello, &store).await.unwrap();
+    let mut reader = SpoolReader::open(format, &binding, &positions).unwrap();
+    let error = reader
+        .publish(
+            &mut producer,
+            &store,
+            &positions,
+            source.as_ref(),
+            &binding,
+            Mode::Live,
+        )
+        .await
+        .unwrap_err();
+    let Error::NoAck(frame) = error else {
+        panic!("expected lost acknowledgment, got {error}")
+    };
+    drop(producer);
+    drop(reader);
+
+    // Ingress commits after the live client is gone. A racing drain must not
+    // resolve even a recorded frame while the writer still owns this spool.
+    available.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while order.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(order.lock().unwrap()[0].frame(), frame);
+    let stopped = || {
+        drain(
+            &connection,
+            &store,
+            &positions,
+            &context,
+            vec![(format, binding.clone())],
+        )
+    };
+    assert!(
+        stopped()
+            .await
+            .unwrap_err()
+            .contains("another writer or drain")
+    );
+    let pending = || Producer::unacknowledged_position(&binding.name, &positions).unwrap();
+    assert!(pending().is_some());
+    assert!(
+        Position::load(&positions, &binding.name)
+            .unwrap()
+            .cursor
+            .is_null()
+    );
+    assert!(spool.join("000000000000.stream").exists());
+
+    drop(writer);
+    stopped().await.unwrap();
+    assert!(pending().is_none());
+    let cursor = Position::load(&positions, &binding.name).unwrap().cursor;
+    live_stream::prepare_rollback(&spool, &cursor).unwrap();
+    stopped().await.unwrap();
+    assert_eq!(
+        Position::load(&positions, &binding.name).unwrap().cursor,
+        cursor
+    );
+    assert!(matches!(
+        order.lock().unwrap().as_slice(),
+        [
+            Ingress::Material { .. },
+            Ingress::Events { .. },
+            Ingress::Material { .. },
+            Ingress::Events { .. }
+        ]
+    ));
+    ingress.abort();
+}
+
+#[devkit::test(multi_thread)]
 async fn acknowledgment_timeout_keeps_capture_writing_and_recovery_drains_without_duplicates() {
     let nats = devkit::nats::test_nats().unwrap();
     let subjects = Subjects::new(nats.prefix());
