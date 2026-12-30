@@ -258,45 +258,19 @@ fn reserved(dir: &Path) -> io::Result<String> {
     }
 }
 
-fn check_spool(dir: &Path, last: &str, rollback: bool) -> io::Result<()> {
+/// A partial restore must not reuse a number that still names data.
+fn check_unnumbered(dir: &Path) -> io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        // A partial restore must not reuse a number that still names data.
-        if last == "m00000000000000000000"
-            && name
-                .to_str()
-                .and_then(|n| n.split_once('.'))
-                .is_some_and(|(stem, _)| numbered(stem))
+        if entry?
+            .file_name()
+            .to_str()
+            .and_then(|name| name.split_once('.'))
+            .is_some_and(|(stem, _)| numbered(stem))
         {
             return Err(io::Error::other(
                 "media sequence missing from a numbered spool",
             ));
         }
-        if rollback && name.as_bytes().ends_with(b".partial") {
-            return Err(io::Error::other(format!(
-                "interrupted media recording at {}: recover the partial files before continuing",
-                entry.path().display()
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// The previous recorder produces timestamp names, all of which sort below
-/// a numbered cursor. Clear only its filename once the spool is drained.
-/// Keep the material link and part index for the next admission.
-pub fn prepare_rollback(dir: &Path, cursor: &mut Value) -> io::Result<()> {
-    let owner = File::open(dir)?;
-    owner.try_lock()?;
-    if !complete(dir)?.is_empty() {
-        return Err(io::Error::other("drain all media pairs before rollback"));
-    }
-    check_spool(dir, &reserved(dir)?, true)?;
-    owner.sync_all()?;
-    if !cursor.is_null() {
-        serde_json::from_value::<Cursor>(cursor.clone()).map_err(io::Error::other)?;
-        cursor["last"] = Value::Null;
     }
     Ok(())
 }
@@ -315,7 +289,7 @@ impl<'a> Recording<'a> {
         owner.lock()?;
         let last = reserved(dir)?;
         if last == "m00000000000000000000" {
-            check_spool(dir, &last, false)?;
+            check_unnumbered(dir)?;
         }
         let next = last[1..]
             .parse::<u64>()

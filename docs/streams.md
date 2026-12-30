@@ -66,30 +66,17 @@ A shortened segment with the same inode and fewer bytes than the cursor
 has nothing left to read, even before rotation. A missing or unreadable
 segment holds its binding in place while other captures continue.
 
-Text capture writes gaps to separate numbered `.ndjson` segments. Earlier
-wrapped segments and stored materials remain readable in their original
-order. A restart opens the next number, leaving earlier bytes untouched.
-Upgrade producer and reader together.
+Text capture writes gaps to separate numbered `.ndjson` segments, one JSON
+control record each. Materials from before the native segments hold their
+lines in the same wrapper, with the receive time and the text of each line;
+replay still reads them. A restart opens the next number, leaving earlier
+bytes untouched.
 
-#### Rolling back capture
-
-Keep the new daemon accepting frames while stopping each external producer.
-Run `sinex-session run --drain` or `sinex-capture --drain` with that producer's
-usual configuration and state, including its previous source selection.
-After they finish, stop the daemon and local recorders. With the new build
-run `sinexd admin drain-spool` for each daemon-owned text binding, including
-the journal and telemetry, using the same store, database, host, settings
-and spool paths. Keep all writers stopped until the switch.
-
-The drain holds the same exclusive directory lock as the recorder through
-verification. It refuses to run beside an active writer. It closes the current
-file, publishes through the regular reader
-and checks the committed position. It leaves an empty numbered `.ndjson`
-successor for the older writer. After all media pairs are acknowledged it
-clears the media filename threshold while retaining material lineage.
-A failed drain blocks rollback. Preserve the spool and its position, resolve
-the reported failure and rerun the drain with the new build. Never reset
-the text cursor or start an old writer on an undrained spool.
+`sinex-session run --drain` and `sinex-capture --drain` publish everything
+in a stopped producer's spools and exit. They take the producer's usual
+configuration and state, close its last segment and refuse to run beside an
+active writer. A failed drain leaves the spool and its position as they are;
+resolve the reported failure and run it again.
 
 ### pcapng
 

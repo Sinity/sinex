@@ -55,7 +55,7 @@ use sinex_source_core::discovery::{
 use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -544,47 +544,10 @@ fn save_resume_cursor(spool: &Path, cursor: &str) -> std::io::Result<()> {
 /// The cursor of the last complete entry in the spool's segments.
 fn last_spooled_cursor(spool: &Path) -> std::io::Result<Option<String>> {
     for index in live_stream::segments(spool)?.into_iter().rev() {
-        let path = spool.join(format!("{index:012}.ndjson"));
-        if !path.try_exists()? {
-            for record in live_stream::segment_records(spool, index)?.rev() {
-                if let Some(cursor) = entry_cursor(&record?.bytes)? {
-                    return Ok(Some(cursor));
-                }
-            }
-            continue;
-        }
-        let mut file = std::fs::File::open(&path)?;
-        let len = file.metadata()?.len();
-        // Read backwards in growing windows until a complete line is found.
-        let mut window = 64 * 1024u64;
-        loop {
-            let from = len.saturating_sub(window);
-            file.seek(SeekFrom::Start(from))?;
-            let mut buf = Vec::new();
-            (&mut file).take(len - from).read_to_end(&mut buf)?;
-            let complete = match buf.iter().rposition(|b| *b == b'\n') {
-                Some(end) => &buf[..end],
-                None if from == 0 => break,
-                None => {
-                    window *= 4;
-                    continue;
-                }
-            };
-            let start = complete
-                .iter()
-                .rposition(|b| *b == b'\n')
-                .map_or(0, |p| p + 1);
-            if start == 0 && from > 0 {
-                window *= 4;
-                continue;
-            }
-            use sinex_source_core::RecordShape;
-            if let Ok(record) = live_stream::Captured::decode(&complete[start..])
-                && let Some(cursor) = json_cursor(&record.bytes)
-            {
+        for record in live_stream::segment_records(spool, index)?.rev() {
+            if let Some(cursor) = entry_cursor(&record?.bytes)? {
                 return Ok(Some(cursor));
             }
-            break;
         }
     }
     Ok(None)
@@ -598,18 +561,6 @@ fn entry_cursor(mut entry: &[u8]) -> io::Result<Option<String>> {
         }
     })?;
     Ok(cursor)
-}
-
-fn json_cursor(line: &[u8]) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Cursor {
-        #[serde(rename = "__CURSOR")]
-        cursor: String,
-    }
-    serde_json::from_slice::<Cursor>(line)
-        .ok()
-        .map(|c| c.cursor)
-        .filter(|c| !c.is_empty())
 }
 
 /// What one capture reads. Dates use journalctl's own timestamp syntax.

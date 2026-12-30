@@ -878,7 +878,7 @@ pub async fn drain(
     context: &DiscoveryContext,
     bindings: Vec<(&'static InputFormat, Binding)>,
 ) -> Result<(), String> {
-    use sinex_source_core::drivers::{live_stream, media, spool_health::Spool};
+    use sinex_source_core::drivers::{live_stream, spool_health::Spool};
     let sources = bindings
         .iter()
         .map(|(format, binding)| sources::source_in_format(format, binding))
@@ -923,8 +923,7 @@ pub async fn drain(
             .ok_or_else(|| format!("{}: no spool reader", binding.name))?;
         let fault = |e: std::io::Error| format!("{}: {e}", binding.input.display());
         let _drain = if spool == Spool::Lines {
-            // Close even an interrupted final frame. The empty successor
-            // also gives an old writer a number beyond the committed cursor.
+            // Close even an interrupted final frame.
             Some(live_stream::close_for_drain(&binding.input).map_err(fault)?)
         } else {
             None
@@ -938,7 +937,7 @@ pub async fn drain(
             }
             let had_material = acquired.material.is_some();
             let previous = position.cursor.clone();
-            let mut committed = producer
+            let committed = producer
                 .produce(
                     source.as_ref(),
                     &binding,
@@ -956,23 +955,9 @@ pub async fn drain(
             }
             if !committed.capture_failures.is_empty() {
                 return Err(format!(
-                    "{}: unresolved capture failures prevent rollback",
+                    "{}: unresolved capture failures remain",
                     binding.name
                 ));
-            }
-            match spool {
-                Spool::Lines => live_stream::prepare_rollback(&binding.input, &committed.cursor)
-                    .map_err(fault)?,
-                Spool::Segments => {
-                    media::prepare_rollback(&binding.input, &mut committed.cursor)
-                        .map_err(fault)?;
-                    if committed.cursor != previous {
-                        committed
-                            .save(positions, &binding.name)
-                            .map_err(|e| e.to_string())?;
-                    }
-                }
-                Spool::Pcapng => {}
             }
             break;
         }

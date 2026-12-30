@@ -363,7 +363,7 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     assert!(drained_inner.material.is_none());
     assert!((drain_started..=drain_ended).contains(&drained_inner.looked_ns));
     assert!(!segment.exists());
-    let sentinel = spool.join("000000000001.ndjson");
+    let sentinel = spool.join("000000000001.stream");
     let sentinel_meta = sentinel.metadata().unwrap();
     assert_eq!(sentinel_meta.len(), 0);
     assert_eq!(drained_inner.inode, sentinel_meta.ino());
@@ -677,7 +677,7 @@ async fn session_drain_declares_the_profile_and_retains_a_refused_mixed_spool() 
     );
     assert!(!segment.exists());
     assert_eq!(
-        spool.join("000000000001.ndjson").metadata().unwrap().len(),
+        spool.join("000000000001.stream").metadata().unwrap().len(),
         0
     );
 }
