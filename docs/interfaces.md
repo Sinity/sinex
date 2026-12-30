@@ -192,9 +192,12 @@ on every matched row and is not a paging option. The selection resolves once, at
 first step's position; only `pick` narrows it. Steps run in order, and a failure stops
 the line keeping each completed result and its undo line. Writes over several rows
 require `--all`; a one-row act never chooses an arbitrary row. `read --follow` is last.
-A retry with the same request ID keeps the accepted selection, step identities and committed outcomes, so it
-neither selects newly matching rows nor repeats writes. Every state change prints its
-reversal and what cannot be reversed.
+A retry with the same request ID keeps the accepted selection, step identities and
+committed outcomes. If the selection can no longer be read, the first read reports
+the failure and the reply still includes the receipts for committed steps. A page
+continuation carries only read steps and uses the original accepted question when
+the line fixed one. Neither a retry nor a continuation repeats a committed write.
+Every state change prints its reversal and what cannot be reversed.
 
 ### Output
 

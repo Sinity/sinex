@@ -768,3 +768,33 @@ async fn raw_range_checks_each_source_even_when_kind_and_class_agree(db: devkit:
     );
     assert!(denied.get("value").is_none());
 }
+
+#[devkit::test]
+async fn a_failed_read_keeps_the_first_write_and_never_starts_the_next(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    admit(&w, &["first"], 1).await;
+    let request = json!({"operation":"rows","request_id":"stopped-line","deadline":null,
+    "arguments":{"selection":"events","steps":[
+        {"verb":"save","name":"kept"},
+        {"verb":"read","at":"not-a-position"},
+        {"verb":"save","name":"skipped"},
+        {"verb":"read"}
+    ]}});
+    let (_, first) = rows_as(&w, OPERATOR, request.clone()).await;
+    let steps = &first["value"]["steps"];
+    assert_eq!(steps[0]["outcome"]["status"], "done", "{first}");
+    assert_eq!(steps[1]["outcome"]["status"], "failed");
+    assert!(
+        steps[1]["outcome"]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("exact commit position")
+    );
+    assert_eq!(steps[2]["outcome"]["status"], "not_run");
+    assert_eq!(steps[3]["outcome"]["status"], "not_run");
+    let (_, retry) = rows_as(&w, OPERATOR, request).await;
+    assert_eq!(retry["value"]["repeat"], true, "{retry}");
+    assert_eq!(retry["value"]["steps"], *steps);
+}

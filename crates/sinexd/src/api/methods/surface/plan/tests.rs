@@ -14,7 +14,7 @@ fn a_listing_and_a_time_window_only_read() {
     let listing = plan(json!({"selection": "commands where since:7d"}));
     assert_eq!(does(&listing), [false, false, false, true]);
     assert_eq!(listing.time_query, None);
-    assert_eq!(listing.fixed_question, None);
+    assert!(!matches!(listing.subject, Subject::Fixed));
     assert!(listing.request.steps.is_empty());
 
     let day = plan(json!({"selection": "yesterday"}));
@@ -35,13 +35,15 @@ fn a_moving_step_fixes_its_question_even_as_a_dry_run() {
         "selection": "commands", "steps": [{"verb": "archive", "all": true, "dry_run": true}],
     }));
     assert_eq!(does(&preview), [false, true, false, false]);
-    assert_eq!(preview.fixed_question.as_deref(), Some("commands"));
+    assert!(matches!(preview.subject, Subject::Fixed));
+    assert_eq!(preview.request.selection.as_deref(), Some("commands"));
 
     let archive = plan(json!({
         "selection": "commands", "steps": [{"verb": "archive", "all": true}],
     }));
     assert_eq!(does(&archive), [true, true, false, false]);
-    assert_eq!(archive.fixed_question.as_deref(), Some("commands"));
+    assert!(matches!(archive.subject, Subject::Fixed));
+    assert_eq!(archive.request.selection.as_deref(), Some("commands"));
 }
 
 #[devkit::test]
@@ -58,11 +60,12 @@ fn a_read_after_a_write_keeps_the_question_the_write_saw() {
     let save = json!({"verb": "save", "name": "synthetic"});
     let saved = plan(json!({"selection": "commands", "steps": [save]}));
     assert_eq!(does(&saved), [true, false, true, false]);
-    assert_eq!(saved.fixed_question, None);
+    assert!(!matches!(saved.subject, Subject::Fixed));
 
     let mixed = plan(json!({"selection": "commands", "steps": [save, {"verb": "read"}]}));
     assert_eq!(does(&mixed), [true, false, true, true]);
-    assert_eq!(mixed.fixed_question.as_deref(), Some("commands"));
+    assert!(matches!(mixed.subject, Subject::Fixed));
+    assert_eq!(mixed.request.selection.as_deref(), Some("commands"));
 }
 
 #[devkit::test]
@@ -72,14 +75,16 @@ fn references_and_operations_name_their_own_subjects() {
         let named = plan(json!({
             "selection": selection, "steps": [{"verb": "archive", "all": true}],
         }));
-        assert!(matches!(named.reference, Some(query::Reference::Event(_))));
-        assert_eq!(named.fixed_question, None);
+        assert!(matches!(
+            named.subject.named(),
+            Some([query::Reference::Event(_)])
+        ));
     }
     let undo = plan(json!({
         "selection": format!("op:{id}"), "steps": [{"verb": "undo", "all": true}],
     }));
     assert_eq!(does(&undo), [true, true, false, false]);
-    assert_eq!(undo.fixed_question, None);
+    assert!(!matches!(undo.subject, Subject::Fixed));
 }
 
 #[devkit::test]
@@ -90,5 +95,20 @@ fn waiting_and_recalling_write_nothing() {
     assert_eq!(does(&wait), [false, false, false, true]);
     let recall = plan(json!({"steps": [{"verb": "recall"}]}));
     assert_eq!(does(&recall), [false, false, false, false]);
-    assert_eq!(recall.fixed_question, None);
+    assert!(!matches!(recall.subject, Subject::Fixed));
+}
+
+#[devkit::test]
+fn only_named_reads_hold_a_snapshot_across_steps() {
+    let empty = plan(json!({"references": []}));
+    assert!(empty.snapshot());
+    let id = "sinex:ev/019b0000-0000-7000-8000-000000000001";
+    let named = plan(json!({"selection": id, "steps":[{"verb":"read"}]}));
+    assert!(named.snapshot());
+    let mixed = plan(
+        json!({"references":[id], "steps":[{"verb":"archive","dry_run":true},{"verb":"read"}]}),
+    );
+    assert!(!mixed.snapshot());
+    assert!(!plan(json!({"selection":"yesterday"})).snapshot());
+    assert!(!plan(json!({"selection":"commands"})).snapshot());
 }

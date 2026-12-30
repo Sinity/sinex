@@ -11,6 +11,8 @@ mod lifecycle;
 mod plan;
 mod reads;
 mod replay;
+mod selection;
+mod steps;
 mod wait;
 
 pub(crate) fn table(api: Api) -> command_surface::OperationTable {
@@ -77,62 +79,66 @@ impl Operation for RowsOperation {
 }
 
 impl Api {
+    /// Explain before taking a writer turn or selecting any rows.
+    async fn explain_rows(
+        &self,
+        plan: plan::Plan,
+        caller: &Caller,
+        metadata: &RequestContext,
+    ) -> Result<SurfaceAnswer<sinex_protocol::rows::RowsReply>> {
+        use sinex_protocol::rows::{RowsReply, Step, StepOutcome, StepReply, StepReport};
+        let request = plan.request;
+        if metadata.cursor().is_some() {
+            return Err(Error::bad_request("explain starts a new question"));
+        }
+        let recall = matches!(request.steps.as_slice(), [Step::Recall(_)]);
+        let text = match request.steps.as_slice() {
+            [Step::Recall(options)] => {
+                self.recall_question(request.selection.as_deref(), options.cwd.as_deref())?
+            }
+            _ => plan
+                .time_query
+                .or(request.selection)
+                .expect("validated query"),
+        };
+        let mut conn = self.acquire(caller).await?;
+        let explanation = sinex_store::query::explain(
+            &mut conn,
+            &text,
+            &self.context(),
+            recall,
+            request.windows.as_deref(),
+        )
+        .await
+        .map_err(|error| Error::from(error).in_query(&text))?;
+        Ok(SurfaceAnswer::ok(RowsReply {
+            repeat: false,
+            population: None,
+            references: Vec::new(),
+            steps: vec![StepReport {
+                verb: "explain".into(),
+                outcome: StepOutcome::Done {
+                    reply: StepReply::Explain {
+                        plan: Box::new(explanation),
+                        would_write: plan.writes,
+                        steps: request.steps,
+                    },
+                },
+            }],
+        }))
+    }
+
     async fn rows(
         &self,
         request: sinex_protocol::rows::Rows,
         caller: &Caller,
         metadata: &RequestContext,
     ) -> Result<SurfaceAnswer<sinex_protocol::rows::RowsReply>> {
-        use sinex_protocol::rows::{
-            ReadView, Rows, RowsReply, Step, StepOutcome, StepReply, StepReport,
-        };
-        let plan::Plan {
-            request,
-            reference: selected_reference,
-            time_query,
-            writes,
-            lifecycle,
-            authors,
-            reads,
-            fixed_question,
-        } = plan::Plan::of(request)?;
-        // Stay ahead of request acceptance, population selection and recall rendering.
+        use sinex_protocol::rows::{RowsReply, Step, StepOutcome, StepReply, StepReport};
+        let plan = plan::Plan::of(request)?;
+        let request = &plan.request;
         if request.explain {
-            if metadata.cursor().is_some() {
-                return Err(Error::bad_request("explain starts a new question"));
-            }
-            let recall = matches!(request.steps.as_slice(), [Step::Recall(_)]);
-            let text = match request.steps.as_slice() {
-                [Step::Recall(options)] => {
-                    self.recall_question(request.selection.as_deref(), options.cwd.as_deref())?
-                }
-                _ => time_query.or(request.selection).expect("validated query"),
-            };
-            let mut conn = self.acquire(caller).await?;
-            let plan = sinex_store::query::explain(
-                &mut conn,
-                &text,
-                &self.context(),
-                recall,
-                request.windows.as_deref(),
-            )
-            .await
-            .map_err(|error| Error::from(error).in_query(&text))?;
-            return Ok(SurfaceAnswer::ok(RowsReply {
-                repeat: false,
-                population: None,
-                references: Vec::new(),
-                steps: vec![StepReport {
-                    verb: "explain".into(),
-                    outcome: StepOutcome::Done {
-                        reply: StepReply::Explain {
-                            plan: Box::new(plan),
-                            would_write: writes,
-                            steps: request.steps,
-                        },
-                    },
-                }],
-            }));
+            return self.explain_rows(plan, caller, metadata).await;
         }
         if let [Step::Read(read)] = request.steps.as_slice()
             && let Some(timeout) = read.wait.as_deref()
@@ -155,205 +161,106 @@ impl Api {
             }));
         }
         if let [Step::Recall(recall)] = request.steps.as_slice() {
-            return self.recall_line(&request, recall, caller, metadata).await;
+            return self.recall_line(request, recall, caller, metadata).await;
         }
-        let mut context = self.context();
         let mut conn = self.acquire(caller).await?;
-        if authors && !caller.holds("guarded") {
+        if plan.authors && !caller.holds("guarded") {
             return Err(Error::refused("query authoring requires the guarded grant"));
         }
-        let writer = if writes {
-            Some(self.writer.as_ref().ok_or_else(Error::no_writer)?)
+        // A retry must hold the turn until it has returned all saved receipts.
+        let turn = if plan.writes {
+            let writer = self.writer()?;
+            let scope = metadata.caller().scope();
+            let guard = writer.lock_request(scope, &metadata.request_id).await;
+            let accepted = writer.begin_request(
+                scope.into(),
+                metadata.request_id.clone(),
+                caller.actor.into(),
+                json!({"operation":metadata.request().operation,"arguments":metadata.request().arguments}),
+            ).await?;
+            Some((guard, accepted))
         } else {
             None
         };
-        let _turn = if let Some(writer) = writer {
-            Some(
-                writer
-                    .lock_request(metadata.caller().scope(), &metadata.request_id)
-                    .await,
-            )
-        } else {
-            None
-        };
-        let accepted = if let Some(writer) = writer {
-            Some(
-                writer
-                    .begin_request(
-                        metadata.caller().scope().into(),
-                        metadata.request_id.clone(),
-                        caller.actor.into(),
-                        json!({"operation":metadata.request().operation,"arguments":metadata.request().arguments}),
-                    )
-                    .await?,
-            )
-        } else {
-            None
-        };
-        let mut preview_population = None;
-        let question = if let Some(operation) = request.accepted {
-            let question =
-                sinex_store::requests::question(&mut conn, operation, metadata.caller().scope())
-                    .await?;
-            if request.selection.as_deref() != Some(question.text.as_str()) {
-                return Err(Error::bad_request(
-                    "accepted continuation belongs to another question",
-                ));
-            }
-            Some(question)
-        } else if let Some(text) = fixed_question.as_deref() {
-            let question = if let Some(question) = accepted
-                .as_ref()
-                .and_then(|accepted| accepted.question.as_ref())
-            {
-                question.clone()
-            } else {
-                if let Some(accepted) = &accepted {
-                    sinex_store::requests::accept_question(
-                        &mut conn,
-                        accepted.operation,
-                        text,
-                        &context,
-                        lifecycle,
-                    )
-                    .await?
-                } else {
-                    let (question, population) = sinex_store::query::Question::select_lifecycle(
-                        &mut conn,
-                        text,
-                        &context,
-                        sinex_store::query::LifecycleUnits::Movable,
-                    )
-                    .await?;
-                    preview_population = Some(population);
-                    question
-                }
-            };
-            Some(question)
-        } else {
-            None
-        };
-        if let Some(question) = &question {
-            context = question.context()?;
-        }
-        let named = match &request.references {
-            Some(references) => Some(
-                references
-                    .iter()
-                    .map(|text| query::parse_reference(text).map_err(|error| error.failure(text)))
-                    .collect::<std::result::Result<Vec<_>, _>>()?,
-            ),
-            None => selected_reference
-                .as_ref()
-                .filter(|reference| !matches!(reference, query::Reference::Window { .. }))
-                .map(|reference| vec![reference.clone()]),
-        };
-        if request.windows.is_some() && named.is_some() {
-            return Err(Error::bad_request("windows needs a table query"));
-        }
-        let lifecycle_population = if lifecycle {
-            let population = self
-                .lifecycle_population(
-                    &mut conn,
-                    &request,
-                    named.as_deref(),
-                    question.as_ref(),
-                    preview_population,
-                    accepted.as_ref(),
-                )
-                .await?;
-            Some(population)
-        } else {
-            None
-        };
-        // Keep read-only named lines on the snapshot that resolved their
-        // references. Mixed lines keep their accepted cut across writes.
-        let in_snapshot = named.is_some() && !lifecycle && !writes;
+        let accepted = turn.as_ref().map(|(_, accepted)| accepted);
+        let mut cut = selection::Cut::resolve(self, &mut conn, &plan, metadata, accepted).await?;
         let mut snapshot = None;
-        let conn = if in_snapshot {
+        let conn = if plan.snapshot() {
             let tx = snapshot.insert(conn.begin().await?);
             sinex_store::query::read_one_snapshot(tx).await?;
             &mut **tx
         } else {
             &mut *conn
         };
-        let selected = async {
-            if !reads {
-                let position = lifecycle_population
-                    .as_ref()
-                    .map_or(0, |population| population.position);
-                return Ok((Vec::new(), position, None));
-            }
-            if let Some(named) = &named {
-                let (events, position) = if let Some(population) = &lifecycle_population {
-                    let sinex_model::lifecycle::Scope::Events { events, .. } = &population.scope
-                    else {
-                        return Err(Error::internal("accepted references need event subjects"));
-                    };
-                    (events.clone(), population.position)
-                } else if in_snapshot {
-                    sinex_store::query::resolve_events(conn, named).await?
-                } else {
-                    let mut tx = conn.begin().await?;
-                    sinex_store::query::read_one_snapshot(&mut tx).await?;
-                    let resolved = sinex_store::query::resolve_events(&mut tx, named).await?;
-                    tx.commit().await?;
-                    resolved
-                };
-                return Ok((
-                    events.into_iter().map(|event| event.0).collect(),
-                    position,
-                    None,
-                ));
-            }
-            let text = time_query
-                .as_deref()
-                .or(request.selection.as_deref())
-                .expect("validated selection");
-            let page = Page {
-                size: request.page_size,
-                cursor: metadata.cursor().map(str::to_owned),
-                total: request.total,
-            };
-            let selected = if let Some(question) = &question {
-                question.read(conn, &page).await
-            } else {
-                sinex_store::query::read_page(
-                    conn,
-                    text,
-                    &context,
-                    &page,
-                    request.windows.as_deref(),
-                )
-                .await
-            }
-            .map_err(|error| match error {
-                sinex_store::Error::Query(error) => Error::from(error).in_query(text),
-                error => Error::from(error),
-            })?;
-            let page = selected.answer;
-            let position = page.resolved.commit_seq;
-            context.now = page.resolved.now.parse()?;
-            let ids = selected.event_ids.into_iter().flatten().collect();
-            Ok((ids, position, Some(page)))
-        }
-        .await;
-        let (event_ids, position, population) = match selected {
-            Ok(selected) => selected,
+        let selected = cut.select(conn, &plan, metadata).await;
+        let line = steps::Line {
+            api: self,
+            caller,
+            metadata,
+            plan: &plan,
+            accepted,
+            cut: &cut,
+        };
+        let selection = match selected {
+            Ok(selection) => selection,
             Err(error) => {
-                if let Some(accepted) = &accepted {
-                    writer
-                        .expect("write request")
-                        .finish_request(accepted.operation, true)
-                        .await?;
-                    return retained_write_reply(conn, &request, accepted, error.failure()).await;
-                }
-                return Err(error);
+                let Some(accepted) = accepted else {
+                    return Err(error);
+                };
+                self.writer()?
+                    .finish_request(accepted.operation, true)
+                    .await?;
+                let reports = line.execute(conn, Err(error)).await?;
+                let mut answer = SurfaceAnswer::ok(RowsReply {
+                    repeat: accepted.repeat,
+                    population: None,
+                    references: Vec::new(),
+                    steps: reports.steps,
+                });
+                answer
+                    .envelope
+                    .notes
+                    .push(sinex_protocol::DATA_NOTICE.into());
+                return Ok(answer);
             }
         };
-        let shown = population
-            .as_ref()
-            .map_or(event_ids.len(), |page| page.rows.len()) as u64;
+        let reports = line.execute(conn, Ok(&selection)).await?;
+        if let Some(snapshot) = snapshot {
+            if reports.failed {
+                snapshot.rollback().await?;
+            } else {
+                snapshot.commit().await?;
+            }
+        }
+        if let Some(accepted) = accepted {
+            self.writer()?
+                .finish_request(accepted.operation, reports.failed)
+                .await?;
+        }
+        line.answer(selection, reports).await
+    }
+}
+
+impl steps::Line<'_> {
+    async fn answer(
+        &self,
+        selection: selection::Selection,
+        reports: steps::Reports,
+    ) -> Result<SurfaceAnswer<sinex_protocol::rows::RowsReply>> {
+        use sinex_protocol::rows::{RowsReply, Step, StepOutcome, StepReply};
+        let steps::Reports {
+            steps, mut next, ..
+        } = reports;
+        let plan = self.plan;
+        let request = &plan.request;
+        let accepted = self.accepted;
+        let cut = self.cut;
+        let shown = selection.shown();
+        let selection::Selection {
+            population,
+            event_ids,
+            ..
+        } = selection;
         let count = population
             .as_ref()
             .map_or(command_surface::Count::exact(shown), |page| {
@@ -362,276 +269,38 @@ impl Api {
                     lower_bound: !page.total_exact,
                 }
             });
-        let event_selection = event_ids.len() as u64 == shown;
-        let mut reports = Vec::new();
-        let mut next = Vec::new();
-        let mut failed = false;
-        for (index, step) in request.steps.iter().enumerate() {
-            let Step::Read(read) = step else {
-                if matches!(step, Step::Archive(_) | Step::Restore(_) | Step::Undo(_)) {
-                    let result = if failed {
-                        lifecycle::committed_lifecycle(conn, accepted.as_ref(), index)
-                            .await
-                            .map(|outcome| outcome.unwrap_or(StepOutcome::NotRun))
-                    } else {
-                        self.lifecycle_line(
-                            &request,
-                            caller,
-                            conn,
-                            lifecycle_population
-                                .as_ref()
-                                .expect("lifecycle selection accepted"),
-                            accepted.as_ref(),
-                            index,
-                        )
-                        .await
-                    };
-                    let outcome = result.unwrap_or_else(|error| StepOutcome::Failed {
-                        error: error.failure(),
-                    });
-                    failed |= matches!(
-                        outcome,
-                        StepOutcome::Failed { .. } | StepOutcome::StoppedEarly { .. }
-                    );
-                    reports.push(StepReport {
-                        verb: step.verb().into(),
-                        outcome,
-                    });
-                    continue;
-                }
-                let recorded = accepted.as_ref().and_then(|accepted| accepted.step(index));
-                let outcome = if let Some(recorded) = recorded {
-                    let recorded: sinex_store::requests::CommittedStep =
-                        serde_json::from_value(recorded.clone())?;
-                    StepOutcome::Done {
-                        reply: StepReply::Written(recorded.reply),
-                    }
-                } else if failed {
-                    StepOutcome::NotRun
-                } else {
-                    let operation = accepted.as_ref().expect("write request accepted").operation;
-                    let result = match step {
-                        Step::Save(save) => {
-                            self.save_question(
-                                request.selection.as_deref().expect("save has a question"),
-                                save,
-                                caller,
-                                operation,
-                                index,
-                            )
-                            .await
-                        }
-                        Step::Note(note) => self.note_moment(note, caller, operation, index).await,
-                        Step::Read(_)
-                        | Step::Recall(_)
-                        | Step::Archive(_)
-                        | Step::Restore(_)
-                        | Step::Undo(_) => {
-                            unreachable!("step handled separately")
-                        }
-                    };
-                    match result {
-                        Ok(reply) => {
-                            if request.steps[index + 1..]
-                                .iter()
-                                .any(|step| matches!(step, Step::Read(_)))
-                            {
-                                crate::request_deadline::release_read_deadline(conn).await?;
-                            }
-                            StepOutcome::Done {
-                                reply: StepReply::Written(reply),
-                            }
-                        }
-                        Err(error) => {
-                            failed = true;
-                            StepOutcome::Failed {
-                                error: error.failure(),
-                            }
-                        }
-                    }
-                };
-                reports.push(StepReport {
-                    verb: step.verb().into(),
-                    outcome,
-                });
-                continue;
-            };
-            let outcome = if failed {
-                StepOutcome::NotRun
-            } else {
-                let result: Result<StepReply> = async {
-                    let at = read
-                        .at
-                        .as_ref()
-                        .map(|at| at.parse::<i64>())
-                        .transpose()
-                        .map_err(|error| {
-                            Error::bad_request(format!(
-                                "read --at needs an exact commit position: {error}"
-                            ))
-                        })?
-                        .unwrap_or(position);
-                    match read.view {
-                        ReadView::Timeline
-                            if time_query.is_some() && at == position && question.is_none() =>
-                        {
-                            timeline(
-                                &population
-                                    .as_ref()
-                                    .ok_or_else(|| {
-                                        Error::internal("time listing needs a population")
-                                    })?
-                                    .rows,
-                            )
-                        }
-                        ReadView::Full | ReadView::Timeline => {
-                            if event_selection {
-                                let rows = if in_snapshot {
-                                    let historical = read.at.is_some().then_some(at);
-                                    sinex_store::query::read_events(conn, &event_ids, historical)
-                                        .await?
-                                } else if named.is_some() {
-                                    let mut tx = conn.begin().await?;
-                                    sinex_store::query::read_one_snapshot(&mut tx).await?;
-                                    let rows = sinex_store::query::read_events(
-                                        &mut tx,
-                                        &event_ids,
-                                        Some(at),
-                                    )
-                                    .await?;
-                                    tx.commit().await?;
-                                    rows
-                                } else {
-                                    sinex_store::query::read_events(conn, &event_ids, Some(at))
-                                        .await?
-                                };
-                                if read.view == ReadView::Timeline {
-                                    timeline(&rows)
-                                } else {
-                                    Ok(StepReply::Records(rows))
-                                }
-                            } else if read.view == ReadView::Timeline {
-                                Err(Error::bad_request("timeline needs event references"))
-                            } else if at == position {
-                                Ok(StepReply::Records(
-                                    population.as_ref().expect("grouped rows").rows.clone(),
-                                ))
-                            } else {
-                                // Grouped rows exist only at the selection's
-                                // position; there is no event to reread.
-                                Err(Error::bad_request(
-                                    "read --at needs event references, not grouped rows",
-                                ))
-                            }
-                        }
-                        ReadView::Trace => {
-                            if !event_selection {
-                                return Err(Error::bad_request(
-                                    "trace needs event references, not grouped rows",
-                                ));
-                            }
-                            let trace = sinex_model::query_reply::Trace {
-                                direction: read.direction.unwrap_or_default(),
-                                depth: read.depth,
-                            };
-                            let mut pages = Vec::new();
-                            for id in &event_ids {
-                                let page = Page {
-                                    total: false,
-                                    size: read.page_size,
-                                    cursor: read.cursor.clone(),
-                                };
-                                let page = if in_snapshot {
-                                    sinex_store::query::trace_resolved(
-                                        conn, *id, &context, &page, at, trace,
-                                    )
-                                    .await?
-                                } else {
-                                    sinex_store::query::trace_at(
-                                        conn, *id, &context, &page, at, trace,
-                                    )
-                                    .await?
-                                };
-                                if let Some(cursor) = &page.page.cursor {
-                                    let mut continued = read.clone();
-                                    continued.cursor = Some(cursor.clone());
-                                    continued.at = Some(at.to_string());
-                                    let call = Rows {
-                                        references: Some(vec![format!("sinex:ev/{id}")]),
-                                        steps: vec![Step::Read(continued)],
-                                        ..Rows::default()
-                                    };
-                                    next.push(read_continuation(metadata, call, None)?);
-                                }
-                                pages.push(page);
-                            }
-                            Ok(StepReply::Trace(pages))
-                        }
-                    }
-                }
-                .await;
-                match result {
-                    Ok(reply) => StepOutcome::Done { reply },
-                    Err(error) => {
-                        failed = true;
-                        StepOutcome::Failed {
-                            error: error.failure(),
-                        }
-                    }
-                }
-            };
-            reports.push(StepReport {
-                verb: "read".into(),
-                outcome,
-            });
-        }
-        if let Some(snapshot) = snapshot {
-            if failed {
-                snapshot.rollback().await?;
-            } else {
-                snapshot.commit().await?;
-            }
-        }
-        if let Some(accepted) = &accepted {
-            writer
-                .expect("write request")
-                .finish_request(accepted.operation, failed)
-                .await?;
-        }
         if let Some(cursor) = population
             .as_ref()
             .and_then(|page| page.page.cursor.as_ref())
         {
             let mut call = request.clone();
             // A page continues only the read, never an earlier write in the line.
-            if question.is_some() {
+            if cut.question.is_some() {
                 call.accepted = accepted
-                    .as_ref()
                     .map(|accepted| accepted.operation)
                     .or(request.accepted);
             }
-            call.steps = request
-                .steps
-                .iter()
-                .filter(|step| matches!(step, Step::Read(_)))
-                .cloned()
-                .collect();
-            next.push(read_continuation(metadata, call, Some(cursor.clone()))?);
+            call.steps.retain(|step| matches!(step, Step::Read(_)));
+            next.push(read_continuation(
+                self.metadata,
+                call,
+                Some(cursor.clone()),
+            )?);
         }
         let read_as = population.as_ref().map(|page| page.read_as.clone());
         let source_rows = population
             .as_ref()
             .is_some_and(|page| page.table == sinex_query::Table::Sources.name());
         let mut reply = RowsReply {
-            repeat: accepted.as_ref().is_some_and(|request| request.repeat),
+            repeat: accepted.is_some_and(|request| request.repeat),
             population,
             references: event_ids
                 .into_iter()
                 .map(|id| format!("sinex:ev/{id}"))
                 .collect(),
-            steps: reports,
+            steps,
         };
-        if caller.holds("sealed") {
+        if self.caller.holds("sealed") {
             let mut values = Vec::new();
             if let Some(page) = &mut reply.population {
                 values.extend(page.rows.iter_mut());
@@ -653,9 +322,9 @@ impl Api {
                     }
                 }
             }
-            self.unseal_values(values).await?;
+            self.api.unseal_values(values).await?;
         }
-        let mut answer = if shown == 0 && !writes && !lifecycle {
+        let mut answer = if shown == 0 && !plan.writes && !plan.lifecycle {
             SurfaceAnswer::empty(reply)
         } else {
             SurfaceAnswer::ok(reply)
@@ -664,7 +333,8 @@ impl Api {
             .envelope
             .notes
             .push(sinex_protocol::DATA_NOTICE.into());
-        if question
+        if cut
+            .question
             .as_ref()
             .is_some_and(sinex_store::query::Question::retains_unit_subjects)
         {
@@ -676,7 +346,7 @@ impl Api {
             answer.envelope.notes.push(note.into());
         }
         answer.envelope.read_as = read_as;
-        if reads || !lifecycle {
+        if plan.reads || !plan.lifecycle {
             answer.envelope.count = Some(count);
             answer.envelope.shown = Some(shown);
         }
@@ -689,69 +359,6 @@ impl Api {
             .collect();
         Ok(answer)
     }
-}
-
-/// A failed read on retry still reports every write that already committed.
-async fn retained_write_reply(
-    conn: &mut sqlx::PgConnection,
-    request: &sinex_protocol::rows::Rows,
-    accepted: &sinex_store::requests::Accepted,
-    error: command_surface::Failure,
-) -> Result<SurfaceAnswer<sinex_protocol::rows::RowsReply>> {
-    use sinex_protocol::rows::{RowsReply, Step, StepOutcome, StepReply, StepReport};
-    let first_read = request
-        .steps
-        .iter()
-        .position(|step| matches!(step, Step::Read(_)));
-    let mut reports = Vec::with_capacity(request.steps.len());
-    for (index, step) in request.steps.iter().enumerate() {
-        let (verb, outcome) = match step {
-            Step::Read(_) if Some(index) == first_read => (
-                "read",
-                StepOutcome::Failed {
-                    error: error.clone(),
-                },
-            ),
-            Step::Read(_) => ("read", StepOutcome::NotRun),
-            Step::Recall(_) => unreachable!("a recall line writes nothing"),
-            Step::Archive(_) | Step::Restore(_) | Step::Undo(_) => (
-                step.verb(),
-                match lifecycle::committed_lifecycle(conn, Some(accepted), index).await {
-                    Ok(outcome) => outcome.unwrap_or(StepOutcome::NotRun),
-                    Err(error) => StepOutcome::Failed {
-                        error: error.failure(),
-                    },
-                },
-            ),
-            Step::Save(_) | Step::Note(_) => {
-                let outcome = if let Some(recorded) = accepted.step(index) {
-                    let recorded: sinex_store::requests::CommittedStep =
-                        serde_json::from_value(recorded.clone())?;
-                    StepOutcome::Done {
-                        reply: StepReply::Written(recorded.reply),
-                    }
-                } else {
-                    StepOutcome::NotRun
-                };
-                (step.verb(), outcome)
-            }
-        };
-        reports.push(StepReport {
-            verb: verb.into(),
-            outcome,
-        });
-    }
-    let mut answer = SurfaceAnswer::ok(RowsReply {
-        repeat: accepted.repeat,
-        population: None,
-        references: Vec::new(),
-        steps: reports,
-    });
-    answer
-        .envelope
-        .notes
-        .push(sinex_protocol::DATA_NOTICE.into());
-    Ok(answer)
 }
 
 pub(super) fn read_continuation(
@@ -776,33 +383,4 @@ pub(super) fn read_continuation(
     .map_err(|error| Error::internal(error.to_string()))?;
     request.request_id = format!("read:{}", identity.to_hex());
     Ok(request)
-}
-
-fn timeline(rows: &[serde_json::Value]) -> Result<sinex_protocol::rows::StepReply> {
-    use sinex_protocol::rows::{StepReply, TimelineLane, TimelinePoint};
-    let mut lanes = std::collections::BTreeMap::<String, Vec<TimelinePoint>>::new();
-    for row in rows {
-        let field = |name: &str| {
-            row[name]
-                .as_str()
-                .ok_or_else(|| Error::internal(format!("timeline needs {name}")))
-        };
-        lanes
-            .entry(field("source")?.to_owned())
-            .or_default()
-            .push(TimelinePoint {
-                when: serde_json::from_value(row["when"].clone()).map_err(Error::internal)?,
-                event_type: field("event_type")?.to_owned(),
-                citation: format!("sinex:ev/{}", field("id")?),
-            });
-    }
-    Ok(StepReply::Timeline(
-        lanes
-            .into_iter()
-            .map(|(source, mut points)| {
-                points.sort_by_key(|point| (point.when.is_none(), point.when));
-                TimelineLane { source, points }
-            })
-            .collect(),
-    ))
 }
