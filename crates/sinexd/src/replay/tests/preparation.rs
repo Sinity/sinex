@@ -1,3 +1,5 @@
+mod admission;
+
 use super::*;
 use crate::lifecycle::{self, Answer};
 use crate::writer::WriteError;

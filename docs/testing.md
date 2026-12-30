@@ -453,3 +453,36 @@ performance is measured, never asserted: no test checks elapsed time.
   compilation and test execution are timed separately, a run on a seeded
   build directory is compared only with another seeded run, and the first
   build after a dependency-profile change is reported apart from warm runs.
+
+### Live admission during split replay
+
+The daemon test `paired_live_admission_during_split_replay` exercises the
+real writer against two disposable PostgreSQL databases. Both start with
+the same zsh history part. A second binding submits 100 one-command source
+batches, one outstanding at a time, first alone and then from the start of
+the first replay transaction. The batch limit is the reading count divided
+by 101, rounded down, so a normal part has at least 101 turns. The test
+rejects a pair unless every live commit in the second run falls strictly
+between the first and last replay commits. It also checks that the replay
+reproduced the original records.
+
+For a real part, put an authorized complete copy named `zsh_history` in a
+private directory outside the checkout. Supply one part (up to 64 MiB)
+with at least 101 readings and no partial final command. Run the ignored
+case on an idle host:
+
+```sh
+SINEX_TEST_HISTORY_DIR=/path/to/private-copy agentctl job start \
+  --project /path/to/checkout focused -- -p sinexd --bin sinexd \
+  --run-ignored only --success-output immediate \
+  -E 'test(paired_live_admission_on_copied_part)'
+```
+
+Record the tested revision and host conditions with the job. Its JSON
+reports the part digest, bytes, record and reading counts, explicit limit,
+turn count, longest writer hold with its input bytes, and the
+[submission-to-commit p99](admission.md) for each run.
+The producer prepares its input before submission. This measures writer
+admission with explicit splits. Automatic turn sizing, transport and
+parsing latency are outside the comparison. The synthetic test establishes
+ordering and completeness only.
