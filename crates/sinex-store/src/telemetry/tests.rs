@@ -253,8 +253,8 @@ async fn recent_samples_keep_history_within_the_window(db: devkit::pg::TestDatab
     );
 
     // An input already below the cursor is work again at its restore position.
-    let id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM core.events WHERE commit_seq = 1")
-        .fetch_one(&mut *conn)
+    let ids: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM core.events ORDER BY id")
+        .fetch_all(&mut *conn)
         .await
         .unwrap();
     conn.execute(
@@ -267,7 +267,7 @@ async fn recent_samples_keep_history_within_the_window(db: devkit::pg::TestDatab
         let ended = crate::lifecycle::tests::move_events(
             &mut conn,
             act,
-            vec![sinex_model::EventId(id)],
+            ids.iter().copied().map(sinex_model::EventId).collect(),
             &crate::NoDerivations,
         )
         .await;
@@ -288,22 +288,52 @@ async fn recent_samples_keep_history_within_the_window(db: devkit::pg::TestDatab
         .find(|reading| reading.name == "example.per_event")
         .unwrap();
     assert_eq!(per_event.measures["position"], 3.0);
-    assert_eq!(per_event.measures[WAITING_INPUTS], 1.0);
+    assert_eq!(per_event.measures[WAITING_INPUTS], 3.0);
     assert!(!per_event.measures.contains_key(WAITING_INPUTS_AT_LEAST));
     // A backlog at the cap is reported as a lower bound; below it, exactly.
     let kinds = vec!["sinex.telemetry".to_owned()];
     assert_eq!(
-        waiting_inputs(&mut conn, &kinds, 0, 2).await.unwrap(),
+        waiting_inputs(&mut conn, &kinds, Cursor::through(0), 2)
+            .await
+            .unwrap(),
         (2, true)
     );
     assert_eq!(
-        waiting_inputs(&mut conn, &kinds, 0, 10).await.unwrap(),
-        (4, false)
+        waiting_inputs(&mut conn, &kinds, Cursor::through(0), 10)
+            .await
+            .unwrap(),
+        (6, false)
     );
     assert_eq!(
-        waiting_inputs(&mut conn, &kinds, 3, 1).await.unwrap(),
+        waiting_inputs(&mut conn, &kinds, Cursor::through(3), 1)
+            .await
+            .unwrap(),
         (1, true)
     );
+
+    // All three restore notifications share a position. Stopping after
+    // the second must leave exactly the third, even in a fresh sample.
+    let seq: i64 = sqlx::query_scalar("SELECT max(commit_seq) FROM audit.archive_changes")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    for (after, expected) in [(Some(ids[1]), 1.0), (None, 0.0)] {
+        sqlx::query("UPDATE core.consumer_positions SET commit_seq = $1, after_event = $2 WHERE consumer = 'derivation/example.per_event'")
+            .bind(seq).bind(after).execute(&mut *conn).await.unwrap();
+        let readings = read(
+            &mut conn,
+            None,
+            &[("example.per_event", &["sinex.telemetry"])],
+        )
+        .await
+        .unwrap();
+        let sample = readings
+            .iter()
+            .find(|r| r.name == "example.per_event")
+            .unwrap();
+        assert_eq!(sample.measures[WAITING_INPUTS], expected);
+        assert!(!sample.measures.contains_key(WAITING_INPUTS_AT_LEAST));
+    }
 }
 
 #[devkit::test]

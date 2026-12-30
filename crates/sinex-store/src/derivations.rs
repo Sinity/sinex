@@ -1070,7 +1070,7 @@ fn neighbour_sql(edge: OffsetDateTime) -> String {
 /// covered within it, `None` covering the whole position. Several readings
 /// share one position (a restore batch), so the position alone cannot resume
 /// a page or writer batch that ended inside it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cursor {
     pub seq: i64,
     pub after: Option<Uuid>,

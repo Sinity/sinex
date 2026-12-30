@@ -1,7 +1,7 @@
 //! What the daemon's telemetry samples read: how far each reader of the
 //! commit log is behind, each derivation's waiting work, and each source's
 //! counts. One read-only transaction per sample.
-use crate::Result;
+use crate::{Result, derivations::Cursor};
 use sinex_model::Timestamp;
 pub use sinex_model::event_types::telemetry::SinexTelemetry as Sample;
 use sqlx::{Connection, PgConnection};
@@ -112,7 +112,7 @@ pub async fn read(
              (SELECT count(*) FROM core.operations o WHERE o.kind = 'derivation_recompute'
                 AND o.result IS NULL AND o.scope->>'derivation' = d.name) AS "recomputes!",
              k.oldest_dirty AS "oldest_dirty?",
-             coalesce(p.commit_seq, 0) AS "position!"
+             coalesce(p.commit_seq, 0) AS "position!", p.after_event
            FROM registry.derivations d
              LEFT JOIN (
                SELECT derivation, count(*) AS dirty, min(first_dirty_seq) AS oldest_dirty
@@ -135,8 +135,12 @@ pub async fn read(
         }
         if let Some((_, kinds)) = per_event.iter().find(|(name, _)| *name == d.name.as_str()) {
             let kinds: Vec<String> = kinds.iter().map(|kind| (*kind).to_owned()).collect();
+            let cursor = Cursor {
+                seq: d.position,
+                after: d.after_event,
+            };
             let (waiting, at_least) =
-                waiting_inputs(&mut tx, &kinds, d.position, WAITING_INPUTS_CAP).await?;
+                waiting_inputs(&mut tx, &kinds, cursor, WAITING_INPUTS_CAP).await?;
             measures.push(("position", d.position));
             measures.push((WAITING_INPUTS, waiting));
             if at_least {
@@ -165,21 +169,26 @@ pub async fn read(
     Ok(out)
 }
 
-/// Inputs of `kinds` waiting after `position`, counted up to `cap`, and
+/// Inputs of `kinds` waiting after `cursor`, counted up to `cap`, and
 /// whether the count reached it and is only a lower bound.
 async fn waiting_inputs(
     conn: &mut PgConnection,
     kinds: &[String],
-    position: i64,
+    cursor: Cursor,
     cap: i64,
 ) -> Result<(i64, bool)> {
     // The kind and position let PostgreSQL skip irrelevant event chunks
     // and use their indexes. A generic plan cannot see these values.
-    let waiting =
-        sqlx::query_file_scalar!("src/telemetry/waiting_inputs.sql", kinds, position, cap)
-            .persistent(false)
-            .fetch_one(&mut *conn)
-            .await?;
+    let waiting = sqlx::query_file_scalar!(
+        "src/telemetry/waiting_inputs.sql",
+        kinds,
+        cursor.seq,
+        cap,
+        cursor.after
+    )
+    .persistent(false)
+    .fetch_one(&mut *conn)
+    .await?;
     Ok((waiting.min(cap), waiting >= cap))
 }
 
