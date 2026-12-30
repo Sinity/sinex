@@ -1,7 +1,8 @@
 //! `DirSnapshot`: a directory of files read as a whole (a notes vault, a
 //! Maildir).
 //!
-//! Each poll walks the tree comparing file facts with what was already read.
+//! One sorted walk feeds successive parts, comparing file facts with what was
+//! already read. The next walk sees changes behind the current part.
 //! New and changed files stream into one unnamed PAX tar material, keeping raw
 //! file name bytes, ownership, times, permissions, extended attributes, ACLs
 //! and sparse ranges. The manifest indexes the stored member data offsets.
@@ -96,6 +97,9 @@ pub struct Cursor {
 pub struct DirState {
     pub(crate) access: crate::input::InputAccess,
     files: FileMemory,
+    /// Only the running reader needs a continuation. A restart walks again
+    /// against admitted file facts restored from the existing checkpoint.
+    scan: Option<Scan>,
     checkpoint_pending: bool,
     saved_memory: bool,
     checkpoint_cursor: Option<Value>,
@@ -110,10 +114,101 @@ pub struct DirState {
     located: HashSet<PathBuf>,
 }
 
-struct HeldSnapshot {
-    material: super::held::HeldMaterial,
+struct Scan {
+    found: BTreeMap<PathBuf, EntryFacts>,
+    next: PathBuf,
+    excluded: Vec<PathBuf>,
+    failed: Vec<PathBuf>,
+    membership_path: String,
+}
+
+impl Scan {
+    fn new(
+        found: BTreeMap<PathBuf, EntryFacts>,
+        excluded: Vec<PathBuf>,
+        files: &FileMemory,
+    ) -> Self {
+        let mut membership_path = ".sinex-membership".to_owned();
+        while found
+            .keys()
+            .chain(files.keys())
+            .any(|path| path.starts_with(&membership_path))
+        {
+            membership_path.push('_');
+        }
+        let failed = found
+            .iter()
+            .filter(|(_, facts)| facts.is_err())
+            .map(|(path, _)| path.clone())
+            .collect();
+        Self {
+            found,
+            next: PathBuf::new(),
+            excluded,
+            failed,
+            membership_path,
+        }
+    }
+
+    fn preserves(&self, path: &Path) -> bool {
+        self.found.contains_key(path)
+            || self
+                .failed
+                .iter()
+                .chain(&self.excluded)
+                .any(|prefix| path.starts_with(prefix))
+    }
+}
+
+/// Keep unadmitted edits separate without copying every known file on each part.
+#[derive(Default)]
+struct Changes {
     files: FileMemory,
     locations: HashMap<PathBuf, RecordLocation>,
+    gone: HashSet<PathBuf>,
+}
+
+impl Changes {
+    fn apply(self, state: &mut DirState) {
+        for path in self.gone {
+            state.files.remove(&path);
+            state.locations.remove(&path);
+        }
+        state.files.extend(self.files);
+        state.locations.extend(self.locations);
+    }
+
+    fn file_count(&self, state: &DirState) -> usize {
+        state.files.len() - self.gone.len()
+            + self
+                .files
+                .keys()
+                .filter(|path| !state.files.contains_key(*path))
+                .count()
+    }
+
+    fn memory(&self, state: &DirState, through: u64) -> Arc<[u8]> {
+        restore::memory_of(
+            state
+                .files
+                .iter()
+                .filter(|(path, _)| !self.gone.contains(*path) && !self.files.contains_key(*path))
+                .chain(&self.files),
+            state
+                .locations
+                .iter()
+                .filter(|(path, _)| {
+                    !self.gone.contains(*path) && !self.locations.contains_key(*path)
+                })
+                .chain(&self.locations),
+            through,
+        )
+    }
+}
+
+struct HeldSnapshot {
+    material: super::held::HeldMaterial,
+    changes: Changes,
     failures: HashMap<PathBuf, String>,
     retries: HashSet<PathBuf>,
 }
@@ -159,8 +254,6 @@ impl DirSnapshot {
                 ));
             }
         };
-        // Sorted walk: a stable order makes materials and part cuts repeatable.
-        let mut found = BTreeMap::new();
         let boundary = match &state.access {
             crate::input::InputAccess::Local => crate::binding::resolved(&self.root),
             crate::input::InputAccess::Within(_) => self.root.clone(),
@@ -171,64 +264,53 @@ impl DirSnapshot {
                 path.strip_prefix(&self.root)
                     .or_else(|_| path.strip_prefix(&boundary))
                     .ok()
-                    .map(|relative| self.root.join(relative))
+                    .map(Path::to_owned)
             })
             .collect();
-        walk(
-            &state.access,
-            &self.root,
-            &self.root,
-            self.select,
-            &mut found,
-        );
-        let excluded: Vec<_> = excluded
-            .iter()
-            .filter_map(|path| path.strip_prefix(&self.root).ok().map(Path::to_path_buf))
-            .collect();
-        found.retain(|path, _| !excluded.iter().any(|prefix| path.starts_with(prefix)));
-        self.poll_entries_excluding(cursor, state, previous, facts, found, &excluded)
+        let scan = state
+            .scan
+            .take()
+            .filter(|scan| scan.excluded == excluded)
+            .unwrap_or_else(|| {
+                let mut found = BTreeMap::new();
+                if !excluded.iter().any(|prefix| prefix.as_os_str().is_empty()) {
+                    walk(
+                        &state.access,
+                        &self.root,
+                        &self.root,
+                        self.select,
+                        &excluded,
+                        &mut found,
+                    );
+                }
+                Scan::new(found, excluded, &state.files)
+            });
+        self.poll_entries(cursor, state, previous, facts, scan)
     }
 
-    fn poll_entries_excluding(
+    fn poll_entries(
         &self,
         cursor: &Value,
         state: &mut DirState,
         previous: Cursor,
         mut facts: ObservationFacts,
-        found: BTreeMap<PathBuf, EntryFacts>,
-        excluded: &[PathBuf],
+        mut scan: Scan,
     ) -> Result<Acquired, DriverError> {
         let now = Timestamp::now();
-        let mut membership_path = ".sinex-membership".to_owned();
-        while found
-            .keys()
-            .chain(state.files.keys())
-            .any(|path| path.starts_with(&membership_path))
-        {
-            membership_path.push('_');
-        }
-        let failed: Vec<_> = found
-            .iter()
-            .filter(|(_, facts)| facts.is_err())
-            .map(|(path, _)| path.clone())
-            .collect();
-
+        let membership_path = &scan.membership_path;
         let id = MaterialId::new();
         let mut bundle = tar::Archive::new(tempfile::tempfile()?);
         let mut length = 0usize;
-        let mut next_files = state.files.clone();
-        let mut next_locations = state.locations.clone();
+        let mut changes = Changes::default();
         let mut removed = Vec::new();
         let mut next_failures = state.failures.clone();
         let mut next_retries = state.retries.clone();
         let mut records = Vec::new();
         let mut members = Vec::new();
         let mut complete = true;
-        let mut seen = HashSet::new();
         let mut files_read = false;
         let mut observed_bytes = 0usize;
-        for (relative, entry) in &found {
-            seen.insert(relative.clone());
+        for (relative, entry) in scan.found.range(scan.next.clone()..) {
             let display = paths::display(relative);
             let (size, changed) = match entry {
                 Ok(facts) => facts,
@@ -244,7 +326,7 @@ impl DirSnapshot {
                         &mut records,
                         relative,
                         reason,
-                        &membership_path,
+                        membership_path,
                     )?;
                     continue;
                 }
@@ -265,6 +347,7 @@ impl DirSnapshot {
                         .saturating_sub(length.saturating_add(observed_bytes))
                         as u64)
             {
+                scan.next = relative.clone();
                 complete = false;
                 break;
             }
@@ -278,7 +361,7 @@ impl DirSnapshot {
                     observed_bytes.saturating_add(usize::try_from(*size).unwrap_or(usize::MAX));
                 match tar::observe_hash(&state.access, &self.root.join(relative), *size, *changed) {
                     Ok(Some(hash)) if hash == known.hash => {
-                        next_files.insert(
+                        changes.files.insert(
                             relative.clone(),
                             Some(FileFacts {
                                 changed_ns: Some(*changed),
@@ -329,14 +412,14 @@ impl DirSnapshot {
                         &mut records,
                         relative,
                         &reason,
-                        &membership_path,
+                        membership_path,
                     )?;
                     continue;
                 }
             };
             next_failures.remove(relative);
             next_retries.remove(relative);
-            next_files.insert(
+            changes.files.insert(
                 relative.clone(),
                 Some(FileFacts {
                     size: *size,
@@ -365,7 +448,7 @@ impl DirSnapshot {
             length = tar::position(&mut bundle)?;
             records.push((offset, end));
             if self.removed_at_source {
-                next_locations.insert(
+                changes.locations.insert(
                     relative.clone(),
                     RecordLocation {
                         material: id,
@@ -379,18 +462,14 @@ impl DirSnapshot {
             let mut gone: Vec<PathBuf> = state
                 .files
                 .keys()
-                .filter(|p| {
-                    !seen.contains(*p)
-                        && !failed.iter().any(|prefix| p.starts_with(prefix))
-                        && !excluded.iter().any(|prefix| p.starts_with(prefix))
-                })
+                .filter(|p| !scan.preserves(p))
                 .cloned()
                 .collect();
             gone.sort();
             for relative in gone {
-                next_files.remove(&relative);
-                if let Some(location) = next_locations.remove(&relative) {
-                    removed.push(location);
+                changes.gone.insert(relative.clone());
+                if let Some(location) = state.locations.get(&relative) {
+                    removed.push(*location);
                 }
                 next_retries.remove(&relative);
                 let display = paths::display(&relative);
@@ -409,18 +488,11 @@ impl DirSnapshot {
                 paths::add_path_bytes(members.last_mut().expect("member added"), &relative);
                 records.push((offset, offset + marker.len()));
             }
-        }
-        if complete {
-            next_retries.retain(|path| {
-                seen.contains(path) || failed.iter().any(|prefix| path.starts_with(prefix))
-            });
-            next_failures.retain(|path, _| {
-                seen.contains(path) || failed.iter().any(|prefix| path.starts_with(prefix))
-            });
+            next_retries.retain(|path| scan.preserves(path));
+            next_failures.retain(|path, _| scan.preserves(path));
         }
         if records.is_empty() {
-            state.files = next_files;
-            state.locations = next_locations;
+            changes.apply(state);
             state.failures = next_failures;
             state.retries = next_retries;
             facts.changed = false;
@@ -458,6 +530,7 @@ impl DirSnapshot {
             } else {
                 cursor.clone()
             };
+            state.scan = (!complete).then_some(scan);
             return Ok(Acquired {
                 memory,
                 input: self.input(),
@@ -473,7 +546,7 @@ impl DirSnapshot {
             "path": paths::display(&self.root),
             "host": self.host,
             "media_type": format::MEDIA_TYPE,
-            "scan_complete": complete && failed.is_empty(),
+            "scan_complete": complete && scan.failed.is_empty(),
             "membership_path": membership_path,
             "members": members,
             "records": records,
@@ -494,11 +567,10 @@ impl DirSnapshot {
                 part_index,
                 previous.memory_part,
                 changed,
-                next_files.len() as u64,
+                changes.file_count(state) as u64,
             );
         let record_end = records.last().expect("records present").1;
-        let memory =
-            due.then(|| restore::memory_of(&next_files, &next_locations, record_end as u64));
+        let memory = due.then(|| changes.memory(state, record_end as u64));
         let previous_part = previous.material;
         let cursor_at = move |end: usize| {
             let last = end >= record_end;
@@ -549,10 +621,10 @@ impl DirSnapshot {
         };
         let held = super::held::HeldMaterial::hold(acquired, cursor)?;
         let acquired = held.acquired(cursor)?;
+        state.scan = (!complete).then_some(scan);
         state.held = Some(HeldSnapshot {
             material: held,
-            files: next_files,
-            locations: next_locations,
+            changes,
             failures: next_failures,
             retries: next_retries,
         });
@@ -609,6 +681,7 @@ fn walk(
     root: &Path,
     dir: &Path,
     select: fn(&str) -> bool,
+    excluded: &[PathBuf],
     found: &mut BTreeMap<PathBuf, EntryFacts>,
 ) {
     let entries = match access.entries(dir) {
@@ -634,6 +707,9 @@ fn walk(
         };
         let path = dir.join(entry.file_name());
         let relative = path.strip_prefix(root).expect("within root").to_owned();
+        if excluded.iter().any(|prefix| relative.starts_with(prefix)) {
+            continue;
+        }
         let kind = match entry.file_type() {
             Ok(kind) => kind,
             Err(error) => {
@@ -642,7 +718,7 @@ fn walk(
             }
         };
         if kind.is_dir() {
-            walk(access, root, &path, select, found);
+            walk(access, root, &path, select, excluded, found);
         } else if kind.is_file() && select(&paths::display(&relative)) {
             let facts = access
                 .metadata(&path)

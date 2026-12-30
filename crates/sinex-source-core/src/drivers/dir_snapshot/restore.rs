@@ -76,10 +76,9 @@ impl DirState {
             && held.material.admitted(cursor)
         {
             let held = self.held.take().expect("checked");
-            self.files = held.files;
+            held.changes.apply(self);
             self.failures = held.failures;
             self.retries = held.retries;
-            self.locations = held.locations;
         }
     }
 
@@ -324,14 +323,14 @@ fn write_time(bytes: &mut Vec<u8>, time: Option<i128>) {
     }
 }
 
-pub(super) fn memory_of(
-    files: &FileMemory,
-    locations: &HashMap<PathBuf, RecordLocation>,
+pub(super) fn memory_of<'a>(
+    files: impl IntoIterator<Item = (&'a PathBuf, &'a Option<FileFacts>)>,
+    locations: impl IntoIterator<Item = (&'a PathBuf, &'a RecordLocation)>,
     through: u64,
 ) -> Arc<[u8]> {
     let mut bytes = MEMORY_TAG.to_vec();
     bytes.extend_from_slice(&through.to_le_bytes());
-    let mut files: Vec<_> = files.iter().collect();
+    let mut files: Vec<_> = files.into_iter().collect();
     files.sort_by(|a, b| a.0.cmp(b.0));
     bytes.extend_from_slice(&(files.len() as u64).to_le_bytes());
     for (path, file) in files {
@@ -347,7 +346,7 @@ pub(super) fn memory_of(
             }
         }
     }
-    let mut locations: Vec<_> = locations.iter().collect();
+    let mut locations: Vec<_> = locations.into_iter().collect();
     locations.sort_by(|a, b| a.0.cmp(b.0));
     bytes.extend_from_slice(&(locations.len() as u64).to_le_bytes());
     for (path, location) in locations {

@@ -79,6 +79,92 @@ fn a_walk_cut_by_the_part_size_does_not_record_removed_files() {
 }
 
 #[devkit::test]
+fn one_walk_reaches_later_parts_while_the_first_file_keeps_changing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SELECTED: AtomicUsize = AtomicUsize::new(0);
+    let root = tempfile::tempdir().unwrap();
+    let mut d = driver(root.path().to_owned(), 1);
+    d.select = |_| {
+        SELECTED.fetch_add(1, Ordering::Relaxed);
+        true
+    };
+    for name in ["a.md", "b.md", "c.md"] {
+        std::fs::write(root.path().join(name), name).unwrap();
+    }
+    let mut state = DirState::default();
+    let mut cursor = Value::Null;
+    for name in ["a.md", "b.md", "c.md"] {
+        let part = d.poll(&cursor, &mut state).unwrap();
+        assert_eq!(paths(&part), [name]);
+        std::fs::write(root.path().join("a.md"), format!("changed after {name}")).unwrap();
+        let retry = d.poll(&cursor, &mut state).unwrap();
+        assert_eq!(final_cursor(&retry), final_cursor(&part));
+        cursor = final_cursor(&part);
+    }
+    assert_eq!(SELECTED.load(Ordering::Relaxed), 3);
+    let next = d.poll(&cursor, &mut state).unwrap();
+    assert_eq!(paths(&next), ["a.md"]);
+    assert_eq!(
+        record(next.material.as_ref().unwrap(), 0),
+        b"changed after c.md"
+    );
+    assert_eq!(SELECTED.load(Ordering::Relaxed), 6);
+}
+
+#[devkit::test]
+fn excluded_subtrees_are_never_selected_and_cannot_prove_a_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let alias = dir.path().join("alias");
+    let owned = root.join("owned");
+    std::fs::create_dir_all(owned.join("deep")).unwrap();
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    std::fs::write(owned.join("old.md"), "before exclusion").unwrap();
+    std::fs::write(root.join("owned-sibling.md"), "sibling").unwrap();
+    let mut d = driver(alias.clone(), 1 << 20);
+    d.removed_at_source = true;
+    let mut state = DirState::default();
+    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let cursor = final_cursor(&first);
+    state.committed(&cursor);
+    let location = state.locations[Path::new("owned/old.md")];
+    std::fs::remove_file(owned.join("old.md")).unwrap();
+    std::fs::write(owned.join("deep/child.md"), "private subtree").unwrap();
+    std::fs::remove_file(root.join("owned-sibling.md")).unwrap();
+    d.select = |_| panic!("selection must not see the excluded subtree");
+    let part = d.poll_excluding(&cursor, &mut state, &[owned]).unwrap();
+    assert_eq!(paths(&part), ["owned-sibling.md"]);
+    let cursor = final_cursor(&part);
+    state.committed(&cursor);
+    assert_eq!(state.locations[Path::new("owned/old.md")], location);
+    assert!(
+        d.poll_excluding(&cursor, &mut state, &[alias])
+            .unwrap()
+            .material
+            .is_none()
+    );
+
+    d.select = |_| true;
+    let visible = d.poll(&cursor, &mut state).unwrap();
+    assert_eq!(paths(&visible), ["owned/deep/child.md", "owned/old.md"]);
+    assert_eq!(visible.material.unwrap().removed, [location]);
+}
+
+#[devkit::test]
+fn new_exclusions_take_effect_between_parts_of_a_walk() {
+    let root = vault();
+    let mut state = DirState::default();
+    let d = driver(root.clone(), 1);
+    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let cursor = final_cursor(&first);
+    let next = d
+        .poll_excluding(&cursor, &mut state, &[root.join("sub")])
+        .unwrap();
+    assert!(next.material.is_none());
+    assert_eq!(paths(&d.poll(&cursor, &mut state).unwrap()), ["sub/b.md"]);
+}
+
+#[devkit::test]
 fn metadata_changes_are_captured_even_when_content_stays_equal() {
     let root = vault();
     let d = driver(root.clone(), 1 << 20);
@@ -729,24 +815,20 @@ fn poll_entries(
     state: &mut DirState,
     entries: BTreeMap<PathBuf, EntryFacts>,
 ) -> Acquired {
-    // Apply the admitted held material through the same entry point as a poll.
-    if let Some(held) = state.held.take() {
-        assert!(held.material.admitted(cursor));
-        state.files = held.files;
-        state.failures = held.failures;
-        state.retries = held.retries;
-    }
+    state.release_admitted(cursor);
+    assert!(state.held.is_none());
     let previous = if cursor.is_null() {
         Cursor::default()
     } else {
         serde_json::from_value(cursor.clone()).unwrap()
     };
+    let scan = Scan::new(entries, Vec::new(), &state.files);
     d.poll_entries(
         cursor,
         state,
         previous,
         crate::drivers::file_facts(&d.root).unwrap(),
-        entries,
+        scan,
     )
     .unwrap()
 }
@@ -1016,18 +1098,5 @@ fn known(size: u64, changed_ns: i128, hash: [u8; 32]) -> FileFacts {
         hash,
         modified_ns: None,
         changed_ns: Some(changed_ns),
-    }
-}
-
-impl DirSnapshot {
-    fn poll_entries(
-        &self,
-        cursor: &Value,
-        state: &mut DirState,
-        previous: Cursor,
-        facts: ObservationFacts,
-        found: BTreeMap<PathBuf, EntryFacts>,
-    ) -> Result<Acquired, DriverError> {
-        self.poll_entries_excluding(cursor, state, previous, facts, found, &[])
     }
 }
