@@ -2,18 +2,18 @@
 //! sidecar files. A request's acts are planned into curation records against
 //! one snapshot (`sinex_library::plan`), stored as the request's material,
 //! and admitted only while the plan's reads still hold.
-use super::{Library, R, Receipt, Stored, VIA_API};
+use super::{Library, R, Stored, VIA_API};
 use crate::Error;
 use crate::writer::{Priority, StepRequest};
 use serde_json::{Value, json};
 use sinex_library::curation::Snapshot;
-use sinex_library::plan::{self, Caller, Draft, Key, Outcome, PlanError, Planned};
+use sinex_library::plan::{self, Caller, Draft, Key, Outcome, Planned};
 use sinex_library::{import, items, reads};
 use sinex_model::event_types::library::{
     Act, CurationKind, Item, LibraryRecord, Target, ValueOrigin, View,
 };
 use sinex_model::planned_read::{PlannedRead, Test};
-use sinex_model::{EventPayload, Timestamp};
+use sinex_model::{EventPayload, MaterialId, Timestamp};
 use sinex_sources::sources::library as library_source;
 use sqlx::{Connection, PgConnection};
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ use std::sync::Arc;
 const IMPORT_REQUEST_RECORDS: usize = 2000;
 const STALE_PLAN: &str = "the state this curation request was planned on changed";
 
-pub(super) fn unchanged_since(read: PlannedRead) -> crate::writer::Precondition {
+fn unchanged_since(read: PlannedRead) -> crate::writer::Precondition {
     crate::writer::unchanged_since(
         read,
         crate::writer::ReadScope::All {
@@ -41,6 +41,51 @@ const REQUESTS: &str = "library.curation";
 /// not stay behind in the log of requests.
 fn arguments(digest: &str) -> Value {
     json!({ "operation": "library-curate", "digest": digest })
+}
+
+/// Only the curation planner can pair a receipt with its admission check.
+/// The writer completes it using the IDs it actually admitted.
+pub(super) struct Receipt {
+    request: crate::writer::NewRequest,
+    placed: Vec<Value>,
+    written: Vec<Value>,
+    read: PlannedRead,
+}
+
+impl Receipt {
+    pub(super) fn step(
+        self,
+        material: Option<MaterialId>,
+    ) -> (crate::writer::RequestStep, crate::writer::Precondition) {
+        let Self {
+            request,
+            placed,
+            written,
+            read,
+        } = self;
+        let id = request.id.clone();
+        let step = crate::writer::RequestStep {
+            request: StepRequest::Whole(request),
+            index: 0,
+            response: Arc::new(move |outcome| {
+                if outcome.admitted_ids.len() != written.len() {
+                    return Err(Error::internal(format!(
+                        "{} of {} curation records were admitted",
+                        outcome.admitted_ids.len(),
+                        written.len()
+                    )));
+                }
+                let mut records = written.clone();
+                for (record, event) in records.iter_mut().zip(&outcome.admitted_ids) {
+                    record["event"] = json!(event);
+                }
+                Ok(json!({
+                    "request": id, "writes": placed, "written": records, "material": material,
+                }))
+            }),
+        };
+        (step, unchanged_since(read))
+    }
 }
 
 /// The answer to a request already committed under this ID: what it wrote
@@ -73,7 +118,8 @@ async fn committed(
     snapshot
         .load_where(conn, &["request"], &[id.to_owned()])
         .await?;
-    let live: Vec<String> = snapshot.records().keys().map(ToString::to_string).collect();
+    let live: std::collections::BTreeSet<String> =
+        snapshot.records().keys().map(ToString::to_string).collect();
     let written = reply["written"]
         .as_array_mut()
         .ok_or_else(|| Error::internal("a curation receipt names no records"))?;
@@ -106,9 +152,22 @@ async fn plan_request(
     caller: &Caller,
     at: Timestamp,
 ) -> R<Outcome> {
+    let request = plan::Request::new(request, acts)?;
     let mut snapshot = conn.begin().await?;
     sinex_store::query::read_one_snapshot(&mut snapshot).await?;
-    let outcome = plan::plan(&mut snapshot, request, acts, caller, at).await?;
+    // A receipt and its live records must never be read at different cuts.
+    // Otherwise an intervening commit could look like a pre-receipt request.
+    let outcome = match committed(
+        &mut snapshot,
+        request.id(),
+        &caller.author,
+        request.digest(),
+    )
+    .await?
+    {
+        Some(reply) => Outcome::Repeat(reply),
+        None => plan::plan(&mut snapshot, request, caller, at).await?,
+    };
     snapshot.commit().await?;
     Ok(outcome)
 }
@@ -131,32 +190,19 @@ impl Library<'_> {
             author: actor.to_owned(),
             via: VIA_API.to_owned(),
         };
-        let id = request.unwrap_or_else(plan::new_request);
-        plan::check_request(&id).map_err(PlanError::Refused)?;
-        if let Some(reply) = committed(conn, &id, actor, &plan::request_digest(acts)).await? {
-            return Ok(reply);
-        }
-        let at = Timestamp::now();
-        match plan_request(conn, Some(id), acts, &caller, at).await? {
-            Outcome::Repeat(records) => Ok(json!({
-                "request": records[0].request,
-                "repeat": true,
-                "written": plan::written(&records),
-            })),
-            Outcome::Written(planned) => {
-                self.store_planned(conn, planned, actor, at, "curate").await
-            }
+        // A second caller using this ID must see the first caller's receipt,
+        // including visibility changes, instead of preparing another material.
+        let _turn = match request.as_deref() {
+            Some(id) => Some(self.writer.lock_request(REQUESTS, id).await),
+            None => None,
+        };
+        match plan_request(conn, request, acts, &caller, Timestamp::now()).await? {
+            Outcome::Repeat(reply) => Ok(reply),
+            Outcome::Written(planned) => self.store_planned(conn, planned).await,
         }
     }
 
-    async fn store_planned(
-        &self,
-        conn: &mut PgConnection,
-        planned: Planned,
-        actor: &str,
-        at: Timestamp,
-        action: &str,
-    ) -> R<Value> {
+    async fn store_planned(&self, conn: &mut PgConnection, planned: Planned) -> R<Value> {
         let placed: Vec<Value> = planned
             .placed
             .iter()
@@ -172,36 +218,27 @@ impl Library<'_> {
             .collect();
         let written = plan::written(&planned.records);
         let receipt = Receipt {
-            request: StepRequest::Whole(crate::writer::NewRequest {
+            request: crate::writer::NewRequest {
                 caller: REQUESTS.into(),
-                id: planned.request.clone(),
-                actor: actor.to_owned(),
+                id: planned.request,
+                actor: planned.caller.author.clone(),
                 arguments: arguments(&planned.digest),
-            }),
-            reply: json!({
-                "request": planned.request,
-                "writes": placed,
-                "written": written,
-                "material": Value::Null,
-            }),
+            },
+            placed,
+            written,
+            read: planned.planned_read,
         };
         if planned.records.is_empty() {
             // Nothing changes, and a retry must hear the same after others
             // have changed what this request found.
             crate::request_deadline::finish_read(conn).await?;
+            let (step, check) = receipt.step(None);
             let admitted = self
                 .writer
-                .submit_request(
-                    Priority::Live,
-                    None,
-                    receipt.step(Value::Null),
-                    Arc::new(|| Ok(())),
-                    Some(unchanged_since(planned.planned_read)),
-                )
+                .submit_request(Priority::Live, None, step, Arc::new(|| Ok(())), Some(check))
                 .await?;
             return Ok(admitted.reply);
         }
-        let planned_read = planned.planned_read;
         let records: Vec<LibraryRecord> = planned
             .records
             .into_iter()
@@ -210,17 +247,13 @@ impl Library<'_> {
         self.write(
             conn,
             records,
-            actor,
+            &planned.caller.author,
             Stored {
-                action,
-                via: if action == "import" {
-                    "import"
-                } else {
-                    VIA_API
-                },
-                at,
+                action: planned.action,
+                via: &planned.caller.via,
+                at: planned.at,
                 cited: Vec::new(),
-                planned: Some((receipt, planned_read)),
+                planned: Some(receipt),
             },
         )
         .await
@@ -355,9 +388,7 @@ impl Library<'_> {
                 .filter(|p| matches!(p, plan::Placed::Already { .. }))
                 .count();
             if !planned.records.is_empty() {
-                let answer = self
-                    .store_planned(conn, planned, actor, at, "import")
-                    .await?;
+                let answer = self.store_planned(conn, planned).await?;
                 requests.push(answer["request"].clone());
             }
             remaining = rest;

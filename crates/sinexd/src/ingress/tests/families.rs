@@ -1366,8 +1366,7 @@ async fn a_planned_write_curates_once_and_refuses_a_competing_tag(db: devkit::pg
         };
         let Outcome::Written(planned) = plan::plan(
             &mut conn,
-            Some(id.into()),
-            &[act],
+            plan::Request::new(Some(id.into()), &[act]).unwrap(),
             &caller,
             Timestamp::from_unix_secs(1700000000).unwrap(),
         )

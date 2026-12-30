@@ -341,19 +341,27 @@ async fn repeated_current_targets_use_one_cut_and_refuse_a_changed_item(
     sinex_store::query::read_one_snapshot(&mut cut)
         .await
         .unwrap();
-    let Outcome::Written(first) = plan::plan(&mut cut, None, &acts[..1], &caller, at)
-        .await
-        .unwrap()
-    else {
+    let Outcome::Written(first) = plan::plan(
+        &mut cut,
+        plan::Request::new(None, &acts[..1]).unwrap(),
+        &caller,
+        at,
+    )
+    .await
+    .unwrap() else {
         panic!("new request")
     };
     assert_eq!(pins(&first), std::slice::from_ref(&old));
     assert_eq!(item(&mut w, "a.txt", "second bytes").await, a);
     assert_eq!(view(&mut w, &a).await["revision"], new);
-    let Outcome::Written(stale) = plan::plan(&mut cut, None, &acts, &caller, at)
-        .await
-        .unwrap()
-    else {
+    let Outcome::Written(stale) = plan::plan(
+        &mut cut,
+        plan::Request::new(None, &acts).unwrap(),
+        &caller,
+        at,
+    )
+    .await
+    .unwrap() else {
         panic!("new request")
     };
     assert_eq!(pins(&stale), [old.clone(), old.clone()]);
@@ -373,7 +381,7 @@ async fn repeated_current_targets_use_one_cut_and_refuse_a_changed_item(
     let before = count(&mut w.conn).await;
     let (library, conn) = w.library();
     let refusal = library
-        .store_planned(&mut reader, stale, "operator", at, "curate")
+        .store_planned(&mut reader, stale)
         .await
         .unwrap_err()
         .failure();
@@ -381,10 +389,7 @@ async fn repeated_current_targets_use_one_cut_and_refuse_a_changed_item(
     assert_eq!(refusal.message, format!("{STALE_PLAN}; evaluate again"));
     assert_eq!(count(conn).await, before);
 
-    let admitted = library
-        .store_planned(&mut reader, fresh, "operator", at, "curate")
-        .await
-        .unwrap();
+    let admitted = library.store_planned(&mut reader, fresh).await.unwrap();
     assert_eq!(count(&mut w.conn).await, before + 3);
     let listed = entries(&mut w, "c").await;
     assert_eq!(listed.len(), 2);
@@ -452,6 +457,76 @@ async fn a_retried_request_is_answered_without_writing_and_other_content_is_refu
     assert!(w.named("retry-1", &other).await.is_err());
 }
 
+/// Matching requests share the winner's immutable answer. A different
+/// request ID can still race for a slot, as exercised below.
+#[devkit::test]
+async fn simultaneous_retries_return_one_receipt_and_one_source_run(db: devkit::pg::TestDatabase) {
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.txt", "a").await;
+    let writes = acts(json!([{"act":"note", "target":t(&a), "text":"once"}]));
+    async fn runs(conn: &mut sqlx::PgConnection) -> i64 {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core.runs WHERE name='library.request'")
+            .fetch_one(conn)
+            .await
+            .unwrap()
+    }
+    let before = runs(&mut w.conn).await;
+    let mut other = w.connect().await;
+    let (library, conn) = w.library();
+    let (left, right) = tokio::join!(
+        library.curate(conn, Some("same".into()), &writes, "operator"),
+        library.curate(&mut other, Some("same".into()), &writes, "operator"),
+    );
+    let (a, b) = (left.unwrap(), right.unwrap());
+    let (first, retry) = if a["repeat"] == true { (b, a) } else { (a, b) };
+    assert!(first.get("repeat").is_none());
+    assert_eq!(retry["repeat"], true);
+    assert_eq!(retry["states"], json!(["live"]));
+    assert!(first["material"].is_string());
+    for key in ["request", "material", "writes", "written"] {
+        assert_eq!(retry[key], first[key], "{key}");
+    }
+    assert_eq!(runs(&mut w.conn).await, before + 1);
+    assert_eq!(count(&mut w.conn).await, 1);
+}
+
+/// Records imported from an older store can predate durable receipts.
+/// A matching digest alone does not identify their author.
+#[devkit::test]
+async fn a_request_without_a_receipt_still_belongs_to_its_author(db: devkit::pg::TestDatabase) {
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.txt", "a").await;
+    let writes = acts(json!([{"act":"note", "target":t(&a), "text":"original"}]));
+    let caller = Caller {
+        author: "operator".into(),
+        via: "api".into(),
+    };
+    let Outcome::Written(plan) = plan_request(
+        &mut w.conn,
+        Some("original".into()),
+        &writes,
+        &caller,
+        Timestamp::now(),
+    )
+    .await
+    .unwrap() else {
+        panic!("new request")
+    };
+    let expected = plan::written(&plan.records);
+    store_raw(&mut w, plan.records).await;
+    let before = count(&mut w.conn).await;
+    let again = w.named("original", &writes).await.unwrap();
+    assert_eq!(again["repeat"], true);
+    assert_eq!(again["written"], json!(expected));
+    let (library, conn) = w.library();
+    let refused = library
+        .curate(conn, Some("original".into()), &writes, "agent")
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("already written"), "{refused}");
+    assert_eq!(count(&mut w.conn).await, before);
+}
+
 #[devkit::test]
 async fn a_plan_is_not_admitted_after_curation_changed_since_read_it(db: devkit::pg::TestDatabase) {
     let mut w = world(db).await;
@@ -474,10 +549,7 @@ async fn a_plan_is_not_admitted_after_curation_changed_since_read_it(db: devkit:
     w.curate(json!([{"act": "tag", "target": t(&a), "tag": "x"}]))
         .await;
     let (library, conn) = w.library();
-    let refused = library
-        .store_planned(conn, stale, "operator", at, "curate")
-        .await
-        .unwrap_err();
+    let refused = library.store_planned(conn, stale).await.unwrap_err();
     assert!(refused.to_string().contains(STALE_PLAN), "{refused}");
     let applied = view(&mut w, &a).await["tags"][0]["applied_by"]
         .as_array()
@@ -510,14 +582,14 @@ async fn requests_planned_against_the_same_records_commit_once(db: devkit::pg::T
         else {
             panic!("a new request")
         };
-        plans.push((planned, at));
+        plans.push(planned);
     }
     let mut other = w.connect().await;
     let (library, conn) = w.library();
     let (right, left) = (plans.pop().unwrap(), plans.pop().unwrap());
     let (first, second) = tokio::join!(
-        library.store_planned(conn, left.0, "operator", left.1, "curate"),
-        library.store_planned(&mut other, right.0, "operator", right.1, "curate"),
+        library.store_planned(conn, left),
+        library.store_planned(&mut other, right),
     );
     let refused = match (first, second) {
         (Ok(_), Err(refused)) | (Err(refused), Ok(_)) => refused,
@@ -565,10 +637,7 @@ async fn a_stale_base_or_withdrawal_expectation_is_refused_inside_admission(
             .await;
         current = written(&between, 0);
         let (library, conn) = w.library();
-        let refused = library
-            .store_planned(conn, stale, "operator", at, "curate")
-            .await
-            .unwrap_err();
+        let refused = library.store_planned(conn, stale).await.unwrap_err();
         assert!(refused.to_string().contains(STALE_PLAN), "{refused}");
     }
     assert_eq!(
@@ -634,10 +703,7 @@ async fn a_plan_over_a_record_archived_and_tombstoned_since_is_refused(
             );
         }
         let (library, conn) = w.library();
-        let refused = library
-            .store_planned(conn, planned, "operator", at, "curate")
-            .await
-            .unwrap_err();
+        let refused = library.store_planned(conn, planned).await.unwrap_err();
         assert!(
             refused.to_string().contains(STALE_PLAN),
             "withdrawal {withdrawal}: {refused}"
@@ -1325,7 +1391,7 @@ async fn repeated_untag_observes_the_authors_withdrawal(db: devkit::pg::TestData
         .await;
     let (library, conn) = w.library();
     let refused = library
-        .store_planned(conn, stale, "operator", at, "curate")
+        .store_planned(conn, stale)
         .await
         .unwrap_err()
         .failure();
@@ -1388,7 +1454,7 @@ async fn a_stale_no_op_leaves_its_request_id_free(db: devkit::pg::TestDatabase) 
     let before = count(&mut w.conn).await;
     let (library, conn) = w.library();
     let refused = library
-        .store_planned(conn, stale, "operator", at, "curate")
+        .store_planned(conn, stale)
         .await
         .unwrap_err()
         .failure();
@@ -1463,14 +1529,14 @@ async fn two_valid_requests_that_close_a_cycle_together_commit_once(db: devkit::
         else {
             panic!("a new request")
         };
-        plans.push((planned, at));
+        plans.push(planned);
     }
     let mut other = w.connect().await;
     let (library, conn) = w.library();
     let (restored, inverse) = (plans.pop().unwrap(), plans.pop().unwrap());
     let (first, second) = tokio::join!(
-        library.store_planned(conn, inverse.0, "operator", inverse.1, "curate"),
-        library.store_planned(&mut other, restored.0, "operator", restored.1, "curate"),
+        library.store_planned(conn, inverse),
+        library.store_planned(&mut other, restored),
     );
     let refused = match (first, second) {
         (Ok(_), Err(refused)) | (Err(refused), Ok(_)) => refused,

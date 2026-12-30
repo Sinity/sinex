@@ -45,40 +45,7 @@ struct Stored<'a> {
     cited: Vec<sinex_model::OwnedBlob>,
     /// For planned curation records: the receipt committed with them, and
     /// what they rest on, checked inside the admitting transaction.
-    planned: Option<(Receipt, sinex_model::planned_read::PlannedRead)>,
-}
-
-/// A request as the log of requests keeps it, and its reply but for the
-/// material and events only admission knows.
-struct Receipt {
-    request: crate::writer::StepRequest,
-    reply: Value,
-}
-
-impl Receipt {
-    fn step(self, material: Value) -> crate::writer::RequestStep {
-        let Self { request, mut reply } = self;
-        reply["material"] = material;
-        crate::writer::RequestStep {
-            request,
-            index: 0,
-            response: std::sync::Arc::new(move |outcome| {
-                let mut reply = reply.clone();
-                let written = reply["written"].as_array_mut().expect("a list of records");
-                if outcome.admitted_ids.len() != written.len() {
-                    return Err(Error::internal(format!(
-                        "{} of {} curation records were admitted",
-                        outcome.admitted_ids.len(),
-                        written.len()
-                    )));
-                }
-                for (record, event) in written.iter_mut().zip(&outcome.admitted_ids) {
-                    record["event"] = json!(event);
-                }
-                Ok(reply)
-            }),
-        }
-    }
+    planned: Option<curation::Receipt>,
 }
 
 impl Library<'_> {
@@ -174,12 +141,9 @@ impl Library<'_> {
         let source = std::sync::Arc::new(library_source::request_source());
         let planned = stored.planned.is_some();
         let admission = match stored.planned {
-            Some((receipt, read)) => {
-                let material = json!(acquired.material.as_ref().map(|material| material.id));
-                crate::submit::Admission::Step(
-                    receipt.step(material),
-                    Some(curation::unchanged_since(read)),
-                )
+            Some(receipt) => {
+                let (step, check) = receipt.step(acquired.material.as_ref().map(|m| m.id));
+                crate::submit::Admission::Step(step, Some(check))
             }
             None => crate::submit::Admission::Plain(None),
         };

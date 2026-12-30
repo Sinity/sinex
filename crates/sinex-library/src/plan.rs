@@ -130,6 +130,11 @@ fn slots(drafts: &[Draft], author: &str) -> Vec<authored::UniqueSlot> {
 /// A placed request, ready to store and admit.
 #[derive(Clone, Debug)]
 pub struct Planned {
+    /// The authenticated attribution and time used to build the records,
+    /// including when every act resolved to an existing statement.
+    pub caller: Caller,
+    pub at: Timestamp,
+    pub action: &'static str,
     pub request: String,
     /// What the request's content is compared by when its ID is used again.
     pub digest: String,
@@ -144,18 +149,18 @@ pub struct Planned {
 
 pub enum Outcome {
     Written(Planned),
-    /// The request was already written with this content: its records.
-    Repeat(Vec<Curation>),
+    /// A retry returns the prior answer, without creating another plan.
+    Repeat(Value),
 }
 
 /// A new request ID.
-pub fn new_request() -> String {
+fn new_request() -> String {
     uuid::Uuid::now_v7().simple().to_string()
 }
 
 /// A caller's request ID: letters, digits, `-` and `_`, so that write IDs
 /// (`<request>.<n>`) and revisions (`<root>@<rev>`) stay unambiguous.
-pub fn check_request(id: &str) -> Result<(), String> {
+fn check_request(id: &str) -> Result<(), String> {
     if id.is_empty()
         || !id
             .bytes()
@@ -177,28 +182,43 @@ fn digest_hex<T: Serialize + ?Sized>(content: &T) -> String {
         .collect()
 }
 
-/// What a request's content is compared by when its ID is used again.
-pub fn request_digest(acts: &[Act]) -> String {
-    digest_hex(acts)
+/// Keep the request identity and the acts it identifies together from
+/// receipt lookup through slot resolution.
+pub struct Request<'a> {
+    id: String,
+    digest: String,
+    acts: &'a [Act],
 }
 
-/// Plan a request of acts from one repeatable read on `conn`. The caller
-/// closes that read before handing the plan to the writer.
+impl<'a> Request<'a> {
+    pub fn new(id: Option<String>, acts: &'a [Act]) -> Result<Self, PlanError> {
+        let id = id.unwrap_or_else(new_request);
+        check_request(&id).map_err(PlanError::Refused)?;
+        Ok(Self {
+            id,
+            digest: digest_hex(acts),
+            acts,
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+}
+
+/// Plan from the same repeatable read that checked for a durable receipt.
+/// The caller closes that read before handing the plan to the writer.
 pub async fn plan(
     conn: &mut Conn,
-    request: Option<String>,
-    acts: &[Act],
+    request: Request<'_>,
     caller: &Caller,
     at: Timestamp,
 ) -> Result<Outcome, PlanError> {
-    let id = match request {
-        Some(id) => {
-            check_request(&id).map_err(PlanError::Refused)?;
-            id
-        }
-        None => new_request(),
-    };
-    let digest = request_digest(acts);
+    let Request { id, digest, acts } = request;
     let position = sinex_store::query::current_seq(conn)
         .await
         .map_err(curation::Error::from)?;
@@ -214,9 +234,16 @@ pub async fn plan(
         .collect();
     // Requests written before their receipts were kept are known only by
     // their records.
-    if let Some(first) = earlier.first() {
-        return if first.request_digest == digest {
-            Ok(Outcome::Repeat(earlier))
+    if !earlier.is_empty() {
+        return if earlier
+            .iter()
+            .all(|record| record.request_digest == digest && record.author == caller.author)
+        {
+            Ok(Outcome::Repeat(json!({
+                "request": id,
+                "repeat": true,
+                "written": written(&earlier),
+            })))
         } else {
             Err(PlanError::RequestConflict(id))
         };
@@ -249,6 +276,9 @@ pub async fn plan(
     .await?;
     check_implications(conn, &mut snapshot, &records).await?;
     Ok(Outcome::Written(Planned {
+        caller: caller.clone(),
+        at,
+        action: "curate",
         planned_read: snapshot.planned_read(position),
         request: id,
         digest,
@@ -285,6 +315,9 @@ pub async fn plan_import(
     )
     .await?;
     Ok(Planned {
+        caller: caller.clone(),
+        at,
+        action: "import",
         planned_read: targets.clone(),
         request: id,
         digest,
