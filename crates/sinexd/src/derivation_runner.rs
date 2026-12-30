@@ -833,16 +833,22 @@ impl DerivationRunner {
         let version = d.version();
         let types: Vec<String> = d.inputs_types().iter().map(|s| (*s).to_owned()).collect();
         let t = Instant::now();
-        let stored = derivations::cursor(&mut self.read, name).await?;
+        let mut snapshot = self.read.begin().await?;
+        sinex_store::query::read_one_snapshot(&mut snapshot).await?;
+        let stored = derivations::cursor(&mut snapshot, name).await?;
+        let head = derivations::head(&mut snapshot).await?;
         let position = match self.empty_passes.get(name) {
-            Some(empty) if empty.stored == stored && empty.kinds == types => {
+            Some(empty) if empty.stored == stored && empty.kinds == types && empty.head <= head => {
                 derivations::Cursor::through(empty.head)
             }
             _ => stored,
         };
-        let mut snapshot = self.read.begin().await?;
-        sinex_store::query::read_one_snapshot(&mut snapshot).await?;
-        let read = sinex_store::admission::read_mark(&mut snapshot).await?;
+        // A restore can still have unread events at the head itself.
+        // Only a whole-commit boundary proves an empty page without a scan.
+        if position == derivations::Cursor::through(head) {
+            snapshot.commit().await?;
+            return Ok(0);
+        }
         let events = derivations::InputStream::Changes
             .page(
                 &mut snapshot,
@@ -852,12 +858,8 @@ impl DerivationRunner {
                 sinex_store::PAGE_BYTES,
             )
             .await?;
-        let last = events.last().map(|c| c.commit_seq);
-        let ids: Vec<_> = events.iter().map(|c| c.event.id.0).collect();
-        let refused = derivations::refused_inputs(&mut snapshot, name, &ids).await?;
-        let head = derivations::head(&mut snapshot).await?;
-        snapshot.commit().await?;
-        let Some(last) = last else {
+        let Some(last) = events.last().map(|c| c.commit_seq) else {
+            snapshot.commit().await?;
             // Nothing of these kinds up to the head this snapshot saw: without
             // this, every pass would read the same history again.
             self.empty_passes.insert(
@@ -870,6 +872,12 @@ impl DerivationRunner {
             );
             return Ok(0);
         };
+        // A read mark protects the inputs we actually send to the writer.
+        // It must share their snapshot, but empty passes need neither it nor refusals.
+        let read = sinex_store::admission::read_mark(&mut snapshot).await?;
+        let ids: Vec<_> = events.iter().map(|c| c.event.id.0).collect();
+        let refused = derivations::refused_inputs(&mut snapshot, name, &ids).await?;
+        snapshot.commit().await?;
         let mut read_time = t.elapsed();
         let mut compute_time = Duration::ZERO;
         self.empty_passes.remove(name);

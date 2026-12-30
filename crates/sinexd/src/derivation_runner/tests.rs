@@ -1154,6 +1154,25 @@ async fn per_event_position_advances_without_matching_events(db: devkit::pg::Tes
         (derivations::Cursor::default(), head)
     );
 
+    // A second idle pass needs only the progress and head counters. If it
+    // opens the feed or asks for a lifecycle mark this table lock rejects it.
+    let mut other = PgConnection::connect(&w.url).await.unwrap();
+    let mut blocked = other.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit.archive_changes IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocked)
+        .await
+        .unwrap();
+    sqlx::query("SET lock_timeout = '250ms'")
+        .execute(&mut d.read)
+        .await
+        .unwrap();
+    assert_eq!(d.pass().await.unwrap(), 0);
+    blocked.rollback().await.unwrap();
+    sqlx::query("RESET lock_timeout")
+        .execute(&mut d.read)
+        .await
+        .unwrap();
+
     w.admit(vec![zsh("c", 20, 3)]).await;
     d.catch_up().await.unwrap();
     let out: Vec<CommandFused> = w.live().await;

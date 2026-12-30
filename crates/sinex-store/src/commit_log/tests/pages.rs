@@ -69,6 +69,36 @@ async fn commit_pages_follow_commit_order_and_byte_bounds(db: devkit::pg::TestDa
             );
         }
         let payload_size = crate::payload_bytes(&all.events[0].row.payload);
+        // A byte boundary on the final position in a group must not
+        // open the next group. Compare identical first groups using this
+        // transaction's scan counters, with and without a tail.
+        let positions: Vec<_> = (0..=ROWS_PER_READ)
+            .map(|i| {
+                let row = &all.events[usize::from(i == ROWS_PER_READ)].row;
+                Selected {
+                    commit_seq: i as i64 + 1,
+                    event: (i + 1 >= ROWS_PER_READ).then(|| SelectedEvent {
+                        id: row.id,
+                        event_type: row.event_type.clone(),
+                        ts_orig: row.ts_orig,
+                    }),
+                }
+            })
+            .collect();
+        let scans = "SELECT coalesce(sum(seq_scan + coalesce(idx_scan,0)),0)::bigint FROM pg_stat_xact_user_tables WHERE schemaname='_timescaledb_internal'";
+        let mut previous: i64 = sqlx::query_scalar(scans).fetch_one(&mut *tx).await.unwrap();
+        let mut costs = Vec::new();
+        for end in [ROWS_PER_READ, ROWS_PER_READ + 1] {
+            let (rows, through) = fetch_selected(&mut tx, &positions[..end], payload_size)
+                .await
+                .unwrap();
+            assert_eq!((rows.len(), through), (1, Some(ROWS_PER_READ as i64)));
+            let current: i64 = sqlx::query_scalar(scans).fetch_one(&mut *tx).await.unwrap();
+            costs.push(current - previous);
+            previous = current;
+        }
+        assert!(costs[0] > 0);
+        assert_eq!(costs[0], costs[1]);
         assert_eq!(
             after(&mut tx, 8192, 16, payload_size)
                 .await

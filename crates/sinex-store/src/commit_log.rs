@@ -212,25 +212,41 @@ pub(crate) async fn fetch_selected(
     selected: &[Selected],
     bytes: i64,
 ) -> Result<(Vec<EventRow>, Option<i64>)> {
-    let mut events = Vec::new();
+    let mut events: Vec<EventRow> = Vec::new();
     let mut up_to = None;
-    let mut read = 0i64;
-    for group in selected.chunks(ROWS_PER_READ) {
+    let mut remaining = bytes.max(1);
+    let mut pending = selected;
+    while !pending.is_empty() {
+        // Even the shortest JSON value occupies one byte. Never open
+        // another group after the previous group's final row met the cap.
+        let width = remaining.min(ROWS_PER_READ as i64) as usize;
+        let (group, tail) = pending.split_at(width.min(pending.len()));
+        pending = tail;
         let mut rows = read_rows(conn, group).await?;
+        let first = events.len();
         for position in group {
-            if read >= bytes {
-                return Ok((events, up_to));
-            }
             up_to = Some(position.commit_seq);
             let Some(event) = &position.event else {
                 continue;
             };
-            let Some(mut row) = rows.remove(&event.id) else {
+            // Admission and later restores can name the same live event
+            // within a single group. Each position must survive pagination.
+            let Some(mut row) = rows.remove(&event.id).or_else(|| {
+                events[first..]
+                    .iter()
+                    .find(|row| row.id == event.id)
+                    .cloned()
+            }) else {
                 continue;
             };
-            read = read.saturating_add(crate::payload_bytes(&row.payload));
+            if bytes != i64::MAX {
+                remaining -= crate::payload_bytes(&row.payload);
+            }
             row.commit_seq = position.commit_seq;
             events.push(row);
+            if remaining <= 0 {
+                return Ok((events, up_to));
+            }
         }
     }
     Ok((events, up_to))

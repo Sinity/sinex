@@ -406,6 +406,24 @@ async fn per_event_tail_skips_compressed_history_but_follows_restores(
     .await;
     let restored = head(&mut conn).await.unwrap();
     assert!(restored > before);
+    // A wide page visits the admission and the restore in one payload
+    // group. It must see the same positions as a one-event continuation.
+    let all = InputStream::Changes
+        .page(
+            &mut conn,
+            &[LogEntry::EVENT_TYPE.to_owned()],
+            Cursor::through(0),
+            10,
+            i64::MAX,
+        )
+        .await
+        .unwrap();
+    let positions: Vec<_> = all
+        .iter()
+        .filter(|row| row.event.id == ids[2])
+        .map(|row| row.commit_seq)
+        .collect();
+    assert_eq!(positions, [3, restored]);
     conn.execute("SELECT compress_chunk(c) FROM show_chunks('core.events') c")
         .await
         .unwrap();
