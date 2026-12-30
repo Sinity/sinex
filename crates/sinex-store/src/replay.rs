@@ -81,10 +81,12 @@ pub async fn next_record(
     .fetch_optional(conn)
     .await?
     .flatten();
-    saved
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|e| crate::Error::Invalid(format!("stored replay position: {e}")))
+    saved.map(serde_json::from_value).transpose().map_err(|e| {
+        crate::Error::Invalid(format!(
+            "stored replay position for sequence {root}: {:?}",
+            e.classify()
+        ))
+    })
 }
 
 /// Check the expected start inside the sole writer, even for the first
@@ -398,7 +400,7 @@ pub async fn materials_of(
         parser_version: r.parser_version,
         manifest_hash: r.manifest_hash,
         overview: serde_json::from_value(r.overview)
-            .map_err(|e| crate::Error::Invalid(format!("material {}: manifest: {e}", r.id)))?,
+            .map_err(|e| crate::Error::Invalid(format!("material {}: manifest: {:?}", r.id, e.classify())))?,
         binding: r.binding,
         host: r.host,
         sent: r.producer.map(|producer| Sent {

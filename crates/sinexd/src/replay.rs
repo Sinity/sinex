@@ -261,6 +261,7 @@ pub(crate) async fn run(
         .collect();
 
     let sequences = accepted_sequences(&stored, &in_scope)?;
+    let bindings = ReplayBindings::load(read_conn, &sequences).await?;
     let starting = prior_scope.is_none();
     let saved_scope = match prior_scope {
         Some(saved) => {
@@ -273,7 +274,7 @@ pub(crate) async fn run(
                 // Whole-sequence operations predating range checkpoints have
                 // no accepted context. Never invent one for an unfinished run.
                 if saved.get("context_materials").is_none()
-                    || saved["context_identity"] != context_identity(&sequences)?
+                    || saved["context_identity"] != context_identity(&sequences, &bindings)?
                 {
                     return Err(Error::conflict(
                         "accepted replay context changed or is unavailable",
@@ -287,7 +288,7 @@ pub(crate) async fn run(
             saved["identity"] = build_identity()?;
             saved["sealed"] = Value::Bool(o.unlock.is_some());
             saved["selected_materials"] = json!(in_scope_list);
-            pin_context(&mut saved, &stored, &in_scope, &sequences)?;
+            pin_context(&mut saved, &stored, &in_scope, &sequences, &bindings)?;
             saved["parsers"] = json!(
                 stored
                     .iter()
@@ -313,7 +314,7 @@ pub(crate) async fn run(
                          scratch|
            -> Result<Option<Replacement>> {
         let sequence: Vec<Stored> = item.parts.iter().copied().cloned().collect();
-        let parsers = match sources_of(read_conn, &sequence).await {
+        let parsers = match bindings.sources(&item.parts) {
             Ok(parsers) => parsers,
             Err(reason) => {
                 let refusals: Vec<_> = sequence.iter().filter(|m| in_scope.contains(&m.id)).map(|m| {
@@ -394,7 +395,7 @@ pub(crate) async fn run(
             .collect();
         if !done.contains(&root)
             && !receipts.is_empty()
-            && may_exceed(read_conn, item, &receipts, &scope).await?
+            && may_exceed(&bindings, item, &receipts, &scope)
         {
             let file = match &scratch {
                 Some(file) => std::sync::Arc::clone(file),
@@ -440,18 +441,17 @@ pub(crate) async fn run(
 
 /// Whether a source of the sequence declares a selected kind that a receipt
 /// does not allow and the operator did not name.
-async fn may_exceed(
-    read_conn: &mut PgConnection,
+fn may_exceed(
+    bindings: &ReplayBindings,
     item: &AcceptedSequence<'_>,
     receipts: &[&[String]],
     scope: &Scope,
-) -> Result<bool> {
-    let sequence: Vec<Stored> = item.parts.iter().copied().cloned().collect();
+) -> bool {
     // Without a parser nothing is read; its turn records why.
-    let Ok(sources) = sources_of(read_conn, &sequence).await else {
-        return Ok(false);
+    let Ok(sources) = bindings.sources(&item.parts) else {
+        return false;
     };
-    Ok(sources
+    sources
         .iter()
         .flat_map(|local| local.source.spec().event_types)
         .filter(|kind| {
@@ -465,7 +465,7 @@ async fn may_exceed(
                 && receipts
                     .iter()
                     .any(|prefixes| !crate::ingress::write_access::matches(prefixes, kind))
-        }))
+        })
 }
 
 /// Daemon replay uses the saved local binding or its named parser. A material
@@ -478,47 +478,60 @@ struct LocalReplaySource {
     host: Option<String>,
 }
 
-async fn sources_of(
-    read_conn: &mut sqlx::PgConnection,
-    sequence: &[Stored],
-) -> Result<Vec<LocalReplaySource>> {
-    let mut out = Vec::with_capacity(sequence.len());
-    let mut bound: HashMap<String, sinex_source_core::Binding> = HashMap::new();
-    for m in sequence {
-        let stored_binding = match &m.binding {
-            Some(name) if !bound.contains_key(name) => {
-                let found = bindings::load(read_conn, name).await?;
-                if let Some(s) = found {
-                    let b = sinex_source_core::Binding {
+/// The same saved inputs drive the grant check, parser construction and
+/// continuation identity. An invalid binding is a refusal, never a fallback
+/// to the built-in parser's defaults. Do not retain decoder diagnostics:
+/// these refusals go both to the caller and to the durable operation.
+struct ReplayBindings(BTreeMap<String, Result<sinex_source_core::Binding, &'static str>>);
+
+impl ReplayBindings {
+    async fn load(conn: &mut PgConnection, sequences: &[AcceptedSequence<'_>]) -> Result<Self> {
+        let mut parsers = BTreeMap::new();
+        for part in sequences.iter().flat_map(|s| &s.parts) {
+            if let (Some(name), Some(parser)) = (&part.binding, &part.parser) {
+                parsers.entry(name).or_insert(parser);
+            }
+        }
+        let names = parsers.keys().copied().cloned().collect::<Vec<_>>();
+        let mut bound = BTreeMap::new();
+        if !names.is_empty() {
+            for s in bindings::named(conn, &names).await? {
+                let name = s.binding.clone();
+                let binding = serde_json::from_value(s.settings)
+                    .map_err(|_| "invalid stored parser settings")
+                    .map(|settings| sinex_source_core::Binding {
+                        parser: parsers[&name].clone(),
                         name: s.binding,
                         source: s.source,
-                        parser: m.parsed_with().map_err(Error::refused)?.0.to_owned(),
                         key_input: sinex_source_core::binding::stored_key_input(
                             &s.input,
                             s.key_input.as_deref(),
                         ),
                         part: s.part,
                         input: s.input.into(),
-                        settings: serde_json::from_value(s.settings).map_err(|e| {
-                            Error::bad_request(format!("binding {name}: settings: {e}"))
-                        })?,
-                    };
-                    bound.insert(name.clone(), b);
-                }
-                bound.get(name).cloned()
+                        settings,
+                    });
+                bound.insert(name, binding);
             }
-            Some(name) => bound.get(name).cloned(),
-            None => None,
-        };
-        // The material names the parser it was read with.
-        let host = stored_binding
-            .as_ref()
-            .map(|binding| binding.settings.host.clone());
+        }
+        Ok(Self(bound))
+    }
+
+    fn sources(&self, sequence: &[&Stored]) -> Result<Vec<LocalReplaySource>> {
+        sequence.iter().map(|m| self.source(m)).collect()
+    }
+
+    fn source(&self, m: &Stored) -> Result<LocalReplaySource> {
         let (parser, _) = m.parsed_with().map_err(Error::refused)?;
-        let binding = match stored_binding {
-            Some(b) => sinex_source_core::Binding {
+        let stored = m.binding.as_ref().and_then(|name| self.0.get(name));
+        let binding = match stored {
+            Some(Err(reason)) => {
+                return Err(Error::bad_request(format!("material {}: {reason}", m.id)));
+            }
+            // A binding can have materials from more than one format.
+            Some(Ok(b)) => sinex_source_core::Binding {
                 parser: parser.to_owned(),
-                ..b
+                ..b.clone()
             },
             // A producer's material is read here only as the built-in source
             // its frame named, with that source's own parser.
@@ -547,13 +560,16 @@ async fn sources_of(
                     })?,
             },
         };
-        out.push(LocalReplaySource {
-            source: sources::source_for(&binding)
-                .map_err(|e| Error::bad_request(format!("material {}: {e}", m.id)))?,
-            host,
-        });
+        Ok(LocalReplaySource {
+            source: sources::source_for(&binding).map_err(|_| {
+                Error::bad_request(format!(
+                    "material {}: cannot initialize the recorded parser with its saved settings",
+                    m.id
+                ))
+            })?,
+            host: stored.map(|_| binding.settings.host),
+        })
     }
-    Ok(out)
 }
 
 /// Stored parts as lines from a first part through its successors. Parts
@@ -633,6 +649,7 @@ fn pin_context(
     stored: &[Stored],
     selected: &BTreeSet<Uuid>,
     sequences: &[AcceptedSequence<'_>],
+    bindings: &ReplayBindings,
 ) -> Result<()> {
     saved["context_materials"] = json!(
         stored
@@ -641,12 +658,16 @@ fn pin_context(
             .map(|m| m.id)
             .collect::<Vec<_>>()
     );
-    saved["context_identity"] = context_identity(sequences)?;
+    saved["context_identity"] = context_identity(sequences, bindings)?;
     Ok(())
 }
 
-fn context_identity(sequences: &[AcceptedSequence<'_>]) -> Result<Value> {
+fn context_identity(
+    sequences: &[AcceptedSequence<'_>],
+    bindings: &ReplayBindings,
+) -> Result<Value> {
     let mut digest = blake3::Hasher::new();
+    serde_json::to_writer(&mut digest, &bindings.0)?;
     for sequence in sequences {
         serde_json::to_writer(&mut digest, &(sequence.parts.len(), sequence.cut_through))?;
         for m in &sequence.parts {

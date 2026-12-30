@@ -91,6 +91,18 @@ pub async fn load(conn: &mut PgConnection, binding: &str) -> Result<Option<Store
     .await?)
 }
 
+/// The requested bindings at one database snapshot. Missing names have no
+/// recorded settings, as for some producer materials.
+pub async fn named(conn: &mut PgConnection, names: &[String]) -> Result<Vec<Stored>> {
+    Ok(sqlx::query_as!(
+        Stored,
+        "SELECT binding, source, input, key_input, part, settings FROM raw.bindings WHERE binding = ANY($1)",
+        names,
+    )
+    .fetch_all(conn)
+    .await?)
+}
+
 /// Saved names and settings. This reads only the small binding table, not materials.
 pub async fn all(conn: &mut PgConnection) -> Result<Vec<Stored>> {
     Ok(sqlx::query_as!(

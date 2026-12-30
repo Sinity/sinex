@@ -95,7 +95,14 @@ async fn reader_for(context: &mut ReaderContext, mut scope: Scope) -> (SequenceR
     let sequence = replay::materials_of(&mut context.read_conn, &inputs, &materials)
         .await
         .unwrap();
-    let parsers = sources_of(&mut context.read_conn, &sequence).await.unwrap();
+    let selected = materials.iter().copied().collect();
+    let sequences = accepted_sequences(&sequence, &selected).unwrap();
+    let bindings = ReplayBindings::load(&mut context.read_conn, &sequences)
+        .await
+        .unwrap();
+    let parsers = bindings
+        .sources(&sequence.iter().collect::<Vec<_>>())
+        .unwrap();
     let bytes = crate::material_access::sealing::replay_bytes(
         &mut context.read_conn,
         &context.blobs,
@@ -112,12 +119,12 @@ async fn reader_for(context: &mut ReaderContext, mut scope: Scope) -> (SequenceR
     saved_scope["identity"] = build_identity().unwrap();
     saved_scope["selected_materials"] = json!(materials);
     saved_scope["sealed"] = json!(false);
-    let selected = materials.iter().copied().collect();
     pin_context(
         &mut saved_scope,
         &sequence,
         &selected,
-        &accepted_sequences(&sequence, &selected).unwrap(),
+        &sequences,
+        &bindings,
     )
     .unwrap();
     (
@@ -1930,5 +1937,198 @@ async fn sealed_replay_preparation_preserves_ciphertext_and_requires_its_unlock(
         .is_err()
     );
     assert_eq!(live_ids(&mut context.read_conn).await, after);
+    context.close().await.unwrap();
+}
+
+fn saved_history_binding() -> bindings::Stored {
+    bindings::Stored {
+        binding: "zsh@h".into(),
+        source: zsh::SPEC.name.into(),
+        input: "/synthetic/private-input".into(),
+        key_input: Some("/synthetic/private-input".into()),
+        part: None,
+        settings: json!({"host":"h", "options":{"label":"synthetic-private-option"}}),
+    }
+}
+
+/// Compare readings including the complete source location, record order,
+/// bytes digest and privacy class. Only interpretation IDs and processing
+/// clocks differ between the interrupted and uninterrupted runs.
+async fn replay_evidence(conn: &mut PgConnection, operation: OperationId) -> Vec<Value> {
+    sqlx::query_scalar(
+        "SELECT to_jsonb(e) - ARRAY['id','run_id','commit_seq','ts_persisted','ts_coided']
+         FROM core.events e WHERE run_id=$1 ORDER BY material_id, record_offset, output_index",
+    )
+    .bind(operation.0)
+    .fetch_all(conn)
+    .await
+    .unwrap()
+}
+
+#[devkit::test]
+async fn changed_parser_settings_cannot_split_a_replay_across_two_hosts(
+    db: devkit::pg::TestDatabase,
+) {
+    let (directory, mut context) = context(&db).await;
+    let original = saved_history_binding();
+    bindings::save(&mut context.read_conn, &original)
+        .await
+        .unwrap();
+    let uninterrupted = run(
+        &mut context.read_conn,
+        &context.blobs,
+        &context.writer,
+        options(whole_binding(), false),
+    )
+    .await
+    .unwrap();
+    let expected = replay_evidence(&mut context.read_conn, uninterrupted.operation).await;
+    assert_eq!(expected.len(), 10);
+    let (operation, root, next, first) = start_replay(&mut context, whole_binding()).await;
+    let before = live_ids(&mut context.read_conn).await;
+    let saved = replay::scope_of(&mut context.read_conn, operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!saved.to_string().contains("synthetic-private-option"));
+    assert!(!saved.to_string().contains("private-input"));
+    let (target, store, manifest) = backup_and_restore(directory.path(), &context).await;
+    assert!(
+        !serde_json::to_string(&manifest)
+            .unwrap()
+            .contains("synthetic-private-option")
+    );
+    context.close().await.unwrap();
+
+    let mut context = ReaderContext::open(
+        &target.url(None),
+        &store,
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    )
+    .await
+    .unwrap();
+    let mut changed = original.clone();
+    changed.settings["host"] = json!("synthetic-private-new-host");
+    bindings::save(&mut context.read_conn, &changed)
+        .await
+        .unwrap();
+    let error = resume_replay(&mut context, operation).await.unwrap_err();
+    assert!(error.to_string().contains("replay context"), "{error}");
+    assert!(!error.to_string().contains("synthetic-private"));
+    assert_eq!(live_ids(&mut context.read_conn).await, before);
+    assert_eq!(
+        replay::next_record(&mut context.read_conn, operation, root)
+            .await
+            .unwrap(),
+        Some(next)
+    );
+
+    // An unrelated binding can change freely, and restoring exactly the
+    // selected inputs lets the original operation finish its suffix.
+    changed.binding = "unrelated".into();
+    changed.key_input = Some("/synthetic/unrelated".into());
+    bindings::save(&mut context.read_conn, &changed)
+        .await
+        .unwrap();
+    bindings::save(&mut context.read_conn, &original)
+        .await
+        .unwrap();
+    let report = resume_replay(&mut context, operation).await.unwrap();
+    assert_eq!(
+        (report.events_read, report.admitted, report.archived),
+        (9, 9, 9)
+    );
+    assert_eq!(
+        replay_evidence(&mut context.read_conn, operation).await,
+        expected
+    );
+    let ids = live_ids(&mut context.read_conn).await;
+    assert!(ids.contains(&first));
+    assert_eq!(ids.len(), 10);
+    assert_eq!(
+        replay::sequences_done(&mut context.read_conn, operation)
+            .await
+            .unwrap(),
+        [root]
+    );
+    context.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn malformed_private_settings_stay_out_of_replay_replies_and_receipts(
+    db: devkit::pg::TestDatabase,
+) {
+    let (_directory, mut context) = context(&db).await;
+    let mut binding = saved_history_binding();
+    binding.settings["class"] = json!("synthetic-private-invalid-class");
+    bindings::save(&mut context.read_conn, &binding)
+        .await
+        .unwrap();
+    let before = live_ids(&mut context.read_conn).await;
+    for compare in [true, false] {
+        let report = run(
+            &mut context.read_conn,
+            &context.blobs,
+            &context.writer,
+            options(whole_binding(), compare),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.refused.len(), 1);
+        assert!(
+            report.refused[0]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("invalid stored parser settings")
+        );
+        assert!(
+            !report
+                .to_json(compare, true)
+                .to_string()
+                .contains("synthetic-private")
+        );
+        let receipts: Vec<Value> =
+            sqlx::query_scalar("SELECT refusal FROM core.replay_refusals WHERE operation_id = $1")
+                .bind(report.operation.0)
+                .fetch_all(&mut context.read_conn)
+                .await
+                .unwrap();
+        if compare {
+            assert!(receipts.is_empty());
+        } else {
+            assert_eq!(receipts, report.refused);
+        }
+        assert_eq!(live_ids(&mut context.read_conn).await, before);
+    }
+    context.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn invalid_saved_position_neither_restarts_the_prefix_nor_quotes_the_bad_value(
+    db: devkit::pg::TestDatabase,
+) {
+    let (_directory, mut context) = context(&db).await;
+    let (operation, root, _, _) = start_replay(&mut context, whole_binding()).await;
+    let before = live_ids(&mut context.read_conn).await;
+    sqlx::query("UPDATE core.operations SET progress=jsonb_set(progress, ARRAY[$2::text,'record_offset'], $3) WHERE id=$1")
+        .bind(operation.0)
+        .bind(root.to_string())
+        .bind(json!("synthetic-private-bad-offset"))
+        .execute(&mut context.read_conn)
+        .await
+        .unwrap();
+    let error = resume_replay(&mut context, operation).await.unwrap_err();
+    assert!(
+        error.to_string().contains("stored replay position"),
+        "{error}"
+    );
+    assert!(!error.to_string().contains("synthetic-private"));
+    assert_eq!(live_ids(&mut context.read_conn).await, before);
+    assert!(
+        replay::sequences_done(&mut context.read_conn, operation)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     context.close().await.unwrap();
 }

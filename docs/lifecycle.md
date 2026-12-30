@@ -88,6 +88,16 @@ actor and exceptions. Only the operator can resume such a run. Local sources,
 staged files and older materials without recorded prefixes keep ordinary
 replay semantics, including current admission policy.
 
+Replay reads the saved bindings of the accepted parts once. The grant check
+and the parser use those same inputs. Their digest covers the source, paths,
+part and settings, including the host and configured class. If those inputs
+change after an interruption, the operation refuses to continue at its saved
+offset. Restore the accepted settings to continue, or start a new replay with
+the intended settings. Unrelated bindings do not affect the operation.
+Only the digest enters the operation in place of these settings. Parser
+refusals identify the material without quoting settings or decoder input.
+The writer still applies current privacy rules at each admission.
+
 The `changes` array shows the first ten examples per category unless
 `--every-change` is set. Each example names its `change`, `kind`, `before`
 and `after`. Stored sides are event references and a missing side is null.
