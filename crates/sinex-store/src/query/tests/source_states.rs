@@ -785,6 +785,8 @@ async fn provider_contact_refreshes_expiry_but_a_spool_check_cannot(db: devkit::
         next.record_hash = [1; 32];
         admit(&mut conn, vec![next]).await;
     }
+    let head = current_seq(&mut conn).await.unwrap();
+    crate::coverage::tests::advance_to(&mut conn, head).await;
     let rows = source_rows(&mut conn, &ctx(), false).await.unwrap();
     let get = |name: &str| rows.iter().find(|r| r["binding"] == name).unwrap();
     assert_eq!(get("test.provider")["expiry_margin"], 23 * 3600);
@@ -920,6 +922,7 @@ async fn coverage_evidence_obeys_the_cut_archives_and_current_grants(db: devkit:
                 .into(),
         ),
     };
+    crate::coverage::tests::advance_to(&mut conn, after + 2).await;
     for (cut, grants, gaps, empty) in [
         (0, "guarded", [0, 0], 0),
         (before, "guarded", [3, 3], 2),

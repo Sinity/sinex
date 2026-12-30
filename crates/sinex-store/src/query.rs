@@ -1031,7 +1031,7 @@ async fn run_in_snapshot(
                 };
                 let mut coverage =
                     crate::coverage::facet(tx, &scope, seq, current, ctx.now).await?;
-                recall::explain_absences(tx, &present, &mut coverage, seq, &ctx, &scope).await?;
+                recall::explain_absences(tx, &present, &mut coverage, &ctx, &scope).await?;
                 answer.coverage = Some(coverage);
             }
             (answer, ids)

@@ -185,7 +185,6 @@ pub(super) async fn explain_absences(
     conn: &mut PgConnection,
     present: &std::collections::BTreeSet<String>,
     coverage: &mut sinex_model::query_reply::CoverageFacet,
-    seq: i64,
     ctx: &Context,
     scope: &sinex_query::CoverageScope,
 ) -> Result<()> {
@@ -225,7 +224,7 @@ pub(super) async fn explain_absences(
                     gap.reason
                 ),
             )
-        } else if row.empty_hours == row.hours && row.hours > 0 && coverage.through == seq {
+        } else if row.empty_hours == row.hours && row.hours > 0 {
             (State::Quiet, "recording was live and quiet".into())
         } else if let Some(source) = now
             && let Some(state) =

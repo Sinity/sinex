@@ -91,7 +91,7 @@ pub struct CoverageFacet {
     /// may be missing from the captured hours.
     pub through: i64,
     /// A count over this span is only a lower bound: some source was not
-    /// known live over all of it.
+    /// known live over all of it, or the hourly consumer is behind.
     pub lower_bound: bool,
     pub sources: Vec<SourceCoverageFacet>,
 }

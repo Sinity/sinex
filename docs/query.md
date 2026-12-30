@@ -219,7 +219,12 @@ sinex 'events where event_type = command.executed | agg sum(payload.duration_ns)
 - Completion offers field names with their types at each position.
 
 The coverage facet reports the earlier of the requested commit position and
-the hourly consumer’s progress in `through`. At an earlier cut it subtracts
+the hourly consumer’s progress in `through`. While the consumer trails the
+answer, recorded hours and gaps remain visible. A live interval can still
+have unread admissions, so an otherwise empty hour stays unknown and counts
+are lower bounds. Once the consumer catches up, all readers, including
+recall and filled queries, can distinguish quiet hours from captured ones.
+At an earlier cut the facet subtracts
 later admissions from the hourly counts, including the retained time and
 kind of a tombstoned reading. A later backfill cannot fill an earlier gap.
 Even for a partial hour, a reading anywhere in that hour establishes capture.

@@ -104,6 +104,28 @@ pub async fn compare_hours(
         .collect())
 }
 
+fn hour_start(at: i64) -> i64 {
+    at.div_euclid(HOUR) * HOUR
+}
+
+fn hour_ceiling(at: i64) -> i64 {
+    hour_start(at + HOUR - 1)
+}
+
+/// Count whole UTC buckets without expanding a long outage into individual
+/// hours. Several breaks inside one hour still describe just one gap hour.
+/// A captured hour takes precedence even if its reading lies outside the
+/// part of the hour the question covered.
+fn uncaptured_hours(ranges: impl Iterator<Item = Span>, captured: &BTreeSet<i64>) -> u64 {
+    SpanSet::from_spans(ranges)
+        .spans()
+        .iter()
+        .map(|range| {
+            (range.len() / HOUR) as u64 - captured.range(range.start..range.end).count() as u64
+        })
+        .sum()
+}
+
 /// The coverage facet of an answer read at commit position `seq` over
 /// `scope`, under the caller's grants. Every caller sees every hour's
 /// readings, as it sees every reading's time; a gap whose payload it may not
@@ -119,12 +141,15 @@ pub async fn facet(
     // on the hour becomes the following nanosecond in the query plan.
     let from = micros(time_bound(scope.from, Op::Le)?);
     let to = micros(time_bound(scope.to, Op::Lt)?);
-    let first_hour = from.div_euclid(HOUR) * HOUR;
-    let past_last_hour = (to + HOUR - 1).div_euclid(HOUR) * HOUR;
+    let first_hour = hour_start(from);
+    let past_last_hour = hour_ceiling(to);
     let hours = u64::try_from((past_last_hour - first_hour) / HOUR).unwrap_or(0);
     let kinds: Option<Vec<String>> = scope.kinds.as_ref().map(|k| k.iter().cloned().collect());
     let consumer = crate::commit_log::consumer_position(conn, CONSUMER).await?;
     let through = consumer.min(seq);
+    // Liveness and gaps are read at seq. An absence in a lagging aggregate
+    // cannot establish silence, even during a fully observed interval.
+    let caught_up = through == seq;
     let mut names: Vec<String> = match &scope.sources {
         Some(sources) => sources.iter().cloned().collect(),
         None => {
@@ -278,7 +303,7 @@ pub async fn facet(
     // one by one; every other uncaptured hour is unknown.
     let (mut window_sources, mut window_starts, mut window_ends) =
         (Vec::new(), Vec::new(), Vec::new());
-    for (source, spans) in gap_spans.iter().chain(&covered) {
+    for (source, spans) in gap_spans.iter().chain(covered.iter().filter(|_| caught_up)) {
         for span in spans {
             window_sources.push((*source).to_owned());
             window_starts.push(instant(span.start));
@@ -326,34 +351,36 @@ pub async fn facet(
         } else {
             0.0
         };
-        let mut touched = BTreeSet::new();
-        for interval in gap_spans.spans().iter().chain(live_spans.spans()) {
-            let mut hour = interval.start.div_euclid(HOUR) * HOUR;
-            while hour < interval.end {
-                touched.insert(hour);
-                hour += HOUR;
-            }
-        }
-        let (mut gap_hours, mut empty_hours) = (0u64, 0u64);
-        for hour in touched {
-            if captured.get(name).is_some_and(|set| set.contains(&hour)) {
-                continue;
-            }
-            let part = Span::new(hour.max(from), (hour + HOUR).min(to));
-            if gap_spans
+        let captured = captured.remove(name).unwrap_or_default();
+        let gap_hours = uncaptured_hours(
+            gap_spans
                 .spans()
                 .iter()
-                .any(|s| s.intersect(&part).is_some())
-            {
-                gap_hours += 1;
-            } else if live_spans
-                .spans()
-                .iter()
-                .any(|s| s.start <= part.start && s.end >= part.end)
-            {
-                empty_hours += 1;
-            }
-        }
+                .map(|s| Span::new(hour_start(s.start), hour_ceiling(s.end))),
+            &captured,
+        );
+        // A live stretch must contain the entire requested part of a bucket.
+        // Only at the two query edges may a partial hour qualify.
+        let empty_hours = if caught_up {
+            uncaptured_hours(
+                live_spans.spans().iter().map(|s| {
+                    let start = if s.start == from {
+                        first_hour
+                    } else {
+                        hour_ceiling(s.start)
+                    };
+                    let end = if s.end == to {
+                        past_last_hour
+                    } else {
+                        hour_start(s.end)
+                    };
+                    Span::new(start, end)
+                }),
+                &captured,
+            )
+        } else {
+            0
+        };
         sources.push(SourceCoverageFacet {
             absence: None,
             source: name.clone(),
@@ -370,7 +397,9 @@ pub async fn facet(
         from: scope.from.to_string(),
         to: scope.to.to_string(),
         through,
-        lower_bound: sources.is_empty() || sources.iter().any(|s| s.covered_fraction < 1.0),
+        lower_bound: !caught_up
+            || sources.is_empty()
+            || sources.iter().any(|s| s.covered_fraction < 1.0),
         sources,
     })
 }
@@ -492,4 +521,4 @@ async fn evidence(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

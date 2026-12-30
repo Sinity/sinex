@@ -12,17 +12,21 @@ use uuid::Uuid;
 
 /// Take the coverage model from its position to the newest commit.
 async fn catch_up(conn: &mut PgConnection) -> i64 {
+    let up_to = crate::query::current_seq(conn).await.unwrap();
+    advance_to(conn, up_to).await;
+    up_to
+}
+
+pub(crate) async fn advance_to(conn: &mut PgConnection, up_to: i64) {
     let after = crate::commit_log::consumer_position(conn, CONSUMER)
         .await
         .unwrap();
-    let up_to = crate::query::current_seq(conn).await.unwrap();
     let mut tx = conn.begin().await.unwrap();
     apply(&mut tx, after, up_to).await.unwrap();
     crate::commit_log::set_consumer_position(&mut tx, CONSUMER, up_to)
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    up_to
 }
 
 async fn rows(conn: &mut PgConnection) -> Vec<(String, OffsetDateTime, String, String, i64)> {
@@ -333,6 +337,83 @@ async fn a_quiet_hour_of_a_live_source_is_empty(db: devkit::pg::TestDatabase) {
     );
     assert!((atuin.covered_fraction - 210.0 / 300.0).abs() < 1e-9);
     assert!(facet.lower_bound);
+}
+
+/// A live delivery chain proves observation, not the absence of a command
+/// that the hourly consumer has yet to count.
+#[devkit::test]
+async fn a_lagging_hour_is_never_quiet(db: devkit::pg::TestDatabase) {
+    let mut admit = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    live_atuin(&mut conn).await;
+    admit_commands(&mut admit, &[("early", "/")]).await;
+    let before = catch_up(&mut conn).await;
+    admit_commands_at(&mut admit, &[("late", "/")], 1, |_| {
+        Timestamp::from_unix_secs(1_789_372_800 + 3600).unwrap()
+    })
+    .await;
+    let head = crate::query::current_seq(&mut conn).await.unwrap();
+    assert!(head > before);
+    let ctx = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
+    let events = "events where source = terminal.atuin AND when >= 2026-09-14 09:00 AND when < 2026-09-14 11:00";
+    let fill = format!("{events} | group by hour(when) | count | fill");
+    for (through, expected, newest) in [(before, (0, 0, 2), 8), (head, (1, 1, 0), 9)] {
+        let grid = crate::query::source_rows(&mut conn, &ctx, false)
+            .await
+            .unwrap();
+        let source = grid
+            .iter()
+            .find(|r| r["binding"] == "terminal.atuin")
+            .unwrap();
+        let hour: jiff::Timestamp = source["last_captured_hour"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(hour.as_second(), 1_789_372_800 + (newest - 8) * 3600);
+        for text in [
+            events,
+            &fill,
+            "recall sinex:window/2026-09-14T09:00:00Z/2026-09-14T11:00:00Z",
+        ] {
+            let (total, facet) = facet_of(&mut conn, text).await;
+            if text == events {
+                assert_eq!(total, 1);
+                assert_eq!(facet.lower_bound, through < head);
+            }
+            assert_eq!(facet.through, through);
+            let row = facet
+                .sources
+                .iter()
+                .find(|r| r.source == "terminal.atuin")
+                .unwrap();
+            assert_eq!(row.covered_fraction, 1.0, "{text}");
+            assert_eq!(
+                (row.captured_hours, row.empty_hours, row.unknown_hours),
+                expected,
+                "{text}"
+            );
+        }
+        let (_, quiet) = facet_of(
+            &mut conn,
+            "recall sinex:window/2026-09-14T10:00:00Z/2026-09-14T10:45:00Z",
+        )
+        .await;
+        let row = quiet
+            .sources
+            .iter()
+            .find(|r| r.source == "terminal.atuin")
+            .unwrap();
+        assert_eq!(
+            row.absence.as_ref().unwrap().state == sinex_model::query_reply::WindowCoverage::Quiet,
+            through == head
+        );
+        if through == before {
+            assert_eq!(catch_up(&mut conn).await, head);
+        }
+    }
 }
 
 #[devkit::test]
