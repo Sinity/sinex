@@ -205,9 +205,9 @@ async fn walk_pages_use_the_same_question_and_visible_result_checks(db: devkit::
     )
     .await
     .unwrap();
-    let next = trace_at(
+    let next = trace_pages(
         &mut conn,
-        ids[0].0,
+        TraceRoots::Exact(&[ids[0].0]),
         &ctx(),
         &Page {
             total: false,
@@ -218,7 +218,8 @@ async fn walk_pages_use_the_same_question_and_visible_result_checks(db: devkit::
         Default::default(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .remove(0);
     assert_eq!(first.total, next.total);
     assert_ne!(first.rows, next.rows);
     assert!(next.page.cursor.is_none());

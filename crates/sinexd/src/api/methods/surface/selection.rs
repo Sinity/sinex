@@ -258,27 +258,19 @@ impl Selection {
                     direction: read.direction.unwrap_or_default(),
                     depth: read.depth,
                 };
-                let mut pages = Vec::new();
-                for id in &self.event_ids {
-                    let page = Page {
-                        total: false,
-                        size: read.page_size,
-                        cursor: read.cursor.clone(),
-                    };
-                    let page = if plan.snapshot() {
-                        sinex_store::query::trace_resolved(
-                            conn,
-                            *id,
-                            &cut.context,
-                            &page,
-                            at,
-                            trace,
-                        )
-                        .await?
-                    } else {
-                        sinex_store::query::trace_at(conn, *id, &cut.context, &page, at, trace)
-                            .await?
-                    };
+                use sinex_store::query::{TraceRoots, trace_pages};
+                let roots = if plan.snapshot() {
+                    TraceRoots::Resolved(&self.event_ids)
+                } else {
+                    TraceRoots::Exact(&self.event_ids)
+                };
+                let page = Page {
+                    total: false,
+                    size: read.page_size,
+                    cursor: read.cursor.clone(),
+                };
+                let pages = trace_pages(conn, roots, &cut.context, &page, at, trace).await?;
+                for (id, page) in self.event_ids.iter().zip(&pages) {
                     if let Some(cursor) = &page.page.cursor {
                         let mut continued = read.clone();
                         continued.cursor = Some(cursor.clone());
@@ -290,7 +282,6 @@ impl Selection {
                         };
                         next.push(read_continuation(metadata, call, None)?);
                     }
-                    pages.push(page);
                 }
                 Ok(StepReply::Trace(pages))
             }

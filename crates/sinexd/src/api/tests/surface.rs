@@ -294,9 +294,33 @@ async fn named_rows_materialize_only_requested_views(db: devkit::pg::TestDatabas
     assert_eq!(listed["shown"], 3);
     assert_eq!(full_projections(&w).await, 0);
 
+    // Count actual edge lookups. A trace of child, parent and child
+    // again should expand each distinct event once, including the leaf.
+    sqlx::raw_sql(
+        "ALTER FUNCTION core.event_parents_of(uuid) RENAME TO original_event_parents_of;
+         CREATE FUNCTION core.event_parents_of(event uuid) RETURNS TABLE(parent uuid)
+         LANGUAGE plpgsql STABLE AS $$
+         BEGIN RETURN QUERY SELECT p.parent FROM core.original_event_parents_of($1) p; END $$;",
+    )
+    .execute(&w.reads)
+    .await
+    .unwrap();
     let (_, trace) = rows_call(&w, json!({
-        "operation":"rows", "deadline":null, "arguments":{"selection":&child_ref,"steps":[{"verb":"read","view":"trace","page_size":1}]},
+        "operation":"rows", "deadline":null, "arguments":{"references":[&child_ref, &record, &child_ref],"steps":[{"verb":"read","view":"trace","page_size":1}]},
     })).await;
+    assert_eq!(trace["outcome"], "ok", "{trace}");
+    let pages = trace["value"]["steps"][0]["outcome"]["reply"]["reply"]
+        .as_array()
+        .unwrap();
+    assert_eq!(pages.len(), 3);
+    assert_eq!(pages[0], pages[2]);
+    assert_eq!(pages[1]["rows"][0]["id"], parent_id.to_string());
+    assert_eq!(pages[1]["rows"][0]["depth"], 0);
+    assert_eq!(pages[1]["total"], 1);
+    assert_eq!(full_projections(&w).await, 0);
+    let lookups: i64 = sqlx::query_scalar("SELECT coalesce(pg_stat_get_function_calls('core.event_parents_of(uuid)'::regprocedure), 0)")
+        .fetch_one(&w.reads).await.unwrap();
+    assert_eq!(lookups, 2);
     let page = &trace["value"]["steps"][0]["outcome"]["reply"]["reply"][0];
     assert_eq!(page["rows"][0]["id"], child_id.to_string(), "{trace}");
     assert_eq!(page["rows"][0]["payload"], json!({"withheld":"guarded"}));

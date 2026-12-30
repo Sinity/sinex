@@ -1,5 +1,5 @@
 use super::*;
-use crate::query::Page;
+use crate::query::{Page, TraceRoots, trace_pages};
 use crate::{AdmissionContext, NoDerivations};
 use sinex_model::event_types::{CommandFused, CommandImported};
 use sinex_model::lifecycle::Act;
@@ -737,15 +737,43 @@ async fn trace_both_pages_keep_links_depth_and_direction(db: devkit::pg::TestDat
         direction: TraceDirection::Both,
         depth: Some(1),
     };
+    let batch = trace_pages(
+        &mut conn,
+        TraceRoots::Exact(&[id.0, parent.0, id.0]),
+        &ctx,
+        &Page::default(),
+        cut,
+        trace,
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch[0], batch[2]);
+    assert_eq!(
+        depths(&batch[0].rows),
+        BTreeMap::from([(id.0, 0), (parent.0, 1), (below.0, 1)])
+    );
+    assert_eq!(
+        depths(&batch[1].rows),
+        BTreeMap::from([(parent.0, 0), (id.0, 1)])
+    );
+    assert_eq!(batch[1].rows[1]["direction"], "down");
     let mut page = Page {
         size: Some(1),
         ..Default::default()
     };
     let mut rows = Vec::new();
     loop {
-        let reply = crate::query::trace_at(&mut conn, id.0, &ctx, &page, cut, trace)
-            .await
-            .unwrap();
+        let reply = trace_pages(
+            &mut conn,
+            TraceRoots::Exact(&[id.0]),
+            &ctx,
+            &page,
+            cut,
+            trace,
+        )
+        .await
+        .unwrap()
+        .remove(0);
         assert_eq!(reply.total, 3);
         assert_eq!(reply.rows.len(), 1);
         rows.extend(reply.rows);
@@ -754,9 +782,16 @@ async fn trace_both_pages_keep_links_depth_and_direction(db: devkit::pg::TestDat
             break;
         }
         assert!(
-            crate::query::trace_at(&mut conn, id.0, &ctx, &page, cut, Trace::default())
-                .await
-                .is_err()
+            trace_pages(
+                &mut conn,
+                TraceRoots::Exact(&[id.0]),
+                &ctx,
+                &page,
+                cut,
+                Trace::default()
+            )
+            .await
+            .is_err()
         );
     }
     assert_eq!(

@@ -8,7 +8,7 @@ use sinex_model::{
 };
 use sinex_query::{Reference, Stage, Walk};
 use sqlx::PgConnection;
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use uuid::Uuid;
 
 /// Ordered citation subjects and their cut. The caller supplies the snapshot
@@ -243,6 +243,20 @@ pub(crate) async fn walk_at(
     details(conn, walk, nodes, position).await
 }
 
+pub(super) struct TraceRead<'a> {
+    pub options: Trace,
+    pub resolved: bool,
+    pub graph: Option<&'a mut Graph>,
+}
+
+/// Shared for a single multi-root trace only. An empty list records an
+/// explored leaf. Distance, direction and cycle detection belong to each root.
+#[derive(Default)]
+pub(super) struct Graph {
+    parents: BTreeMap<Uuid, Vec<Uuid>>,
+    children: BTreeMap<Uuid, Vec<Uuid>>,
+}
+
 /// Resolve the graph before fetching any payloads. The read position and
 /// grants protect immutable event data. Include missing material and event
 /// identities in the continuation so losing either invalidates the walk.
@@ -252,7 +266,7 @@ pub(super) async fn nodes(
     reference: &Reference,
     position: i64,
     head: i64,
-    trace: Option<(Trace, bool)>,
+    trace: Option<TraceRead<'_>>,
 ) -> Result<Vec<Json>> {
     let historical = position < head;
     if historical && !matches!(reference, Reference::Event(_)) {
@@ -260,8 +274,8 @@ pub(super) async fn nodes(
             "historical provenance needs an exact event reference".into(),
         ));
     }
-    let id = match (reference, trace) {
-        (Reference::Event(id), Some((_, true))) => *id,
+    let id = match (reference, &trace) {
+        (Reference::Event(id), Some(TraceRead { resolved: true, .. })) => *id,
         _ => resolve(conn, reference).await?,
     };
     if historical && before_position(conn, &[id], position).await?.is_empty() {
@@ -269,7 +283,11 @@ pub(super) async fn nodes(
             "the event was not present at this read position".into(),
         ));
     }
-    let options = trace.map(|(options, _)| options).unwrap_or_default();
+    let options = trace
+        .as_ref()
+        .map(|trace| trace.options)
+        .unwrap_or_default();
+    let mut graph = trace.and_then(|trace| trace.graph);
     let cut = historical.then_some(position);
     let mut seen = BTreeMap::new();
     let directions: &[Walk] = match (walk, options.direction) {
@@ -286,7 +304,11 @@ pub(super) async fn nodes(
         } else {
             TraceLink::Up
         };
-        for (node, depth) in lineage(conn, id, direction, cut, options.depth).await? {
+        let edges = graph.as_deref_mut().map(|graph| match direction {
+            Walk::Trace | Walk::Parents => &mut graph.parents,
+            Walk::Descendants => &mut graph.children,
+        });
+        for (node, depth) in lineage(conn, id, direction, cut, options.depth, edges).await? {
             match seen.entry(node) {
                 Entry::Vacant(entry) => {
                     entry.insert((depth, label));
@@ -400,21 +422,53 @@ async fn lineage(
     direction: Walk,
     position: Option<i64>,
     limit: Option<u64>,
+    mut edges: Option<&mut BTreeMap<Uuid, Vec<Uuid>>>,
 ) -> Result<BTreeMap<Uuid, u64>> {
     let mut visited = BTreeMap::from([(root, 0_u64)]);
     let mut next_nodes = vec![root];
     let mut depth = 0_u64;
     while !next_nodes.is_empty() && limit.is_none_or(|max| depth < max) {
-        let mut adjacent = match direction {
-            Walk::Descendants => sqlx::query_scalar!(
-                r#"SELECT DISTINCT c.child AS "child!" FROM unnest($1::uuid[]) f(id) CROSS JOIN LATERAL core.event_children_of(f.id) c ORDER BY 1"#,
-                &next_nodes,
-            ).fetch_all(&mut *conn).await?,
-            Walk::Trace | Walk::Parents => sqlx::query_scalar!(
-                r#"SELECT DISTINCT c.parent AS "parent!" FROM unnest($1::uuid[]) f(id) CROSS JOIN LATERAL core.event_parents_of(f.id) c ORDER BY 1"#,
-                &next_nodes,
-            ).fetch_all(&mut *conn).await?,
-        };
+        let mut adjacent = BTreeSet::new();
+        if let Some(known) = edges.as_deref_mut() {
+            next_nodes.retain(|id| match known.entry(*id) {
+                Entry::Occupied(entry) => {
+                    adjacent.extend(entry.get().iter().copied());
+                    false
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(Vec::new());
+                    true
+                }
+            });
+        }
+        if !next_nodes.is_empty() {
+            // A standalone walk needs only the union of each frontier.
+            // Multi-root walks also retain the owner of each distinct edge.
+            struct Edge {
+                owner: Option<Uuid>,
+                neighbour: Uuid,
+            }
+            let found = match direction {
+                Walk::Descendants => sqlx::query_as!(Edge,
+                    r#"SELECT DISTINCT CASE WHEN $2 THEN f.id END AS "owner?", c.child AS "neighbour!" FROM unnest($1::uuid[]) f(id) CROSS JOIN LATERAL core.event_children_of(f.id) c"#,
+                    &next_nodes, edges.is_some(),
+                ).fetch_all(&mut *conn).await?,
+                Walk::Trace | Walk::Parents => sqlx::query_as!(Edge,
+                    r#"SELECT DISTINCT CASE WHEN $2 THEN f.id END AS "owner?", c.parent AS "neighbour!" FROM unnest($1::uuid[]) f(id) CROSS JOIN LATERAL core.event_parents_of(f.id) c"#,
+                    &next_nodes, edges.is_some(),
+                ).fetch_all(&mut *conn).await?,
+            };
+            for edge in found {
+                adjacent.insert(edge.neighbour);
+                if let (Some(known), Some(owner)) = (edges.as_deref_mut(), edge.owner) {
+                    known
+                        .get_mut(&owner)
+                        .expect("explored frontier")
+                        .push(edge.neighbour);
+                }
+            }
+        }
+        let mut adjacent: Vec<_> = adjacent.into_iter().collect();
         if let Some(position) = position {
             adjacent = before_position(conn, &adjacent, position).await?;
         }

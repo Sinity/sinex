@@ -348,9 +348,16 @@ A word or phrase predicate narrows the rows read without changing the answer: th
   It cuts whole items with an omission count and a continuation, and text only on character boundaries.
 - A deadline miss is `timeout` naming a narrower query, never an empty success.
   `--deadline` raises it without limit.
-- Graph walks, source details and `sql` output page or stream at the execution
-  boundary. There is no depth cap and no fetch of a whole result before slicing, because
-  a cap would truncate valid answers.
+- Graph walks page event details at the execution boundary. Each page, including
+  a continuation, traverses all reachable identities within the requested
+  direction and depth. This gives shortest distances, the exact total and a
+  digest of node and material availability. A continuation checks that digest
+  in a fresh snapshot at the original position before it reads the chosen
+  page’s payloads. There is no implicit depth cap.
+- When a read traces several roots, it shares edge lookups within that snapshot
+  and releases them at the end of the read. Each root keeps its own distances,
+  order and continuation. Repeated roots repeat the corresponding page.
+  Source details and SQL output also page or stream at the execution boundary.
 - `dev sql` is read-only SQL on the reader role over the documented relations, under the
   same output rules as every output; the reader role cannot reach withheld fields or keys
   ([privacy](privacy.md)). PostgreSQL cancels a statement that runs longer than 120 seconds,

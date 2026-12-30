@@ -407,64 +407,62 @@ pub async fn run(
     .map(|selected| selected.answer)
 }
 
-/// Trace an accepted reading at its cut without reinterpreting a displayed citation.
-pub async fn trace_at(
-    conn: &mut PgConnection,
-    event: uuid::Uuid,
-    ctx: &Context,
-    page: &Page,
-    position: i64,
-    options: Trace,
-) -> Result<QueryPage> {
-    run_inner(
-        conn,
-        ReadInput::Trace {
-            event,
-            options,
-            resolved: false,
-        },
-        None,
-        ctx,
-        page,
-        false,
-        Some(position),
-        None,
-        None,
-    )
-    .await
-    .map(|selected| selected.answer)
+/// A named selection already resolved under the caller's snapshot, or
+/// exact identities that must be checked in a new snapshot at the cut.
+pub enum TraceRoots<'a> {
+    Resolved(&'a [uuid::Uuid]),
+    Exact(&'a [uuid::Uuid]),
 }
 
-/// Trace a root already resolved on this connection in its active read
-/// snapshot. The savepoint restores the local timezone for other views.
-pub async fn trace_resolved(
-    snapshot: &mut PgConnection,
-    event: uuid::Uuid,
+/// Give each selected root its own page and continuation, sharing only
+/// work that is valid within this one read position and grant snapshot.
+pub async fn trace_pages(
+    conn: &mut PgConnection,
+    roots: TraceRoots<'_>,
     ctx: &Context,
     page: &Page,
     position: i64,
     options: Trace,
-) -> Result<QueryPage> {
-    let mut tx = snapshot.begin().await?;
-    let result = run_in_snapshot(
-        &mut tx,
-        ReadInput::Trace {
-            event,
+) -> Result<Vec<QueryPage>> {
+    let (events, resolved, mut tx) = match roots {
+        TraceRoots::Resolved(events) => (events, true, conn.begin().await?),
+        TraceRoots::Exact(events) => (events, false, query_snapshot(conn).await?),
+    };
+    let mut pages: Vec<QueryPage> = Vec::with_capacity(events.len());
+    let mut first = std::collections::HashMap::<uuid::Uuid, usize>::new();
+    let mut graph = (events.len() > 1).then(walk::Graph::default);
+    for &event in events {
+        if let Some(&index) = first.get(&event) {
+            pages.push(pages[index].clone());
+            continue;
+        }
+        let trace = walk::TraceRead {
             options,
-            resolved: true,
-        },
-        None,
-        ctx,
-        page,
-        false,
-        Some(position),
-        None,
-        None,
-    )
-    .await
-    .map(|selected| selected.answer);
-    tx.rollback().await?;
-    result
+            resolved,
+            graph: graph.as_mut(),
+        };
+        let result = run_in_snapshot(
+            &mut tx,
+            ReadInput::Trace { event, trace },
+            None,
+            ctx,
+            page,
+            false,
+            Some(position),
+            None,
+            None,
+        )
+        .await?;
+        first.insert(event, pages.len());
+        pages.push(result.answer);
+    }
+    // A named read uses a savepoint. Restore the caller's local time zone.
+    if resolved {
+        tx.rollback().await?;
+    } else {
+        tx.commit().await?;
+    }
+    Ok(pages)
 }
 
 /// One display page with identities taken from the compiler's hidden columns,
@@ -547,13 +545,11 @@ pub async fn run_operation(
     run(conn, text, Some(operation), ctx, page).await
 }
 
-#[derive(Clone, Copy)]
 enum ReadInput<'a> {
     Text(&'a str),
     Trace {
         event: uuid::Uuid,
-        resolved: bool,
-        options: Trace,
+        trace: walk::TraceRead<'a>,
     },
     Windows(&'a str, &'a [sinex_model::query_reply::QueryWindow]),
 }
@@ -652,7 +648,8 @@ async fn run_in_snapshot(
             let (input, identity) = continuation::query_input(text, &ctx)?;
             (Some(input), identity, std::borrow::Cow::Borrowed(text))
         }
-        ReadInput::Trace { event, options, .. } => {
+        ReadInput::Trace { event, ref trace } => {
+            let options = trace.options;
             use sinex_model::query_definition::{Direction, Operation, Template};
             let reference = format!("sinex:ev/{event}");
             let text = format!("trace {reference}");
@@ -834,9 +831,7 @@ async fn run_in_snapshot(
     let (answer, event_ids) = match &query.source {
         Source::Walk { walk, reference } => {
             let options = match read_input {
-                ReadInput::Trace {
-                    options, resolved, ..
-                } => Some((options, resolved)),
+                ReadInput::Trace { trace, .. } => Some(trace),
                 ReadInput::Text(_) | ReadInput::Windows(..) => None,
             };
             let rows = walk::nodes(tx, *walk, reference, read.seq, current, options).await?;
