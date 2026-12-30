@@ -23,16 +23,16 @@ pub(crate) async fn page(
     } else {
         None
     };
-    let events = sinex_store::producer_reads::material_classes(conn, request.material.0)
+    let coverage = sinex_store::material_bytes::raw_coverage(conn, request.material)
         .await
         .map_err(unavailable)?;
-    if events.is_empty() {
+    if coverage.outputs().is_empty() {
         return Err(Refusal {
             kind: FetchRefusalKind::Denied,
             reason: "the material is not cleared for this caller".into(),
         });
     }
-    for event in events {
+    for event in coverage.outputs() {
         let class: Class = Class::from_db(&event.class)
             .ok_or_else(|| unavailable(format!("unknown event class {:?}", event.class)))?;
         if !scope.kind(&event.kind) || !scope.class(class) {
@@ -48,7 +48,8 @@ pub(crate) async fn page(
             });
         }
     }
-    sinex_store::material_bytes::authorize_raw(conn, request.material)
+    coverage
+        .authorize_raw(conn)
         .await
         .map_err(|error| Refusal {
             kind: FetchRefusalKind::Denied,

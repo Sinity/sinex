@@ -152,41 +152,77 @@ pub async fn blob_stored(conn: &mut PgConnection, name: &str) -> Result<bool> {
     .await?)
 }
 
-/// Public raw bytes need the whole material to be cleared. Without field offsets to check,
-/// any transforming rule for a contributing source withholds the whole body.
-/// Capture and built-in parser replay read the bytes through their private path.
-pub async fn authorize_raw(conn: &mut PgConnection, material: MaterialId) -> Result<()> {
-    let row: Option<(Option<String>, serde_json::Value)> = sqlx::query_as(
-        "SELECT parser,manifest FROM raw.material_state WHERE id=$1 AND status <> 'tombstoned'",
+/// The same readings determine both the caller's grants and the sources
+/// whose output rules apply. Include archived readings in both decisions.
+pub struct RawCoverage {
+    material: MaterialId,
+    sources: Vec<String>,
+    outputs: Vec<crate::producer_reads::MaterialOutput>,
+}
+
+pub async fn raw_coverage(conn: &mut PgConnection, material: MaterialId) -> Result<RawCoverage> {
+    let rows = sqlx::query!(
+        "SELECT DISTINCT e.source,e.event_type AS kind,e.class FROM core.events e WHERE e.material_id=$1",
+        material.0
     )
-    .bind(material.0)
-    .fetch_optional(&mut *conn)
+    .fetch_all(conn)
     .await?;
-    let Some((parser, manifest)) = row else {
-        return Err(crate::Error::Invalid("material is missing".into()));
-    };
-    if parser.as_deref() == Some("signals")
-        && manifest.get("media_type").and_then(|value| value.as_str())
-            == Some("application/x-sinex-signals-frame")
-    {
-        return Err(crate::Error::Invalid(
+    let (sources, outputs) = rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.source,
+                crate::producer_reads::MaterialOutput {
+                    kind: row.kind,
+                    class: row.class,
+                },
+            )
+        })
+        .unzip();
+    Ok(RawCoverage {
+        material,
+        sources,
+        outputs,
+    })
+}
+
+impl RawCoverage {
+    pub fn outputs(&self) -> &[crate::producer_reads::MaterialOutput] {
+        &self.outputs
+    }
+
+    /// Public raw bytes need the whole material to be cleared. Without field offsets to check,
+    /// any transforming rule for a contributing source withholds the whole body.
+    /// Capture and built-in parser replay read the bytes through their private path.
+    pub async fn authorize_raw(&self, conn: &mut PgConnection) -> Result<()> {
+        let material = self.material;
+        let row: Option<(Option<String>, serde_json::Value)> = sqlx::query_as(
+            "SELECT parser,manifest FROM raw.material_state WHERE id=$1 AND status <> 'tombstoned'",
+        )
+        .bind(material.0)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some((parser, manifest)) = row else {
+            return Err(crate::Error::Invalid("material is missing".into()));
+        };
+        if parser.as_deref() == Some("signals")
+            && manifest.get("media_type").and_then(|value| value.as_str())
+                == Some("application/x-sinex-signals-frame")
+        {
+            return Err(crate::Error::Invalid(
             "forwarded reports are read through their events; raw forwarding frames are withheld"
                 .into(),
         ));
+        }
+        let rules = crate::privacy::active_rules(conn, &self.sources).await?;
+        if rules.iter().any(|rule| rule.action.transforms()) {
+            return Err(crate::Error::Invalid("current privacy rules withhold raw material bytes; no verified field range is available".into()));
+        }
+        if self.sources.is_empty() {
+            return Err(crate::Error::Invalid(
+                "raw material field coverage and classification are unknown".into(),
+            ));
+        }
+        Ok(())
     }
-    let sources: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT e.source FROM core.events e WHERE e.material_id=$1")
-            .bind(material.0)
-            .fetch_all(&mut *conn)
-            .await?;
-    let rules = crate::privacy::active_rules(conn, &sources).await?;
-    if rules.iter().any(|rule| rule.action.transforms()) {
-        return Err(crate::Error::Invalid("current privacy rules withhold raw material bytes; no verified field range is available".into()));
-    }
-    if sources.is_empty() {
-        return Err(crate::Error::Invalid(
-            "raw material field coverage and classification are unknown".into(),
-        ));
-    }
-    Ok(())
 }

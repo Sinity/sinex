@@ -711,3 +711,60 @@ async fn raw_range_requires_every_reading_to_be_visible(db: devkit::pg::TestData
     assert_eq!(denied["error"]["kind"], "refused", "{denied}");
     assert!(denied.get("value").is_none());
 }
+
+#[devkit::test]
+async fn raw_range_checks_each_source_even_when_kind_and_class_agree(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let first = command("synthetic first", 0);
+    let material = first.location().unwrap().0.material;
+    let mut second = command("synthetic second", 1);
+    second.source = "terminal.zsh-history".into();
+    second.origin = Origin::Record {
+        location: RecordLocation {
+            material,
+            record_offset: 1,
+        },
+        output_index: 0,
+    };
+    let restricted = second.source.clone();
+    admit_events(&w, vec![first, second]).await;
+    let mut conn = sqlx::PgConnection::connect(&w._db.url(None)).await.unwrap();
+    let coverage = sinex_store::material_bytes::raw_coverage(&mut conn, material)
+        .await
+        .unwrap();
+    coverage.authorize_raw(&mut conn).await.unwrap();
+    sinex_store::privacy::add_rule(
+        &mut conn,
+        &sinex_store::privacy::NewRule {
+            name: "hide-second-source".into(),
+            source: restricted,
+            event_type: None,
+            field: Some("/command".into()),
+            matcher: "all".into(),
+            matcher_arg: None,
+            class: Class::Guarded,
+            action: sinex_store::privacy::Action::DropField,
+            author: "operator".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let range = sinex_protocol::FetchMaterial {
+        material,
+        offset: 0,
+        end: Some(1),
+        byte_budget: 1,
+    };
+    let (_, denied) = request_as(&w, "/v1/material-bytes", OPERATOR, json!({
+        "operation":"material_bytes","arguments":range,"request_id":sinex_model::OperationId::new(),"deadline":null
+    })).await;
+    assert_eq!(denied["error"]["kind"], "refused", "{denied}");
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("privacy rules"),
+        "{denied}"
+    );
+    assert!(denied.get("value").is_none());
+}
