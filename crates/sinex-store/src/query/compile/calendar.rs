@@ -13,16 +13,25 @@ const BATCH: usize = 2048;
 // Keep the schema on the connection. Only the snapshot that produced a
 // boundary can use it. Rollback undoes inserts and commit clears both tables.
 pub(crate) async fn initialize(conn: &mut sqlx::PgConnection) -> Result<()> {
+    // One batch creates both tables and the index atomically. Reissuing
+    // CREATE IF NOT EXISTS still writes WAL on a warm connection.
+    let exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('pg_temp.sinex_query_days') IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await?;
+    if exists {
+        return Ok(());
+    }
     sqlx::Executor::execute(
         conn,
-        "CREATE TEMP TABLE IF NOT EXISTS sinex_query_days (
+        "CREATE TEMP TABLE sinex_query_days (
             setting text NOT NULL, ordinal bigint NOT NULL, day text NOT NULL, week text,
             weekday text NOT NULL, month text NOT NULL, year bigint NOT NULL,
             month_day text NOT NULL, week_from_ns numeric, month_from_ns numeric,
             from_ns numeric NOT NULL, until_ns numeric NOT NULL, PRIMARY KEY(setting,ordinal)
          ) ON COMMIT DELETE ROWS;
-         CREATE INDEX IF NOT EXISTS sinex_query_days_start ON sinex_query_days(setting,from_ns);
-         CREATE TEMP TABLE IF NOT EXISTS sinex_query_offsets (
+         CREATE INDEX sinex_query_days_start ON sinex_query_days(setting,from_ns);
+         CREATE TEMP TABLE sinex_query_offsets (
             setting text NOT NULL, from_ns numeric NOT NULL, until_ns numeric NOT NULL,
             offset_seconds integer NOT NULL, PRIMARY KEY(setting,from_ns)
          ) ON COMMIT DELETE ROWS",
@@ -253,15 +262,6 @@ async fn prepare_compiler<'c>(
         // needs their contents, which can require scanning unbounded inputs.
         initialize(conn).await?;
         return Ok((compiler, Stats::default()));
-    }
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('pg_temp.sinex_query_days') IS NOT NULL")
-            .fetch_one(&mut *conn)
-            .await?;
-    if !exists {
-        return Err(invalid(
-            "initialize the trusted query calendar before its read-only snapshot",
-        ));
     }
     let mut prepare = Preparation {
         compiler,
