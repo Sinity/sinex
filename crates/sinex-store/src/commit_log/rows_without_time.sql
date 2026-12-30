@@ -1,8 +1,8 @@
 -- The rows of events whose time is unknown: inclusive ID bounds and the kinds
 -- skip compressed batches; the ID list keeps exact membership.
-SELECT e.id, e.event_type, e.kind_version, e.validation, e.source, e.run_id, e.material_id,
-       e.record_offset, e.output_index, CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?", e.ts_orig, e.ts_quality, e.ts_precision, e.ts_until, e.ts_coided,
-       e.ts_persisted, e.payload, e.equivalence_key, e.reading_order, e.record_hash,
+SELECT e.id, e.event_type, e.kind_version, e.validation, e.source, e.material_id,
+       e.record_offset, e.output_index, CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?", e.ts_orig, e.ts_quality, e.ts_precision, e.ts_until,
+       e.payload, e.equivalence_key, e.reading_order, e.record_hash,
        e.record_state, e.class, e.commit_seq,
        (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
 FROM core.events e

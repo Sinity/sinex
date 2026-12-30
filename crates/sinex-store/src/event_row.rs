@@ -1,4 +1,5 @@
-//! Stored event columns and conversion to the shared event model.
+//! The event model and its commit position. Confirmed deliveries read run
+//! and storage timestamps separately in `confirmed::Row`.
 use crate::{Error, Result};
 use serde_json::Value;
 use sinex_model::{
@@ -16,7 +17,6 @@ pub struct EventRow {
     pub kind_version: i64,
     pub validation: String,
     pub source: String,
-    pub run_id: Uuid,
     pub material_id: Option<Uuid>,
     pub record_offset: Option<i64>,
     pub output_index: i64,
@@ -25,8 +25,6 @@ pub struct EventRow {
     pub ts_quality: String,
     pub ts_precision: Option<String>,
     pub ts_until: Option<OffsetDateTime>,
-    pub ts_coided: Option<OffsetDateTime>,
-    pub ts_persisted: OffsetDateTime,
     pub payload: Value,
     pub equivalence_key: Option<String>,
     pub reading_order: i64,

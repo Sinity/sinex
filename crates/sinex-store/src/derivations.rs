@@ -432,21 +432,9 @@ async fn read_range(
         Some(start) => crate::live_intervals::reaching(conn, w, start, bounds.end).await?,
         None => Vec::new(),
     };
-    let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?", e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_precision, e.ts_until, e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
-           FROM (
-             SELECT * FROM core.events
-             WHERE event_type = ANY($1::text[])
-               AND ts_orig >= coalesce($2::timestamptz, '-infinity')
-               AND ts_orig < coalesce($3::timestamptz, 'infinity')
-             UNION ALL
-             SELECT * FROM core.events
-             WHERE $5 AND event_type = ANY($1) AND ts_orig IS NULL
-           ) e
-           WHERE EXISTS (SELECT 1 FROM unnest($1::text[], $4::jsonb[]) AS k(event_type, contains)
-                         WHERE k.event_type = e.event_type AND (k.contains = '{}'::jsonb OR (e.payload @> k.contains
-                           AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                                           WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))))
-             AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
+    let rows = sqlx::query_file_as!(
+        EventRow,
+        "src/derivations/sql/read_range.sql",
         &types,
         bounds.start,
         bounds.end,
@@ -491,7 +479,7 @@ pub async fn read_window(conn: &mut PgConnection, w: &InputQuery) -> Result<Reso
     ids.sort_unstable();
     ids.dedup();
     for batch in ids.chunks(1024) {
-        let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?", e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_precision, e.ts_until, e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
+        let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.material_id, e.record_offset, e.output_index AS "output_index!", CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?", e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_precision, e.ts_until, e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
            FROM core.events e WHERE e.id = ANY($1)
              AND e.id >= $2 AND e.id <= $3 AND e.event_type = ANY($4)
              AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
@@ -1052,7 +1040,10 @@ fn neighbour_sql(edge: OffsetDateTime) -> String {
     let edge =
         format!("((TIMESTAMP 'epoch' + INTERVAL '{micros} microseconds') AT TIME ZONE 'UTC')");
     format!(
-        r#"SELECT x.*, CASE WHEN x.material_id IS NULL THEN core.event_parent_ids(x.id) END AS parents, (SELECT replace_rule FROM registry.event_types k WHERE k.name=x.event_type AND k.version=x.kind_version) AS replace_rule
+        r#"SELECT x.id, x.event_type, x.kind_version, x.validation, x.source, x.material_id,
+               x.record_offset, x.output_index, x.ts_orig, x.ts_quality, x.ts_precision, x.ts_until,
+               x.payload, x.equivalence_key, x.reading_order, x.record_hash, x.record_state, x.class, x.commit_seq,
+               CASE WHEN x.material_id IS NULL THEN core.event_parent_ids(x.id) END AS parents, (SELECT replace_rule FROM registry.event_types k WHERE k.name=x.event_type AND k.version=x.kind_version) AS replace_rule
            FROM unnest($4::jsonb[], $7::timestamptz[]) AS v(val, far_at)
            CROSS JOIN unnest($1::text[], $3::jsonb[]) AS wanted(event_type, filters)
            CROSS JOIN LATERAL (
@@ -1588,7 +1579,7 @@ pub async fn children_outputs(
     input: sinex_model::EventId,
 ) -> Result<Vec<Event>> {
     let rows = sqlx::query_as!(EventRow, r#"WITH children AS MATERIALIZED (SELECT child FROM core.event_children_of($2))
-           SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?", e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_precision, e.ts_until, e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
+           SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.material_id, e.record_offset, e.output_index AS "output_index!", CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?", e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_precision, e.ts_until, e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
            FROM core.events e
            WHERE e.source=$1
              AND e.id >= (SELECT child FROM children ORDER BY child LIMIT 1)

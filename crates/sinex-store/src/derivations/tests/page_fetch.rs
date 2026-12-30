@@ -651,3 +651,103 @@ async fn a_window_larger_than_work_mem_is_ordered_without_temporary_files(
         .collect();
     assert_eq!(seconds, (0..EVENTS).collect::<Vec<_>>());
 }
+
+/// A wide range reads many events of the same kinds. The registered
+/// replacement rule belongs to the event's version, even when that version
+/// is historical or absent. Derived readings keep ordered, repeated parents.
+#[devkit::test]
+async fn whole_windows_share_kind_lookups(db: devkit::pg::TestDatabase) {
+    use sinex_model::ReplaceRule;
+    use sqlx::{Connection, Executor};
+    async fn visits(conn: &mut PgConnection) -> (i64, i64, i64) {
+        sqlx::query_as(
+                "SELECT seq_scan+idx_scan,seq_tup_read+idx_tup_fetch,
+                   (SELECT seq_tup_read+idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid='core.event_parent_block'::regclass)
+                 FROM pg_stat_xact_user_tables WHERE relid='registry.event_types'::regclass"
+            ).fetch_one(conn).await.unwrap()
+    }
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    conn.execute(
+        "INSERT INTO registry.event_types (name,version,declaring_producer,payload_schema,normalization,
+          key_rule,replace_rule,time_rule,field_hints,removed_rule,keep_known,owned_blobs,search,definition_hash)
+         SELECT 'synthetic.window',n,'synthetic',NULL,'json','null',
+                CASE n WHEN 1 THEN 'suppress_repeat' ELSE 'replace_when_newer' END,
+                'null','[]','null','{}','[]','words_and_trigram',n::text FROM generate_series(1,2) n"
+    ).await.unwrap();
+    let parents = [Uuid::now_v7(), Uuid::now_v7()];
+    let lineage = vec![parents[1], parents[0], parents[1]];
+    sqlx::query(
+        "WITH seeded AS MATERIALIZED (SELECT uuidv7() id, n FROM generate_series(1,1280) n),
+          lineage AS MATERIALIZED (
+            SELECT id,n,CASE WHEN n>1024 THEN core.store_event_parents(id,$1) END FROM seeded
+          )
+          INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,ts_orig,
+             ts_quality,commit_seq,payload,reading_order,record_hash,class,kind_version)
+          SELECT id,'synthetic.window','synthetic',uuidv7(),
+             CASE WHEN n<=1024 THEN uuidv7() END, CASE WHEN n<=1024 THEN 0 END,
+             CASE WHEN n<=1024 THEN to_timestamp(1800000000) END,
+             CASE WHEN n<=1024 THEN 'intrinsic' ELSE 'unknown' END,
+             n,'{}',n,decode(repeat('01',32),'hex'),'open',1+n%3 FROM lineage",
+    )
+    .bind(&lineage)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.execute("ANALYZE core.events; ANALYZE registry.event_types; ANALYZE core.event_parent_block; ANALYZE core.parent_block").await.unwrap();
+    for mode in ["force_custom_plan", "force_generic_plan"] {
+        for unknown_times in [false, true] {
+            let mut tx = conn.begin().await.unwrap();
+            tx.execute(format!("SET LOCAL plan_cache_mode = {mode}").as_str())
+                .await
+                .unwrap();
+            let query = InputQuery::new(
+                vec![Kind::all("synthetic.window")],
+                InputRange::All { unknown_times },
+            );
+            let expected = if unknown_times { 1280 } else { 1024 };
+            let start = visits(&mut tx).await;
+            let rows = read_window(&mut tx, &query).await.unwrap().inputs;
+            assert_eq!(rows.len(), expected);
+            for row in rows {
+                let rule = match row.commit_seq % 3 {
+                    0 => Some(ReplaceRule::SuppressRepeat),
+                    1 => Some(ReplaceRule::ReplaceWhenNewer),
+                    _ => None,
+                };
+                assert_eq!(row.event.replace, rule);
+                if row.commit_seq > 1024 {
+                    assert_eq!(
+                        row.event.origin,
+                        Origin::Derived {
+                            parents: lineage.iter().copied().map(EventId).collect()
+                        }
+                    );
+                }
+            }
+            let end = visits(&mut tx).await;
+            let stats = (end.0 - start.0, end.1 - start.1, end.2 - start.2);
+            // PostgreSQL may scan the small registry or probe it by type.
+            // Neither should repeat in proportion to the event population.
+            assert!(stats.0 < 16, "{mode}: {stats:?}");
+            assert_eq!(stats.2 != 0, unknown_times);
+            let sql = format!(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON, TIMING OFF) {}",
+                include_str!("../sql/read_range.sql")
+            );
+            let (types, contains) = kind_arrays(&query.kinds);
+            let plan: Value = sqlx::query_scalar(&sql)
+                .bind(&types)
+                .bind(None::<OffsetDateTime>)
+                .bind(None::<OffsetDateTime>)
+                .bind(&contains)
+                .bind(unknown_times)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            println!(
+                "{mode} {expected} inputs: registry scans, visits, parent slots {stats:?}, shared hits {}, execution {} ms",
+                plan[0]["Plan"]["Shared Hit Blocks"], plan[0]["Execution Time"]
+            );
+        }
+    }
+}
