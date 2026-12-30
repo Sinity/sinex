@@ -132,6 +132,7 @@ pub(super) fn snapshot(cluster: &Cluster) -> Result<Value, String> {
         "SELECT json_build_object(
       'extensions', (SELECT json_agg(e) FROM pg_extension e),
       'at', clock_timestamp(), 'wal', (SELECT to_jsonb(w) FROM pg_stat_wal w),
+      'checkpointer', (SELECT to_jsonb(c) FROM pg_stat_checkpointer c),
       'io', (SELECT json_agg(i) FROM pg_stat_io i),
       'database', (SELECT to_jsonb(d) FROM pg_stat_database d WHERE datname=current_database()),
       'statements_info', (SELECT to_jsonb(s) FROM pg_stat_statements_info s),

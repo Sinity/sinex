@@ -674,7 +674,7 @@ pub struct Generated {
     /// Check that an older sinexd refuses the resulting schema.
     #[arg(long)]
     older_binary: Option<PathBuf>,
-    /// Populate and consume this many live keyed journal events before measurement.
+    /// Populate and consume this many keyed journal events, then checkpoint before measurement.
     #[arg(long, default_value_t = 0)]
     prefill_keys: u64,
     /// Relative counts of commands, journal entries, netflows, editor reports and optional cast events (including the header).
@@ -771,7 +771,7 @@ fn generated(options: Generated, scenario: Scenario) -> Result<(), String> {
     cluster
         .psql("CREATE EXTENSION pg_stat_statements")
         .ok_or("pg_stat_statements is not available")?;
-    if prefill_keys > 0 {
+    let prefill_checkpoint_s = if prefill_keys > 0 {
         let prefill = out.join("prefill");
         fs::create_dir(&prefill).map_err(|e| e.to_string())?;
         let prefill_input = work.path().join("prefill");
@@ -787,12 +787,22 @@ fn generated(options: Generated, scenario: Scenario) -> Result<(), String> {
             measurements::ConsumerCounts::all_new(prefill_keys),
             &memory_max,
         )?;
+        // Measure the first write to an established index page, including its
+        // full-page image. Prefill alone leaves freshly dirtied pages in WAL.
+        let checkpoint = Instant::now();
+        cluster
+            .psql("CHECKPOINT")
+            .ok_or("checkpoint after benchmark prefill failed")?;
+        let elapsed = checkpoint.elapsed().as_secs_f64();
         measurements::save(
             &prefill,
             "before-measurement.json",
             &measurements::snapshot(&cluster)?,
         )?;
-    }
+        Some(elapsed)
+    } else {
+        None
+    };
     let input_digest = digest.finalize().to_hex().to_string();
     let effective = measurements::settings(&cluster)?;
     measurements::save(&out, "settings.json", &effective)?;
@@ -889,6 +899,7 @@ fn generated(options: Generated, scenario: Scenario) -> Result<(), String> {
     let mut metrics = json!({
         "harness_started_unix_s": harness_started_unix_s,
         "scenario": workload, "input_digest": input_digest,
+        "prefill_checkpoint_s": prefill_checkpoint_s,
         "events": events, "prefill_keys": prefill_keys, "offered": totals["events_offered"],
         "admitted": correctness["events"].as_u64().and_then(|n| n.checked_sub(prefill_keys)), "batches": batches,
         "build_s": build_s, "build": build_times, "setup_s": setup_s, "execution_s": execution_s,

@@ -388,8 +388,15 @@ performance is measured, never asserted: no test checks elapsed time.
   Concurrent rates divide new inputs (searchable ones for search) by time
   through each consumer's observed completion, excluding prefill from the
   numerator. Both positions must cover the same head. The last confirmed
-  stream sequence includes any discarded prefix. Retained message counts
-  describe only the part still in the stream. WAL bytes, full-page images
+  stream sequence includes any discarded prefix.
+  With nonzero `--prefill-keys` the disposable cluster checkpoints after
+  consuming the journal prefill. This makes first writes to existing pages
+  incur full-page images even in a short run. Use journal traffic in the
+  measured mix to revisit that key range. The checkpoint belongs to setup,
+  with its duration in `prefill_checkpoint_s`. Older runs without this field
+  did not force a checkpoint. The before and after snapshots include
+  pg_stat_checkpointer to identify further checkpoints during execution.
+  Retained message counts describe only the part still in the stream. WAL bytes, full-page images
   and syncs include background activity. Syncs per admission batch divide
   the WAL fsyncs across all backend types and contexts in PostgreSQL 18’s
   pg_stat_io by the measured admission batches. A missing, reset or
