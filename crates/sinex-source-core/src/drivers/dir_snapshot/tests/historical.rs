@@ -25,7 +25,7 @@ fn cursor(material: MaterialId, through: usize) -> Value {
 /// Saved memory for files whose facts came from file-bundle members, which
 /// record modification time and no change time.
 fn bundle_memory(files: &[(&str, &[u8], i128)], through: u64) -> std::sync::Arc<[u8]> {
-    let files = files
+    let files: FileMemory = files
         .iter()
         .map(|(path, bytes, modified)| {
             (
