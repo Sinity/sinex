@@ -23,8 +23,7 @@ use crate::{Error, Result};
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use sinex_model::event_types::library::FileCopy;
-use sinex_model::{Batch, EventId, EventPayload, OperationId};
+use sinex_model::{Batch, EventId, OperationId};
 use sinex_store::lifecycle::{self, Refusal, Step};
 use sinex_store::replay::{self, Diff};
 use sinex_store::{AdmissionContext, Blobs, DirtyKeys, Outcome};
@@ -916,7 +915,7 @@ pub(crate) async fn claim(mut connection: PgConnection) -> Result<AdmissionConte
     sinex_store::query::name_connection(&mut connection, "sinex.writer").await?;
     let mut context = AdmissionContext::claim(connection).await?;
     sinex_schema::kinds::require_bundled(&mut context).await?;
-    Ok(context.with_releasable_blob_kind(FileCopy::EVENT_TYPE))
+    Ok(context)
 }
 
 /// Run the writer until every handle is dropped. A failed batch is rolled back

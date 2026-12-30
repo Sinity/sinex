@@ -203,7 +203,6 @@ pub(crate) async fn admit(
     cache: &mut privacy::Cache,
     batch: &Batch,
     keys: &dyn DirtyKeys,
-    releasable_blob_kind: Option<&str>,
     replay_receipt: Option<i64>,
 ) -> Result<(
     Outcome,
@@ -351,9 +350,7 @@ pub(crate) async fn admit(
 
     // This batch owns the offered bytes even when classification suppresses
     // a reading. Kind evaluation, not producer metadata, supplies the names.
-    if let Some(kind) = releasable_blob_kind {
-        crate::lifecycle::respect_released_blobs(conn, kind, &mut events).await?;
-    }
+    crate::lifecycle::respect_released_blobs(conn, &mut events).await?;
     required_blobs.extend(
         events
             .iter()

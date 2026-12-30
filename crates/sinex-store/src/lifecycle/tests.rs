@@ -174,6 +174,53 @@ fn blob(n: u8) -> String {
     format!("blake3:{}", format!("{n:02x}").repeat(32))
 }
 
+#[devkit::test]
+async fn release_matches_the_exact_record_kind_and_digest_in_a_mixed_batch(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = context(&db).await;
+    let id = material(&mut conn, &blob(1)).await;
+    for (kind, digest) in [("example.first", blob(2)), ("example.second", blob(3))] {
+        sqlx::query!(
+            "INSERT INTO core.blobs(hash,size,status) VALUES ($1,3,'removed')",
+            digest
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "WITH op AS (
+                INSERT INTO core.operations(id,kind,actor,scope)
+                VALUES ($1,'release','test','{}') RETURNING id
+             )
+             INSERT INTO raw.owned_blob_releases(material_id,record_offset,output_index,event_type,blob,operation_id)
+             SELECT $2,0,0,$3,$4,id FROM op",
+            OperationId::new().0, id.0, kind, digest,
+        ).execute(&mut *conn).await.unwrap();
+    }
+    let offer = |kind: &str, offset| {
+        let mut event = reading("example", 1, 1, id, offset);
+        event.event_type = kind.into();
+        event.owned_blobs = [blob(2), blob(3)]
+            .into_iter()
+            .map(|blob| sinex_model::OwnedBlob { blob, size: 3 })
+            .collect();
+        event
+    };
+    let mut events = [
+        offer("example.second", 0),
+        offer("example.first", 0),
+        offer("example.first", 1),
+    ];
+    let original = events[0].owned_blobs.clone();
+    respect_released_blobs(&mut conn, &mut events)
+        .await
+        .unwrap();
+    assert_eq!(events[0].owned_blobs, original[..1]);
+    assert_eq!(events[1].owned_blobs, original[1..]);
+    assert_eq!(events[2].owned_blobs, original);
+}
+
 async fn operate(conn: &mut PgConnection, act: Act, scope: Scope, roots: i64) -> Ended {
     let op = begin(conn, act, "agent:test", scope).await.unwrap();
     drive_on(conn, &op, Progress::default(), roots, &NoDerivations)

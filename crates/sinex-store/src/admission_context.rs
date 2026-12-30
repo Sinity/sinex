@@ -12,7 +12,6 @@ pub struct AdmissionContext {
     connection: PgConnection,
     privacy: privacy::Cache,
     blobs: Option<crate::Blobs>,
-    releasable_blob_kind: Option<&'static str>,
     held: crate::HeldKeys,
 }
 
@@ -73,7 +72,6 @@ impl AdmissionContext {
             connection,
             privacy: privacy::Cache::new(key),
             blobs: None,
-            releasable_blob_kind: None,
             held: crate::HeldKeys::default(),
         })
     }
@@ -90,12 +88,6 @@ impl AdmissionContext {
         self
     }
 
-    /// The domain's kind with individually releasable owned bytes.
-    pub fn with_releasable_blob_kind(mut self, kind: &'static str) -> Self {
-        self.releasable_blob_kind = Some(kind);
-        self
-    }
-
     pub async fn connect(url: &str) -> Result<Self> {
         Self::claim(PgConnection::connect(url).await?).await
     }
@@ -107,7 +99,6 @@ impl AdmissionContext {
             committed: false,
             privacy: &mut self.privacy,
             blobs: self.blobs.clone(),
-            releasable_blob_kind: self.releasable_blob_kind,
             required_blobs: BTreeSet::new(),
             positioned: false,
             held: self.held.clone(),
@@ -139,7 +130,6 @@ pub struct AdmissionTransaction<'a> {
     committed: bool,
     privacy: &'a mut privacy::Cache,
     blobs: Option<crate::Blobs>,
-    releasable_blob_kind: Option<&'static str>,
     required_blobs: BTreeSet<String>,
     /// Whether this transaction already took a commit position.
     positioned: bool,
@@ -174,7 +164,6 @@ impl AdmissionTransaction<'_> {
             self.privacy,
             batch,
             keys,
-            self.releasable_blob_kind,
             replay_receipt,
         )
         .await?;

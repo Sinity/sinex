@@ -130,16 +130,15 @@ pub async fn owned_blob_removed(conn: &mut PgConnection, content: &str) -> Resul
 /// claim that digest again. A different record remains free to own the bytes.
 pub(crate) async fn respect_released_blobs(
     conn: &mut PgConnection,
-    kind: &str,
     events: &mut [Event],
 ) -> Result<()> {
     let (mut indices, mut materials, mut offsets, mut outputs, mut blobs) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for (index, event) in events
-        .iter()
-        .enumerate()
-        .filter(|(_, event)| event.event_type == kind)
-    {
+    let mut kinds = Vec::new();
+    for (index, event) in events.iter().enumerate() {
+        if event.owned_blobs.is_empty() {
+            continue;
+        }
         let Origin::Record {
             location,
             output_index,
@@ -156,7 +155,8 @@ pub(crate) async fn respect_released_blobs(
             outputs.push(i64::try_from(output_index).map_err(|error| {
                 Error::Invalid(format!("record output index exceeds bigint: {error}"))
             })?);
-            blobs.push(blob.blob.clone());
+            blobs.push(blob.blob.as_str());
+            kinds.push(event.event_type.as_str());
         }
     }
     if indices.is_empty() {
@@ -164,16 +164,15 @@ pub(crate) async fn respect_released_blobs(
     }
     let released = sqlx::query!(
         r#"SELECT offered.idx AS "idx!", released.blob FROM raw.owned_blob_releases released
-           JOIN unnest($1::bigint[], $2::uuid[], $3::bigint[], $4::bigint[], $5::text[])
-               AS offered(idx, material_id, record_offset, output_index, blob)
-             USING (material_id, record_offset, output_index, blob)
-           WHERE released.event_type = $6"#,
+           JOIN unnest($1::bigint[], $2::uuid[], $3::bigint[], $4::bigint[], $5::text[], $6::text[])
+               AS offered(idx, material_id, record_offset, output_index, blob, event_type)
+             USING (material_id, record_offset, output_index, event_type, blob)"#,
         &indices,
         &materials,
         &offsets,
         &outputs,
-        &blobs,
-        kind,
+        &blobs as &[&str],
+        &kinds as &[&str],
     )
     .fetch_all(conn)
     .await?;
