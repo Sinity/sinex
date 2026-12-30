@@ -48,7 +48,7 @@ impl SpoolReader {
         mode: Mode,
     ) -> Result<Option<Instant>, Error> {
         let publication = producer.publication();
-        let _publication = publication.enter().await;
+        let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
         let fault = |e: std::io::Error| Error::Local(format!("{}: {e}", binding.input.display()));
         let _seal = if mode == Mode::Drain && self.kind == Spool::Lines {
             Some(live_stream::close_for_drain(&binding.input).map_err(fault)?)
