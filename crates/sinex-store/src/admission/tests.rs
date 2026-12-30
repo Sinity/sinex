@@ -392,12 +392,8 @@ async fn a_dropped_record_gets_a_removed_reading_once(db: devkit::pg::TestDataba
     assert_eq!((again.admitted, again.replaced), (0, 0));
 }
 
-#[devkit::test]
-async fn events_and_progress_commit_together(db: devkit::pg::TestDatabase) {
-    let mut conn = crate::AdmissionContext::connect(&db.url(None))
-        .await
-        .unwrap();
-    let progress = |cursor: i64| SourceProgress {
+fn progress(cursor: i64) -> SourceProgress {
+    SourceProgress {
         source: None,
         host: None,
         data_keys: Vec::new(),
@@ -416,7 +412,56 @@ async fn events_and_progress_commit_together(db: devkit::pg::TestDatabase) {
         cursor: json!(cursor),
         carry: json!({}),
         memory: None,
-    };
+    }
+}
+
+#[devkit::test]
+async fn unchanged_position_fields_keep_their_external_storage(db: devkit::pg::TestDatabase) {
+    async fn chunks(conn: &mut PgConnection) -> (i64, i64, i64) {
+        sqlx::query_as(
+            "SELECT pg_column_toast_chunk_id(cursor)::bigint, pg_column_toast_chunk_id(carry)::bigint,
+                    committed_seq FROM raw.positions WHERE binding = 'b'",
+        )
+        .fetch_one(conn)
+        .await
+        .unwrap()
+    }
+
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut p = progress(0);
+    let values: Vec<_> = (0..8192).collect();
+    p.cursor = json!({"refs": values, "offset": 1.0});
+    p.carry = json!({"pending": values});
+    write::save_position(&mut conn, &p).await.unwrap();
+    let (cursor, carry, seq) = chunks(&mut conn).await;
+
+    let out = admit_one(&mut conn, &batch(vec![keyed("s", 1, 1, 1)])).await;
+    let head = out.commit_seq.unwrap().1;
+    assert!(head > seq);
+    write::save_position(&mut conn, &p).await.unwrap();
+    assert_eq!(chunks(&mut conn).await, (cursor, carry, head));
+
+    p.cursor["offset"] = json!(1);
+    write::save_position(&mut conn, &p).await.unwrap();
+    let (next, kept, _) = chunks(&mut conn).await;
+    assert_ne!(cursor, next);
+    assert_eq!(carry, kept);
+
+    p.carry = json!({});
+    write::save_position(&mut conn, &p).await.unwrap();
+    assert_eq!(
+        crate::positions::load(&mut conn, "b").await.unwrap(),
+        Some((p.cursor, p.carry))
+    );
+}
+
+#[devkit::test]
+async fn events_and_progress_commit_together(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
     let mut good = batch(vec![keyed("s", 1, 1, 1)]);
     good.kind = BatchKind::Source(Box::new(progress(10)));
     crate::fixtures::register(&mut conn, good.events())

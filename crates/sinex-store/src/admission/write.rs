@@ -311,9 +311,18 @@ pub(super) async fn save_position(
         sqlx::query_scalar!("SELECT value FROM core.counters WHERE name = 'commit_seq'")
             .fetch_one(&mut *conn)
             .await?;
+    // Keep an unchanged external value's TOAST pointer while advancing the
+    // checkpoint. Compare the stored spelling: jsonb equates 1 and 1.0,
+    // but a typed reader can distinguish them when it resumes.
     sqlx::query!(
-        r#"INSERT INTO raw.positions (binding, cursor, carry, committed_seq) VALUES ($1, $2, $3, $4)
-           ON CONFLICT (binding) DO UPDATE SET cursor = EXCLUDED.cursor, carry = EXCLUDED.carry,
+        r#"INSERT INTO raw.positions AS p (binding, cursor, carry, committed_seq) VALUES ($1, $2, $3, $4)
+           ON CONFLICT (binding) DO UPDATE SET
+             cursor = CASE WHEN pg_column_toast_chunk_id(p.cursor) IS NULL THEN EXCLUDED.cursor
+                           WHEN p.cursor::text COLLATE "C" = EXCLUDED.cursor::text THEN p.cursor
+                           ELSE EXCLUDED.cursor END,
+             carry = CASE WHEN pg_column_toast_chunk_id(p.carry) IS NULL THEN EXCLUDED.carry
+                          WHEN p.carry::text COLLATE "C" = EXCLUDED.carry::text THEN p.carry
+                          ELSE EXCLUDED.carry END,
              committed_seq = EXCLUDED.committed_seq, updated_at = now()"#,
         progress.binding,
         progress.cursor,

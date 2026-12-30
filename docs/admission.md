@@ -35,7 +35,7 @@ Replay commits each independent record range together with its progress, or roll
 - **Unstorable text is diagnosed, not truncated.** A payload string or object key containing NUL, which PostgreSQL text cannot hold, is a record failure `unstorable_character` naming the escaped JSON field pointer, never the value. Document text extraction drops NUL from interpreted text and titles; the material keeps its exact bytes.
 - **Cursors commit with what they cover** and never move past data that was neither admitted nor recorded as failed.
 - **A transient database or transport failure** is retryable with committed progress unchanged; it is never reported as a parse failure or as an empty success.
-- **An all-suppressed or empty poll** still saves its legitimate progress.
+- **An all-suppressed or empty poll** still saves its legitimate progress. When the cursor or parser carry is unchanged, PostgreSQL reuses its out-of-line storage while the checkpoint advances.
 - **An outside producer's content refusal** records a failure for each distinct record it can attribute, in the same transaction as the frame's refusal. A frame with no attributable record cannot advance the binding this way ([refusals](producers.md#refusals)).
 
 ## Commit log and positions
