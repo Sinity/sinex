@@ -318,9 +318,7 @@ async fn step(
         state.host.set_settings(settings);
         state.host.budget.per_hour = config.interrupt_budget_per_hour;
     }
-    sinex_store::query::initialize_calendar(&mut conn).await?;
-    let mut tx = conn.begin().await?;
-    sinex_store::query::read_one_snapshot(&mut tx).await?;
+    let mut tx = sinex_store::query::query_snapshot(&mut conn).await?;
     let seq = sinex_store::query::current_seq(&mut tx).await?;
     // Work the host policy holds that is already due (a snooze ended, a
     // forwarded firing for an earlier instant) is due now, never dropped.

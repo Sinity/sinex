@@ -43,9 +43,7 @@ impl Question {
         conn: &mut PgConnection,
         units: LifecycleUnits,
     ) -> Result<Population> {
-        initialize_calendar(conn).await?;
-        let mut tx = conn.begin().await?;
-        read_one_snapshot(&mut tx).await?;
+        let mut tx = query_snapshot(conn).await?;
         let mut context = self.context()?;
         context.catalog = Some(self.catalog(&mut tx).await?);
         let plan = sinex_query::template::bind(&self.template, &context)?;
@@ -64,9 +62,7 @@ impl Question {
         context: &Context,
         units: LifecycleUnits,
     ) -> Result<(Self, Population)> {
-        initialize_calendar(conn).await?;
-        let mut tx = conn.begin().await?;
-        read_one_snapshot(&mut tx).await?;
+        let mut tx = query_snapshot(conn).await?;
         let BoundQuestion {
             question,
             context,

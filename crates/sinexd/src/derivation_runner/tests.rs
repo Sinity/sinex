@@ -1139,6 +1139,12 @@ async fn per_event_position_advances_without_matching_events(db: devkit::pg::Tes
     w.admit(vec![focus("a", 0), focus("b", 10)]).await;
     let mut d = w.driver_with(vec![], vec![Box::new(Echo)]).await;
     d.catch_up().await.unwrap();
+    let calendar: bool =
+        sqlx::query_scalar("SELECT to_regclass('pg_temp.sinex_query_days') IS NOT NULL")
+            .fetch_one(&mut d.read)
+            .await
+            .unwrap();
+    assert!(!calendar, "event passes have no calendar query");
     let head = w
         .count("SELECT value FROM core.counters WHERE name = 'commit_seq'")
         .await;

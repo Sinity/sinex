@@ -31,7 +31,7 @@ pub mod read_sql;
 use crate::{Error, Result};
 use compile::Compiled;
 use compile::calendar::compile as compile_query;
-pub use compile::calendar::initialize as initialize_calendar;
+pub(crate) use compile::calendar::initialize as initialize_calendar;
 pub(crate) use compile::time_bound;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -558,6 +558,17 @@ enum ReadInput<'a> {
     Windows(&'a str, &'a [sinex_model::query_reply::QueryWindow]),
 }
 
+/// A calendar query needs its temporary schema before opening the read-only
+/// snapshot. Plain event reads only need the snapshot.
+pub async fn query_snapshot(
+    conn: &mut PgConnection,
+) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
+    initialize_calendar(conn).await?;
+    let mut tx = conn.begin().await?;
+    read_one_snapshot(&mut tx).await?;
+    Ok(tx)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_inner(
     conn: &mut PgConnection,
@@ -570,9 +581,7 @@ async fn run_inner(
     operation: Option<&sinex_model::query_definition::Template>,
     accepted: Option<&Question>,
 ) -> Result<selected::SelectedPage> {
-    initialize_calendar(conn).await?;
-    let mut tx = conn.begin().await?;
-    read_one_snapshot(&mut tx).await?;
+    let mut tx = query_snapshot(conn).await?;
     let selected = run_in_snapshot(
         &mut tx,
         question,

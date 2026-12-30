@@ -10,17 +10,24 @@ use std::{collections::BTreeMap, future::Future, pin::Pin};
 
 const BATCH: usize = 2048;
 
-pub async fn initialize(conn: &mut sqlx::PgConnection) -> Result<()> {
-    sqlx::query("CREATE TEMP TABLE IF NOT EXISTS sinex_query_days (setting text NOT NULL, ordinal bigint NOT NULL, day text NOT NULL, week text, weekday text NOT NULL, month text NOT NULL, year bigint NOT NULL, month_day text NOT NULL, week_from_ns numeric, month_from_ns numeric, from_ns numeric NOT NULL, until_ns numeric NOT NULL, PRIMARY KEY(setting,ordinal)) ON COMMIT PRESERVE ROWS").execute(&mut *conn).await?;
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS sinex_query_days_start ON sinex_query_days(setting,from_ns)",
+// Keep the schema on the connection. Only the snapshot that produced a
+// boundary can use it. Rollback undoes inserts and commit clears both tables.
+pub(crate) async fn initialize(conn: &mut sqlx::PgConnection) -> Result<()> {
+    sqlx::Executor::execute(
+        conn,
+        "CREATE TEMP TABLE IF NOT EXISTS sinex_query_days (
+            setting text NOT NULL, ordinal bigint NOT NULL, day text NOT NULL, week text,
+            weekday text NOT NULL, month text NOT NULL, year bigint NOT NULL,
+            month_day text NOT NULL, week_from_ns numeric, month_from_ns numeric,
+            from_ns numeric NOT NULL, until_ns numeric NOT NULL, PRIMARY KEY(setting,ordinal)
+         ) ON COMMIT DELETE ROWS;
+         CREATE INDEX IF NOT EXISTS sinex_query_days_start ON sinex_query_days(setting,from_ns);
+         CREATE TEMP TABLE IF NOT EXISTS sinex_query_offsets (
+            setting text NOT NULL, from_ns numeric NOT NULL, until_ns numeric NOT NULL,
+            offset_seconds integer NOT NULL, PRIMARY KEY(setting,from_ns)
+         ) ON COMMIT DELETE ROWS",
     )
-    .execute(&mut *conn)
     .await?;
-    sqlx::query("CREATE TEMP TABLE IF NOT EXISTS sinex_query_offsets (setting text NOT NULL, from_ns numeric NOT NULL, until_ns numeric NOT NULL, offset_seconds integer NOT NULL, PRIMARY KEY(setting,from_ns)) ON COMMIT PRESERVE ROWS").execute(&mut *conn).await?;
-    sqlx::query("TRUNCATE pg_temp.sinex_query_days, pg_temp.sinex_query_offsets")
-        .execute(conn)
-        .await?;
     Ok(())
 }
 

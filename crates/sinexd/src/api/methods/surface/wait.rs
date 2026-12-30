@@ -6,7 +6,6 @@ use ::signals::{
     RuleVersion, Wait, WaitEnd, WaitUntil,
 };
 use sinex_protocol::rows::Read;
-use sqlx::Connection;
 
 fn duration(text: &str) -> Result<Duration> {
     query_language::time::duration_ms(text)
@@ -89,9 +88,7 @@ impl Api {
             }
             let answer = {
                 let mut conn = self.acquire(caller).await?;
-                sinex_store::query::initialize_calendar(&mut conn).await?;
-                let mut tx = conn.begin().await?;
-                sinex_store::query::read_one_snapshot(&mut tx).await?;
+                let mut tx = sinex_store::query::query_snapshot(&mut conn).await?;
                 let position = sinex_store::query::current_seq(&mut tx).await?;
                 let answer = sinex_store::query::signals::evaluate(
                     &mut tx,

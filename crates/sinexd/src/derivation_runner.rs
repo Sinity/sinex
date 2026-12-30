@@ -840,7 +840,6 @@ impl DerivationRunner {
             }
             _ => stored,
         };
-        sinex_store::query::initialize_calendar(&mut self.read).await?;
         let mut snapshot = self.read.begin().await?;
         sinex_store::query::read_one_snapshot(&mut snapshot).await?;
         let read = sinex_store::admission::read_mark(&mut snapshot).await?;
@@ -1111,7 +1110,6 @@ impl DerivationRunner {
         let (spec, kind, version) =
             if let Some(d) = self.keyed.iter().find(|d| d.name() == name).cloned() {
                 let (keys, _) = self.find_keys(name, range).await?;
-                sinex_store::query::initialize_calendar(&mut self.read).await?;
                 for key in keys {
                     self.compare_key(d.as_ref(), &key, &env, &mut cmp).await?;
                 }
@@ -1750,7 +1748,6 @@ impl KeyComputation<'_> {
         if work.is_empty() {
             return Ok(());
         }
-        sinex_store::query::initialize_calendar(self.read).await?;
         let mut remaining: Vec<usize> = (0..work.len()).collect();
         while !remaining.is_empty() {
             let mut snapshot = self.read.begin().await?;

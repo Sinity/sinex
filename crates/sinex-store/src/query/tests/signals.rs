@@ -14,8 +14,10 @@ pub(super) async fn watch_query(
     context: &Context,
     seq: i64,
 ) -> crate::Result<crate::query::signals::WatchAnswer> {
+    // Some fixtures already own a transaction. Use a savepoint in those.
     crate::query::initialize_calendar(conn).await?;
-    crate::query::signals::evaluate(conn, text, context, seq, SOURCE).await
+    let mut tx = conn.begin().await?;
+    crate::query::signals::evaluate(&mut tx, text, context, seq, SOURCE).await
 }
 
 #[devkit::test]

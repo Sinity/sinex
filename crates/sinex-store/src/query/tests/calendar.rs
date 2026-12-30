@@ -114,9 +114,7 @@ async fn calendar_preparation_streams_more_than_two_batches_without_a_date_cap(
         .await
         .unwrap();
     sqlx::query("INSERT INTO core.runs(id,name,host,started_at) SELECT gen_random_uuid(),'calendar-batch','synthetic','2000-01-01T12:00:00Z'::timestamptz+i*interval '1 day' FROM generate_series(0,4112)i").execute(&mut conn).await.unwrap();
-    initialize_calendar(&mut conn).await.unwrap();
-    let mut tx = conn.begin().await.unwrap();
-    read_one_snapshot(&mut tx).await.unwrap();
+    let mut tx = query_snapshot(&mut conn).await.unwrap();
     sqlx::query("SET LOCAL work_mem='64kB'")
         .execute(&mut *tx)
         .await
@@ -146,7 +144,15 @@ async fn calendar_preparation_streams_more_than_two_batches_without_a_date_cap(
         .await
         .unwrap();
     assert_eq!(boundaries, 4113);
-    tx.rollback().await.unwrap();
+    tx.commit().await.unwrap();
+    let empty: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM pg_temp.sinex_query_days)
+            AND NOT EXISTS (SELECT FROM pg_temp.sinex_query_offsets)",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(empty, "calendar rows escaped their snapshot");
 }
 
 #[devkit::test]
