@@ -1407,21 +1407,24 @@ async fn a_replay_of_two_sequences_reports_no_spurious_removals(db: devkit::pg::
     std::fs::write(&path, ": 1:0;ls\n: 2:0;make\n").unwrap();
     ingest(&mut f.ctx, &path, &mut state).await;
     relink(&mut f.ctx.read_conn, false).await;
-    let applied = run(
-        &mut f.ctx.read_conn,
-        &f.ctx.blobs,
-        &f.ctx.writer,
-        options(whole_binding(), false),
-    )
-    .await
-    .unwrap();
-    assert_eq!(applied.sequences, 2);
-    assert_eq!(applied.diff.unchanged, 2);
-    assert!(
-        applied.diff.removed.is_empty(),
-        "{:?}",
-        applied.diff.removed
-    );
+    for compare in [true, false] {
+        let report = run(
+            &mut f.ctx.read_conn,
+            &f.ctx.blobs,
+            &f.ctx.writer,
+            options(whole_binding(), compare),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.sequences, 2);
+        assert_eq!(
+            report.diff,
+            replay::Diff {
+                unchanged: 2,
+                ..Default::default()
+            }
+        );
+    }
 }
 
 /// Where a part has two successors, each branch is replayed; none is

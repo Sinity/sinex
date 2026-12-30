@@ -801,6 +801,10 @@ async fn live_admission_between_replay_ranges_survives_restart(db: devkit::pg::T
     let (directory, mut context) = context(&db).await;
     let original = live_ids(&mut context.read_conn).await;
     let (operation, root, next, first) = start_replay(&mut context, whole_binding()).await;
+    let accepted = replay::scope_of(&mut context.read_conn, operation)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(next.material.0, root);
     assert_eq!(next.record_offset, b": 1:0;original-1\n".len() as u64);
     assert_eq!(
@@ -850,12 +854,16 @@ async fn live_admission_between_replay_ranges_survives_restart(db: devkit::pg::T
             .unwrap(),
         None
     );
-    assert_eq!(
-        replay::sequences_done(&mut context.read_conn, operation)
-            .await
-            .unwrap(),
-        [root]
-    );
+    for conn in [&mut context.read_conn, &mut second] {
+        assert_eq!(
+            replay::sequences_done(conn, operation).await.unwrap(),
+            [root]
+        );
+        assert_eq!(
+            replay::scope_of(conn, operation).await.unwrap().as_ref(),
+            Some(&accepted)
+        );
+    }
     let after = live_ids(&mut context.read_conn).await;
     assert_eq!(after.len(), 11);
     assert!(after.contains(&first));
