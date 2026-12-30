@@ -395,7 +395,8 @@ performance is measured, never asserted: no test checks elapsed time.
   Takeout readings. It replays the first generation, checking that every
   live record has one archived counterpart with the same material, location,
   hash, time, key and payload. It then derives and checks parent links.
-  Consumer catch-up after each phase measures a backlog.
+  The broker binds at the empty store before staging. Each phase restarts
+  the same stream and measures consumer catch-up from its prior checkpoint.
 - `bench query --mix 1,2,3,4 --events N` checks protected prefix and regex probes
   against counts from the numbered inputs. Its timings are database plans,
   excluding client and transport time.

@@ -18,6 +18,21 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
         .ok_or("pg_stat_statements is not available")?;
     save(&out, "settings.json", &measurements::settings(&cluster)?)?;
     save(&out, "environment.json", &measurements::environment(&out))?;
+    // A new confirmed stream starts at the current database head. Bind it
+    // before staging, then restart the same broker store for every phase.
+    // Otherwise an initial snapshot marker can never acknowledge this backlog.
+    let baseline = out.join("baseline");
+    fs::create_dir(&baseline).map_err(|e| e.to_string())?;
+    let initial = measurements::with_consumers(
+        &binary,
+        &cluster,
+        &baseline,
+        work.path(),
+        &[],
+        ConsumerCounts::all_new(0),
+        "6G",
+    )?;
+    save(&baseline, "result.json", &initial)?;
     let load = LoadMonitor::start()?;
     let started = Instant::now();
     let mut phases = Vec::new();
@@ -42,7 +57,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
         if changed {
             let id = query(
                 &cluster,
-                "SELECT to_jsonb(e.id::text) FROM core.events e WHERE event_type='video.watched' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id) ORDER BY commit_seq LIMIT 1",
+                "SELECT to_jsonb(e.id::text) FROM core.events e WHERE event_type='video.watched' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id) ORDER BY e.payload->>'url' LIMIT 1",
             )?;
             let output = Command::new(&binary)
                 .args([
@@ -157,12 +172,26 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
         )?;
         save(&phase, "result.json", &result)?;
         if changed {
-            let known = query(
+            // The first generated watch was explicitly archived before
+            // staging. It is new, so there is no live predecessor to inherit
+            // from. Verify the identity and all three fields for every watch.
+            let matching = query(
                 &cluster,
-                "SELECT count(*) FROM core.events e WHERE e.event_type='video.watched' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id) AND e.payload->>'title' IS NOT NULL AND e.payload->>'channel'='Synthetic channel'",
+                "WITH live AS (
+                    SELECT payload, row_number() OVER (ORDER BY payload->>'url') - 1 AS i
+                    FROM core.events e WHERE e.event_type='video.watched'
+                    AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)
+                )
+                SELECT count(*) FROM live
+                WHERE payload->>'url' = 'https://www.youtube.com/watch?v=synthetic' || lpad(to_hex(i),16,'0')
+                AND payload->>'title' IS NOT DISTINCT FROM CASE WHEN i > 0 THEN 'Synthetic video ' || i END
+                AND payload->>'channel' IS NOT DISTINCT FROM CASE WHEN i > 0 THEN 'Synthetic channel' END
+                AND payload->>'channel_url' IS NOT DISTINCT FROM CASE WHEN i > 0 THEN 'https://www.youtube.com/channel/synthetic' END",
             )?;
-            if known.as_u64() != Some(admitted) {
-                return Err("replacement lost known title or channel values".into());
+            if matching.as_u64() != Some(admitted) {
+                return Err(format!(
+                    "only {matching} of {admitted} watches have the expected identity and replacement fields"
+                ));
             }
         }
         phases.push(json!({"name": name, "result": result, "replay": replay, "consumers": consumers, "stages": measurements::stage_summary(&phase)?}));
