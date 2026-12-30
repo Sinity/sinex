@@ -951,3 +951,66 @@ impl WriterHandle {
         self.lifecycle_batch(operation, roots, None).await
     }
 }
+
+#[devkit::test]
+async fn failed_export_releases_only_its_fresh_hold(db: devkit::pg::TestDatabase) {
+    use sinex_store::backup;
+
+    let mut conn = claim(PgConnection::connect(&db.url(None)).await.unwrap())
+        .await
+        .unwrap();
+    let manual = OperationId::new();
+    backup::hold(&mut conn, manual, "operator").await.unwrap();
+    let socket = tempfile::tempdir().unwrap();
+    let unavailable = format!("postgresql:///fixture?host={}", socket.path().display());
+    let mut dirty = false;
+    let failed = OperationId::new();
+    let error = backup_snapshot(&mut conn, &unavailable, failed, "operator", &mut dirty)
+        .await
+        .err()
+        .expect("no exporter on the fixture socket");
+    assert!(matches!(error, WriteError::Unavailable(_)));
+    assert!(dirty);
+    assert!(
+        backup::get(&mut conn, failed)
+            .await
+            .unwrap()
+            .unwrap()
+            .released_at
+            .is_some()
+    );
+    dirty = false;
+    assert!(matches!(
+        backup_snapshot(&mut conn, &unavailable, manual, "operator", &mut dirty).await,
+        Err(WriteError::Refused(_))
+    ));
+    assert!(!dirty);
+    assert!(
+        backup::get(&mut conn, manual)
+            .await
+            .unwrap()
+            .unwrap()
+            .released_at
+            .is_none()
+    );
+
+    sqlx::query("ALTER TABLE core.backup_holds ADD CONSTRAINT fixture_refusal CHECK (released_at IS NULL) NOT VALID")
+        .execute(&mut *conn).await.unwrap();
+    let retained = OperationId::new();
+    let failure = backup_snapshot(&mut conn, &unavailable, retained, "operator", &mut dirty)
+        .await
+        .err()
+        .expect("release must be refused")
+        .to_string();
+    assert!(failure.contains(&error.to_string()), "{failure}");
+    assert!(failure.contains(&retained.to_string()), "{failure}");
+    assert!(!dirty);
+    assert!(
+        backup::get(&mut conn, retained)
+            .await
+            .unwrap()
+            .unwrap()
+            .released_at
+            .is_none()
+    );
+}

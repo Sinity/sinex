@@ -13,7 +13,7 @@ use sqlx::PgPool;
 
 mod analysis;
 mod backup;
-pub(crate) use backup::StartedBackup;
+pub(crate) use backup::{StartedBackup, abandon_snapshot};
 mod forecast;
 mod fusion;
 mod kinds;

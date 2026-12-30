@@ -280,8 +280,10 @@ pub async fn hold(conn: &mut PgConnection, id: OperationId, actor: &str) -> Resu
     // Whole prefixes are protected, including existing holes and deleting extents.
     sqlx::query!("INSERT INTO core.backup_segments(hold_id,segment,committed_end) SELECT $1,segment,committed_end FROM core.blob_segments",id.0).execute(&mut *tx).await?;
 
+    // A readback failure must still be able to roll back this hold.
+    let hold = get(&mut tx, id).await?.expect("hold just inserted");
     tx.commit().await?;
-    Ok((get(conn, id).await?.expect("hold just committed"), true))
+    Ok((hold, true))
 }
 
 /// Release is an operation, not expiry. Every other open hold still protects its prefix.

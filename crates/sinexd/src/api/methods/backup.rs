@@ -25,6 +25,28 @@ async fn release_producers(paused: &[(usize, sinex_transport::backup::PausedProd
     }
 }
 
+/// Only for a snapshot whose copy job definitely did not reach the client.
+pub(crate) async fn abandon_snapshot(
+    snapshot: sinex_store::backup::Snapshot,
+    writer: &crate::writer::WriterHandle,
+    actor: &str,
+) -> String {
+    let hold = snapshot.hold.id;
+    // End the snapshot transaction before asking the writer to release
+    // the hold. A close failure must not skip the release attempt.
+    let close = snapshot.close().await;
+    let released = match writer.backup_release(hold, actor).await {
+        Ok(_) => format!("backup hold {hold} released"),
+        Err(error) => {
+            format!("backup hold {hold} remains open; releasing it failed: {error}")
+        }
+    };
+    match close {
+        Ok(()) => released,
+        Err(error) => format!("closing the snapshot failed: {error}; {released}"),
+    }
+}
+
 impl Api {
     pub(super) async fn backup(
         &self,
@@ -218,23 +240,7 @@ impl Api {
             "sinexd backup {hold}: core snapshot ready after {:?}; acquiring producer files",
             paused_at.elapsed()
         );
-        // A failed attempt releases its own hold: nothing it wrote is a
-        // usable copy, and an open hold keeps segment prefixes protected.
-        let release = |snapshot: sinex_store::backup::Snapshot| async move {
-            // End the snapshot transaction before asking the writer to release
-            // the hold. A close failure must not skip the release attempt.
-            let close = snapshot.close().await;
-            let released = match writer.backup_release(hold, caller.actor).await {
-                Ok(_) => format!("backup hold {hold} released"),
-                Err(error) => {
-                    format!("backup hold {hold} remains open; releasing it failed: {error}")
-                }
-            };
-            match close {
-                Ok(()) => released,
-                Err(error) => format!("closing the snapshot failed: {error}; {released}"),
-            }
-        };
+        let release = |snapshot| abandon_snapshot(snapshot, writer, caller.actor);
         if let Err(error) = crate::backup::record_boundary(&output, &snapshot.hold) {
             release_producers(&paused).await;
             return Err(error.with_note(release(snapshot).await));
@@ -291,11 +297,15 @@ impl Api {
         };
         producer_snapshots.extend(acquired);
         producer_snapshots.push(local);
+        let database_url = match crate::backup::split_password(snapshot.database_url()) {
+            Ok(connection) => connection.public,
+            Err(error) => return Err(error.with_note(release(snapshot).await)),
+        };
         let job = sinex_model::backup::CopyJob {
             boundary: snapshot.hold.clone(),
             snapshot: snapshot.exported.clone(),
             database: snapshot.database.clone(),
-            database_url: crate::backup::split_password(snapshot.database_url())?.public,
+            database_url,
             store: self.blobs.root().display().to_string(),
             output: output.display().to_string(),
             source_revision: revision.into(),

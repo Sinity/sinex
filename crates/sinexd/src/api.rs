@@ -644,19 +644,28 @@ async fn backup_prepare(
                 started = &mut preparing => started,
             }?;
             let methods::StartedBackup { snapshot, job } = started;
-            let description = serde_json::to_string(&job).expect("a backup copy job serializes");
-            if tx.send(Ok(Event::default().event("snapshot").data(description))).await.is_ok() {
-                tokio::select! {
-                    () = tx.closed() => {}
-                    _ = stopped(stop.clone()) => {
-                        // The ordinary client stops and reaps its copy before
-                        // closing this stream. This is the existing error event.
-                        let failure = command_surface::Failure::new(command_surface::FailureKind::Cancelled,
-                            "the daemon is stopping the backup copy");
-                        let failure = serde_json::to_string(&failure).expect("failure serializes");
-                        if tx.send(Ok(Event::default().event("error").data(failure))).await.is_ok() {
-                            tx.closed().await;
-                        }
+            let description = match serde_json::to_string(&job) {
+                Ok(description) => description,
+                Err(error) => return Err(Error::internal(error).with_note(
+                    methods::abandon_snapshot(snapshot, &writer, caller.actor).await
+                )),
+            };
+            if tx.send(Ok(Event::default().event("snapshot").data(description))).await.is_err() {
+                return Err(Error::internal("backup client disconnected before snapshot handoff")
+                    .with_note(methods::abandon_snapshot(snapshot, &writer, caller.actor).await));
+            }
+            // Once queued, the client may have the job. A disconnect cannot
+            // tell us whether it has begun copying protected segments.
+            tokio::select! {
+                () = tx.closed() => {}
+                _ = stopped(stop.clone()) => {
+                    // The ordinary client stops and reaps its copy before
+                    // closing this stream. This is the existing error event.
+                    let failure = command_surface::Failure::new(command_surface::FailureKind::Cancelled,
+                        "the daemon is stopping the backup copy");
+                    let failure = serde_json::to_string(&failure).expect("failure serializes");
+                    if tx.send(Ok(Event::default().event("error").data(failure))).await.is_ok() {
+                        tx.closed().await;
                     }
                 }
             }

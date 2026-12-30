@@ -928,7 +928,14 @@ pub(crate) async fn run_notifying(
             } => {
                 answer!(
                     reply,
-                    backup_snapshot(&mut connection, &url, operation, &actor).await
+                    backup_snapshot(
+                        &mut connection,
+                        &url,
+                        operation,
+                        &actor,
+                        &mut released_punches
+                    )
+                    .await
                 );
             }
             WriterJob::BackupRelease {
@@ -1498,6 +1505,7 @@ async fn backup_snapshot(
     url: &str,
     operation: OperationId,
     actor: &str,
+    released_punches: &mut bool,
 ) -> Result<sinex_store::backup::Snapshot, WriteError> {
     let (hold, created) = sinex_store::backup::hold(connection, operation, actor).await?;
     if !created {
@@ -1505,6 +1513,31 @@ async fn backup_snapshot(
             "a fresh exported snapshot needs a fresh backup operation".into(),
         ));
     }
+    match export_snapshot(url, hold).await {
+        Ok(snapshot) => Ok(snapshot),
+        Err(error) => {
+            // Only a freshly committed hold reaches this point. No client
+            // could have received a job for it, so no client can release it.
+            match sinex_store::backup::release(connection, operation, OperationId::new(), actor)
+                .await
+            {
+                Ok(_) => {
+                    *released_punches = true;
+                    Err(error)
+                }
+                Err(cleanup) => Err(WriteError::Internal(format!(
+                    "{error}; could not confirm release of backup hold {operation}: {cleanup}"
+                ))),
+            }
+        }
+    }
+}
+
+async fn export_snapshot(
+    url: &str,
+    hold: sinex_model::backup::Hold,
+) -> Result<sinex_store::backup::Snapshot, WriteError> {
+    let operation = hold.id;
     // No queued write advances the boundary before the exporting transaction opens.
     let options = url
         .parse::<sqlx::postgres::PgConnectOptions>()
