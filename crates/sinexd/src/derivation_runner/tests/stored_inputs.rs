@@ -38,9 +38,7 @@ impl Keyed for ByLabel {
     fn keys_for(&self, input: &KeyView<'_>, _: &Env) -> Vec<Self::Key> {
         vec![json!({"label": input.payload["label"]})]
     }
-    fn stores_inputs(&self, _: &Self::Key) -> bool {
-        true
-    }
+    const STORE_ALL_INPUTS: bool = true;
     fn inputs(&self, _: &Self::Key, _: &Env) -> Option<InputQuery> {
         None
     }
@@ -75,6 +73,109 @@ async fn by_label(w: &World) -> Vec<String> {
         .collect();
     fused.sort();
     fused
+}
+
+#[devkit::test]
+async fn paused_comparison_covers_untimed_members_and_new_arrivals(db: devkit::pg::TestDatabase) {
+    let labels: Vec<Arc<dyn AnyKeyed>> = vec![Arc::new(ByLabel)];
+    let settings = TimeSettings::new("Europe/Warsaw", 4, 0).unwrap();
+    let paused = Keys::new(&labels, settings.clone()).defer_unselected(&[], &[]);
+    let w = World::with_registered(db, paused, None).await;
+    w.admit(vec![
+        entry("x", "old", 1),
+        entry_at("x", "now", 2, Some(at(0))),
+    ])
+    .await;
+    let catalog = Catalog {
+        keyed: labels,
+        per_event: vec![],
+        readers_stop: Default::default(),
+    };
+    let pool = sqlx::PgPool::connect(&w.url).await.unwrap();
+    let mut driver = DerivationRunner::for_one(
+        crate::request_deadline::acquire(&pool).await.unwrap(),
+        w.handle.clone(),
+        ByLabel::NAME,
+        "test",
+        &catalog,
+        settings,
+        crate::build_identity::current().unwrap(),
+    )
+    .await
+    .unwrap();
+    let range = derivations::InputTimes::Between(at(-1), at(1));
+    let comparison = driver.compare(ByLabel::NAME, Some(range), 1).await.unwrap();
+    assert_eq!(comparison.added, 1);
+    assert_eq!(w.count("SELECT count(*) FROM derivation.inputs").await, 2);
+    assert_eq!(
+        registry::selected(&mut driver.read, ByLabel::NAME)
+            .await
+            .unwrap(),
+        None
+    );
+    w.admit(vec![entry("x", "later", 3)]).await;
+    assert_eq!(w.count("SELECT count(*) FROM derivation.inputs").await, 3);
+    let full = driver.compare(ByLabel::NAME, None, 1).await.unwrap();
+    driver
+        .switch(ByLabel::NAME, full.id.unwrap(), "test")
+        .await
+        .unwrap();
+    assert!(by_label(&w).await.is_empty());
+    assert_eq!(
+        registry::selected(&mut driver.read, ByLabel::NAME)
+            .await
+            .unwrap(),
+        Some(1)
+    );
+}
+
+#[devkit::test]
+async fn first_selection_seeds_paused_inputs_before_a_ranged_read(db: devkit::pg::TestDatabase) {
+    let labels: Vec<Arc<dyn AnyKeyed>> = vec![Arc::new(ByLabel)];
+    let settings = TimeSettings::new("Europe/Warsaw", 4, 0).unwrap();
+    let paused = Keys::new(&labels, settings.clone()).defer_unselected(&[], &[]);
+    let w = World::with_registered(db, paused, None).await;
+    let archived = entry("x", "restored", 3);
+    w.admit(vec![
+        entry("x", "untimed", 1),
+        entry_at("x", "recent", 2, Some(at(0))),
+        archived.clone(),
+    ])
+    .await;
+    w.moved(Act::Archive, vec![archived.id]).await;
+    assert_eq!(w.count("SELECT count(*) FROM derivation.inputs").await, 0);
+    assert_eq!(w.count("SELECT count(*) FROM derivation.dirty").await, 1);
+    let World {
+        _db: db,
+        handle,
+        _writer: writer,
+        ..
+    } = w;
+    drop(handle);
+    writer.await.unwrap().unwrap();
+
+    let active = Keys::new(&labels, settings.clone()).defer_unselected(&labels, &[]);
+    let w = World::with_registered(db, active, None).await;
+    let mut d = w.driver_with(vec![Box::new(ByLabel)], vec![]).await;
+    assert_eq!(w.count("SELECT count(*) FROM derivation.inputs").await, 2);
+    d.recompute_all(
+        ByLabel::NAME,
+        Some(derivations::InputTimes::Between(at(-1), at(1))),
+    )
+    .await
+    .unwrap();
+    d.catch_up().await.unwrap();
+    assert_eq!(by_label(&w).await, ["x=recent/untimed"]);
+    w.moved(Act::Restore, vec![archived.id]).await;
+    d.catch_up().await.unwrap();
+    assert_eq!(by_label(&w).await, ["x=recent/restored/untimed"]);
+    let selected = registry::selected_derivations(&mut d.read).await.unwrap();
+    let paused = Keys::new(&labels, settings).defer_unselected(&[], &selected);
+    assert!(sinex_store::DirtyKeys::stores_inputs(
+        &paused,
+        ByLabel::NAME,
+        &json!({"label":"x"})
+    ));
 }
 
 #[devkit::test]

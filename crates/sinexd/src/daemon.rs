@@ -368,7 +368,11 @@ async fn serve(
     // Admission marks the keys of every keyed derivation the build has,
     // running or not. A derivation turned off is paused: its marks wait, and
     // it computes them when it runs again.
-    let dirty_keys = Arc::new(Registered::new(&catalog.keyed, time_settings.clone()));
+    let selected = sinex_store::registry::selected_derivations(&mut writer_conn).await?;
+    let dirty_keys = Arc::new(
+        Registered::new(&catalog.keyed, time_settings.clone())
+            .defer_unselected(&active_derivations.keyed, &selected),
+    );
     let url = o.database.clone();
     let writer_store = blobs.clone();
     tasks.spawn("writer", async move {

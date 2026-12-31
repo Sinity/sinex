@@ -228,6 +228,7 @@ impl Catalog {
 }
 
 pub(crate) struct DerivationRunner {
+    first_selections: Vec<Derivation>,
     keyed: Vec<Arc<dyn AnyKeyed>>,
     per_event: Vec<Arc<dyn AnyPerEvent>>,
     /// The content store, for per-event derivations that read stored bytes.
@@ -323,6 +324,7 @@ impl DerivationRunner {
         let mut runner = Self {
             keyed,
             per_event,
+            first_selections: Vec::new(),
             bytes: EventBytes::default(),
             ranks,
             clock: None,
@@ -337,14 +339,38 @@ impl DerivationRunner {
             counts: BTreeMap::new(),
             published,
         };
-        for d in &catalog {
-            registry::register_derivation(&mut runner.read, d).await?;
+        for d in catalog {
+            if runner.needs_history(&d.name).await? {
+                runner.first_selections.push(d);
+            } else {
+                registry::register_derivation(&mut runner.read, &d).await?;
+            }
         }
         runner
             .archive_removed_derivation_outputs(built_names)
             .await?;
         runner.finish_switches(None).await?;
         Ok(runner)
+    }
+
+    async fn needs_history(&mut self, name: &str) -> Result<bool> {
+        Ok(self
+            .keyed
+            .iter()
+            .any(|k| k.name() == name && k.stores_all_inputs())
+            && registry::selected(&mut self.read, name).await?.is_none())
+    }
+
+    /// The active writer already collects new memberships. Fill older ones
+    /// while serving, before the first pass. Interrupted fills leave no
+    /// selection so a restart repeats the idempotent inserts.
+    pub(crate) async fn select_first_inputs(&mut self) -> Result<()> {
+        while let Some(d) = self.first_selections.pop() {
+            let name = d.name.clone();
+            self.find_keys(&name, None).await?;
+            registry::register_derivation(&mut self.read, &d).await?;
+        }
+        Ok(())
     }
 
     /// Archive, through the lifecycle, the outputs of every registered
@@ -548,6 +574,7 @@ impl DerivationRunner {
         Ok(Self {
             keyed,
             per_event,
+            first_selections: Vec::new(),
             bytes: EventBytes::default(),
             ranks: BTreeMap::new(),
             clock: None,
@@ -1067,6 +1094,7 @@ impl DerivationRunner {
 
     /// Run passes until one does no work.
     pub(crate) async fn catch_up(&mut self) -> Result<()> {
+        self.select_first_inputs().await?;
         self.settle_recomputes().await?;
         while self.pass().await? > 0 {}
         Ok(())
@@ -1088,6 +1116,7 @@ impl DerivationRunner {
         }
         // Settled here rather than at start: finding every key reads whole
         // histories, and the daemon serves and admits meanwhile.
+        self.select_first_inputs().await?;
         self.settle_recomputes().await?;
         loop {
             if *stop.borrow() || stop.has_changed().is_err() {
@@ -1123,6 +1152,14 @@ impl DerivationRunner {
         range: Option<derivations::InputTimes>,
         examples: usize,
     ) -> Result<Comparison> {
+        // The command catalog includes paused producers. A ranged comparison
+        // still reads the complete list for each key in the range.
+        if self.needs_history(name).await? {
+            self.writer.begin_storing_inputs(name).await?;
+            if range.is_some() {
+                self.find_keys(name, None).await?;
+            }
+        }
         let mut cmp = Comparison {
             limit: examples,
             ..Comparison::default()
@@ -1235,9 +1272,18 @@ impl DerivationRunner {
             outputs: outputs.iter().map(|kind| (*kind).to_owned()).collect(),
             kind: kind.into(),
         };
+        // A comparison can predate a restart. Establish the writer boundary
+        // again before discovering the history this selection will use.
+        let seed = self.needs_history(name).await?;
+        if seed {
+            self.writer.begin_storing_inputs(name).await?;
+        }
         let keys = if kind == "keyed" && history == sinex_model::DerivationHistory::Recompute {
             self.find_keys(name, None).await?.0
         } else {
+            if seed {
+                self.find_keys(name, None).await?;
+            }
             vec![]
         };
         let total = keys.len();

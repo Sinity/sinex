@@ -173,6 +173,7 @@ pub(crate) enum ReplayMode {
 type Reply<T> = oneshot::Sender<Result<T, WriteError>>;
 
 enum WriterJob {
+    BeginStoringInputs(String, Reply<()>),
     Admit(Box<Admit>, Reply<BatchResult>),
     BeginRequest(NewRequest, Reply<sinex_store::requests::Accepted>),
     FinishRequest(OperationId, bool, Reply<()>),
@@ -500,6 +501,14 @@ impl WriterHandle {
         .await
     }
 
+    /// After this acknowledgement all later admissions maintain the list.
+    pub(crate) async fn begin_storing_inputs(&self, name: &str) -> Result<(), WriteError> {
+        self.ask(Priority::Derived, |reply| {
+            WriterJob::BeginStoringInputs(name.to_owned(), reply)
+        })
+        .await
+    }
+
     /// Commit a stage update, including any new material and its extents.
     pub(crate) async fn stage(&self, write: StageWrite) -> Result<(), WriteError> {
         self.ask(Priority::Derived, |reply| WriterJob::Stage(write, reply))
@@ -790,6 +799,10 @@ pub(crate) async fn run_notifying(
             }};
         }
         match job.work {
+            WriterJob::BeginStoringInputs(name, reply) => {
+                keys.begin_storing_inputs(&name);
+                answer!(reply, Ok(()));
+            }
             WriterJob::FinishRequest(operation, failed, reply) => {
                 let result: Result<_, WriteError> = async {
                     let mut tx = connection.begin().await?;

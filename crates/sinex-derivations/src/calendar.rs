@@ -176,9 +176,7 @@ impl Keyed for Instances {
     /// Every reading of the series is named by its calendar and UID, so the
     /// store keeps the series' readings by event ID: a cancellation without
     /// `DTSTART` has no time, and a time window would never read it.
-    fn stores_inputs(&self, _: &Self::Key) -> bool {
-        true
-    }
+    const STORE_ALL_INPUTS: bool = true;
 
     fn inputs(&self, _: &Self::Key, _: &Env) -> Option<InputQuery> {
         None

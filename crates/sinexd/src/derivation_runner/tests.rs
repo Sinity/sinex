@@ -35,7 +35,10 @@ impl DerivationRunner {
             .unwrap()
             .built_names();
         built.extend(active.names());
-        Self::start(read, writer, active, &built, host, time_settings, build).await
+        let mut runner =
+            Self::start(read, writer, active, &built, host, time_settings, build).await?;
+        runner.select_first_inputs().await?;
+        Ok(runner)
     }
 }
 

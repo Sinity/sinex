@@ -26,9 +26,7 @@ impl Keyed for Screens {
             .collect()
     }
 
-    fn stores_inputs(&self, _: &Self::Key) -> bool {
-        true
-    }
+    const STORE_ALL_INPUTS: bool = true;
 
     fn inputs(&self, _: &Self::Key, _: &Env) -> Option<InputQuery> {
         None

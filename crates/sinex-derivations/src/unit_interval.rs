@@ -192,9 +192,7 @@ impl Keyed for UnitIntervals {
         }
     }
 
-    fn stores_inputs(&self, _: &Self::Key) -> bool {
-        true
-    }
+    const STORE_ALL_INPUTS: bool = true;
 
     /// What no unit event names a scope for: the boots of its host among
     /// its runs and the first after them, which fences a run left open.

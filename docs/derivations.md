@@ -50,6 +50,18 @@ A supplied daemon configuration names every built derivation explicitly as enabl
 
 A derivation turned off is paused, not absent. Admission marks the keys of every keyed derivation the build has, whether the runner computes it or not, so the keys whose inputs arrive while a derivation is off wait as dirty keys and are computed when it runs again. Keeping those keys preserves exactly which work to resume, including changes to old inputs. A status or telemetry sample counts pending keys and finds their oldest position in one pass over the queue. Its cost grows with the total number of pending keys, including paused work. A per-event derivation resumes from its saved position.
 
+When a disabled producer has never been selected and every key uses a
+stored input list, admission still marks its keys but omits the per-event
+list entries. Before its first selection the writer begins maintaining the
+lists and the runner fills them from live history, including untimed records.
+Selection commits only after that fill. An interruption repeats idempotent
+inserts. Later restores add their memberships through ordinary admission.
+A previously selected producer keeps its lists current even while paused.
+A direct comparison of an unselected producer also asks the writer to start
+maintaining its lists for the rest of that daemon run. Even a ranged
+comparison fills the whole list first. A switch repeats discovery because
+the daemon could have restarted since the comparison.
+
 Registration is validated at start. Unknown types, dependency cycles and unimplemented operations refuse to start the runner, naming the derivation and the reason. Derivations run in dependency order.
 
 **Outputs of removed derivations are archived.** When the daemon starts, every registered derivation the build no longer has has its readings archived by one lifecycle operation (actor `sinex`), before new outputs are computed, and its registration ends with its saved position, dirty keys, refusals, stored inputs and recorded reads. This happens once: `undo` reverses the archive, and a later start leaves it reversed. A derivation turned off by configuration is still in the build and keeps its readings. Nothing is deleted.

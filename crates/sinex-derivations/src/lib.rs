@@ -157,8 +157,10 @@ pub trait Keyed: Send + Sync {
     /// key for (a neighbour of a rare kind). A key selected by a payload
     /// field rather than a time window declares this: events are not
     /// reachable by payload field.
+    const STORE_ALL_INPUTS: bool = false;
+
     fn stores_inputs(&self, _: &Self::Key) -> bool {
-        false
+        Self::STORE_ALL_INPUTS
     }
     fn reads_type(&self, event_type: &str) -> bool {
         Self::INPUTS.contains(&event_type)
@@ -290,6 +292,11 @@ pub trait AnyKeyed: Send + Sync {
     fn context(&self) -> Option<Context<Value>> {
         None
     }
+    /// Every key uses stored membership, reconstructible by whole-history
+    /// discovery before first selection. Mixed key shapes remain eager.
+    fn stores_all_inputs(&self) -> bool {
+        false
+    }
     fn stores_inputs(&self, _: &Value) -> bool {
         false
     }
@@ -345,6 +352,9 @@ impl<K: Keyed> AnyKeyed for K {
                     .map_or_else(|_| Vec::new(), |key| K::CONTEXT.unwrap()(&key, inputs, env))
             }) as Context<Value>
         })
+    }
+    fn stores_all_inputs(&self) -> bool {
+        K::STORE_ALL_INPUTS
     }
     fn stores_inputs(&self, key: &Value) -> bool {
         serde_json::from_value::<K::Key>(key.clone())

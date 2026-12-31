@@ -61,6 +61,9 @@ pub trait DirtyKeys: Send + Sync {
     /// Every registered producer target for this input. Neighbour selection
     /// does not restrict this mapping to the producer that offered a window.
     fn keys(&self, event: &KeyInput<'_>) -> Vec<(String, Value)>;
+    /// The writer begins maintaining a previously deferred list before a
+    /// command discovers its history. Eager implementations have no work.
+    fn begin_storing_inputs(&self, _derivation: &str) {}
     /// Whether the store keeps the events `keys` names this key for, because
     /// the derivation reads the key by that list.
     fn stores_inputs(&self, _derivation: &str, _key: &Value) -> bool {

@@ -223,6 +223,7 @@ async fn local_runner(
         build_identity::current()?,
     )
     .await?;
+    runner.select_first_inputs().await?;
     if let Some(blobs) = blobs {
         runner = runner.with_blobs(blobs);
     }

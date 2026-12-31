@@ -16,11 +16,13 @@ use sinex_model::time_settings::TimeSettings;
 use sinex_store::{DirtyKeys, KeyInput};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) struct Registered {
     by_input: HashMap<&'static str, Vec<Arc<dyn AnyKeyed>>>,
     by_name: HashMap<&'static str, Arc<dyn AnyKeyed>>,
     time_settings: TimeSettings,
+    deferred: HashMap<&'static str, AtomicBool>,
 }
 
 impl Registered {
@@ -45,7 +47,28 @@ impl Registered {
             by_input,
             by_name,
             time_settings,
+            deferred: Default::default(),
         }
+    }
+
+    /// Keep marking every key. An unselected, disabled producer has no
+    /// reader for its membership list until the first full discovery.
+    pub(crate) fn defer_unselected(
+        mut self,
+        active: &[Arc<dyn AnyKeyed>],
+        selected: &[(String, i64)],
+    ) -> Self {
+        self.deferred = self
+            .by_name
+            .values()
+            .filter(|d| {
+                d.stores_all_inputs()
+                    && !active.iter().any(|a| a.name() == d.name())
+                    && !selected.iter().any(|(name, _)| name == d.name())
+            })
+            .map(|d| (d.name(), AtomicBool::new(true)))
+            .collect();
+        self
     }
 
     fn collect<I: IntoIterator>(
@@ -81,10 +104,20 @@ impl DirtyKeys for Registered {
                 .map(move |key| (name.to_owned(), key))
         })
     }
+    fn begin_storing_inputs(&self, derivation: &str) {
+        if let Some(deferred) = self.deferred.get(derivation) {
+            deferred.store(false, Ordering::Relaxed);
+        }
+    }
     fn stores_inputs(&self, derivation: &str, key: &Value) -> bool {
-        self.by_name
+        !self
+            .deferred
             .get(derivation)
-            .is_some_and(|d| d.stores_inputs(key))
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            && self
+                .by_name
+                .get(derivation)
+                .is_some_and(|d| d.stores_inputs(key))
     }
     fn computes(&self, derivation: &str) -> bool {
         self.by_name.contains_key(derivation)
