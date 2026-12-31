@@ -379,3 +379,53 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
     assert_eq!(guarded.total, 128);
     set_grants(&mut conn, "").await.unwrap();
 }
+
+#[devkit::test]
+async fn mandatory_words_intersect_events_without_changing_the_rank_piece(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = admit_commands(
+        &mut conn,
+        &[("unrelated", "/one"), ("unrelated other", "/two")],
+    )
+    .await;
+    catch_up_search_text(&mut conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO core.search_text(event_id,part,text)
+        VALUES ($1,0,'unrelated'),($1,1,'needle'),($1,2,'needle')
+        ON CONFLICT(event_id,part) DO UPDATE SET text=excluded.text",
+    )
+    .bind(ids[0].0)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let query = "events where unrelated AND needle | fields id";
+    search_index(&mut conn, query, "search_text_tsv").await;
+    for (text, highlighted) in [
+        (
+            "events where unrelated AND needle | fields id,snippet",
+            "[unrelated]",
+        ),
+        (
+            "events where needle AND unrelated | fields id,snippet",
+            "[needle]",
+        ),
+        (
+            "events where unrelated | where needle | fields id,snippet",
+            "[unrelated]",
+        ),
+    ] {
+        let answer = ask(&mut conn, text).await;
+        assert_eq!(answer.total, 1, "{text}");
+        assert_eq!(answer.rows[0]["id"], serde_json::json!(ids[0].0));
+        assert!(
+            answer.rows[0]["snippet"]
+                .as_str()
+                .unwrap()
+                .contains(highlighted)
+        );
+    }
+}

@@ -299,7 +299,7 @@ sinex 'commands where when in last 7d | group by day(when), cwd | count | fill |
 
 Date functions use the same shared `DaySetting` as recall and stored day products, keeping nanoseconds, including seconds in the day start. `hour()` names the local clock hour, from 0 to 23; both occurrences of a repeated autumn hour have the same number. Hourly `fill` lists only the distinct clock numbers that occurred in the requested interval.
 
-A word or phrase predicate narrows the rows read without changing the answer: the full predicate and class visibility still apply, including historical visibility, and ranking, snippets and ordering use the same selected events. A word under `OR` or `NOT` alone cannot narrow the read, and filters after a limit or grouping keep their position.
+A word or phrase predicate narrows the rows read without changing the answer: the full predicate and class visibility still apply, including historical visibility, and ranking, snippets and ordering use the same selected events. Required words can occur in different pieces of the same event. PostgreSQL can start with the more selective word and intersect event IDs. The first required predicate still determines the pieces eligible for ranking and snippets. A word under `OR` or `NOT` alone cannot narrow the read, and filters after a limit or grouping keep their position.
 
 ## Read context, paging and budgets
 

@@ -46,16 +46,15 @@ pub(crate) struct Compiled {
 }
 
 // Only conjunctions make a word predicate necessary for every selected row.
-fn required_words(filter: &Expr) -> Option<&Words> {
+fn required_words<'a>(filter: &'a Expr, out: &mut Vec<&'a Words>) {
     let mut remaining = vec![filter];
     while let Some(filter) = remaining.pop() {
         match filter {
-            Expr::Words(words) => return Some(words),
+            Expr::Words(words) => out.push(words),
             Expr::And(items) => remaining.extend(items.iter().rev()),
             _ => {}
         }
     }
-    None
 }
 
 impl Compiled {
@@ -337,7 +336,7 @@ struct NeededColumns {
 }
 
 struct SearchColumns<'a> {
-    indexed: Option<&'a Words>,
+    indexed: Vec<&'a Words>,
     order_candidates: bool,
     ranked: bool,
     words: &'a [String],
@@ -760,21 +759,18 @@ impl<'c> Compiler<'c> {
         Ok((table, *alias, similar))
     }
 
-    fn word_search<'a>(&mut self, q: &'a Plan, table: Table) -> (Option<&'a Words>, Vec<String>) {
-        let search = (table == Table::Events)
-            .then(|| {
-                q.filter.as_ref().and_then(required_words).or_else(|| {
-                    q.stages
-                        .iter()
-                        .take_while(|stage| matches!(stage, Stage::Where(_)))
-                        .find_map(|stage| match stage {
-                            Stage::Where(filter) => required_words(filter),
-                            _ => None,
-                        })
-                })
-            })
-            .flatten();
-        self.indexed_words = search.is_some();
+    fn word_search<'a>(&mut self, q: &'a Plan, table: Table) -> (Vec<&'a Words>, Vec<String>) {
+        let mut search = Vec::new();
+        if table == Table::Events {
+            if let Some(filter) = &q.filter {
+                required_words(filter, &mut search);
+            }
+            for stage in &q.stages {
+                let Stage::Where(filter) = stage else { break };
+                required_words(filter, &mut search);
+            }
+        }
+        self.indexed_words = !search.is_empty();
 
         // Words, for ranking and snippets.
         let mut words = Vec::new();
@@ -1012,7 +1008,7 @@ impl<'c> Compiler<'c> {
         } else {
             self.positioned(base, sql)
         };
-        if let Some(words) = search.indexed {
+        if let Some(&words) = search.indexed.first() {
             let hits = self.alias("words");
             let event = self.alias("event");
             let first = Words {
@@ -1048,6 +1044,26 @@ impl<'c> Compiler<'c> {
                     .push(")) AS rank FROM core.search_text WHERE tsv @@ (")
                     .append(Self::word_query(&first))
                     .push(")");
+            }
+            // Let PostgreSQL choose the selective side. A mandatory word
+            // may occur in another piece, even in several pieces. Semijoins
+            // preserve the original ranking candidates and their tie order.
+            // Phrase fallback can span pieces and approximate terms have
+            // different matching rules, so leave those to the full filter.
+            let mut seen = BTreeSet::new();
+            if !words.approximate() && !first.prefix() {
+                seen.extend(first.words.iter());
+            }
+            for term in search
+                .indexed
+                .iter()
+                .filter(|w| !w.approximate() && !w.phrase() && !w.prefix())
+                .flat_map(|w| &w.words)
+            {
+                if seen.insert(term) {
+                    from.push(" AND event_id IN (SELECT event_id FROM core.search_text WHERE tsv @@ plainto_tsquery('simple', ")
+                        .param(term.clone()).push("))");
+                }
             }
             from.push(" ORDER BY event_id, rank DESC, part");
             if search.order_candidates {
