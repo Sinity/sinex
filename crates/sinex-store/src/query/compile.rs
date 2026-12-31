@@ -1013,9 +1013,26 @@ impl<'c> Compiler<'c> {
             .first()
             .zip(others.first().copied())
             .filter(|_| !first.prefix());
+        let mut together = vec![Self::word_query(first).parenthesized()];
+        for term in &others {
+            let mut query = SqlFragment::text("plainto_tsquery('simple', ");
+            query.param((*term).clone()).push(")");
+            together.push(query);
+        }
+        for phrase in indexed.iter().filter(|w| w.phrase() && w.words.len() > 1) {
+            together.push(Self::word_query(phrase).parenthesized());
+        }
+        if together.len() == 1 {
+            from.push("core.search_text WHERE tsv @@ (")
+                .append(Self::word_query(first))
+                .push(")");
+            return;
+        }
+        let together = SqlFragment::join(together, " && ");
+        from.push("(");
         if let Some((head, other)) = probe {
             from.push(
-                "(WITH seed AS MATERIALIZED (
+                "WITH seed AS MATERIALIZED (
                 SELECT ids FROM (
                   SELECT ARRAY(SELECT event_id FROM core.search_text
                     WHERE tsv @@ plainto_tsquery('simple', term) LIMIT 65) AS ids
@@ -1038,21 +1055,32 @@ impl<'c> Compiler<'c> {
                     WHERE peer.event_id=candidate.event_id AND peer.tsv @@ plainto_tsquery('simple', ")
                     .param((*term).clone()).push(") OFFSET 0)");
             }
-            from.push(" UNION ALL SELECT event_id, part, text, tsv FROM ");
+            from.push(" UNION ALL ");
         }
-        from.push("core.search_text WHERE tsv @@ (")
-            .append(Self::word_query(first))
+        // A single piece must satisfy all mandatory words together. For
+        // split events also admit every other first-word piece, including
+        // one outranking the piece that actually contains the phrase.
+        // The visible event still undergoes the full predicate below.
+        from.push("SELECT event_id, part, text, tsv FROM core.search_text WHERE tsv @@ (")
+            .append(together.clone())
             .push(")");
         if probe.is_some() {
             from.push(" AND NOT EXISTS (SELECT 1 FROM seed)");
         }
-        for term in others {
-            from.push(" AND event_id IN (SELECT event_id FROM core.search_text WHERE tsv @@ plainto_tsquery('simple', ")
-                .param(term.clone()).push("))");
-        }
+        from.push(
+            " UNION ALL SELECT p.event_id, p.part, p.text, p.tsv
+             FROM (SELECT DISTINCT event_id FROM core.search_text WHERE part > 0) split
+             CROSS JOIN LATERAL (SELECT event_id, part, text, tsv FROM core.search_text
+                 WHERE event_id=split.event_id AND tsv @@ (",
+        )
+        .append(Self::word_query(first))
+        .push(") AND NOT (tsv @@ (")
+        .append(together)
+        .push(")) OFFSET 0) p");
         if probe.is_some() {
-            from.push(") matching_pieces");
+            from.push(" WHERE NOT EXISTS (SELECT 1 FROM seed)");
         }
+        from.push(") matching_pieces");
     }
 
     fn base_from(&mut self, base: &Cols, table: Table, search: &SearchColumns<'_>) -> SqlFragment {

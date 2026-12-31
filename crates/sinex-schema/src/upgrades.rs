@@ -283,6 +283,10 @@ pub(crate) const STEPS: &[Step] = &[
             ]
         },
     },
+    Step::Sql {
+        name: "split_search_events",
+        statements: || vec![crate::tables::SEARCH_SPLIT.into()],
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and

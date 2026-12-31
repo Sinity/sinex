@@ -115,7 +115,7 @@ async fn search_index(conn: &mut PgConnection, query: &str, index: &str) {
         .compile(&declared)
         .unwrap();
     let (statement, values) = compiled.answer.render();
-    let explain = format!("EXPLAIN (FORMAT JSON) {statement}");
+    let explain = format!("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {statement}");
     let plan: serde_json::Value = sql::bind_scalar(sqlx::query_scalar(&explain), values)
         .fetch_one(&mut *conn)
         .await
@@ -141,6 +141,7 @@ async fn search_index(conn: &mut PgConnection, query: &str, index: &str) {
     assert!(
         !has_node(&plan[0]["Plan"], &|node| {
             node["Index Name"] == "search_text_tsv"
+                && node["Actual Loops"] != 0
                 && node["Index Cond"]
                     .as_str()
                     .is_some_and(|s| s.contains("unrelated"))
@@ -469,6 +470,32 @@ async fn a_full_word_probe_cannot_hide_a_late_winner(db: devkit::pg::TestDatabas
     .execute(&mut conn)
     .await
     .unwrap();
+    // Neither event has the two words together in any piece. Only
+    // the forward phrase crosses a real piece boundary in both.
+    for (phrase, expected) in [("amber violet", 2), ("violet amber", 0)] {
+        let answer = ask(&mut conn, &format!("events where \"{phrase}\" | fields id")).await;
+        assert_eq!(answer.total, expected, "{phrase}");
+    }
+    // A phrase can qualify in one piece while another wins by rank.
+    sqlx::query(
+        "INSERT INTO core.search_text(event_id,part,text)
+         VALUES ($1,4,'amber violet'),($1,5,'winner amber amber amber and violet violet violet')",
+    )
+    .bind(ids[1].0)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let answer = ask(
+        &mut conn,
+        "events where \"amber violet\" | fields id,snippet",
+    )
+    .await;
+    assert!(answer.rows.iter().any(|row| {
+        row["id"] == serde_json::json!(ids[1].0)
+            && row["snippet"]
+                .as_str()
+                .is_some_and(|s| s.contains("winner"))
+    }));
     for query in ["amber AND violet", "violet AND amber"] {
         let answer = ask(&mut conn, &format!("events where {query} | fields id")).await;
         assert_eq!(answer.total, 2);

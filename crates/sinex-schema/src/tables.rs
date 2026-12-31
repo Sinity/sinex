@@ -240,6 +240,10 @@ pub(crate) const SEARCH_TEXT: &str = "CREATE TABLE core.search_text (
 )";
 pub(crate) const SEARCH_WORDS: &str =
     "CREATE INDEX search_text_tsv ON core.search_text USING gin (tsv)";
+// An event with multiple pieces may satisfy a conjunction or phrase
+// without any one piece containing the match.
+pub(crate) const SEARCH_SPLIT: &str =
+    "CREATE INDEX IF NOT EXISTS search_text_split ON core.search_text(event_id) WHERE part > 0";
 pub(crate) const SEARCH_TRIGRAM: &str = "CREATE INDEX search_text_trigram ON core.search_text USING gin (text gin_trgm_ops) WHERE trigram";
 
 /// A material staged before any parser recognises it has no parser: its
@@ -611,6 +615,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         SEARCH_TEXT.into(),
         SEARCH_WORDS.into(),
         SEARCH_TRIGRAM.into(),
+        SEARCH_SPLIT.into(),
         // Admission's declared layout for checked SQL and logical restore.
         // The writer clones it into its session's temporary schema; batch
         // payloads never enter this shared template.
