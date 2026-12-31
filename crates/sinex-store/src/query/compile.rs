@@ -629,6 +629,13 @@ impl<'c> Compiler<'c> {
     }
 
     fn order_candidates(q: &Plan) -> bool {
+        fn exact_words(filter: &Expr) -> bool {
+            match filter {
+                Expr::Words(w) => !w.prefix(),
+                Expr::And(items) => items.iter().all(exact_words),
+                _ => false,
+            }
+        }
         q.ranked
             && matches!(
                 &q.source,
@@ -637,9 +644,7 @@ impl<'c> Compiler<'c> {
                     alias: None
                 }
             )
-            && q.filter
-                .as_ref()
-                .is_some_and(|filter| matches!(filter, Expr::Words(words) if !words.prefix()))
+            && q.filter.as_ref().is_some_and(exact_words)
             && q.stages
                 .iter()
                 .all(|stage| matches!(stage, Stage::Fields(_)))
@@ -1138,8 +1143,10 @@ impl<'c> Compiler<'c> {
             if search.order_candidates {
                 from.push(") pieces ORDER BY rank DESC NULLS LAST");
             }
+            // The event ID is the primary key. Stop at its one visible row
+            // instead of exhausting the compressed chunk after finding it.
             from.push(format!(
-                " OFFSET 0) {hits} CROSS JOIN LATERAL (SELECT {event}.* FROM core.visible_events {event} WHERE {event}.id={hits}.event_id AND core.class_visible({event}.class) OFFSET 0) {visible}) "
+                " OFFSET 0) {hits} CROSS JOIN LATERAL (SELECT {event}.* FROM core.visible_events {event} WHERE {event}.id={hits}.event_id AND core.class_visible({event}.class) LIMIT 1) {visible}) "
             ));
             from.push(Self::template(base, "{t}"));
         }

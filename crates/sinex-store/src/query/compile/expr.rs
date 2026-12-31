@@ -704,10 +704,19 @@ impl Compiler<'_> {
 
     pub(super) fn words(&self, cols: &Cols, w: &Words) -> Result<SqlFragment> {
         let id = Self::id_of(cols)?;
+        // base_from admits an indexed hit only through the class-visible
+        // event with this exact ID. visible_search_text would join that
+        // same event again for every word. Other sources can still contain
+        // withheld rows and must use the view.
+        let pieces = if self.indexed_words {
+            "core.search_text"
+        } else {
+            "core.visible_search_text"
+        };
         if w.approximate() {
-            let mut out = SqlFragment::text(
-                "EXISTS (SELECT 1 FROM core.visible_search_text s WHERE s.event_id = ",
-            );
+            let mut out = SqlFragment::text(format!(
+                "EXISTS (SELECT 1 FROM {pieces} s WHERE s.event_id = "
+            ));
             out.append(id)
                 .push(" AND s.trigram AND s.text %> ")
                 .param(w.words.join(" "))
@@ -715,9 +724,9 @@ impl Compiler<'_> {
             return Ok(out);
         }
         if w.phrase() || w.prefix() {
-            let mut out = SqlFragment::text(
-                "(EXISTS (SELECT 1 FROM core.visible_search_text s WHERE s.event_id = ",
-            );
+            let mut out = SqlFragment::text(format!(
+                "(EXISTS (SELECT 1 FROM {pieces} s WHERE s.event_id = "
+            ));
             out.append(id.clone())
                 .push(" AND s.tsv @@ ")
                 .append(Self::word_query(w));
@@ -740,7 +749,7 @@ impl Compiler<'_> {
             if w.words.len() > 1 {
                 let phrase = normalized_phrase();
                 let end = if w.prefix() { "" } else { "( |$)" };
-                out.push(" OR EXISTS (SELECT 1 FROM core.visible_search_text s WHERE s.event_id = ")
+                out.push(format!(" OR EXISTS (SELECT 1 FROM {pieces} s WHERE s.event_id = "))
                     .append(id)
                     .push(" GROUP BY s.event_id HAVING max(s.part) > 0 AND string_agg(s.text, ' ' ORDER BY s.part) ~ ")
                     .param(format!("(^| ){phrase}{end}"))
@@ -754,13 +763,15 @@ impl Compiler<'_> {
             if index != 0 {
                 out.push(" AND ");
             }
-            out.push("EXISTS (SELECT 1 FROM core.visible_search_text s WHERE s.event_id = ")
-                .append(id.clone())
-                .push(" AND s.tsv @@ plainto_tsquery('simple', ")
-                .param(word.clone())
-                .push(")");
+            out.push(format!(
+                "EXISTS (SELECT 1 FROM {pieces} s WHERE s.event_id = "
+            ))
+            .append(id.clone())
+            .push(" AND s.tsv @@ plainto_tsquery('simple', ")
+            .param(word.clone())
+            .push(")");
             // The ranked source already selected candidate event IDs. Keep
-            // the complete visibility check local to that event. Otherwise
+            // the complete word check local to that event. Otherwise
             // PostgreSQL can pull this EXISTS into a join over every visible
             // match for a common word, even if the intersection is tiny.
             if self.indexed_words {

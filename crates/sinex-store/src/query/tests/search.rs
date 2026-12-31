@@ -378,6 +378,43 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
         .map(|r| r["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids.len(), 96);
+    // Compare the entire tied population, including the second page.
+    for query in [
+        "events where matchingreuse AND common | fields id",
+        "events where \"matchingreuse common\" | fields id",
+        "events where matchingreuse OR common | fields id",
+    ] {
+        let page = ask_page(
+            &mut conn,
+            query,
+            Page {
+                total: true,
+                ..Page::default()
+            },
+        )
+        .await;
+        assert_eq!(page.total, 96, "{query}");
+        let rest = ask_page(
+            &mut conn,
+            query,
+            Page {
+                total: true,
+                cursor: page.page.cursor.clone(),
+                ..Page::default()
+            },
+        )
+        .await;
+        assert_eq!(rest.rows.len(), 46, "{query}");
+        assert!(
+            first
+                .rows
+                .iter()
+                .chain(&second.rows)
+                .map(|r| &r["id"])
+                .eq(page.rows.iter().chain(&rest.rows).map(|r| &r["id"])),
+            "{query}"
+        );
+    }
     set_grants(&mut conn, "guarded").await.unwrap();
     let guarded = ask_page(
         &mut conn,
