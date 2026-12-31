@@ -81,3 +81,23 @@ fn coverage_follows_the_footer() {
         ]
     );
 }
+
+#[devkit::test]
+fn table_columns_and_ellipsis_respect_whole_display_clusters() {
+    let local = Local::new(None);
+    let rows = [
+        json!({"x":"界","y":1}),
+        json!({"x":"e\u{301}","y":2}),
+        json!({"x":"👩‍💻","y":3}),
+    ];
+    assert_eq!(
+        table(&["x".into(), "y".into()], &rows, &local),
+        "x   y\n界  1\ne\u{301}   2\n👩‍💻  3\n"
+    );
+    let full = format!("{}👩‍💻", "界".repeat(29));
+    assert_eq!(cell(&local, &json!(full)), full);
+    assert_eq!(
+        cell(&local, &json!(format!("{full}x"))),
+        format!("{}…", "界".repeat(29))
+    );
+}

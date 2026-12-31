@@ -215,7 +215,8 @@ application uses a declared opener at the exact part and records a view only whe
 shown.
 
 The CLI prints ordinary listings as tables, including the row count for an
-empty selection. Plain reads show records, with a short summary and the
+empty selection. Cells longer than 60 display columns end in an ellipsis.
+Use `--json` to copy the full value. Plain reads show records, with a short summary and the
 withholding reason for a protected payload. A refused selection writes its
 diagnostic to stderr. Use `--json` for the whole answer or typed error.
 

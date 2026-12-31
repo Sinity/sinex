@@ -24,6 +24,8 @@ tokio = { workspace = true, features = ["net", "io-std", "process"] }
 rmcp.workspace = true
 mcp-relaunch.workspace = true
 jiff.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
 uuid.workspace = true
 
 rustix = { version = "1", features = ["fs"] }

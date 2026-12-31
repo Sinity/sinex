@@ -3,6 +3,8 @@
 //! result as it came.
 use serde_json::Value;
 use std::fmt::Write;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub(crate) fn emit(text: &str) {
     sinex_commands::emit("sinexctl", text);
@@ -51,17 +53,24 @@ fn cell(local: &Local, v: &Value) -> String {
         Value::Bool(b) => b.to_string(),
         other => other.to_string(),
     };
-    let flat: String = text
+    let mut flat: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    if flat.chars().count() > CELL {
-        let mut cut: String = flat.chars().take(CELL - 1).collect();
-        cut.push('…');
-        cut
-    } else {
-        flat
+    let mut width = 0;
+    let mut cut = None;
+    for (offset, cluster) in flat.grapheme_indices(true) {
+        width += cluster.width();
+        if width >= CELL && cut.is_none() {
+            cut = Some(offset);
+        }
+        if width > CELL {
+            flat.truncate(cut.expect("crossed the display limit"));
+            flat.push('…');
+            break;
+        }
     }
+    flat
 }
 
 /// Rows as an aligned table.
@@ -76,20 +85,21 @@ pub(crate) fn table(columns: &[String], rows: &[Value], local: &Local) -> String
         .map(|(i, c)| {
             cells
                 .iter()
-                .map(|r| r[i].chars().count())
-                .chain([c.chars().count()])
+                .map(|r| r[i].width())
+                .chain([c.width()])
                 .max()
                 .unwrap_or(0)
         })
         .collect();
     let mut out = String::new();
     let line = |out: &mut String, items: &[String]| {
-        let padded: Vec<String> = items
-            .iter()
-            .zip(&widths)
-            .map(|(s, w)| format!("{s:<w$}"))
-            .collect();
-        writeln!(out, "{}", padded.join("  ").trim_end()).expect("writing to a String");
+        let mut padding = 0;
+        for (s, width) in items.iter().zip(&widths) {
+            out.extend(std::iter::repeat_n(' ', padding));
+            out.push_str(s);
+            padding = width - s.width() + 2;
+        }
+        out.push('\n');
     };
     line(&mut out, columns);
     for r in &cells {
