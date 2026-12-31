@@ -758,7 +758,15 @@ impl Compiler<'_> {
                 .append(id.clone())
                 .push(" AND s.tsv @@ plainto_tsquery('simple', ")
                 .param(word.clone())
-                .push("))");
+                .push(")");
+            // The ranked source already selected candidate event IDs. Keep
+            // the complete visibility check local to that event. Otherwise
+            // PostgreSQL can pull this EXISTS into a join over every visible
+            // match for a common word, even if the intersection is tiny.
+            if self.indexed_words {
+                out.push(" OFFSET 0");
+            }
+            out.push(")");
         }
         out.push(")");
         Ok(out)

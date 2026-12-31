@@ -136,6 +136,17 @@ async fn search_index(conn: &mut PgConnection, query: &str, index: &str) {
         }),
         "{plan}"
     );
+    // A rare posting should drive the search. Even when the query
+    // explicitly requests the common fixture word, recheck it by event ID.
+    assert!(
+        !has_node(&plan[0]["Plan"], &|node| {
+            node["Index Name"] == "search_text_tsv"
+                && node["Index Cond"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("unrelated"))
+        }),
+        "{plan}"
+    );
 }
 
 #[devkit::test]
