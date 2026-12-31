@@ -161,13 +161,18 @@ pub async fn drain(
             .try_exists()
             .map_err(|e| format!("{}: {e}", binding.input.display()))?
         {
-            let position = Position::load(positions, &binding.name).map_err(|e| e.to_string())?;
-            if position.cursor.is_null()
+            // The producer can finish saved frames from the store without
+            // reopening the spool. Never create a missing spool to seal it.
+            let publication = producer.publication();
+            let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
+            let (position, recovered) = producer
+                .position(&binding.name, positions, store)
+                .await
+                .map_err(|error| error.to_string())?;
+            if !recovered
+                && position.cursor.is_null()
                 && position.carry.is_null()
                 && position.capture_failures.is_empty()
-                && Producer::unacknowledged_position(&binding.name, positions)
-                    .map_err(|e| e.to_string())?
-                    .is_none()
             {
                 continue;
             }
