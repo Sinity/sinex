@@ -33,8 +33,11 @@ FROM (
                   WHERE k.event_type = e.event_type AND e.payload @> k.contains)
       AND NOT EXISTS (SELECT FROM audit.archived a WHERE a.event_id = e.id)
       AND (cardinality($6::jsonb[]) = 0 OR e.event_type = ANY($7::text[]) OR e.payload @> ANY($6))
-    ORDER BY e.ts_orig
+    -- Only a bounded page needs a timestamp cut before the rule join.
+    ORDER BY CASE WHEN $5::bigint IS NOT NULL THEN e.ts_orig END
     FETCH FIRST $5 ROWS WITH TIES
 ) e
 LEFT JOIN rules r ON r.name = e.event_type AND r.version = e.kind_version
-ORDER BY e.ts_orig
+-- The whole day is sorted once with its predecessors in Fold::advance_if.
+-- Routed interruptions and forward pages stream in timestamp order.
+ORDER BY CASE WHEN $5 IS NOT NULL OR cardinality($6) > 0 THEN e.ts_orig END

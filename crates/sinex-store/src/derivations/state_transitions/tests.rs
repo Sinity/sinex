@@ -671,6 +671,23 @@ async fn a_predecessor_hours_before_the_day_leaves_old_history_unsorted(
     )
     .await
     .unwrap();
+    // Reading the old day itself must not spill either. Fold sorts the
+    // selected steps together with their predecessors, after this stream.
+    let mut day = rows(
+        &mut read,
+        &rule(kinds(None)).inputs(),
+        at(-300 * DAY),
+        Some(at(-299 * DAY)),
+        None,
+        &[],
+        &[],
+    );
+    let mut count = 0;
+    while day.try_next().await.unwrap().is_some() {
+        count += 1;
+    }
+    drop(day);
+    assert_eq!(count, 2048);
     let selection = resolve(&mut read, &rule(kinds(None)), at(0), at(DAY))
         .await
         .unwrap();
