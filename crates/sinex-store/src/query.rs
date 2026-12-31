@@ -818,6 +818,29 @@ async fn run_in_snapshot(
         accepted: accepted.is_some(),
         accepted_count: population.map(|(_, count)| count),
         want_total: page.total,
+        first_events: if let [Stage::Limit(n)] = query.stages.as_slice()
+            && matches!(
+                query.source,
+                Source::Table {
+                    table: Table::Events,
+                    alias: None
+                }
+            )
+            && query.filter.is_none()
+            && !query.ranked
+            && *n > 0
+            && *n <= size
+            && seq == current
+            && page.cursor.is_none()
+            && accepted.is_none()
+            && population.is_none()
+            && follow.is_none()
+            && matches!(read_input, ReadInput::Text(_))
+        {
+            Some(*n)
+        } else {
+            None
+        },
     };
     let table = match &query.source {
         Source::Table { alias: Some(a), .. } => a.name.to_string(),
@@ -1125,6 +1148,8 @@ struct ReadPage {
     accepted_count: Option<i64>,
     /// The caller asked for an exact total.
     want_total: bool,
+    /// An entire plain chronological limit fits in this first page.
+    first_events: Option<u64>,
 }
 impl ReadPage {
     /// A mixed request may advance its own metadata epoch and event head
@@ -1299,6 +1324,55 @@ fn expression_error(error: sqlx::Error) -> Error {
     Error::from(error)
 }
 
+async fn fetch_page(
+    tx: &mut PgConnection,
+    compiled: &Compiled,
+    query: &Plan,
+    read: &ReadPage,
+) -> Result<Vec<Json>> {
+    async fn fetch(
+        tx: &mut PgConnection,
+        compiled: &Compiled,
+        read: &ReadPage,
+    ) -> Result<Vec<Json>> {
+        let (sql, values) = render_page(compiled, read)?.render();
+        sql::bind_scalar(sqlx::query_scalar(&sql), values)
+            .fetch_all(tx)
+            .await
+            .map_err(expression_error)
+    }
+
+    // Chunk skipping needs a bound parameter, not a scalar subquery. The
+    // oldest source time is only a hint: those events may be archived.
+    // Use no lower bound. If a day fills the limit, all omitted rows sort
+    // strictly later (including NULL), and all ties went through the normal
+    // identity order. A short prefix proves nothing about the total.
+    if let Some(n) = read.first_events
+        && let Some(start) = sqlx::query_scalar::<_, Option<time::OffsetDateTime>>(
+            "SELECT min(first_event) FROM core.source_counts",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+        && let Ok(end) =
+            jiff::Timestamp::from_nanosecond(start.unix_timestamp_nanos() + 86_400_000_000_000)
+    {
+        let mut prefix = query.clone();
+        prefix.filter = Some(Expr::Compare {
+            lhs: Operand::Field(FieldRef::Field(
+                Table::Events.field("when").expect("when declared"),
+            )),
+            op: sinex_query::Op::Le,
+            rhs: sinex_query::Value::Time(end),
+        });
+        let bounded = compile::Compiler::for_head(&read.ctx, read.seq).compile(&prefix)?;
+        let rows = fetch(tx, &bounded, read).await?;
+        if rows.len() as u64 == n {
+            return Ok(rows);
+        }
+    }
+    fetch(tx, compiled, read).await
+}
+
 async fn page_of(
     tx: &mut PgConnection,
     compiled: Compiled,
@@ -1312,11 +1386,7 @@ async fn page_of(
         read.bind_answer(tx, &compiled, recall.as_ref()).await?;
     }
     read.validate(tx).await?;
-    let (sql, values) = render_page(&compiled, &read)?.render();
-    let mut selected: Vec<Json> = sql::bind_scalar(sqlx::query_scalar(&sql), values)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(expression_error)?;
+    let mut selected = fetch_page(tx, &compiled, query, &read).await?;
     if let Some(count) = read.accepted_count {
         let mut ordinal = read
             .prior

@@ -32,6 +32,13 @@ sinex 'rate limit'
 
 **Types are fixed by the first page.** A page reads the kind declarations in force in its own snapshot, and a continuation reopens exactly the kind versions its first page used, so a later registration cannot change the types of an earlier page. A continuation that a different executable cannot reconstruct is refused, and the query restarts. An accepted question keeps its full declaration list and expanded template, so it reopens independently of the current executable.
 
+A plain `events | limit 2` returns the earliest two visible events, with
+identity breaking time ties. For a limit that fits on one page, the reader
+can try an upper time bound based on the oldest source timestamp. It keeps
+that answer only if it fills the limit. Otherwise it runs the original
+query in the same snapshot with the same deadline. A stale source timestamp
+cannot exclude an earlier event or establish an empty result.
+
 ## Explaining a selection
 
 Use `sinex 'events where when in yesterday | fields id' --explain` or set

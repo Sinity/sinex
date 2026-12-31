@@ -1549,3 +1549,33 @@ async fn windows_parameter_joins_outer_rows(db: devkit::pg::TestDatabase) {
             .is_empty()
     );
 }
+
+#[devkit::test]
+async fn early_event_limit_preserves_ties_and_falls_back_on_short_or_stale_hints(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    admit_commands_at(
+        &mut conn,
+        &[("a", "/"), ("b", "/"), ("later", "/")],
+        0,
+        |i| Timestamp::from_unix_secs(BASE + if i == 2 { 3 * 86400 } else { 0 }).unwrap(),
+    )
+    .await;
+    let all = ask(&mut conn, "events").await;
+    assert_eq!(all.rows.len(), 6);
+    for n in [2, 4, 5, 7] {
+        let page = ask(&mut conn, &format!("events | limit {n}")).await;
+        assert_eq!(page.rows, all.rows[..n.min(6)]);
+        assert!(page.total_exact && page.page.cursor.is_none());
+        assert_eq!(page.total, n.min(6) as i64);
+    }
+    sqlx::query("UPDATE core.source_counts SET first_event = first_event - interval '100 days'")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let page = ask(&mut conn, "events | limit 2").await;
+    assert_eq!(page.rows, all.rows[..2]);
+}
