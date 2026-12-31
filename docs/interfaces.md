@@ -314,7 +314,10 @@ being read.
 `storage.filesystems` groups the database, store and broker by filesystem.
 `window_seconds` and `net_growth_bytes` describe the selected observation
 window and the positive drop in available space between its endpoints.
-`consumed_bytes` estimates growth from the means of two periods within it.
+`consumed_bytes` estimates growth from the means of two periods within it,
+capped at the net loss of free space over the same window. This keeps a
+partially released build or restore from counting the returned bytes as
+sustained growth.
 A temporary drop can still appear in the three-day low. If the space has
 returned, that window supplies no positive rate for predicting time to full.
 The estimate considers both the last day and the longer baseline. A full

@@ -138,13 +138,13 @@ fn a_quiet_last_day_does_not_hide_a_longer_decline() {
         disk(&mut history, hour * HOUR, free as u64 * GIB);
     }
     let paused = disk(&mut history, 72 * HOUR, 25 * GIB);
-    // Earlier 48 hourly samples average 74 GiB, the last 25 average 25 GiB.
-    // Their mean times are 36.5 hours apart.
+    // The full window lost 96 GiB in 72 hours. Its two period means
+    // imply a slightly faster rate, capped by that measured loss.
     assert_eq!(paused.first_sample, Some(at(0)));
     assert_eq!(paused.warning(), Some("interrupt"));
     assert_eq!(
         paused.runway(),
-        "disk: 18 h 37 min until the filesystem of store is full"
+        "disk: 18 h 45 min until the filesystem of store is full"
     );
     let full = disk(&mut history, 73 * HOUR, 0);
     assert_eq!(full.runway(), "disk: the filesystem of store is full");
@@ -216,4 +216,9 @@ fn released_scratch_space_cannot_predict_a_full_disk() {
     assert_eq!(recovered.window_seconds, Some(12 * 3600));
     assert_eq!(recovered.seconds_left, None);
     assert_eq!(recovered.warning(), None);
+    let retained = disk(&mut history, 13 * HOUR, 99 * GIB);
+    assert_eq!(retained.lowest_available_bytes, Some(5 * GIB));
+    assert_eq!(retained.consumed_bytes, Some(GIB));
+    assert_eq!(retained.seconds_left, Some(99 * 13 * 3600));
+    assert_eq!(retained.warning(), None);
 }

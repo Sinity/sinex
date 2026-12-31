@@ -5,6 +5,24 @@ use serde_json::Value;
 use sinex_model::{DbCheck, SourceState};
 use std::fmt::Write;
 
+fn space(bytes: u64) -> String {
+    for (unit, size) in [
+        ("TiB", 1_u64 << 40),
+        ("GiB", 1 << 30),
+        ("MiB", 1 << 20),
+        ("KiB", 1 << 10),
+    ] {
+        if bytes >= size {
+            return format!("{:.1} {unit}", bytes as f64 / size as f64);
+        }
+    }
+    if bytes == 1 {
+        "1 byte".into()
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
 pub(crate) fn render(status: &Value) -> String {
     let mut out = String::new();
     if let Some(unavailable) = status["daemon"]["unavailable"].as_str() {
@@ -40,7 +58,7 @@ pub(crate) fn render(status: &Value) -> String {
             .join(", ");
         let free = disk["available_bytes"].as_u64().map_or_else(
             || "space unknown".into(),
-            |bytes| format!("{bytes} bytes available"),
+            |bytes| format!("{} available", space(bytes)),
         );
         let estimate = disk["seconds_left"].as_u64().map_or_else(
             || {
@@ -53,13 +71,16 @@ pub(crate) fn render(status: &Value) -> String {
         );
         let low = disk["lowest_available_bytes"]
             .as_u64()
-            .map_or_else(String::new, |bytes| format!(", window low {bytes} bytes"));
+            .map_or_else(String::new, |bytes| {
+                format!(", history low {}", space(bytes))
+            });
         let growth = match (
             disk["net_growth_bytes"].as_u64(),
             disk["window_seconds"].as_u64(),
         ) {
             (Some(bytes), Some(seconds)) => format!(
-                ", net growth {bytes} bytes in {:.1} h",
+                ", net growth {} in {:.1} h",
+                space(bytes),
                 seconds as f64 / 3600.
             ),
             _ => String::new(),

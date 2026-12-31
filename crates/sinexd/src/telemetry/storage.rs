@@ -151,18 +151,17 @@ fn trend(samples: &VecDeque<(Timestamp, u64)>, at: Timestamp) -> Option<Trend> {
         }
         let split = samples.partition_point(|(t, _)| age(*t) > covered / parts);
         let (earlier, later) = (mean(start..split), mean(split..samples.len()));
-        // A temporary allocation can lower the second mean even after
-        // every byte has been returned. It establishes no net growth.
+        // A scratch allocation can depress the second mean long after
+        // cleanup. One byte left behind must not make the entire dip look
+        // permanent. Bound the smoothed rate by this window's net loss.
         let net_growth_bytes = initial.saturating_sub(samples.back()?.1);
-        let bytes_per_second = if net_growth_bytes == 0 {
-            0.
-        } else {
-            ((earlier.1 - later.1) / (earlier.0 - later.0)).max(0.)
-        };
+        let seconds = covered as f64 / 1e9;
+        let smoothed = (earlier.1 - later.1) / (earlier.0 - later.0);
+        let bytes_per_second = smoothed.clamp(0., net_growth_bytes as f64 / seconds);
         Some(Trend {
             first,
             net_growth_bytes,
-            consumed_bytes: (bytes_per_second * (covered as f64 / 1e9)).round() as u64,
+            consumed_bytes: (bytes_per_second * seconds).round() as u64,
             bytes_per_second,
         })
     };
