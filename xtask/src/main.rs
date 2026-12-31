@@ -54,7 +54,7 @@ fn main() -> ExitCode {
                         .args(["-B", "integrations/kitty/test_watcher.py"]),
                 )
             })?;
-            let base = merge_base();
+            let base = devkit::merge_base();
             if base.is_some() {
                 run.ignored_errors()?;
                 boundaries(run)?;
@@ -264,12 +264,6 @@ fn with_services(
     result
 }
 
-fn merge_base() -> Option<String> {
-    std::env::var("DEVKIT_TEST_BASE")
-        .ok()
-        .filter(|base| !base.is_empty())
-}
-
 // Nextest builds all selected targets before applying this execution filter.
 // Devkit intersects it with the host's base and any failed-test report.
 const SAFETY: &str = "package(=sinex-schema) | package(=sinex-sealing) | test(/catalog|backup|restore|recovery|crash|lifecycle|privacy|sealed|sealing|registry|admission|replay|writer_lock|material_bytes|blobs|migration|upgrade|tombstone|redaction|retention|deletion|purge|durability|data_loss/)";
@@ -282,8 +276,8 @@ fn test(run: &mut Run, selection: &TestRun, filter: Option<&str>) -> Result {
     // For a plain comparison Sinex supplies the package scope after checking
     // feature resolution. Explicit package and target choices stay with Cargo.
     let plain = selection.rest.is_empty();
-    let plan_features =
-        (plain && merge_base().is_some()) || test_selection::plain_comparison(&selection.rest);
+    let plan_features = (plain && devkit::merge_base().is_some())
+        || test_selection::plain_comparison(&selection.rest);
     if plan_features
         || (plain && std::env::var_os("DEVKIT_TEST_RERUN").is_some_and(|path| !path.is_empty()))
     {
