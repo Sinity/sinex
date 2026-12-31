@@ -1,49 +1,31 @@
 # Sinex documentation
 
-These pages are the design of record: what Sinex does, its model and formats,
-and the reasons behind the choices. They describe
-Sinex as designed. CLI help, MCP tool schemas and module documentation
-describe the build; the work between design and code is tracked
-outside the repository. The generated
-[source and derivation catalog](../nix/catalog.json) is a module and
-discovery input, produced by `sinexd admin catalog` and kept current by a
-test.
+For commands you can run today, start with the [README](../README.md#first-questions), `sinexctl --help` and `sinexctl help query`. The MCP schemas describe the installed tools. The [generated catalog](../nix/catalog.json) lists source and derivation declarations.
+
+These pages describe the intended design. In particular, examples using `sinex` describe the [target client](interfaces.md#cli). The packaged client is `sinexctl`. Check its help before using a design example in a script.
 
 ## Pages
 
-| Page | Covers |
-|---|---|
-| [architecture.md](architecture.md) | purpose, scope and principles; data flow from source to answer; components; durability order and crash states; pipelines and throughput targets; configuration and clocks |
-| [materials.md](materials.md) | materials, inputs, observations and revisions; bytes before rows; reading bytes back; staging, the one way anything enters |
-| [events.md](events.md) | records and readings; the event and its hierarchy; time; identity and reading order; citations; producer versions, runs and manifests |
-| [lifecycle.md](lifecycle.md) | live, archived and tombstoned; archive and restore; replay and its undo; whole chains; operations and actors |
-| [admission.md](admission.md) | the one admission function and its writer; failures and progress; the commit log and positions; storage in PostgreSQL; schema evolution |
-| [producers.md](producers.md) | the public contract for producers and consumers outside the daemon: the NATS ingress, the producer client, refusals, the confirmed stream, kind registration, lifecycle requests on the wire |
-| [privacy.md](privacy.md) | field hints, detectors, rules, classes, grants and output actions; output parity; sealing |
-| [sources.md](sources.md) | the capture model: capture by default, one declaration per source, inputs and materials, capture survival, gaps, input states and completeness (the coverage read model) |
-| [hosts.md](hosts.md) | capture from other hosts and devices: hosts, producer identity, placement, time across hosts, held data, a phone as a producer |
-| [streams.md](streams.md) | the base-layer streams and their spools |
-| [source-families.md](source-families.md) | every source family at full fidelity, and the catalog of sources |
-| [derivations.md](derivations.md) | the derivation model, fusion, intervals, documents, tags and window-title classification, model features |
-| [higher-layer.md](higher-layer.md) | presence, agency, activity, attention, project attribution, episodes and the resume card, figures, descriptions, packs and narratives |
-| [evidence.md](evidence.md) | personal analysis application: constructs and metrics, figure cells, studies, experiments, forecasts and track records, places, money, retiring Lynchpin |
-| [query.md](query.md) | the query surface: tables, clocks and units, joins, paging, saved queries, kept results, citation forms, read, trace, related |
-| [recall.md](recall.md) | selections, the `recall` verb, recipes and packs, recall classes, lanes, notes, agent arrival |
-| [interfaces.md](interfaces.md) | the operation table and its transports, callers and powers, the CLI, MCP's three target tools, status, watches and the host deliverer, follow, latency budgets |
-| [web.md](web.md) | Today, the reader web, keys and counterparts |
-| [library.md](library.md) | media library application: items with any locator, encounters, page captures, curation, rankings, the link to Polylogue |
-| [operations.md](operations.md) | deployment, the NixOS and Home Manager modules, configuration, backup and restore |
-| [testing.md](testing.md) | the test database, the synthetic world, the properties tested, crash tests, VM and fuzz tests, benchmarks |
-| [development.md](development.md) | building, the dev shell, xtask, CI, the test database |
-| [vocabulary.md](vocabulary.md) | each concept and its one name |
+### Investigate a record
 
-Shared mechanics (the segment container, the query grammar, references,
-the operation and answer contract, authored-record rules, ranking,
-forecast scoring, the web shell, watches, the development tools) are
-documented with their crates in
-[polylogue-sinex-common](https://github.com/Sinity/polylogue-sinex-common).
-How Polylogue uses Sinex is in Polylogue's
-[primary-mode page](https://github.com/Sinity/polylogue/blob/master/docs/primary-mode.md).
+| Question | Guide |
+| --- | --- |
+| What happened in this directory? | [Query](query.md) by working directory and time. [Recall](recall.md) assembles evidence around a selection. |
+| Where did this result come from? | Follow the [event identity](events.md#identity) back to its [source material](materials.md) or the [derivation](derivations.md) that combined earlier events. |
+| Why is a result missing? | Check [capture policy](sources.md), [source families](source-families.md), [access grants](privacy.md) and [lifecycle state](lifecycle.md). |
+| How can another client read this? | See [interfaces](interfaces.md) for the CLI and MCP, [the reader](web.md) for browser access and [producer contracts](producers.md) for external programs. |
+
+### Operate a deployment
+
+[Operations](operations.md) covers the NixOS and Home Manager modules, configuration and backup. For a second machine, read [hosts](hosts.md) and [streams](streams.md) together. They explain where observations originate and what happens while a producer is offline. [Admission](admission.md) explains when a write becomes durable.
+
+### Interpret derived results
+
+[Activity and attention](higher-layer.md) explains which observations count as evidence. [Personal analysis](evidence.md) and the [media library](library.md) describe applications that consume Sinex records.
+
+### Work on Sinex
+
+Start with [architecture](architecture.md) and [vocabulary](vocabulary.md). See [development](development.md), [testing](testing.md) and [repository instructions](../AGENTS.md) for changes. Shared components live in [Common](https://github.com/Sinity/polylogue-sinex-common). Polylogue's [primary mode](https://github.com/Sinity/polylogue/blob/master/docs/primary-mode.md) describes a proposed integration.
 
 ## Conventions
 

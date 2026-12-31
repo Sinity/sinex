@@ -1,13 +1,8 @@
 # Query
 
-Sinex's query catalog and what its compiler adds: tables and aliases, typed payload
-fields, clocks, the logical day as Sinex uses it, units and fill, joins, read context,
-paging and budgets, saved queries and kept results, citation forms, and `read`, `trace`
-and `related`. The grammar, spelling, AST semantics, three-valued logic, time
-expressions, sealed cursors and the shared query semantics belong to the common
-[`query-language`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/query-language/README.md)
-crate; how the CLI, MCP and HTTP carry a query is in [interfaces](interfaces.md); what a
-record and a citation identify is in [events](events.md#identity). Examples use the `sinex` client described in [interfaces](interfaces.md#cli).
+Choose the unit that answers the question. Use `commands` for recorded executions, `shell-sessions` for groups of commands and `events` for the individual readings behind them. A [citation](#citation-forms) lets another reader with access open the same evidence.
+
+For runnable examples with the packaged client, see [First questions](../README.md#first-questions). The examples below use the [target CLI](interfaces.md#cli). The shared [query language](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/query-language/README.md) defines the grammar and how comparisons handle unknown values.
 
 Relation transforms use explicit pipes: `commands where since:7d | group by cwd | agg sum(duration) as elapsed | sort by elapsed desc`. `F:VALUE` uses the field's declared natural match, while `F = VALUE` is exact comparison.
 

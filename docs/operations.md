@@ -1,10 +1,12 @@
 # Operations
 
-How Sinex is deployed, configured and backed up: the flake's NixOS and Home Manager modules, the deployment configuration (listen address, authentication, the logical-day setting), and backup and restore with the restore drill. How settings flow through the code is in [architecture.md](architecture.md#configuration-and-clocks); the meaning of the logical day is the `DaySetting` of [query-language](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/query-language/README.md).
+Before enabling capture, review [source defaults](sources.md#capture-by-default), [privacy rules](privacy.md) and the [storage configuration](#configuration). A host can start collecting from files it already has.
+
+For an existing deployment, check [status](#status) and [host placement](#hosts-and-placement). Before moving data, review [backup and restore](#backup-and-restore).
 
 ## Deployment
 
-The client is `sinex` ([interfaces](interfaces.md#cli)); `sinexd admin` owns database maintenance.
+The packaged CLI is `sinexctl`. Use `sinexctl status` for a running daemon. Database maintenance belongs to `sinexd admin`. See [interfaces](interfaces.md#cli) for the target command language.
 
 Sinex ships its own NixOS and Home Manager modules in its flake, and a host configuration only sets their options. Nothing in Sinex assumes a particular host's layout, paths or accounts.
 

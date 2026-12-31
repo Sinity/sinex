@@ -1,85 +1,62 @@
 # Sinex
 
-Sinex keeps a record of one person's digital life. It retains source
-material from shell and terminal history, the desktop, browsers, mail, chat
-exports, files and other programs such as
-[Polylogue](https://github.com/Sinity/polylogue). When a declared file policy
-keeps location facts alone, the recorded listing is the source material.
-Events cite the material they were read from or the events they were derived
-from. Sessions, periods of activity and figures can be traced back to that
-evidence and recomputed when a parser or rule changes. People and agents use
-the same commands under their credentials and grants.
+Sinex keeps a searchable record of activity on your computers. You can find a failed command, see which directory it ran in and follow the result back to the record that reported it. People and agents query the same archive under their own access grants.
 
-Media curation and personal analysis are separate applications over Sinex's
-public interfaces.
-
-## Run it locally
-
-The commands below use the installed client; `sinexctl --help` lists what it
-offers.
-
-Sinex needs PostgreSQL with TimescaleDB, and NATS for producers outside the
-daemon. With Nix, `nix develop` provides both, and `nix build` builds
-`sinexd`, `sinexctl` and `sinex-schema`.
-
-```sh
-createdb sinex
-sinex-schema apply 'postgresql:///sinex'        # create the schema
-sinexd run                                      # the daemon: capture, admission, derivations, API
-sinexctl stage ~/.local/share/atuin/history.db  # read an input into Sinex
-sinexctl stage-list                             # what has been staged and how far it has been read
-```
-
-Deployment configuration covers database and NATS endpoints, the content
-store, the time zone and logical-day start, and exclusions.
-For options shipped today, use `sinexd run --help` and the
-[Nix module declarations](nix/module.nix). Sources whose inputs exist at their usual locations are captured without further setup. On
-NixOS, the flake's module sets all of this up
-([docs/operations.md](docs/operations.md#deployment)).
+A source can be a shell integration, a terminal recording, a browser or an imported export. Sinex keeps the material it received and records how each event was read from it. When a file policy records only a listing, the evidence ends at that listing. A derived result, such as a period of activity, cites the events used to compute it.
 
 ## First questions
 
+If you have access to a running daemon, start with the installed client.
+
 ```sh
-sinexctl 'shell-sessions where cwds ^ /home/me/src/tide | sort by start desc'
-sinexctl latest recall --cwd ~/src/tide
-sinexctl brief
+sinexctl status
+sinexctl help query
+```
+
+**What ran in this project in the past seven days?** Replace `/src/tide` with a directory prefix. The following query shows up to ten recent commands.
+
+```sh
+sinexctl 'commands where cwd ^ /src/tide AND when in last 7d | sort by when desc | limit 10'
+```
+
+**Which commands reported a failure?** Select execution events with a recorded positive exit code. A missing exit code tells you nothing about whether a command succeeded.
+
+```sh
+sinexctl 'events where event_type = command.executed AND payload.exit_code > 0 | fields id | limit 5'
+```
+
+Use a returned event ID in place of `EVENT_ID` to open the record and inspect its sources.
+
+```sh
 sinexctl sinex:ev/EVENT_ID read
 sinexctl sinex:ev/EVENT_ID read --view trace
 ```
 
-A quoted query runs the query language over events, materials, sources, runs
-and failures; the `recall` step builds a cited pack around a time, a day, a
-window such as `'last 2h'` or the latest shell session (`last`); `brief` is the
-daily summary; `read` shows one event in full and `read --view trace` follows
-it down to its bytes. `sinexctl --help` and the MCP tool list describe current
-operations.
+Add `--explain` to a query to inspect its interpretation without running it. If an answer is empty, check [source coverage](docs/sources.md) and [access grants](docs/privacy.md). A timeout leaves the question unanswered.
 
-## Command surface
+## Run it locally
 
-The client, `sinex`, takes one selected query, time, path, URL or reference
-followed by verbs:
+Review the [source catalog](nix/catalog.json) and [privacy rules](docs/privacy.md) before enabling capture. Some sources start collecting as soon as the daemon finds their files. Shell commands and terminal output can contain sensitive text.
+
+The [NixOS module](docs/operations.md#deployment) sets up the daemon, PostgreSQL with TimescaleDB, database roles and the NATS broker. The Home Manager module configures capture in the user's session. See [configuration](docs/operations.md#configuration) for storage paths, authentication and exclusions.
+
+To build from a checkout with Nix flakes enabled, run
 
 ```sh
-sinex 'commands where cwd:/src/tide since:7d'
-sinex yesterday recall
-sinex e:EVENT_SUFFIX read --view trace
-sinex here recall --cwd ~/src/tide
-sinex stage ~/exports/history.zip
-sinex stages
+nix build
+./result/bin/sinexctl --help
 ```
 
-`sinex_read`, `sinex_write` and `sinex_act` share typed requests and answers,
-with access checked by the daemon. The [media library](docs/library.md) and [personal analysis](docs/evidence.md)
-own their domain surfaces. Sinex owns its [core reader](docs/web.md). See
-[the complete grammar](docs/interfaces.md#cli).
+Building the package leaves deployment and database setup to you. For source changes, use the [development guide](docs/development.md) and [test database](docs/testing.md).
 
 ## Read next
 
-- [docs/architecture.md](docs/architecture.md): how Sinex is put together and why.
-- [docs/README.md](docs/README.md): every page of the design.
-- [AGENTS.md](AGENTS.md): how work is done in this repository.
-- [Development](docs/development.md): the declared Rust toolchain, shell and
-  local overrides.
+| Task | Guide |
+| --- | --- |
+| Understand what was captured and when | [Materials](docs/materials.md) and [events](docs/events.md) |
+| Reconstruct a work session | [Query](docs/query.md) and [recall](docs/recall.md) |
+| Connect an agent | [MCP tools](docs/interfaces.md#mcp) |
+| Send records from another program | [Producer and consumer contracts](docs/producers.md) |
+| Protect an archive | [Backup and restore](docs/operations.md#backup-and-restore) and [retention](docs/lifecycle.md) |
 
-Cloud setup and shell startup, including the explicit native backend, are described in
-[the shared setup guide](https://github.com/Sinity/polylogue-sinex-common/blob/master/dev/cloud/README.md).
+[Documentation](docs/README.md) · [Architecture](docs/architecture.md) · [Contributing instructions](AGENTS.md) · [MIT licence](LICENSE)

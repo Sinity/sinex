@@ -136,8 +136,7 @@ brief ([agent arrival](recall.md#agent-arrival)).
 
 ## CLI
 
-The client is `sinex`; the daemon and its maintenance commands are `sinexd` and
-`sinexd admin`.
+This section describes the target `sinex` command. The package ships `sinexctl`. For runnable examples see [First questions](../README.md#first-questions). Use `sinexctl --help` to check supported verbs and `sinexctl help query` for selections. The daemon is `sinexd`. Its database maintenance commands live under `sinexd admin`.
 
 ### Grammar
 
