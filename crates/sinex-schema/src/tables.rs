@@ -154,7 +154,9 @@ $$"#;
 
 // Only the live lookup is ordered. The event, archive and producer counter
 // retain the declared digest. A bucket per 128 adjacent sequence
-// numbers puts a cast on nearby leaves. Bucket collisions affect
+// numbers puts a cast on nearby leaves. Pointer keys include the session
+// and UTC logged_at string, so use its minute for the same purpose.
+// Never derive a bucket from arrival time. Bucket collisions affect
 // locality only: the full digest follows. Never project sealed fields.
 // The first entry is for inserts. Probe both it and the unprefixed form
 // because an earlier head may still win until it leaves the live set.
@@ -167,6 +169,13 @@ RETURNS bytea[] LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
     THEN ARRAY[decode('04', 'hex')
                || substring(sha256(convert_to((body->>'recording') || ':' ||
                     div((body->>'sequence')::numeric, 128)::text, 'UTF8')) FROM 1 FOR 4)
+               || decode(key, 'hex'), decode('00' || key, 'hex')]
+    WHEN kind IN ('pointer.moved', 'pointer.scrolled')
+         AND length(key) = 64 AND key COLLATE "C" ~ '^[0-9a-f]{64}$'
+         AND body->>'session' IS NOT NULL AND body->>'logged_at' IS NOT NULL
+    THEN ARRAY[decode('04', 'hex')
+               || substring(sha256(convert_to((body->>'session') || ':' ||
+                    left(body->>'logged_at', 16), 'UTF8')) FROM 1 FOR 4)
                || decode(key, 'hex'), decode('00' || key, 'hex')]
     ELSE ARRAY[core.encode_equivalence_key(key)]
   END

@@ -639,16 +639,15 @@ async fn apply_privacy(
     Ok(())
 }
 
-/// Probes outside staging need only these two fields of a cast, never
-/// its recorded output. Other subjects use the declared key alone.
-fn cast_position(event: &Event) -> Option<String> {
-    (event.event_type == "terminal.output").then(|| {
-        serde_json::json!({
-            "recording": event.payload.get("recording"),
-            "sequence": event.payload.get("sequence")
-        })
-        .to_string()
-    })
+/// Outside staging, send only the declared key fields needed for live
+/// index locality. In particular, never send the recorded terminal output.
+fn live_position(event: &Event) -> Option<String> {
+    let (a, b) = match event.event_type.as_str() {
+        "terminal.output" => ("recording", "sequence"),
+        "pointer.moved" | "pointer.scrolled" => ("session", "logged_at"),
+        _ => return None,
+    };
+    Some(serde_json::json!({(a): event.payload.get(a), (b): event.payload.get(b)}).to_string())
 }
 
 /// A reading that records a removal is never of a lower class than the live
@@ -674,7 +673,7 @@ async fn keep_removed_class(conn: &mut PgConnection, events: &mut [Event]) -> Re
                 e.source.clone(),
                 e.event_type.to_owned(),
                 e.equivalence_key.as_ref().expect("filtered").0.clone(),
-                cast_position(e),
+                live_position(e),
             )
         })
         .collect();

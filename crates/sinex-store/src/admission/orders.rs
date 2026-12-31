@@ -68,7 +68,7 @@ pub(super) async fn assign(
                 location.map(|l| l.0),
                 location.map(|l| l.1),
                 location.map(|l| l.2),
-                cast_position(event),
+                live_position(event),
             ));
         }
         offered.push(key);

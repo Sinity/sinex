@@ -287,6 +287,10 @@ pub(crate) const STEPS: &[Step] = &[
         name: "split_search_events",
         statements: || vec![crate::tables::SEARCH_SPLIT.into()],
     },
+    Step::Sql {
+        name: "ordered_pointer_heads",
+        statements: || vec![crate::tables::LIVE_KEYS.into()],
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and

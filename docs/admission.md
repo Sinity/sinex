@@ -65,8 +65,10 @@ PostgreSQL with TimescaleDB is the one transactional store, with data checksums 
 
 ### Liveness
 
-For unsealed `terminal.output` readings the live index orders new entries by
-a four-byte bucket for each 128 positions of the recording before the full key digest.
+The live index prefixes the full key digest with a four-byte hash for
+each 128 positions of a terminal recording or each UTC minute of a
+`pointer.moved` or `pointer.scrolled` session. These fields are part of
+the declared key, so retries use the original bucket even on a later day.
 This keeps consecutive writes near one another. Bucket collisions cannot change identity. The single writer checks both this physical key
 and the original digest key before insertion or restore. Updating a winner
 leaves its key in place. Sealed readings retain their opaque keys. Events,

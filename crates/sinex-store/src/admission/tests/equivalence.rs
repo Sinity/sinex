@@ -142,18 +142,48 @@ fn cast(sequence: u64, order: i64) -> Event {
 async fn cast_heads_survive_retries_archive_and_restore_across_layouts(
     db: devkit::pg::TestDatabase,
 ) {
+    check_heads(db, cast).await;
+}
+
+#[devkit::test]
+async fn pointer_heads_survive_retries_archive_and_restore_across_layouts(
+    db: devkit::pg::TestDatabase,
+) {
+    check_heads(db, |position, order| {
+        Event::build(
+            &sinex_model::event_types::input::PointerMoved {
+                session: "test-session".into(),
+                logged_at: Timestamp::from_unix_secs(1_700_000_000).unwrap(),
+                axis: "REL_X".into(),
+                value: 1,
+                absolute: false,
+                n: u32::try_from(position).unwrap_or(u32::MAX),
+                extra: Default::default(),
+            },
+            "test.pointer",
+            keyed("s", 1, 1, 1).origin,
+            ReadingOrder(order),
+            [7; 32],
+            Class::Guarded,
+        )
+        .unwrap()
+    })
+    .await;
+}
+
+async fn check_heads(db: devkit::pg::TestDatabase, reading: fn(u64, i64) -> Event) {
     use crate::lifecycle::{self, tests::move_events};
     use sinex_model::lifecycle::Act;
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
-    let first = cast(1, 10);
+    let first = reading(1, 10);
     let id = first.id;
     let key = first.equivalence_key.clone().unwrap().0;
     // Two positions in one bucket still name different readings.
-    let other = cast(2, 11);
+    let other = reading(2, 11);
     assert_eq!(
-        admit_one(&mut conn, &batch(vec![first, other, cast(u64::MAX, 1)]))
+        admit_one(&mut conn, &batch(vec![first, other, reading(u64::MAX, 1)]))
             .await
             .admitted,
         3
@@ -170,12 +200,12 @@ async fn cast_heads_survive_retries_archive_and_restore_across_layouts(
     assert_eq!(keys[0].0[..5], keys[1].0[..5]);
     assert!(keys[..2].iter().any(|k| k.1 == key));
     assert_eq!(
-        admit_one(&mut conn, &batch(vec![cast(1, 12)]))
+        admit_one(&mut conn, &batch(vec![reading(1, 12)]))
             .await
             .repeats,
         1
     );
-    let mut next = cast(1, 0);
+    let mut next = reading(1, 0);
     let offer = producer_offer("assigned", next.clone(), true);
     orders::assign(&mut conn, &offer, std::slice::from_mut(&mut next))
         .await
@@ -185,7 +215,7 @@ async fn cast_heads_survive_retries_archive_and_restore_across_layouts(
     sqlx::query("UPDATE core.live_equivalence SET equivalence_key=core.encode_equivalence_key($1) WHERE event_id=$2")
         .bind(&key).bind(id.0).execute(&mut conn).await.unwrap();
     assert_eq!(
-        admit_one(&mut conn, &batch(vec![cast(1, 15)]))
+        admit_one(&mut conn, &batch(vec![reading(1, 15)]))
             .await
             .repeats,
         1
@@ -195,7 +225,7 @@ async fn cast_heads_survive_retries_archive_and_restore_across_layouts(
         assert!(matches!(ended, lifecycle::Ended::Ok { .. }), "{ended:?}");
     }
     assert_eq!(
-        admit_one(&mut conn, &batch(vec![cast(1, 16)]))
+        admit_one(&mut conn, &batch(vec![reading(1, 16)]))
             .await
             .repeats,
         1
@@ -207,10 +237,11 @@ async fn cast_heads_survive_retries_archive_and_restore_across_layouts(
     assert_eq!(head, (4, key, 16));
     let sealed = format!("sealed:{}", "ab".repeat(32));
     let unchanged: bool = sqlx::query_scalar(
-        "SELECT core.live_keys('terminal.output',$1,$2) = ARRAY[core.encode_equivalence_key($1)]",
+        "SELECT core.live_keys($3,$1,$2) = ARRAY[core.encode_equivalence_key($1)]",
     )
     .bind(sealed)
-    .bind(cast(1, 1).payload)
+    .bind(reading(1, 1).payload)
+    .bind(reading(1, 1).event_type)
     .fetch_one(&mut conn)
     .await
     .unwrap();
