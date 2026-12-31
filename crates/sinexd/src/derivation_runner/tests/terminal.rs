@@ -80,7 +80,7 @@ async fn search_replayed_cast_and_trace_the_visible_word(db: devkit::pg::TestDat
             .iter()
             .map(|row| row.text.as_str())
             .collect::<Vec<_>>(),
-        ["king", "kingfisher", "popup", "abcd", "EF", "g", "h"]
+        ["king", "kingfisher", "popup", "abcdEF", "g", "h"]
     );
     assert_eq!(
         runner
@@ -108,11 +108,11 @@ async fn search_replayed_cast_and_trace_the_visible_word(db: devkit::pg::TestDat
     tx.commit().await.unwrap();
 
     let context = sinex_query::Context::utc("2024-06-16T00:00:00Z".parse().unwrap());
-    let mut search = async |grants: &str| {
+    let mut search = async |grants: &str, text: &str| {
         query::set_grants(&mut conn, grants).await.unwrap();
         query::run(
             &mut conn,
-            "events where kingfisher | fields id",
+            &format!("events where {text} | fields id"),
             None,
             &context,
             &query::Page::default(),
@@ -121,8 +121,11 @@ async fn search_replayed_cast_and_trace_the_visible_word(db: devkit::pg::TestDat
         .unwrap()
         .rows
     };
-    assert!(search("").await.is_empty());
-    let hits = search("guarded").await;
+    assert!(search("", "kingfisher").await.is_empty());
+    assert!(search("", "abcdef").await.is_empty());
+    assert_eq!(search("guarded", "abcdef").await.len(), 1);
+    assert!(search("guarded", "abcdefg").await.is_empty());
+    let hits = search("guarded", "kingfisher").await;
     let [hit] = hits.as_slice() else {
         panic!("unexpected hits: {hits:?}")
     };
@@ -142,4 +145,137 @@ async fn search_replayed_cast_and_trace_the_visible_word(db: devkit::pg::TestDat
     parents.sort_unstable();
     expected.sort_unstable();
     assert_eq!(parents, expected);
+}
+
+/// A parser checkpoint restarts the cast clock and sequence, never the
+/// terminal. The screen still consumes the complete, ordered live prefix.
+#[devkit::test]
+async fn replay_across_materials_preserves_history_and_an_archived_gap(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_sources::sources::asciinema::{Carry, cast_records};
+    let world = World::with_keys(db, vec![Box::new(Screens)]).await;
+    let mut carry = Carry::default();
+    let mut events = vec![];
+    let mut file_offset = 0;
+    let mut pages = vec![];
+    for lines in [
+        vec![
+            json!({"version":3,"timestamp":T,"term":{"cols":30,"rows":2}}),
+            json!([0, "o", "\x1b[?2026h"]),
+            json!([0.01, "o", "first"]),
+        ],
+        vec![
+            json!([0.01, "o", "\r\nsecond"]),
+            json!([0.01, "o", "\r\nthird"]),
+        ],
+        vec![json!([0.01, "o", "\x1b[?2026l"])],
+    ] {
+        let material = MaterialId::new();
+        let manifest = Manifest::from_json(
+            json!({"path":"/fixtures/shell/session.cast","file_offset":file_offset}),
+        );
+        let context = RecordContext {
+            location: None,
+            manifest: &manifest,
+            member: None,
+        };
+        let checkpoint = serde_json::to_vec(&carry).unwrap();
+        let mut bytes = Vec::new();
+        let mut ids = Vec::new();
+        for line in lines {
+            let text = line.to_string();
+            let raw = text.as_bytes();
+            let (payloads, next) = CastParser.parse(&raw, &carry, &context).unwrap();
+            carry = next;
+            let location = RecordLocation {
+                material,
+                record_offset: bytes.len() as u64,
+            };
+            let event = payloads[0]
+                .build(
+                    CAST.name,
+                    Origin::Record {
+                        location,
+                        output_index: 0,
+                    },
+                    ReadingOrder(file_offset),
+                    *blake3::hash(raw).as_bytes(),
+                    Class::Guarded,
+                )
+                .unwrap();
+            ids.push(event.id);
+            events.push(event);
+            bytes.extend_from_slice(raw);
+            bytes.push(b'\n');
+        }
+        pages.push((material, manifest, checkpoint, bytes, ids, file_offset));
+        file_offset += pages.last().unwrap().3.len() as i64;
+    }
+    let mut restored = Vec::new();
+    for (material, manifest, checkpoint, bytes, ids, order) in pages.into_iter().rev() {
+        let context = RecordContext {
+            location: None,
+            manifest: &manifest,
+            member: None,
+        };
+        let mut state: Carry = serde_json::from_slice(&checkpoint).unwrap();
+        let (records, consumed) = cast_records(&bytes);
+        assert_eq!(consumed, bytes.len());
+        assert_eq!(records.len(), ids.len());
+        for ((start, end), id) in records.into_iter().zip(ids) {
+            let raw = &bytes[start..end];
+            let (payloads, next) = CastParser.parse(&raw, &state, &context).unwrap();
+            state = next;
+            let location = RecordLocation {
+                material,
+                record_offset: start as u64,
+            };
+            let mut event = payloads[0]
+                .build(
+                    CAST.name,
+                    Origin::Record {
+                        location,
+                        output_index: 0,
+                    },
+                    ReadingOrder(order),
+                    *blake3::hash(raw).as_bytes(),
+                    Class::Guarded,
+                )
+                .unwrap();
+            event.id = id;
+            assert_eq!(event, *events.iter().find(|e| e.id == id).unwrap());
+            restored.push(event);
+        }
+    }
+    let missing = events[3].id;
+    let key = events[0].payload["recording"].as_str().unwrap().to_owned();
+    let env = Env::at(at(0), TimeSettings::new("UTC", 4, 0).unwrap());
+    let expected = Keyed::compute(&Screens, &key, &events, &env);
+    assert!(expected.error.is_none());
+    world.admit(restored).await;
+    let mut runner = world.driver_with(vec![Box::new(Screens)], vec![]).await;
+    runner.catch_up().await.unwrap();
+    let original = rows(&world).await;
+    assert_eq!(
+        original,
+        expected
+            .outputs
+            .iter()
+            .map(|e| e.payload_as::<TerminalScreen>().unwrap())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        original
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "second", "third"]
+    );
+    world.moved(Act::Archive, vec![missing]).await;
+    runner.catch_up().await.unwrap();
+    assert!(rows(&world).await.is_empty());
+    world.moved(Act::Restore, vec![missing]).await;
+    runner.catch_up().await.unwrap();
+    assert_eq!(rows(&world).await, original);
 }

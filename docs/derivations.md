@@ -423,7 +423,40 @@ change.
 
 A cast can repaint the same row many times. Search should find the visible text once for each change, including text that scrolls off the top or disappears with an alternate screen. Read events in recording sequence, even when the clock is unknown or two instants compare equal. Stop at a missing event until the sequence is complete. A recording followed from the middle starts with the accepted suffix.
 
+A search row spans physical rows only where printing actually wrapped at
+the margin. An identifier stays searchable across that wrap, including
+when its start scrolls into primary history. Filling the last column alone
+does not join the next row. A carriage return and line feed after that
+column leave two independent rows. Rewriting the margin removes its link.
+
 Each changed row cites the readings that painted its surviving characters, the change that made it visible and the header when present. Preserve the distinction between a terminal reporting text and a user typing it. Graphics and control strings contribute no searchable words, even when a string crosses event boundaries.
+
+Screen derivation version 2 honors synchronized output (DEC private mode
+2026). Record boundaries inside an update do not publish text. The closing
+control presents new scrollback and then the active buffer, even if another
+update starts in the same record. As in Kitty, line feed, wrapping, index
+and scroll up preserve outgoing rows on the primary buffer when the region
+starts at the top, even with a lower margin. Line deletion, reverse scroll,
+a nonzero top margin and the alternate buffer produce no history. A line
+already published unchanged does not publish again when it scrolls out.
+Clearing scrollback before presentation discards pending history. A presented clear ends a row's previous value without adding
+an empty search hit. Repainting the same text after that clear counts again.
+
+As in Kitty, another begin does not renew the two-second hold. The first
+record observed more than two seconds later in cast time presents the
+pending display before its own changes. Resize presents the resized buffer,
+soft reset releases the hold and hard reset discards the pending display.
+Without evidence of completion or elapsed time the last update stays
+pending. A later record resumes it by replay, independent of wall time.
+
+Citations identify contributors, including the opening and presenting
+records. A display inherits at least the highest privacy class of the
+output and resize records through that point, since even an earlier cursor
+move can affect later text. Reconstruct the display from the header and
+the entire contiguous recording prefix through the named sequence and
+change. The contributor list alone cannot reproduce cursor or parser state.
+A headerless suffix uses default geometry and cannot establish earlier state.
+Raw cast records remain available independently of this projection.
 
 ## Documents and tags
 

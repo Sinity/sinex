@@ -105,3 +105,47 @@ fn a_gap_keeps_only_the_known_prefix_and_a_conflict_fails_the_key() {
     inputs[1].payload["recording"] = json!("different");
     assert!(replay("cast", &inputs).is_err());
 }
+
+#[test]
+fn presentation_cites_its_boundaries_and_retains_control_privacy() {
+    let mut cursor = frame(1, "o", "\x1b[2G");
+    cursor.class = Class::Guarded;
+    let frames = [
+        cursor,
+        frame(2, "o", "\x1b[?2026h"),
+        frame(3, "o", "working"),
+        frame(4, "o", "\r\x1b[Kdone"),
+        frame(5, "o", "\x1b[?2026l"),
+    ];
+    assert!(replay("cast", &frames[..4]).unwrap().is_empty());
+    let rows = replay("cast", &frames).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].payload["text"], "done");
+    assert_eq!(rows[0].payload["sequence"], 5);
+    assert_eq!(rows[0].class, Class::Guarded);
+    assert_eq!(
+        rows[0].origin,
+        Origin::Derived {
+            parents: vec![frames[0].id, frames[1].id, frames[3].id, frames[4].id]
+        }
+    );
+}
+
+#[test]
+fn history_waits_for_a_contiguous_presentation_and_keeps_its_class() {
+    let first = frame(1, "r", "30x1");
+    let begin = frame(2, "o", "\x1b[?2026h");
+    let mut line = frame(3, "o", "guarded");
+    line.class = Class::Guarded;
+    let scroll = frame(4, "o", "\r\nnext");
+    let end = frame(5, "o", "\x1b[?2026l");
+    let expected = vec![begin.id, line.id, scroll.id, end.id];
+    let mut frames = vec![first, begin, line, end];
+    assert!(replay("cast", &frames).unwrap().is_empty());
+    frames.push(scroll);
+    let rows = replay("cast", &frames).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].payload["text"], "guarded");
+    assert_eq!(rows[0].origin, Origin::Derived { parents: expected });
+    assert!(rows.iter().all(|row| row.class == Class::Guarded));
+}

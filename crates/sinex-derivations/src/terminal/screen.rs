@@ -9,6 +9,11 @@ pub(super) struct Change {
     pub(super) parents: Vec<usize>,
 }
 
+pub(super) struct Presentation {
+    pub(super) open: Option<usize>,
+    pub(super) rows: Vec<Change>,
+}
+
 pub(super) struct Screen {
     parser: Parser,
     terminal: Terminal,
@@ -27,14 +32,49 @@ impl Screen {
         }
     }
 
-    pub(super) fn push(
+    #[cfg(test)]
+    fn push(&mut self, index: usize, code: &str, data: &str) -> Result<Vec<Change>, String> {
+        self.push_at(index, code, data, None)
+    }
+
+    #[cfg(test)]
+    fn push_at(
         &mut self,
         index: usize,
         code: &str,
         data: &str,
+        elapsed: Option<i64>,
     ) -> Result<Vec<Change>, String> {
+        let mut rows = Vec::new();
+        for batch in self.presentations(index, code, data, elapsed)? {
+            for mut row in batch.rows {
+                row.parents.extend(batch.open);
+                row.parents.push(index);
+                row.parents.sort_unstable();
+                row.parents.dedup();
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(super) fn presentations(
+        &mut self,
+        index: usize,
+        code: &str,
+        data: &str,
+        elapsed_ns: Option<i64>,
+    ) -> Result<Vec<Presentation>, String> {
         let term = &mut self.terminal;
         term.index = index;
+        term.elapsed_ns = elapsed_ns;
+        // Kitty uses a two-second hold. Only observed cast time can prove
+        // expiry, never the age of a partial recording on this machine.
+        if let Some((_, Some(start))) = term.pending
+            && elapsed_ns.is_some_and(|now| now.saturating_sub(start) > 2_000_000_000)
+        {
+            term.present();
+        }
         match code {
             "o" => {
                 // vte dispatches UTF-8 C1 controls as individual execute
@@ -67,12 +107,14 @@ impl Screen {
                 if let Some(main) = &mut term.main {
                     main.resize(cols, rows);
                 }
+                term.present();
             }
             // Input, markers and extensions are not display output.
-            _ => return Ok(Vec::new()),
+            _ => {}
         }
         term.flush();
-        Ok(std::mem::take(&mut term.changes))
+        term.publish(None);
+        Ok(std::mem::take(&mut term.batches))
     }
 }
 
@@ -86,6 +128,9 @@ struct Glyph {
 #[derive(Default)]
 struct Row {
     cells: BTreeMap<usize, Glyph>,
+    // The print that consumed the pending right-margin wrap.
+    wraps: Option<(usize, usize)>, // column, frame
+    was_wrapped: bool,
     previous: String,
     dirty: bool,
 }
@@ -97,24 +142,27 @@ impl Row {
             .checked_sub(1)
             .filter(|x| self.cells.get(x).is_some_and(|glyph| glyph.width == 2))
             .unwrap_or(start);
+        if self.wraps.is_some_and(|(x, _)| (start..end).contains(&x)) {
+            self.wraps = None;
+            self.dirty = true;
+        }
         while let Some((&x, _)) = self.cells.range(start..end).next() {
             self.cells.remove(&x);
             self.dirty = true;
         }
     }
 
-    fn flush(&mut self, index: usize, changes: &mut Vec<Change>) {
-        if !std::mem::take(&mut self.dirty) {
-            return;
+    fn append(&self, run: &mut Run) {
+        let Run { text, parents, .. } = run;
+        if let Some((_, frame)) = self.wraps {
+            parents.insert(frame);
         }
-        let mut text = String::new();
-        let mut parents = BTreeSet::from([index]);
         let mut next = 0;
         let last = self
             .cells
             .iter()
             .rev()
-            .find(|(_, glyph)| !glyph.text.trim().is_empty())
+            .find(|(_, glyph)| self.wraps.is_some() || !glyph.text.trim().is_empty())
             .map(|(&x, _)| x);
         for (&x, glyph) in self.cells.iter().take_while(|(x, _)| Some(**x) <= last) {
             // An unpainted gap is one search separator regardless of its
@@ -127,21 +175,33 @@ impl Row {
             parents.insert(glyph.source);
             parents.extend(glyph.accents.iter().copied());
         }
-        text.truncate(text.trim_end().len());
-        if text != self.previous {
-            self.previous.clone_from(&text);
-            if !text.is_empty() {
+    }
+
+    fn finish(&mut self, mut run: Run, changes: &mut Vec<Change>) {
+        run.text.truncate(run.text.trim_end().len());
+        if run.text != self.previous {
+            self.previous.clone_from(&run.text);
+            if !run.text.is_empty() {
                 changes.push(Change {
-                    text,
-                    parents: parents.into_iter().collect(),
+                    text: run.text,
+                    parents: run.parents.into_iter().collect(),
                 });
             }
         }
     }
 }
 
+// Only the unfinished logical line can connect scrollback to the viewport.
+#[derive(Clone, Default)]
+struct Run {
+    text: String,
+    parents: BTreeSet<usize>,
+    dirty: bool,
+}
+
 #[derive(Default)]
 struct Buffer {
+    prefix: Run,
     lines: BTreeMap<usize, Row>,
     x: usize,
     y: usize,
@@ -153,6 +213,9 @@ struct Buffer {
 impl Buffer {
     fn resize(&mut self, cols: usize, rows: usize) {
         let offset = self.y.saturating_sub(rows - 1);
+        if offset != 0 {
+            self.prefix = Run::default();
+        }
         self.y -= offset;
         self.x = self.x.min(cols - 1);
         self.pending_wrap = false;
@@ -175,16 +238,83 @@ struct Terminal {
     cols: usize,
     rows: usize,
     index: usize,
+    batches: Vec<Presentation>,
     changes: Vec<Change>,
+    history: Vec<Change>,
+    elapsed_ns: Option<i64>,
+    pending: Option<(usize, Option<i64>)>,
     wrap: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scroll {
+    Index,
+    Delete,
+    Down,
+}
+
 impl Terminal {
+    fn publish(&mut self, open: Option<usize>) {
+        if !self.changes.is_empty() {
+            self.batches.push(Presentation {
+                open,
+                rows: std::mem::take(&mut self.changes),
+            });
+        }
+    }
+
+    fn present(&mut self) {
+        if let Some((open, _)) = self.pending.take() {
+            self.changes.append(&mut self.history);
+            self.flush();
+            self.publish(Some(open));
+        }
+    }
+
     fn flush(&mut self) {
-        self.active.lines.retain(|_, row| {
-            row.flush(self.index, &mut self.changes);
-            !row.cells.is_empty()
-        });
+        if self.pending.is_some() {
+            return;
+        }
+        let buf = &mut self.active;
+        let mut first = None;
+        let mut dirty = buf.prefix.dirty;
+        buf.prefix.dirty = false;
+        let mut lines = buf.lines.iter().peekable();
+        let mut runs = Vec::new();
+        while let Some((&y, row)) = lines.next() {
+            let start = *first.get_or_insert(y);
+            dirty |= row.dirty;
+            if row.wraps.is_some() && lines.peek().is_some_and(|&(&next, _)| next == y + 1) {
+                continue;
+            }
+            if dirty {
+                runs.push((start, y));
+            }
+            first = None;
+            // Editing the margin can split the old run. Its unchanged
+            // suffix is now independently searchable.
+            dirty = row.was_wrapped;
+        }
+        for (start, end) in runs {
+            let mut run = if start == 0 {
+                buf.prefix.clone()
+            } else {
+                Run::default()
+            };
+            for (&y, row) in buf.lines.range_mut(start..=end) {
+                row.dirty = false;
+                row.was_wrapped = y != end;
+                if row.was_wrapped {
+                    row.previous.clear();
+                }
+                row.append(&mut run);
+                if y == end {
+                    row.finish(run, &mut self.changes);
+                    break;
+                }
+            }
+        }
+        buf.lines.retain(|_, row| !row.cells.is_empty());
     }
 
     fn alternate(&mut self, enter: bool) {
@@ -203,29 +333,50 @@ impl Terminal {
         self.active.margins.unwrap_or((0, self.rows - 1))
     }
 
-    fn scroll(&mut self, top: usize, bottom: usize, count: usize, up: bool) {
+    fn scroll(&mut self, top: usize, bottom: usize, count: usize, movement: Scroll) {
         let lines = &mut self.active.lines;
         let mut moved = lines.split_off(&top);
         lines.append(&mut moved.split_off(&(bottom + 1)));
         for (y, mut row) in moved {
-            let to = if up {
+            let to = if movement != Scroll::Down {
                 y.checked_sub(count)
             } else {
                 y.checked_add(count)
             };
             if let Some(y) = to.filter(|y| (top..=bottom).contains(y)) {
                 lines.insert(y, row);
-            } else {
-                row.flush(self.index, &mut self.changes);
+            } else if movement == Scroll::Index && top == 0 && self.main.is_none() {
+                // Kitty screen_index and screen_scroll save the outgoing
+                // line whenever the primary region starts at the top.
+                let into = if self.pending.is_some() {
+                    &mut self.history
+                } else {
+                    &mut self.changes
+                };
+                let mut run = std::mem::take(&mut self.active.prefix);
+                run.dirty |= row.dirty;
+                if row.wraps.is_some() || run.dirty {
+                    row.append(&mut run);
+                    run.parents.insert(self.index);
+                    if row.wraps.is_some() {
+                        self.active.prefix = run;
+                    } else {
+                        row.finish(run, into);
+                    }
+                }
             }
         }
     }
 
-    fn line_feed(&mut self) {
+    fn line_feed(&mut self, wrapped: bool) {
+        if wrapped && let Some(row) = self.active.lines.get_mut(&self.active.y) {
+            row.wraps = Some((self.cols - 1, self.index));
+            row.dirty = true;
+        }
         let (top, bottom) = self.region();
         self.active.pending_wrap = false;
         if self.active.y == bottom {
-            self.scroll(top, bottom, 1, true);
+            self.scroll(top, bottom, 1, Scroll::Index);
         } else {
             self.active.y = (self.active.y + 1).min(self.rows - 1);
         }
@@ -269,7 +420,7 @@ impl Perform for Terminal {
         let width = width.min(self.cols);
         if self.wrap && (self.active.pending_wrap || self.active.x > self.cols - width) {
             self.active.x = 0;
-            self.line_feed();
+            self.line_feed(true);
         }
         let buf = &mut self.active;
         let x = buf.x.min(self.cols - width);
@@ -294,7 +445,7 @@ impl Perform for Terminal {
         match byte {
             8 => self.position(x.saturating_sub(1), y),
             9 => self.position(x.saturating_add(8) & !7, y),
-            10..=12 => self.line_feed(),
+            10..=12 => self.line_feed(false),
             13 => self.position(0, y),
             _ => {}
         }
@@ -307,21 +458,23 @@ impl Perform for Terminal {
         match byte {
             b'7' => self.active.saved = (self.active.x, self.active.y),
             b'8' => self.position(self.active.saved.0, self.active.saved.1),
-            b'D' => self.line_feed(),
+            b'D' => self.line_feed(false),
             b'E' => {
                 self.active.x = 0;
-                self.line_feed();
+                self.line_feed(false);
             }
             b'M' => {
                 let (top, bottom) = self.region();
                 if self.active.y == top {
-                    self.scroll(top, bottom, 1, false);
+                    self.scroll(top, bottom, 1, Scroll::Down);
                 } else {
                     self.position(self.active.x, self.active.y.saturating_sub(1));
                 }
             }
             b'c' => {
                 self.flush();
+                self.pending = None;
+                self.history.clear();
                 self.active = Buffer::default();
                 self.main = None;
                 self.wrap = true;
@@ -334,10 +487,23 @@ impl Perform for Terminal {
         if ignore {
             return;
         }
+        if intermediates == b"!" && action == 'p' {
+            self.wrap = true;
+            self.active.margins = None;
+            self.active.pending_wrap = false;
+            self.present();
+            return;
+        }
         if intermediates == b"?" && matches!(action, 'h' | 'l') {
             for param in params.iter() {
                 match param[0] {
                     47 | 1047 | 1049 => self.alternate(action == 'h'),
+                    2026 if action == 'h' && self.pending.is_none() => {
+                        self.flush();
+                        self.publish(None);
+                        self.pending = Some((self.index, self.elapsed_ns));
+                    }
+                    2026 if action == 'l' => self.present(),
                     7 => self.wrap = action == 'h',
                     _ => {}
                 }
@@ -364,6 +530,10 @@ impl Perform for Terminal {
             'H' | 'f' => self.position(second.saturating_sub(1), n - 1),
             's' => self.active.saved = (x, y),
             'u' => self.position(self.active.saved.0, self.active.saved.1),
+            'J' if mode == 3 && self.main.is_none() => {
+                self.history.clear();
+                self.active.prefix = Run::default();
+            }
             'J' => self.erase_display(mode),
             'K' | 'X' => {
                 if let Some(row) = self.active.lines.get_mut(&y) {
@@ -406,9 +576,27 @@ impl Perform for Terminal {
             'S' | 'T' | 'L' | 'M' => {
                 let (top, bottom) = self.region();
                 if matches!(action, 'S' | 'T') {
-                    self.scroll(top, bottom, n, action == 'S');
+                    self.scroll(
+                        top,
+                        bottom,
+                        n,
+                        if action == 'S' {
+                            Scroll::Index
+                        } else {
+                            Scroll::Down
+                        },
+                    );
                 } else if (top..=bottom).contains(&y) {
-                    self.scroll(y, bottom, n, action == 'M');
+                    self.scroll(
+                        y,
+                        bottom,
+                        n,
+                        if action == 'M' {
+                            Scroll::Delete
+                        } else {
+                            Scroll::Down
+                        },
+                    );
                     self.position(0, y);
                 }
             }

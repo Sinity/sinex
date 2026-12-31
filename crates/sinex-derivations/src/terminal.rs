@@ -12,7 +12,7 @@ pub struct Screens;
 impl Keyed for Screens {
     type Key = String;
     const NAME: &'static str = "terminal.screen";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     const INPUTS: &'static [&'static str] =
         &[TerminalSession::EVENT_TYPE, TerminalOutput::EVENT_TYPE];
     const OUTPUTS: &'static [&'static str] = &[TerminalScreen::EVENT_TYPE];
@@ -103,6 +103,7 @@ fn replay(recording: &str, inputs: &[Event]) -> Result<Vec<Event>, BuildError> {
         dimension(header.as_ref().and_then(|(_, h)| h.rows), 24)?,
     );
     let mut outputs = Vec::new();
+    let mut strictest: Option<usize> = None;
     for (index, &(sequence, event)) in frames.iter().enumerate() {
         // A missing frame may have changed the entire screen or parser.
         // Later admission dirties the same key and resumes this prefix.
@@ -112,34 +113,69 @@ fn replay(recording: &str, inputs: &[Event]) -> Result<Vec<Event>, BuildError> {
         let frame = event
             .payload_as::<TerminalOutput>()
             .ok_or_else(|| invalid("invalid frame"))?;
-        if !matches!(frame.code.as_str(), "o" | "r") {
-            continue;
-        }
-        let data = serde_json::from_str::<String>(&frame.data_json).map_err(|error| {
-            invalid(&format!("expected terminal string at {sequence}: {error}"))
-        })?;
-        for (change, row) in screen
-            .push(index, &frame.code, &data)
+        let data = if matches!(frame.code.as_str(), "o" | "r") {
+            if strictest.is_none_or(|i| frames[i].1.class < event.class) {
+                strictest = Some(index);
+            }
+            serde_json::from_str::<String>(&frame.data_json).map_err(|error| {
+                invalid(&format!("expected terminal string at {sequence}: {error}"))
+            })?
+        } else {
+            String::new()
+        };
+        let start = outputs.len();
+        for batch in screen
+            .presentations(index, &frame.code, &data, frame.elapsed_ns)
             .map_err(|error| invalid(&format!("record {sequence}: {error}")))?
-            .into_iter()
-            .enumerate()
         {
-            let parents = header
-                .iter()
-                .map(|(event, _)| *event)
-                .chain(row.parents.into_iter().map(|i| frames[i].1));
-            outputs.push(derived(
-                &TerminalScreen {
-                    recording: recording.to_owned(),
-                    session: frame.session.clone(),
-                    sequence,
-                    change: change as u64,
-                    observed_at: frame.started_at,
-                    text: row.text,
-                },
-                Screens::NAME,
-                parents,
-            )?);
+            // Share the boundaries until the individual event needs its
+            // exact parents. Never union glyph evidence across sibling rows.
+            let shared = batch.open.into_iter().chain([index]);
+            let witness = strictest.filter(|&i| {
+                shared
+                    .clone()
+                    .all(|p| frames[p].1.class < frames[i].1.class)
+            });
+            for mut row in batch.rows {
+                if let Some(i) = witness
+                    && row
+                        .parents
+                        .iter()
+                        .all(|&p| frames[p].1.class < frames[i].1.class)
+                {
+                    let at = row.parents.partition_point(|&p| p < i);
+                    row.parents.insert(at, i);
+                }
+                // Keep recording order without appending and sorting a new
+                // parent list. derived() already deduplicates event IDs.
+                let at = batch
+                    .open
+                    .map_or(0, |open| row.parents.partition_point(|&p| p < open));
+                let (before, after) = row.parents.split_at(at);
+                let contributors = before
+                    .iter()
+                    .copied()
+                    .chain(batch.open)
+                    .chain(after.iter().copied())
+                    .chain([index]);
+                let parents = header
+                    .iter()
+                    .map(|(event, _)| *event)
+                    .chain(contributors.map(|i| frames[i].1));
+                let change = outputs.len() - start;
+                outputs.push(derived(
+                    &TerminalScreen {
+                        recording: recording.to_owned(),
+                        session: frame.session.clone(),
+                        sequence,
+                        change: change as u64,
+                        observed_at: frame.started_at,
+                        text: row.text,
+                    },
+                    Screens::NAME,
+                    parents,
+                )?);
+            }
         }
     }
     Ok(outputs)
