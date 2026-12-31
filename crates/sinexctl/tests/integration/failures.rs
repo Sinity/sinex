@@ -353,6 +353,66 @@ fn sinexctl_client_failures_use_shared_table() {
 }
 
 #[devkit::test]
+fn guarded_read_summarizes_the_visible_event_on_both_text_surfaces() {
+    let reference = "sinex:ev/01900000-0000-7000-8000-000000000001";
+    let record = json!({"event_type":"command.executed","state":"live","source":"synthetic",
+        "record_hash":"opaque","payload":{"withheld":"guarded"}});
+    let body = json!({"outcome":"ok","notes":[sinex_protocol::DATA_NOTICE],"value":{
+        "population":null,"references":[reference],"steps":[{"verb":"read","outcome":{
+            "status":"done","reply":{"kind":"records","reply":[record]}}}]}})
+    .to_string();
+    let (endpoint, server) = daemon(vec![(200, body); 3]);
+    let output = sinexctl(&endpoint, &[reference, "read"]);
+    assert!(output.status.success(), "{output:?}");
+    let cli = String::from_utf8(output.stdout).unwrap();
+    let reply = mcp_call(
+        &endpoint,
+        "sinex_read",
+        json!({"format":"text","arguments":{
+        "selection":reference,"steps":[{"verb":"read"}]}}),
+    );
+    for text in [
+        cli.as_str(),
+        reply["result"]["content"][0]["text"].as_str().unwrap(),
+    ] {
+        for expected in [
+            reference,
+            "command.executed",
+            "payload withheld: guarded",
+            sinex_protocol::DATA_NOTICE,
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(!text.contains("opaque"), "{text}");
+    }
+    let output = sinexctl(&endpoint, &["--json", reference, "read"]);
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        answer["value"]["steps"][0]["outcome"]["reply"]["reply"][0],
+        record
+    );
+    server.join().unwrap();
+}
+
+#[devkit::test]
+fn selection_errors_go_to_stderr_with_their_own_exit_codes() {
+    for (kind, exit) in [(FailureKind::UnknownField, 2), (FailureKind::Timeout, 7)] {
+        let error = Failure::new(kind, "synthetic refusal");
+        let (endpoint, server) = daemon(vec![failed(&error)]);
+        let output = sinexctl(&endpoint, &["events"]);
+        assert_eq!(output.status.code(), Some(exit), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("synthetic refusal"), "{stderr}");
+        assert_eq!(
+            stderr.contains("sinexctl help fields"),
+            kind == FailureKind::UnknownField
+        );
+        server.join().unwrap();
+    }
+}
+
+#[devkit::test]
 fn empty_selection_exits_1() {
     let empty = json!({"outcome": "empty", "value": {
         "population": {
@@ -368,6 +428,9 @@ fn empty_selection_exits_1() {
     let output = sinexctl(&endpoint, &["events where source = nothing"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("0 of 0 rows"), "{text}");
+    assert!(text.starts_with("# synthetic query"), "{text}");
     let output = sinexctl(&endpoint, &["--json", "events where source = nothing"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let printed: Value = serde_json::from_slice(&output.stdout).unwrap();

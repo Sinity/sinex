@@ -744,33 +744,23 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         {
             return failure(&bad("these rows have no individual event citations"), false);
         }
-        if let command_surface::Outcome::Degraded { missing, .. } = &answer.outcome {
-            eprintln!("incomplete answer: {}", missing.join(", "));
-        }
-        for note in &answer.envelope.notes {
-            eprintln!("{note}");
-        }
-        for omission in &answer.envelope.left_out {
-            eprintln!(
-                "omitted: {}",
-                serde_json::to_string(omission).expect("omission serializes")
-            );
-        }
+        print_notices(&answer, true);
         for reference in &reply.references {
             super::output::emit(&format!("{reference}\n"));
         }
         print_next(&line, &answer);
         return std::process::ExitCode::from(exit);
     }
-    let text = if line.options.json || answer.outcome.failure().is_some() {
+    let text = if line.options.json {
         None
-    } else if let Some(pack) = answer.value().and_then(|rows| rows.recall_text()) {
-        Some(pack.to_owned())
-    } else if exit != 0 {
+    } else if let command_surface::Outcome::Error(error) = &answer.outcome {
+        return failure(error, false);
+    } else if answer.is_error() {
+        // Keep the entire receipt when a later step failed after a commit.
         None
-    } else {
-        match answer.value().map(|rows| rows.trace_text()).transpose() {
-            Ok(tree) => tree.flatten(),
+    } else if let Some(rows) = answer.value() {
+        match super::output::selection(rows) {
+            Ok(text) => text,
             Err(error) => {
                 return failure(
                     &crate::client::protocol_mismatch(
@@ -781,6 +771,8 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
                 );
             }
         }
+    } else {
+        None
     };
     print_answer(&line, &answer, exit, text)
 }
@@ -794,10 +786,8 @@ fn print_answer<T: serde::Serialize>(
     // The complete typed envelope keeps receipts, partial results and ready
     // requests available to scripts as well as a person reading the JSON.
     if let Some(text) = text {
+        print_notices(answer, false);
         super::output::emit(&text);
-        for note in &answer.envelope.notes {
-            super::output::emit(&format!("{note}\n"));
-        }
     } else {
         let value = serde_json::to_value(answer).expect("answer serializes");
         super::print_json(&value);
@@ -806,6 +796,25 @@ fn print_answer<T: serde::Serialize>(
         print_next(line, answer);
     }
     std::process::ExitCode::from(exit)
+}
+
+fn print_notices<T>(answer: &command_surface::Answer<T>, citation: bool) {
+    for note in &answer.envelope.notes {
+        if citation {
+            eprintln!("{note}");
+        } else {
+            super::output::emit(&format!("{note}\n"));
+        }
+    }
+    if let command_surface::Outcome::Degraded { missing, .. } = &answer.outcome {
+        eprintln!("incomplete answer: {}", missing.join(", "));
+    }
+    for omission in &answer.envelope.left_out {
+        eprintln!(
+            "omitted: {}",
+            serde_json::to_string(omission).expect("omission serializes")
+        );
+    }
 }
 
 fn print_next<T>(line: &Line, answer: &command_surface::Answer<T>) {

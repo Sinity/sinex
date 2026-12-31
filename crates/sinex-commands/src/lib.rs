@@ -3,6 +3,8 @@
 mod domain;
 pub mod execution;
 pub mod mcp;
+mod reading;
+pub use reading::records_text;
 mod steps;
 use command_surface::{
     ArgumentForm, ArgumentSpec, Deadlines, FailureKind, LatencyClass, OperationDeclarations,
@@ -650,6 +652,7 @@ fn read_description() -> String {
 fn render_page(page: &RowsReply, _: TextStyle) -> String {
     page.recall_text()
         .map(str::to_owned)
+        .or_else(|| records_text(page))
         .unwrap_or_else(|| serde_json::to_string_pretty(page).expect("query page serializes"))
 }
 

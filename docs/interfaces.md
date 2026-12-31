@@ -214,6 +214,11 @@ continuation leaves the destination untouched. Opening in an
 application uses a declared opener at the exact part and records a view only when
 shown.
 
+The CLI prints ordinary listings as tables, including the row count for an
+empty selection. Plain reads show records, with a short summary and the
+withholding reason for a protected payload. A refused selection writes its
+diagnostic to stderr. Use `--json` for the whole answer or typed error.
+
 On a listing or plain read, `--format citation` prints the selected event
 references one per line, with omissions and the continuation on standard error.
 A grouped row has no individual event citation. `--format schema` prints the

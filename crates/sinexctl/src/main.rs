@@ -230,6 +230,9 @@ fn describe(failure: &Failure) -> String {
     if let Some(hint) = &failure.hint {
         text.push_str(&format!("\nhint: {hint}"));
     }
+    if failure.kind == FailureKind::UnknownField {
+        text.push_str("\nfields: sinexctl help fields [KIND]");
+    }
     match failure.suggestion() {
         Some(command_surface::Suggestion::Query(query)) => {
             text.push_str(&format!("\ntry: {query}"));

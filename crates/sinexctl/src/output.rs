@@ -1,5 +1,5 @@
 //! Printing results for a terminal: answers as aligned tables with local
-//! times and a footer, everything else as indented JSON. `--json` prints the
+//! times, records and traces. `--json` prints the
 //! result as it came.
 use serde_json::Value;
 use std::fmt::Write;
@@ -98,13 +98,32 @@ pub(crate) fn table(columns: &[String], rows: &[Value], local: &Local) -> String
     out
 }
 
+/// Only replace an envelope when a single read accounts for its result.
+pub(crate) fn selection(
+    rows: &sinex_protocol::rows::RowsReply,
+) -> Result<Option<String>, serde_json::Error> {
+    if rows.steps.is_empty() {
+        if let Some(page) = &rows.population {
+            return Ok(Some(answer(
+                &serde_json::to_value(page)?,
+                &Local::new(Some(&page.resolved.zone)),
+            )));
+        }
+    } else if let Some(pack) = rows.recall_text() {
+        return Ok(Some(pack.to_owned()));
+    } else if let Some(records) = sinex_commands::records_text(rows) {
+        return Ok(Some(records));
+    }
+    rows.trace_text()
+}
+
 /// The reading, rows and counts. The envelope supplies ready continuations.
 pub(crate) fn answer(result: &Value, local: &Local) -> String {
     let mut out = String::new();
     if let Some(r) = result["read_as"].as_str() {
         writeln!(out, "# {r}").expect("writing to a String");
     }
-    let rows = result["rows"].as_array().cloned().unwrap_or_default();
+    let rows = result["rows"].as_array().map_or(&[][..], Vec::as_slice);
     let columns: Vec<String> = match result["columns"].as_array() {
         Some(c) if !c.is_empty() => c
             .iter()
@@ -117,7 +136,7 @@ pub(crate) fn answer(result: &Value, local: &Local) -> String {
             .unwrap_or_default(),
     };
     if !rows.is_empty() {
-        out.push_str(&table(&columns, &rows, local));
+        out.push_str(&table(&columns, rows, local));
     }
     let shown = rows.len();
     if let Some(total) = result["total"].as_u64() {

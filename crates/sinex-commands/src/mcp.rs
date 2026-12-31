@@ -175,6 +175,16 @@ pub fn suggest_help(error: &mut Failure, operation: Option<&str>) {
     ) {
         return;
     }
+    if error.kind == FailureKind::UnknownField {
+        let hint = error.hint.get_or_insert_default();
+        if !hint.is_empty() {
+            hint.push(' ');
+        }
+        hint.push_str(
+            r#"For declared fields call sinex_read {"operation":"fields","arguments":{}}"#,
+        );
+        return;
+    }
     let topic = operation.filter(|name| {
         *name != "help"
             && declarations()
