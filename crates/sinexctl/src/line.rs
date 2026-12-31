@@ -786,8 +786,8 @@ fn print_answer<T: serde::Serialize>(
     // The complete typed envelope keeps receipts, partial results and ready
     // requests available to scripts as well as a person reading the JSON.
     if let Some(text) = text {
-        print_notices(answer, false);
         super::output::emit(&text);
+        print_notices(answer, false);
     } else {
         let value = serde_json::to_value(answer).expect("answer serializes");
         super::print_json(&value);
