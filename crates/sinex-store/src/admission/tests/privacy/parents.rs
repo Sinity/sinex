@@ -158,6 +158,32 @@ async fn compressed_parent_rows_read_deduplicated_pages(db: devkit::pg::TestData
     let all = child(unique.iter().copied().map(EventId).collect());
     let pages = parent_pages(std::slice::from_ref(&all)).collect::<Vec<_>>();
     assert_eq!(pages.len(), 4);
+    // Every record in the compressed chunk is keyless. Probing the
+    // equivalence index for each would do one guaranteed miss per parent.
+    let plan: Value = sqlx::query_scalar(&format!(
+        "EXPLAIN (ANALYZE, FORMAT JSON) {}",
+        include_str!("../../parent_rows.sql")
+    ))
+    .bind(&pages[0])
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    fn visits(node: &Value, relation: &str) -> u64 {
+        let own = if node["Relation Name"] == relation {
+            node["Actual Loops"].as_u64().unwrap()
+        } else {
+            0
+        };
+        own + node["Plans"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|plan| visits(plan, relation))
+            .sum::<u64>()
+    }
+    let root = &plan[0]["Plan"];
+    assert_eq!(visits(root, "live_equivalence"), 0);
+    assert!(visits(root, "live_locations") > 0);
     let mut received = Vec::new();
     for page in &pages {
         assert!(page.len() <= PARENT_PAGE);

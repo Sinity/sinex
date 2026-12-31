@@ -179,13 +179,12 @@ impl TryFrom<EventRow> for Committed {
     }
 }
 
-/// How a range resolved: the plain read it leaves (none when it selects
-/// events by ID alone), the evaluation clock when it cut that read short,
-/// and the events it selected by ID.
+/// Resolving a range either leaves a plain read (possibly cut by the
+/// evaluation clock) or produces the input events directly.
 struct Range {
     bounds: Option<Bounds>,
     clock_cut: Option<Timestamp>,
-    ids: Vec<Uuid>,
+    inputs: Vec<Committed>,
 }
 
 impl Range {
@@ -193,7 +192,7 @@ impl Range {
         Self {
             bounds,
             clock_cut: None,
-            ids: Vec::new(),
+            inputs: Vec::new(),
         }
     }
 }
@@ -348,7 +347,7 @@ async fn resolve_range(
                     },
                 }),
                 clock_cut,
-                ids: Vec::new(),
+                inputs: Vec::new(),
             }
         }
         InputRange::Extent { kinds } => {
@@ -382,7 +381,7 @@ async fn resolve_range(
             Range {
                 bounds: None,
                 clock_cut: None,
-                ids: selection.ids,
+                inputs: selection.inputs,
             }
         }
         InputRange::UntilNext {
@@ -411,7 +410,7 @@ async fn resolve_range(
             Range {
                 bounds: Bounds::window(*start, boundary.unwrap_or(*now).min(*now)),
                 clock_cut,
-                ids: Vec::new(),
+                inputs: Vec::new(),
             }
         }
     })
@@ -457,7 +456,7 @@ pub async fn read_window(conn: &mut PgConnection, w: &InputQuery) -> Result<Reso
     let Range {
         bounds,
         clock_cut,
-        mut ids,
+        inputs,
     } = resolve_range(conn, w, &mut reads).await?;
     let mut refresh_at = None;
     let mut out = match bounds {
@@ -472,23 +471,8 @@ pub async fn read_window(conn: &mut PgConnection, w: &InputQuery) -> Result<Reso
             }
             read_range(conn, w, bounds).await?
         }
-        None => Vec::new(),
+        None => inputs,
     };
-    // Exact membership alone cannot prune compressed groups. Keep the ID
-    // bounds close together and constrain the segment kinds as well.
-    ids.sort_unstable();
-    ids.dedup();
-    for batch in ids.chunks(1024) {
-        let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.material_id, e.record_offset, e.output_index AS "output_index!", CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?", e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_precision, e.ts_until, e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
-           FROM core.events e WHERE e.id = ANY($1)
-             AND e.id >= $2 AND e.id <= $3 AND e.event_type = ANY($4)
-             AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
-        batch, batch[0], batch[batch.len()-1], &w.event_types(),
-    ).fetch_all(&mut *conn).await?;
-        for row in rows {
-            out.push(Committed::try_from(row)?);
-        }
-    }
     if let Some(bounds) = bounds
         && (!w.before.is_empty() || !w.after.is_empty())
     {

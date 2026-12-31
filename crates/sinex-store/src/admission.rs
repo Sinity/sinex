@@ -237,8 +237,10 @@ pub(crate) async fn admit(
     };
     let provenance = register::provenance(conn, batch, frame_number).await?;
     let mut outcome = Outcome::default();
+    let started = std::time::Instant::now();
+    let mut parents = None;
     let kept_batch;
-    let batch = match derived::without_superseded_inputs(conn, batch).await? {
+    let batch = match derived::without_superseded_inputs(conn, batch, &mut parents).await? {
         Some((kept, dropped)) => {
             outcome.superseded_input = dropped;
             kept_batch = kept;
@@ -246,6 +248,7 @@ pub(crate) async fn admit(
         }
         None => batch,
     };
+    let parent_check = started.elapsed();
     if let BatchKind::Ingress(frame) = &batch.kind
         && frame.refusal.is_none()
         && !frame.declarations.is_empty()
@@ -315,6 +318,8 @@ pub(crate) async fn admit(
             failed_records,
         } = request
         {
+            // The archive can make another parent stale in this transaction.
+            parents = None;
             let (archived, dirty) =
                 archive::replay_scope(conn, scope, offsets, failed_records, *operation, keys)
                     .await?;
@@ -325,9 +330,11 @@ pub(crate) async fn admit(
 
     outcome.timings.insert("replay_archive", started.elapsed());
     let started = std::time::Instant::now();
-    apply_privacy(conn, cache, batch, &mut events).await?;
+    apply_privacy(conn, cache, batch, &mut events, parents).await?;
     orders::assign(conn, batch, &mut events).await?;
-    outcome.timings.insert("privacy", started.elapsed());
+    outcome
+        .timings
+        .insert("privacy", parent_check + started.elapsed());
     let started = std::time::Instant::now();
     outcome.removed_at_source = removed_at_source(conn, batch, &mut events).await?;
     let missing: Vec<_> = events
@@ -496,23 +503,17 @@ struct ParentRow {
 /// archived after the plan read it is a conflict the producer reads again
 /// over, rather than the frame's refusal.
 pub async fn parents_not_live(conn: &mut PgConnection, batch: &Batch) -> Result<Vec<Uuid>> {
-    let parents: Vec<Uuid> = batch
-        .events()
-        .filter_map(|event| match &event.origin {
-            Origin::Derived { parents } => Some(parents.iter().map(|id| id.0)),
-            Origin::Record { .. } => None,
-        })
-        .flatten()
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let parents: Vec<Uuid> = parent_ids(batch.events()).into_iter().collect();
     if parents.is_empty() {
         return Ok(vec![]);
     }
     Ok(sqlx::query_scalar!(
         r#"SELECT e.id AS "id!" FROM core.events e WHERE e.id = ANY($1::uuid[])
-           AND NOT EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
-           AND NOT EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)
+           AND NOT CASE WHEN e.equivalence_key IS NULL THEN
+               EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)
+           ELSE
+               EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
+           END
            UNION ALL
            SELECT t.event_id FROM core.event_tombstones t WHERE t.event_id = ANY($1::uuid[])
            ORDER BY "id!""#,
@@ -522,22 +523,70 @@ pub async fn parents_not_live(conn: &mut PgConnection, batch: &Batch) -> Result<
     .await?)
 }
 
-fn parent_pages(events: &[Event]) -> impl Iterator<Item = Vec<Uuid>> {
+fn parent_ids<'a>(events: impl IntoIterator<Item = &'a Event>) -> std::collections::BTreeSet<Uuid> {
     // Deduplicate before building a SQL array. UUID order also groups nearby
     // chunks; original parent lists are never changed.
-    let parents: std::collections::BTreeSet<Uuid> = events
-        .iter()
+    events
+        .into_iter()
         .filter_map(|event| match &event.origin {
             Origin::Derived { parents } => Some(parents.iter().map(|id| id.0)),
             Origin::Record { .. } => None,
         })
         .flatten()
-        .collect();
-    let mut parents = parents.into_iter();
+        .collect()
+}
+
+fn parent_pages<'a>(
+    events: impl IntoIterator<Item = &'a Event>,
+) -> impl Iterator<Item = Vec<Uuid>> {
+    let mut parents = parent_ids(events).into_iter();
     std::iter::from_fn(move || {
         let page: Vec<_> = parents.by_ref().take(PARENT_PAGE).collect();
         (!page.is_empty()).then_some(page)
     })
+}
+
+#[derive(Default)]
+struct Parents {
+    live: std::collections::HashMap<Uuid, sinex_model::Class>,
+    unavailable: std::collections::HashMap<Uuid, &'static str>,
+}
+
+// The writer claim excludes concurrent lifecycle and replacement changes.
+// Check classes and liveness together, even when the archive mark moved.
+async fn read_parents<'a>(
+    conn: &mut PgConnection,
+    events: impl IntoIterator<Item = &'a Event>,
+) -> Result<Parents> {
+    let mut result = Parents::default();
+    for parents in parent_pages(events) {
+        let rows = sqlx::query_as::<_, ParentRow>(include_str!("admission/parent_rows.sql"))
+            .bind(&parents)
+            .persistent(false)
+            .fetch_all(&mut *conn)
+            .await?;
+        let missing = rows.len() < parents.len();
+        for row in rows {
+            if row.live {
+                result
+                    .live
+                    .insert(row.id, privacy::parse_class(&row.class)?);
+            } else {
+                result.unavailable.insert(row.id, "not live");
+            }
+        }
+        if missing {
+            for id in parents {
+                if !result.live.contains_key(&id) {
+                    result
+                        .unavailable
+                        .entry(id)
+                        .or_insert("not a committed reading");
+                }
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// Apply the privacy rules to every event, once: reads never apply a rule
@@ -547,39 +596,26 @@ async fn apply_privacy(
     cache: &mut privacy::Cache,
     batch: &Batch,
     events: &mut [Event],
+    checked: Option<Parents>,
 ) -> Result<()> {
     if events.is_empty() {
         return Ok(());
     }
-    // A derived event is never below the highest class of its parents, so
-    // derivation cannot launder a class away.
-    // The admission context's session writer claim excludes lifecycle and
-    // replacement changes across these pages in this same transaction.
-    let mut classes = std::collections::HashMap::new();
-    for parents in parent_pages(events) {
-        for row in sqlx::query_as::<_, ParentRow>(include_str!("admission/parent_rows.sql"))
-            .bind(&parents)
-            .persistent(false)
-            .fetch_all(&mut *conn)
-            .await?
-        {
-            if !row.live {
-                return Err(crate::Error::Invalid(format!(
-                    "derived parent {} is not live",
-                    row.id
-                )));
-            }
-            classes.insert(row.id, privacy::parse_class(&row.class)?);
-        }
-    }
+    let checked = match checked {
+        Some(checked) => checked,
+        None => read_parents(conn, events.iter()).await?,
+    };
+    // A derived event is never below the highest class of its parents.
     for event in events.iter_mut() {
         if let Origin::Derived { parents } = &event.origin {
             for p in parents {
-                let c = classes.get(&p.0).ok_or_else(|| {
-                    crate::Error::Invalid(format!(
-                        "derived parent {} is not a committed reading",
-                        p.0
-                    ))
+                let c = checked.live.get(&p.0).ok_or_else(|| {
+                    let why = checked
+                        .unavailable
+                        .get(&p.0)
+                        .copied()
+                        .unwrap_or("not a committed reading");
+                    crate::Error::Invalid(format!("derived parent {} is {why}", p.0))
                 })?;
                 event.class = event.class.max(*c);
             }

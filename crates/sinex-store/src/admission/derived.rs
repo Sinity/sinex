@@ -484,6 +484,7 @@ pub(super) struct Applied {
 pub(super) async fn without_superseded_inputs(
     conn: &mut PgConnection,
     batch: &Batch,
+    checked: &mut Option<Parents>,
 ) -> Result<Option<(Batch, usize)>> {
     let BatchKind::Derived { derivation, scope } = &batch.kind else {
         return Ok(None);
@@ -498,29 +499,15 @@ pub(super) async fn without_superseded_inputs(
         | DerivedScope::Forget
         | DerivedScope::Refused { .. } => return Ok(None),
     };
-    // Nothing archived or tombstoned since the inputs were read: all still live.
-    if read.covers(read_mark(conn).await?) {
-        return Ok(None);
-    }
-    let mut parents: Vec<Uuid> = batch
-        .events()
-        .filter_map(|e| match &e.origin {
-            Origin::Derived { parents } => Some(parents.iter().map(|p| p.0)),
-            Origin::Record { .. } => None,
-        })
-        .flatten()
-        .collect();
-    if parents.is_empty() {
-        return Ok(None);
-    }
-    parents.sort_unstable();
-    parents.dedup();
-    let superseded = not_live(conn, &parents).await?;
-    if superseded.is_empty() {
+    let superseded = &checked
+        .insert(read_parents(conn, batch.events()).await?)
+        .unavailable;
+    // With no intervening change a bad reference is an admission error.
+    if superseded.is_empty() || read.covers(read_mark(conn).await?) {
         return Ok(None);
     }
     let cites_superseded = |e: &Event| match &e.origin {
-        Origin::Derived { parents } => parents.iter().any(|p| superseded.contains(&p.0)),
+        Origin::Derived { parents } => parents.iter().any(|p| superseded.contains_key(&p.0)),
         Origin::Record { .. } => false,
     };
     let mut kept = batch.clone();
@@ -558,7 +545,7 @@ pub(super) async fn without_superseded_inputs(
             mark_dirty(conn, again, seq).await?;
         }
         DerivedScope::Position { inputs, .. } => {
-            inputs.retain(|id| !superseded.contains(id));
+            inputs.retain(|id| !superseded.contains_key(id));
             for record in &mut kept.records {
                 if let RecordOutcome::Events { events, .. } = record {
                     let before = events.len();

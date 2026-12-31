@@ -298,6 +298,12 @@ fn keys_cover_the_rules_a_fence_ends() {
     // Going AFK ends focus and workspace, and is itself a presence span.
     let afk = presence(0, 10, "afk");
     assert_eq!(view(&afk).len(), 3);
+    assert_eq!(view(&unnamed(afk)).len(), 1, "only the observed span");
+    assert!(view(&unnamed(focus(0, "window", "title"))).is_empty());
+    assert!(view(&unnamed(workspace(0, 1))).is_empty());
+    let mut stop = input("sleep.started", 0, json!({}));
+    stop.payload["host"] = json!(false);
+    assert!(view(&stop).is_empty());
 }
 
 mod machine;

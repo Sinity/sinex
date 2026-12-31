@@ -965,6 +965,79 @@ fn suspend(seconds: i64, host: &str) -> Event {
 }
 
 #[devkit::test]
+async fn repeated_focus_keeps_every_changed_title_and_only_reopens_its_scope(
+    db: devkit::pg::TestDatabase,
+) {
+    const DAY: i64 = 86400;
+    let w = World::with_keys(db, state_keys()).await;
+    let mut rows = vec![desktop("long", "other", 0, None)];
+    let mut parents = Vec::new();
+    for n in 0..1024 {
+        let mut event = desktop("seat", "term", 18 * 3600 + n - 512, Some("box"));
+        // Include genuine changes that differ by just one animation glyph.
+        event.payload["title"] = json!(["⠋ build", "⠙ build", "*draft", "draft"][n as usize / 256]);
+        event.record_hash = *blake3::hash(event.payload.to_string().as_bytes()).as_bytes();
+        if n % 256 == 0 {
+            parents.push(event.id);
+        }
+        rows.push(event);
+    }
+    let closer = desktop("seat", "next", 2 * DAY, Some("box"));
+    parents.push(closer.id);
+    rows.push(closer.clone());
+    rows.push(desktop("long", "last", 5 * DAY, None));
+    w.admit(rows).await;
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let mut runner = w.driver_with(state_keys(), vec![]).await;
+    runner.clock = Some(at(6 * DAY));
+    runner.catch_up().await.unwrap();
+    let target = key("desktop.focus", &runner.env());
+    let query = AnyKeyed::inputs(&StateIntervals, &target, &runner.env()).unwrap();
+    let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+    assert_eq!(selected.inputs.len(), 7);
+    let compared = compare_full(&mut conn, "desktop.focus").await;
+    assert_eq!(
+        interval(&compared, "term").origin,
+        Origin::Derived { parents }
+    );
+    // The later closer of another scope must not widen the first one's reads.
+    w.admit(vec![desktop("seat", "later", 3 * DAY, None)]).await;
+    let dirty =
+        "SELECT EXISTS(SELECT FROM derivation.dirty WHERE derivation='state.intervals' AND key=$1)";
+    assert!(
+        !sqlx::query_scalar::<_, bool>(dirty)
+            .bind(&target)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+    );
+    runner.catch_up().await.unwrap();
+    for (act, end) in [(Act::Archive, 3 * DAY), (Act::Restore, 2 * DAY)] {
+        w.moved(act, vec![closer.id]).await;
+        assert!(
+            sqlx::query_scalar::<_, bool>(dirty)
+                .bind(&target)
+                .fetch_one(&mut conn)
+                .await
+                .unwrap()
+        );
+        runner.catch_up().await.unwrap();
+        let oracle = compare_full(&mut conn, "desktop.focus").await;
+        let expected = interval(&oracle, "term");
+        assert_eq!(expected.payload["ended_at"], json!(at(end)));
+        let outputs = derivations::outputs(&mut conn, "state.intervals", &target)
+            .await
+            .unwrap();
+        assert!(
+            outputs
+                .iter()
+                .any(|e| e.origin == expected.origin && e.payload == expected.payload)
+        );
+    }
+    runner.end_runs().await.unwrap();
+}
+
+#[devkit::test]
 async fn a_later_host_beyond_the_closer_cannot_change_focus(db: devkit::pg::TestDatabase) {
     const DAY: i64 = 86400;
     let w = World::with_keys(db, state_keys()).await;
@@ -1062,7 +1135,9 @@ async fn host_refresh_changes_only_subsequent_suspends_and_the_next_opening(
                 .inputs;
             let expected = match (day, split) {
                 (0, true) => vec![a.id, refresh.id, after.id],
-                (0, false) => vec![a.id, renewed.id, b.id],
+                // Without the intervening host change, renewed repeats the
+                // opening exactly. It is still an opening when split.
+                (0, false) => vec![a.id, b.id],
                 (4, true) => vec![renewed.id, b.id],
                 (2, _) | (4, false) => vec![],
                 _ => unreachable!(),
@@ -1135,7 +1210,8 @@ async fn tied_host_changes_use_recorded_order_on_both_sides_of_the_day(
             .unwrap()
             .inputs;
         let expected = if day == 0 {
-            vec![start.id, refresh.id, later.id, stop.id]
+            // The refresh changes hosts, later merely repeats that state.
+            vec![start.id, refresh.id, stop.id]
         } else {
             vec![]
         };

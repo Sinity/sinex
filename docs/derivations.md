@@ -395,6 +395,8 @@ change.
 
 **AFK and suspend follow the captured scope.** A suspend ends each open state whose latest observation so far names that host, and only a string names a host. A same-subject refresh can introduce, change or clear the host for later suspends, and a host change is a cited refresh even when the label stays the same; no later record can supply a host for an earlier suspend.
 
+**A desktop transition is fetched once.** The bounded reader carries the record through the fold. A shared closer and an observation that both closes and opens an interval enter the result once. Consecutive refreshes with identical label inputs, attributes and routing cannot change the interval or become a parent. Every actual title change remains visible in its evidence, including changes to a leading glyph. Each scope depends on transitions and AFK reports through its own first closer, including every tie at that time. A suspend can end a run on any host it names after the boundary or the one it carried across it. A late host change itself dirties the scope, so a newly eligible suspend is found on the next read.
+
 **Reads have no lookback cutoff.** Proving that a scope has no predecessor can require checking every earlier payload of the selected kinds. Every refresh through the first real closer stays in reach, including stored evidence whose clock is later than the runner's. Start records, changed attributes and closing records are interval parents, so replay and the lifecycle use the same records and no separate state archive is needed.
 
 ## Terminal screen text

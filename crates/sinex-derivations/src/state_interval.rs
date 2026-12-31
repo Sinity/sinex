@@ -62,6 +62,7 @@ impl IntervalRule {
                 .map(|kind| Kind::all(kind))
                 .collect(),
             subjects: self.subject,
+            display_fields: self.attributes,
             interruptions: self.ended_by,
         }
     }
@@ -149,9 +150,14 @@ pub fn rule(state_kind: &str) -> Option<&'static IntervalRule> {
 }
 
 fn affected_rules<'a>(input: &'a KeyView<'_>) -> impl Iterator<Item = &'static IntervalRule> + 'a {
-    let stop = Interruption::of(input.event_type, input.payload);
+    let scoped = state_transition::scope(input.payload).is_some();
+    let stop = Interruption::of(input.event_type, input.payload).filter(|kind| match kind {
+        Interruption::Afk => scoped,
+        Interruption::Suspend => state_transition::host(input.payload).is_some(),
+    });
     RULES.iter().filter(move |r| {
-        r.event_types.contains(&input.event_type)
+        (r.event_types.contains(&input.event_type)
+            && (scoped || matches!(r.shape, Shape::Span { .. })))
             || stop.is_some_and(|kind| r.ended_by.contains(&kind))
     })
 }

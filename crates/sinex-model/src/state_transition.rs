@@ -163,6 +163,9 @@ impl Interruption {
 pub struct Transitions {
     pub kinds: Vec<Kind>,
     pub subjects: &'static [SubjectField],
+    /// Complete payload fields consumed by label and attribute projection.
+    /// Without a declaration a reader must keep every refresh.
+    pub display_fields: &'static [&'static str],
     pub interruptions: &'static [Interruption],
 }
 
@@ -173,24 +176,6 @@ impl Transitions {
             .chain(self.interruptions.iter().map(|stop| stop.kind()))
             .cloned()
             .collect()
-    }
-
-    /// Only identity, routing, subject and predicate fields enter discovery.
-    /// Labels and other presentation fields are read on the selected records.
-    pub fn fields(&self) -> Vec<String> {
-        let mut fields: Vec<_> = SCOPE_FIELDS
-            .iter()
-            .copied()
-            .chain([crate::record::NATIVE_ID, "host"])
-            .chain(self.subjects.iter().map(|s| s.field()))
-            .map(str::to_owned)
-            .collect();
-        for kind in self.inputs() {
-            fields.extend(kind.equal.into_iter().map(|(field, _)| field));
-        }
-        fields.sort_unstable();
-        fields.dedup();
-        fields
     }
 
     pub fn step<T>(
@@ -234,7 +219,7 @@ enum Change {
     Suspend(String),
 }
 
-/// The same ordered input carries either a candidate ID or a borrowed event.
+/// The same ordered input carries either a shared or borrowed event.
 pub struct Step<T> {
     pub order: Order,
     input: T,
@@ -242,6 +227,13 @@ pub struct Step<T> {
 }
 
 impl<T> Step<T> {
+    pub fn observed_host(&self) -> Option<&str> {
+        match &self.change {
+            Change::Observe { host, .. } => host.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn observed_scope(&self) -> Option<&str> {
         match &self.change {
             Change::Observe { name, .. } => Some(name),
@@ -271,7 +263,7 @@ pub struct Fold<T> {
     closed: BTreeMap<String, Vec<Run<T>>>,
 }
 
-impl<T: Copy> Fold<T> {
+impl<T: Clone> Fold<T> {
     pub fn new(day: Range<Timestamp>) -> Self {
         Self {
             day,
@@ -298,6 +290,12 @@ impl<T: Copy> Fold<T> {
 
     /// Pages ascend in time and must not split a timestamp.
     pub fn advance(&mut self, page: &mut Vec<Step<T>>) {
+        self.advance_if(page, |_, _| true);
+    }
+
+    /// The reader discards inert refreshes while still visiting every
+    /// transition in order, including host changes and interruptions.
+    pub fn advance_if(&mut self, page: &mut Vec<Step<T>>, changed: impl Fn(&T, &T) -> bool) {
         page.sort_unstable_by(|a, b| a.order.cmp(&b.order));
         for Step {
             order,
@@ -317,13 +315,17 @@ impl<T: Copy> Fold<T> {
                     {
                         // A missing subject never proves continuity.
                         if subject.is_some() && subject == state.run.subject {
-                            state.host = host;
-                            if self.day.contains(&state.run.at) {
-                                state.run.refreshes.push(input);
+                            let run = &mut state.run;
+                            if self.day.contains(&run.at)
+                                && (host != state.host
+                                    || changed(run.refreshes.last().unwrap_or(&run.start), &input))
+                            {
+                                run.refreshes.push(input);
                             }
+                            state.host = host;
                             continue;
                         }
-                        self.close(&name, input);
+                        self.close(&name, input.clone());
                     }
                     // A simultaneous observation replaces the opening in place.
                     if at < self.day.end {
@@ -346,20 +348,24 @@ impl<T: Copy> Fold<T> {
                         .map(|(name, _)| name.clone())
                         .collect();
                     for name in names {
-                        self.close(&name, input);
+                        self.close(&name, input.clone());
                     }
                 }
             }
         }
     }
 
-    pub fn finish(mut self) -> impl Iterator<Item = Run<T>> {
+    pub fn finish(self) -> impl Iterator<Item = Run<T>> {
+        self.by_scope().into_values().flatten()
+    }
+
+    pub fn by_scope(mut self) -> BTreeMap<String, Vec<Run<T>>> {
         for (name, state) in self.open {
             if self.day.contains(&state.run.at) {
                 self.closed.entry(name).or_default().push(state.run);
             }
         }
-        self.closed.into_values().flatten()
+        self.closed
     }
 }
 

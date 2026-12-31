@@ -86,12 +86,14 @@ fn rule(kinds: Vec<Kind>) -> Transitions {
     Transitions {
         kinds,
         subjects: FOCUS,
+        display_fields: &[],
         interruptions: &[],
     }
 }
 
 // Measure the actual event tuples the database visits, independently of
-// the selected IDs and the dependency spans reported to the writer.
+// the returned events and the dependency spans reported to the writer.
+// Measure through read_window so a second lookup after selection counts.
 async fn measured_day(conn: &mut PgConnection, day: i64) -> (Selection, i64) {
     use sqlx::Connection;
 
@@ -106,14 +108,20 @@ async fn measured_day(conn: &mut PgConnection, day: i64) -> (Selection, i64) {
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    let selection = resolve(
-        &mut tx,
-        &rule(kinds(None)),
-        at(day * DAY),
-        at((day + 1) * DAY),
-    )
-    .await
-    .unwrap();
+    let rule = rule(kinds(None));
+    let query = InputQuery::new(
+        rule.inputs(),
+        InputRange::StateTransitions {
+            rule,
+            start: Timestamp(at(day * DAY)),
+            end: Timestamp(at((day + 1) * DAY)),
+        },
+    );
+    let selected = read_window(&mut tx, &query).await.unwrap();
+    let selection = Selection {
+        inputs: selected.inputs,
+        reads: selected.reads,
+    };
     let after: i64 = sqlx::query_scalar(visits)
         .fetch_one(&mut *tx)
         .await
@@ -316,7 +324,7 @@ async fn many_refresh_only_scopes_need_no_future_read(db: devkit::pg::TestDataba
     let rule = rule(kinds(None));
     let (only_refreshes, visits) = measured_day(&mut conn, 0).await;
     assert_eq!(visits, 128 * 3, "day and predecessor rows only");
-    assert!(only_refreshes.ids.is_empty());
+    assert!(only_refreshes.inputs.is_empty());
     for n in 0..128 {
         let scope = format!("scope-{n}");
         assert!(depends_on(&only_refreshes, -1, &scope));
@@ -379,9 +387,27 @@ async fn transition_window_stops_at_a_suspend_for_the_same_host(db: devkit::pg::
             rule,
         },
     );
-    let rows = read_window(&mut conn, &window).await.unwrap().inputs;
+    let selected = read_window(&mut conn, &window).await.unwrap();
+    let covers = |time, host| {
+        selected.reads.iter().any(|read| {
+            read.touches(
+                "sleep.started",
+                Some(Timestamp(at(time))),
+                &serde_json::json!({"host": host}),
+            )
+        })
+    };
+    for time in [-10, DAY + 10] {
+        assert!(covers(time, "box"));
+        assert!(!covers(time, "other-box"));
+    }
+    assert!(!covers(DAY + 11, "box"));
     assert_eq!(
-        rows.into_iter().map(|row| row.event.id).collect::<Vec<_>>(),
+        selected
+            .inputs
+            .into_iter()
+            .map(|row| row.event.id)
+            .collect::<Vec<_>>(),
         expected
     );
 }
@@ -401,12 +427,24 @@ async fn boundary_reads_skip_old_history_and_the_closed_tail(db: devkit::pg::Tes
         visits, 4,
         "day, predecessor, one row to check for ties, closer"
     );
-    assert_eq!(actual.ids.len(), 2);
+    assert_eq!(actual.inputs.len(), 2);
     assert_eq!(times(&mut conn, rule(kinds(None)), 0).await, [1, DAY + 1]);
     assert!(depends_on(&actual, -1, "hot"));
     assert!(!depends_on(&actual, -2, "hot"));
     assert!(depends_on(&actual, DAY + 1, "hot"));
+    assert!(!depends_on(&actual, DAY + 1, "other"));
+    assert!(!depends_on(&actual, DAY + 2, "hot"));
     assert!(!depends_on(&actual, 2 * DAY + 1, "hot"));
+
+    // Every refresh changes the title, so none may be elided. The only
+    // extra event visits are the predecessor and the check for ties.
+    let updates = (2..=257)
+        .map(|n| focus(n, Some("hot"), Some("a"), None))
+        .collect();
+    admit(&mut conn, updates).await;
+    let (dense, visits) = measured_day(&mut conn, 0).await;
+    assert_eq!(dense.inputs.len(), 258);
+    assert_eq!(visits, 260);
 }
 
 #[devkit::test]
@@ -428,7 +466,7 @@ async fn records_that_name_no_scope_do_not_extend_the_read_past_the_closers(
     admit(&mut conn, events).await;
     let (actual, visits) = measured_day(&mut conn, 0).await;
     assert_eq!(visits, 303, "one day pass, predecessor and closer");
-    assert_eq!(actual.ids.len(), 2);
+    assert_eq!(actual.inputs.len(), 2);
     assert_eq!(times(&mut conn, rule(kinds(None)), 0).await, [1, DAY + 1]);
     assert!(depends_on(&actual, DAY + 1, "hot"));
     assert!(!depends_on(&actual, 2 * DAY + 1, "hot"));
@@ -438,7 +476,7 @@ async fn records_that_name_no_scope_do_not_extend_the_read_past_the_closers(
     assert!(depends_on(&unnamed_day, -3 * DAY + 1, "hot"));
     assert!(!depends_on(&unnamed_day, -3 * DAY - 1, "hot"));
     assert!(!depends_on(&unnamed_day, -2 * DAY + 1, "hot"));
-    assert!(unnamed_day.ids.is_empty());
+    assert!(unnamed_day.inputs.is_empty());
 }
 
 /// Independent full-history comparison for focus records with plain window
@@ -636,7 +674,14 @@ async fn a_predecessor_hours_before_the_day_leaves_old_history_unsorted(
     let selection = resolve(&mut read, &rule(kinds(None)), at(0), at(DAY))
         .await
         .unwrap();
-    assert_eq!(selection.ids, expected);
+    assert_eq!(
+        selection
+            .inputs
+            .iter()
+            .map(|row| row.event.id.0)
+            .collect::<Vec<_>>(),
+        expected
+    );
     assert!(depends_on(&selection, -5 * 3600, "seat"));
     assert!(!depends_on(&selection, -5 * 3600 - 1, "seat"));
 }

@@ -52,6 +52,38 @@ async fn progress(conn: &mut PgConnection) -> (i64, i64) {
 }
 
 #[devkit::test]
+async fn superseded_parent_drops_only_its_output_and_preserves_surviving_class(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let old = keyed("synthetic.parent", 1, 1, 1);
+    let mut kept = keyed("synthetic.parent", 2, 1, 1);
+    kept.class = Class::Guarded;
+    admit_one(&mut conn, &batch(vec![old.clone(), kept.clone()])).await;
+    let survivor = output(&kept, 2, 11);
+    let mut offered = derived(&old, vec![output(&old, 1, 10), survivor.clone()], 10);
+    if let BatchKind::Derived {
+        scope: DerivedScope::Position { inputs, .. },
+        ..
+    } = &mut offered.kind
+    {
+        inputs.push(kept.id.0);
+    }
+    admit_one(&mut conn, &batch(vec![keyed("synthetic.parent", 1, 2, 2)])).await;
+    let result = admit_one(&mut conn, &offered).await;
+    assert_eq!(result.superseded_input, 1);
+    assert_eq!(result.admitted, 1);
+    let class: String = sqlx::query_scalar("SELECT class FROM core.events WHERE id=$1")
+        .bind(survivor.id.0)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(class, "guarded");
+}
+
+#[devkit::test]
 async fn output_order_and_position_commit_and_roll_back_together(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
