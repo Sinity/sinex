@@ -658,6 +658,9 @@ async fn as_of_reads_what_was_live_at_a_commit_position(db: devkit::pg::TestData
         .unwrap();
     let ids = world(&mut conn).await;
     let before = current_seq(&mut conn).await.unwrap();
+    let words = "events where cargo AND test | fields id";
+    let original = ask(&mut conn, words).await;
+    assert_eq!(original.total, 4);
     // The command is archived at its source record; its fused record follows
     // as part of the chain (docs/lifecycle.md: "It moves the scope's live
     // readings and their whole live chains"). Archiving only the fused record
@@ -689,6 +692,14 @@ async fn as_of_reads_what_was_live_at_a_commit_position(db: devkit::pg::TestData
     .await;
     assert_eq!(old.total, 1);
     assert_eq!(old.resolved.commit_seq, before - 1);
+    let live = ask(&mut conn, words).await;
+    assert_eq!(live.total, 2);
+    let at = ask(&mut conn, &format!("{words} | as of seq {}", before - 1)).await;
+    // The last fused message was not yet committed one position earlier.
+    assert_eq!(at.total, 3);
+    assert!(!at.rows.contains(&json!({"id": ids[4].0})));
+    let at_head = ask(&mut conn, &format!("{words} | as of seq {before}")).await;
+    assert_eq!(at_head.rows, original.rows);
     let archive = ask(&mut conn, "archive where reason = archive").await;
     assert_eq!(archive.total, 2, "the source record and its fused record");
 }

@@ -1121,10 +1121,7 @@ impl<'c> Compiler<'c> {
             from = SqlFragment::text(format!(
                 "(SELECT {visible}.*, {hits}.rank AS _search_rank, {hits}.text AS _search_text FROM ("
             ));
-            if search.order_candidates {
-                from.push("SELECT * FROM (");
-            }
-            from.push("SELECT DISTINCT ON (event_id) event_id, text, ");
+            from.push("SELECT * FROM (SELECT DISTINCT ON (event_id) event_id, text, ");
             if words.approximate() {
                 // Compare with a matching extent of each piece, so an
                 // unrelated paragraph does not dilute the word's score.
@@ -1139,9 +1136,12 @@ impl<'c> Compiler<'c> {
                     .push(")) AS rank FROM ");
                 Self::rank_pieces(&mut from, &first, &search.indexed);
             }
-            from.push(" ORDER BY event_id, rank DESC, part");
+            // Archive membership depends only on the event ID. Reject a
+            // whole archived hit before opening its compressed event chunk.
+            from.push(" ORDER BY event_id, rank DESC, part) pieces WHERE ")
+                .append(self.live_event_at("pieces.event_id"));
             if search.order_candidates {
-                from.push(") pieces ORDER BY rank DESC NULLS LAST");
+                from.push(" ORDER BY rank DESC NULLS LAST");
             }
             // The event ID is the primary key. Stop at its one visible row
             // instead of exhausting the compressed chunk after finding it.

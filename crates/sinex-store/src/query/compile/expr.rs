@@ -1083,7 +1083,7 @@ impl Compiler<'_> {
 
     /// Current membership and its transitions commit together. Compare the selected
     /// position to the head in this statement's snapshot, including on cursor reads.
-    fn live_event_at(&self, id: &str) -> SqlFragment {
+    pub(super) fn live_event_at(&self, id: &str) -> SqlFragment {
         // As a separate NOT EXISTS clause this can use an anti join over the
         // archive table instead of probing the table for every candidate.
         let head = "(SELECT value FROM core.counters WHERE name='commit_seq')";
@@ -1133,9 +1133,13 @@ impl Compiler<'_> {
         match table {
             Table::Events | Table::Drift | Table::Gaps => {
                 let mut f = SqlFragment::text(Self::template(cols, "{t}.commit_seq <= "));
-                f.param(self.seq)
-                    .push(" AND ")
-                    .append(self.live_event_at(&Self::template(cols, "{t}.id")));
+                f.param(self.seq);
+                // Indexed word searches already checked this position on
+                // the hit. The event itself must still exist by this commit.
+                if !self.indexed_words {
+                    f.push(" AND ")
+                        .append(self.live_event_at(&Self::template(cols, "{t}.id")));
+                }
                 out.push(f);
             }
             Table::Archive => {
