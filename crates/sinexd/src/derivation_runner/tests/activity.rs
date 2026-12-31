@@ -340,6 +340,16 @@ async fn only_in_window_context_invalidates_and_replaces_activity(db: devkit::pg
         world.live::<ActivityWindow>().await[0].counts.records["key.pressed"],
         3
     );
+    // A bounded comparison of just the context must still find its window.
+    for (at_s, expected) in [(1005, 1), (1200, 0)] {
+        let range = derivations::InputTimes::Between(at(at_s), at(at_s + 1));
+        let (keys, inputs) = runner
+            .find_keys("activity.windows", Some(range))
+            .await
+            .unwrap();
+        assert_eq!(inputs, 1);
+        assert_eq!(keys.len(), expected);
+    }
     for (act, count) in [(Act::Archive, 2), (Act::Restore, 3)] {
         world.moved(act, vec![id]).await;
         runner.catch_up().await.unwrap();

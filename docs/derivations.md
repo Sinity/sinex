@@ -70,12 +70,20 @@ carries the derivation's evaluation time as its upper limit. Readers can share
 identical requests within a snapshot. They resolve them again after changes.
 Both bounds of a half-open window round up to stored microseconds.
 
-A kind matches when the event type and every requested top-level payload
-field match. Repeated constraints all apply. A missing field differs from JSON
+A kind matches when the event type and every requested payload field match.
+A literal field name always names a top-level key, even when it contains
+slashes. Nested fields use a sequence of object keys. Repeated constraints all apply. A missing field differs from JSON
 null. Objects must have the same fields regardless of order, arrays keep order
 and repetitions, and integers differ from floating-point values. Several kinds
 are alternatives. The same rules apply when finding the bounds of a read and
 when filtering neighbours before a limit.
+
+A key can also select context from the evidence in its primary window. The
+runner reads that context in the same snapshot and combines both sets of
+events in original time and commit order, once per event. Both stages record
+their read spans. A bounded comparison or recomputation includes keys whose
+recorded reads match a context event in the requested period even when no
+supporting event starts there.
 
 Some queries ask for a specified number of neighbouring events. A lookup
 without a per-value limit reads each named kind in time order, backward

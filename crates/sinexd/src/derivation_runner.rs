@@ -449,6 +449,15 @@ impl DerivationRunner {
                     )
                     .await?
             };
+            if range.is_some() && d.context().is_some() {
+                let mut context = derivations::context_keys(&mut snapshot, name, &page).await?;
+                context.sort_by_cached_key(key_identity);
+                for key in context {
+                    if seen.insert(key_identity(&key)) {
+                        keys.push(key);
+                    }
+                }
+            }
             snapshot.commit().await?;
             let Some(last) = page.last() else { break };
             after = derivations::Cursor::past(last);

@@ -1220,6 +1220,29 @@ pub async fn inputs_in_time_range(
     .await
 }
 
+/// A bounded replay can contain a window's context without any of the
+/// events that establish the window. Discover those keys as admission does.
+pub async fn context_keys(
+    conn: &mut PgConnection,
+    derivation: &str,
+    page: &[Committed],
+) -> Result<Vec<Value>> {
+    let inputs: Vec<_> = page
+        .iter()
+        .map(|row| crate::KeyInput {
+            id: row.event.id.0,
+            event_type: &row.event.event_type,
+            ts_orig: row.event.ts_orig.at.map(|at| at.0),
+            payload: &row.event.payload,
+        })
+        .collect();
+    Ok(crate::reads::touched(conn, &inputs)
+        .await?
+        .into_iter()
+        .filter_map(|(name, key)| (name == derivation).then_some(key))
+        .collect())
+}
+
 /// Stored output-order maxima for the requested producers, without reading history.
 pub async fn reading_orders(
     conn: &mut PgConnection,
