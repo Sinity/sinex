@@ -993,6 +993,68 @@ impl<'c> Compiler<'c> {
         Ok(())
     }
 
+    // A word outside PostgreSQL's most-common list can have the same
+    // estimate as one with thousands of matches. Probe at most two mandatory
+    // terms. A posting list which ends before the sentinel (including an
+    // empty one) covers every possible winner. A full probe proves nothing.
+    fn rank_pieces(from: &mut SqlFragment, first: &Words, indexed: &[&Words]) {
+        let mut seen = BTreeSet::new();
+        if !first.prefix() {
+            seen.extend(first.words.iter());
+        }
+        let others: Vec<_> = indexed
+            .iter()
+            .filter(|w| !w.approximate() && !w.phrase() && !w.prefix())
+            .flat_map(|w| &w.words)
+            .filter(|term| seen.insert(*term))
+            .collect();
+        let probe = first
+            .words
+            .first()
+            .zip(others.first().copied())
+            .filter(|_| !first.prefix());
+        if let Some((head, other)) = probe {
+            from.push(
+                "(WITH seed AS MATERIALIZED (
+                SELECT ids FROM (
+                  SELECT ARRAY(SELECT event_id FROM core.search_text
+                    WHERE tsv @@ plainto_tsquery('simple', term) LIMIT 65) AS ids
+                  FROM (VALUES (",
+            )
+            .param(head.clone())
+            .push("), (")
+            .param(other.clone())
+            .push(
+                ")) terms(term) OFFSET 0
+                ) probes WHERE cardinality(ids) < 65 LIMIT 1
+              ) SELECT event_id, part, text, tsv FROM core.search_text candidate
+              WHERE event_id = ANY((SELECT ids FROM seed)::uuid[]) AND tsv @@ ",
+            )
+            .append(Self::word_query(first));
+            // Other words can be in separate pieces. Check them locally
+            // before hydrating events, retaining the original rank and part.
+            for term in &others {
+                from.push(" AND EXISTS (SELECT 1 FROM core.search_text peer
+                    WHERE peer.event_id=candidate.event_id AND peer.tsv @@ plainto_tsquery('simple', ")
+                    .param((*term).clone()).push(") OFFSET 0)");
+            }
+            from.push(" UNION ALL SELECT event_id, part, text, tsv FROM ");
+        }
+        from.push("core.search_text WHERE tsv @@ (")
+            .append(Self::word_query(first))
+            .push(")");
+        if probe.is_some() {
+            from.push(" AND NOT EXISTS (SELECT 1 FROM seed)");
+        }
+        for term in others {
+            from.push(" AND event_id IN (SELECT event_id FROM core.search_text WHERE tsv @@ plainto_tsquery('simple', ")
+                .param(term.clone()).push("))");
+        }
+        if probe.is_some() {
+            from.push(") matching_pieces");
+        }
+    }
+
     fn base_from(&mut self, base: &Cols, table: Table, search: &SearchColumns<'_>) -> SqlFragment {
         let current_health = self.current_source_health();
         let sql = fields::from(table, current_health);
@@ -1041,29 +1103,8 @@ impl<'c> Compiler<'c> {
             } else {
                 from.push("ts_rank(tsv, plainto_tsquery('simple', ")
                     .param(search.words.join(" "))
-                    .push(")) AS rank FROM core.search_text WHERE tsv @@ (")
-                    .append(Self::word_query(&first))
-                    .push(")");
-            }
-            // Let PostgreSQL choose the selective side. A mandatory word
-            // may occur in another piece, even in several pieces. Semijoins
-            // preserve the original ranking candidates and their tie order.
-            // Phrase fallback can span pieces and approximate terms have
-            // different matching rules, so leave those to the full filter.
-            let mut seen = BTreeSet::new();
-            if !words.approximate() && !first.prefix() {
-                seen.extend(first.words.iter());
-            }
-            for term in search
-                .indexed
-                .iter()
-                .filter(|w| !w.approximate() && !w.phrase() && !w.prefix())
-                .flat_map(|w| &w.words)
-            {
-                if seen.insert(term) {
-                    from.push(" AND event_id IN (SELECT event_id FROM core.search_text WHERE tsv @@ plainto_tsquery('simple', ")
-                        .param(term.clone()).push("))");
-                }
+                    .push(")) AS rank FROM ");
+                Self::rank_pieces(&mut from, &first, &search.indexed);
             }
             from.push(" ORDER BY event_id, rank DESC, part");
             if search.order_candidates {

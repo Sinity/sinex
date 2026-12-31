@@ -440,3 +440,43 @@ async fn mandatory_words_intersect_events_without_changing_the_rank_piece(
         );
     }
 }
+
+#[devkit::test]
+async fn a_full_word_probe_cannot_hide_a_late_winner(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = admit_commands(&mut conn, &[("early", "/one"), ("late", "/two")]).await;
+    catch_up_search_text(&mut conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO core.search_text(event_id,part,text)
+        SELECT $1,n,CASE WHEN n <= 80 THEN 'amber' ELSE 'violet' END
+        FROM generate_series(1,160) n",
+    )
+    .bind(ids[0].0)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    for query in ["amber AND violet", "violet AND amber", "amber AND absent"] {
+        let answer = ask(&mut conn, &format!("events where {query} | fields id")).await;
+        assert_eq!(answer.total, if query.ends_with("absent") { 0 } else { 1 });
+    }
+    sqlx::query(
+        "INSERT INTO core.search_text(event_id,part,text)
+        VALUES ($1,1,'amber'),($1,2,'violet'),($1,3,'pearl')",
+    )
+    .bind(ids[1].0)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    for query in ["amber AND violet", "violet AND amber"] {
+        let answer = ask(&mut conn, &format!("events where {query} | fields id")).await;
+        assert_eq!(answer.total, 2);
+        let one = ask(
+            &mut conn,
+            &format!("events where {query} AND pearl | fields id"),
+        )
+        .await;
+        assert_eq!(column(&one, "id"), [serde_json::json!(ids[1].0)]);
+    }
+}
