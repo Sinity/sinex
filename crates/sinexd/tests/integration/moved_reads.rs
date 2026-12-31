@@ -218,13 +218,48 @@ fn rows(answer: &Value) -> &Value {
 }
 
 #[devkit::test]
+async fn field_typo_keeps_the_correction_in_both_clients() {
+    let world = World::start().await;
+    let input = "events where event_typ = command.executed | limit 1";
+    let corrected = "events where event_type = command.executed | limit 1";
+    let cli = world.cli(READ).arg(input).output().unwrap();
+    assert_eq!(cli.status.code(), Some(2));
+    assert!(cli.stdout.is_empty());
+    let diagnostic = String::from_utf8(cli.stderr).unwrap();
+    assert!(
+        diagnostic.contains(corrected) && diagnostic.contains("^^^^^^^^^"),
+        "{diagnostic}"
+    );
+    world.mcp_session(READ, |_, call| {
+        let reply = call(
+            "sinex_read",
+            &json!({"format":"json","arguments":{"selection":input}}),
+        );
+        let result = &reply["result"];
+        let text = result["content"][0]["text"].as_str().unwrap();
+        eprintln!("MCP field typo: {} bytes", text.len());
+        assert!(text.len() < 1024);
+        let error = &result["structuredContent"]["error"];
+        assert_eq!(error["kind"], "unknown_field");
+        assert_eq!(error["candidates"][0], "event_type");
+        assert_eq!(error["position"], json!({"offset":13,"length":9}));
+        assert_eq!(error["suggestion"]["query"], corrected);
+        let valid = call(
+            "sinex_read",
+            &json!({"format":"json","arguments":{"selection":corrected}}),
+        );
+        assert_eq!(valid["result"]["isError"], false, "{valid}");
+    });
+}
+
+#[devkit::test]
 async fn every_moved_read_command_has_a_line() {
     let world = World::start().await;
     let saved = world.line(OPERATOR, &["events", "save", "synthetic-events"]);
     assert_eq!(saved["outcome"], "ok", "{saved}");
 
     let recall = |selection: &str| json!({"format":"json","arguments":{"selection":selection,"page_size":2,"steps":[{"verb":"recall"}]},"deadline":null});
-    let read = |reference: &str| json!({"arguments":{"selection":reference,"steps":[{"verb":"read"}]},"deadline":null});
+    let read = |reference: &str| json!({"format":"json","arguments":{"selection":reference,"steps":[{"verb":"read"}]},"deadline":null});
     let operation = |name: &str, arguments: Value| json!({"operation":name,"arguments":arguments,"deadline":null});
     // `recall` around a window and `context` as a relative window.
     let window = world.line(READ, &["--page-size", "2", WINDOW, "recall"]);
@@ -469,47 +504,49 @@ async fn compact_descriptions_support_first_calls_and_one_help_read() {
 
         // All of these calls precede the first help read. Use the advertised
         // signatures directly where the call needs no nested syntax.
-        let mut ask = |tool: &str, request: Value| {
+        let ask = |call: &mut dyn FnMut(&str, &Value) -> Value, tool: &str, request: Value| {
             let result = answer(tool, &call(tool, &request));
             assert_eq!(result["outcome"], "ok", "{request}: {result}");
             result["value"].clone()
         };
-        let full = ask("sinex_read", json!({"operation":"status","arguments":{}}));
-        let brief = ask("sinex_read", example(read, "status"));
+        let full = ask(call, "sinex_read", json!({"operation":"status","arguments":{}}));
+        let brief = ask(call, "sinex_read", example(read, "status"));
         assert!(full["consumers"].is_array());
         assert!(brief["verdict"]["state"].is_string() && brief.get("consumers").is_none());
         let window = example(read, "events where event_type = command.imported AND when in last 7d");
-        let page = ask("sinex_read", window);
-        let topic = ask("sinex_read", example(read, "rate limit"));
+        let page = ask(call, "sinex_read", window);
+        let topic = ask(call, "sinex_read", example(read, "rate limit"));
         let hits = topic["population"]["rows"].as_array().unwrap();
         let id = page["population"]["rows"].as_array().unwrap().iter()
             .find(|row| hits.iter().any(|hit| hit["id"] == row["id"]))
             .expect("the time window and text search should find the same command")["id"]
             .as_str().unwrap();
         let reference = format!("sinex:ev/{id}");
-        let event = ask("sinex_read", example(&read.replace("sinex:ev/ID", &reference), "read"));
-        assert_eq!(event["steps"][0]["outcome"]["reply"]["reply"][0]["id"], id);
-        let kinds = ask("sinex_read", json!({"operation":"kinds","arguments":{}}));
+        let event = call("sinex_read", &example(&read.replace("sinex:ev/ID", &reference), "read"));
+        assert_eq!(event["result"]["isError"], false, "{event}");
+        let text = event["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(&reference) && text.contains("command.imported"), "{text}");
+        let kinds = ask(call, "sinex_read", json!({"operation":"kinds","arguments":{}}));
         assert!(kinds["kinds"][0]["declaration"].is_object());
-        let fields = ask("sinex_read", example(read, "fields"));
+        let fields = ask(call, "sinex_read", example(read, "fields"));
         assert_eq!(fields["fields"][0]["kind"]["name"], "command.imported");
-        let sql = ask("sinex_read", json!({"operation":"sql","arguments":{"sql":"SELECT 1 AS number"}}));
+        let sql = ask(call, "sinex_read", json!({"operation":"sql","arguments":{"sql":"SELECT 1 AS number"}}));
         assert_eq!(sql["rows"], json!([{"number":1}]));
 
         let [item, _] = world.library_items();
         let tag = example(&write.replace("item-id", &item), "library_curate");
-        let receipt = ask("sinex_write", tag.clone());
+        let receipt = ask(call, "sinex_write", tag.clone());
         assert_eq!(receipt["written"].as_array().unwrap().len(), 1);
         let shown = world.daemon.call(OPERATOR, "library_item", json!({"item":item}));
         assert_eq!(shown["tags"][0]["tag"], tag["arguments"]["writes"][0]["tag"]);
         assert_eq!(shown["tags"][0]["state"], "applies", "{shown}");
-        let saved = ask("sinex_write", example(write, "save"));
+        let saved = ask(call, "sinex_write", example(write, "save"));
         assert!(saved["steps"][0]["outcome"]["reply"]["reply"]["event"].is_string());
-        let archived = ask("sinex_write", example(&write.replace("sinex:ev/ID", &reference), "archive"));
+        let archived = ask(call, "sinex_write", example(&write.replace("sinex:ev/ID", &reference), "archive"));
         let receipt = &archived["steps"][0]["outcome"]["reply"]["reply"];
         assert_eq!(receipt["cascade"]["archived"]["command.imported"], 1);
         let operation = receipt["operation"].as_str().unwrap();
-        let undone = ask("sinex_write", example(&write.replace("op:ID", &format!("op:{operation}")), "undo"));
+        let undone = ask(call, "sinex_write", example(&write.replace("op:ID", &format!("op:{operation}")), "undo"));
         assert_eq!(undone["steps"][0]["outcome"]["reply"]["reply"]["cascade"]["restored"]["command.imported"], 1);
 
         // Follow the correction verbatim, without a second discovery request.
