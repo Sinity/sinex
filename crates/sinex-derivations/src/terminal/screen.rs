@@ -314,7 +314,10 @@ impl Terminal {
                 }
             }
         }
-        buf.lines.retain(|_, row| !row.cells.is_empty());
+        // An erased continuation still ends the wrapped history line.
+        // Its next scroll must consume the prefix, even with no glyphs.
+        buf.lines
+            .retain(|&y, row| !row.cells.is_empty() || (y == 0 && !buf.prefix.text.is_empty()));
     }
 
     fn alternate(&mut self, enter: bool) {
@@ -530,9 +533,14 @@ impl Perform for Terminal {
             'H' | 'f' => self.position(second.saturating_sub(1), n - 1),
             's' => self.active.saved = (x, y),
             'u' => self.position(self.active.saved.0, self.active.saved.1),
-            'J' if mode == 3 && self.main.is_none() => {
-                self.history.clear();
-                self.active.prefix = Run::default();
+            'J' if mode == 3 => {
+                // Kitty clears the active display too. An alternate
+                // display cannot erase the primary buffer's history.
+                if self.main.is_none() {
+                    self.history.clear();
+                    self.active.prefix = Run::default();
+                }
+                self.erase_display(2);
             }
             'J' => self.erase_display(mode),
             'K' | 'X' => {

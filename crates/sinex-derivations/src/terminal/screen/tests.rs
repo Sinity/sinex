@@ -266,3 +266,37 @@ fn rewriting_the_margin_breaks_the_old_wrap() {
         );
     }
 }
+
+#[test]
+fn cleared_continuation_still_separates_history_from_the_next_line() {
+    for movement in ["\r\n", "\x1b[S"] {
+        let mut screen = Screen::new(5, 1);
+        assert_eq!(
+            texts(screen.push(0, "o", "helloworld").unwrap()),
+            ["helloworld"]
+        );
+        assert_eq!(texts(screen.push(1, "o", "\r\x1b[K").unwrap()), ["hello"]);
+        let next = screen.push(2, "o", &format!("{movement}fresh")).unwrap();
+        assert_eq!(next[0].parents, [2]);
+        assert_eq!(texts(next), ["fresh"]);
+    }
+}
+
+#[test]
+fn erase_saved_lines_clears_the_active_display_and_only_its_history() {
+    for (suffix, expected) in [
+        ("\x1b[3J", vec![]),
+        ("\x1b[2J", vec!["hello"]),
+        ("\x1b[3Jz", vec!["z"]),
+        (
+            "\x1b[?1049hhi\x1b[3J\x1b[?1049l",
+            vec!["helloworld", "last"],
+        ),
+    ] {
+        let mut screen = Screen::new(5, 2);
+        let rows = screen
+            .push(0, "o", &format!("{BEGIN}helloworld\r\nlast{suffix}{END}"))
+            .unwrap();
+        assert_eq!(texts(rows), expected, "{suffix:?}");
+    }
+}

@@ -439,7 +439,10 @@ and scroll up preserve outgoing rows on the primary buffer when the region
 starts at the top, even with a lower margin. Line deletion, reverse scroll,
 a nonzero top margin and the alternate buffer produce no history. A line
 already published unchanged does not publish again when it scrolls out.
-Clearing scrollback before presentation discards pending history. A presented clear ends a row's previous value without adding
+Erasing the display leaves scrollback intact. In Kitty, erasing saved lines
+also clears the active display. On the primary buffer that discards pending
+history. A blank continuation still separates history from the next hard line.
+A presented clear ends a row's previous value without adding
 an empty search hit. Repainting the same text after that clear counts again.
 
 As in Kitty, another begin does not renew the two-second hold. The first
