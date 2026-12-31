@@ -374,7 +374,12 @@ A word or phrase predicate narrows the rows read without changing the answer: th
   daemon one page however many rows it selects. While rows remain, the answer's
   `page.cursor` continues the same statement; the cursor serves only that statement and
   caller, and closes after five idle minutes (rerun the statement then). `sinex dev sql`
-  reads every page and prints the whole result; MCP and HTTP callers pass the cursor back.
+  prints each page as it arrives, repeating the table headings for each page.
+  A completed JSON result contains one `rows` array and the final `count`.
+  On a later failure the rows already printed remain, with a typed `error`
+  instead of `count` and a failing exit status. Text output places the error
+  on stderr and omits the final count. MCP and HTTP callers pass the cursor
+  back. Abandoned cursors release their connection even if no other call arrives.
 
 ## Saved queries
 

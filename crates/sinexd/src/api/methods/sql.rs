@@ -15,14 +15,70 @@ use std::time::{Duration, Instant};
 const IDLE: Duration = Duration::from_secs(5 * 60);
 
 /// Open statements awaiting their next page, by continuation token.
-pub(crate) type SqlCursors = Arc<tokio::sync::Mutex<HashMap<String, Held>>>;
+#[derive(Clone)]
+pub(crate) struct SqlCursors {
+    open: Arc<tokio::sync::Mutex<HashMap<String, Idle>>>,
+    idle: Duration,
+}
+
+impl Default for SqlCursors {
+    fn default() -> Self {
+        Self {
+            open: Default::default(),
+            idle: IDLE,
+        }
+    }
+}
+
+struct Idle {
+    held: Held,
+    expires: Instant,
+    timer: tokio::task::JoinHandle<()>,
+}
+
+impl SqlCursors {
+    async fn publish(&self, held: Held) -> String {
+        let mut open = self.open.lock().await;
+        let token = token();
+        let expires = Instant::now() + self.idle;
+        let cursors = Arc::downgrade(&self.open);
+        let key = token.clone();
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep_until(expires.into()).await;
+            if let Some(cursors) = cursors.upgrade() {
+                cursors.lock().await.remove(&key);
+            }
+        });
+        open.insert(
+            token.clone(),
+            Idle {
+                held,
+                expires,
+                timer,
+            },
+        );
+        token
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_idle(idle: Duration) -> Self {
+        Self {
+            idle,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn len(&self) -> usize {
+        self.open.lock().await.len()
+    }
+}
 
 /// The connection holding an open cursor, and who may read it.
-pub(crate) struct Held {
+struct Held {
     conn: crate::request_deadline::ReadConnection,
     statement: String,
     caller: (&'static str, String),
-    used: Instant,
 }
 
 impl Api {
@@ -46,7 +102,6 @@ impl Api {
                     conn,
                     statement,
                     caller: (caller.actor, caller.grants.clone()),
-                    used: Instant::now(),
                 }
             }
         };
@@ -74,10 +129,7 @@ impl Api {
             read_sql::end(&mut held.conn).await?;
             None
         } else {
-            let token = token();
-            held.used = Instant::now();
-            self.sql_cursors.lock().await.insert(token.clone(), held);
-            Some(token)
+            Some(self.sql_cursors.publish(held).await)
         };
         Ok(sinex_protocol::sql::SqlReply {
             rows: page.rows,
@@ -90,24 +142,35 @@ impl Api {
     }
 
     /// The held cursor for `token`, if it is still open and belongs to this
-    /// caller and statement. Cursors left idle too long are closed on the way.
+    /// caller and statement. Enforce expiry even before the timer runs.
     async fn take_cursor(&self, caller: &Caller, statement: &str, token: &str) -> Result<Held> {
-        let mut open = self.sql_cursors.lock().await;
-        open.retain(|_, held| held.used.elapsed() < IDLE);
-        let Some(held) = open.remove(token) else {
-            return Err(Error::new(
-                command_surface::FailureKind::StaleCursor,
-                "this SQL cursor is closed (read to the end, idle for five minutes, or already in use); run the statement again",
-            ));
-        };
-        if held.caller != (caller.actor, caller.grants.clone()) || held.statement != statement {
-            open.insert(token.to_owned(), held);
+        let mut open = self.sql_cursors.open.lock().await;
+        if let Some(entry) = open.get(token)
+            && entry.expires > Instant::now()
+            && (entry.held.caller.0 != caller.actor
+                || entry.held.caller.1 != caller.grants
+                || entry.held.statement != statement)
+        {
             return Err(Error::refused(
                 "this SQL cursor belongs to another statement or caller",
             ));
         }
-        Ok(held)
+        let Some(entry) = open.remove(token) else {
+            return Err(stale());
+        };
+        entry.timer.abort();
+        if entry.expires <= Instant::now() {
+            return Err(stale());
+        }
+        Ok(entry.held)
     }
+}
+
+fn stale() -> Error {
+    Error::new(
+        command_surface::FailureKind::StaleCursor,
+        "this SQL cursor is closed (read to the end, idle for five minutes, or already in use); run the statement again",
+    )
 }
 
 /// An unguessable continuation token.

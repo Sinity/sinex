@@ -126,6 +126,23 @@ async fn typed_sql_keeps_native_errors_and_read_continuation_snapshot(
     }
     assert_ne!(next["request_id"], request["request_id"]);
     assert_eq!(next["cursor"], first["value"]["page"]["cursor"]);
+    // A refused request must not consume the real caller's snapshot.
+    for (actor, sql) in [(OPERATOR, statement), (READ, "SELECT 1")] {
+        let attempt = sql_request(
+            sql,
+            Some(2),
+            next["cursor"].as_str(),
+            command_surface::Deadline::None,
+        );
+        let (_, refused) = surface::request_as(&w, "/v1/sql", actor, attempt).await;
+        assert_eq!(refused["error"]["kind"], "refused", "{refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("another statement or caller")
+        );
+    }
     admit(&w, &["synthetic later"], 10).await;
     let (_, last) = surface::request_as(&w, "/v1/sql", READ, next).await;
     assert_eq!(

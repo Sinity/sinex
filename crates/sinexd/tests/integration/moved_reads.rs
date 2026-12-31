@@ -1068,3 +1068,44 @@ async fn mcp_curation_repeats_a_receipt_only_for_an_explicit_request_id() {
         );
     }
 }
+
+#[devkit::test]
+async fn whole_sql_streams_pages_and_distinguishes_a_late_error() {
+    let world = World::start().await;
+    let statement = "SELECT n FROM generate_series(1,7) n";
+    let args = ["dev", "sql", "--page-size", "2", "--", statement];
+    let result = world.line(READ, &args);
+    assert_eq!(result["count"], 7);
+    assert_eq!(
+        result["rows"],
+        json!([{"n":1},{"n":2},{"n":3},{"n":4},{"n":5},{"n":6},{"n":7}])
+    );
+    let text = world.cli(READ).args(args).output().unwrap();
+    assert!(text.status.success(), "{text:?}");
+    let out = String::from_utf8(text.stdout).unwrap();
+    assert_eq!(
+        out.lines()
+            .filter_map(|s| s.parse::<usize>().ok())
+            .collect::<Vec<_>>(),
+        (1..=7).collect::<Vec<_>>()
+    );
+    assert!(out.ends_with("7 rows; times in UTC\n"));
+    let failed = world
+        .cli(READ)
+        .args([
+            "--json",
+            "dev",
+            "sql",
+            "--page-size",
+            "2",
+            "--",
+            "SELECT 10 / (3-n) AS q FROM generate_series(1,4) n",
+        ])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let partial: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(partial["rows"], json!([{"q":5},{"q":10}]));
+    assert!(partial["error"]["kind"].is_string());
+    assert!(partial.get("count").is_none());
+}

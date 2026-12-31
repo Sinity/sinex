@@ -377,7 +377,14 @@ async fn disconnect_cancels_a_typed_sql_reader(db: devkit::pg::TestDatabase) {
 #[devkit::test]
 async fn a_first_sql_page_timeout_does_not_publish_an_unread_cursor(db: devkit::pg::TestDatabase) {
     use age::secrecy::ExposeSecret;
-    let w = world(db).await;
+    let cursors = methods::SqlCursors::default();
+    let w = world_with_api(
+        db,
+        Default::default(),
+        PgPoolOptions::new().max_connections(READ_CONNECTIONS),
+        |api| api.sql_cursors = cursors.clone(),
+    )
+    .await;
     let identity = sinex_sealing::Identity::generate();
     let (_, unlocked) = domain(
         &w,
@@ -412,9 +419,79 @@ async fn a_first_sql_page_timeout_does_not_publish_an_unread_cursor(db: devkit::
     )
     .await;
     assert_eq!(reply["error"]["kind"], "timeout", "{reply}");
-    let held: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='sinex.api' AND state IN ('idle in transaction','idle in transaction (aborted)')")
-        .fetch_one(&mut lock).await.unwrap();
-    assert_eq!(held, 0, "a failed first page kept an unreachable cursor");
+    assert_eq!(
+        cursors.len().await,
+        0,
+        "a failed first page published an unreachable cursor"
+    );
+    wait_for_sql_backends(&mut lock, 0).await;
     wait_for_readers(&mut lock, |n| n == 0, "the timed-out read kept its query").await;
     sqlx::query("ROLLBACK").execute(&mut lock).await.unwrap();
+}
+
+// A detached backend can outlive the client socket briefly. In a transaction
+// each observation needs fresh activity statistics, even after disconnect.
+async fn wait_for_sql_backends(conn: &mut sqlx::PgConnection, expected: i64) {
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        sqlx::query("SELECT pg_stat_clear_snapshot()")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='sinex.api' AND state IN ('idle in transaction','idle in transaction (aborted)')")
+            .fetch_one(&mut *conn).await.unwrap();
+        if held == expected {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "expected {expected} idle transactions, saw {held}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[devkit::test]
+async fn idle_sql_cursors_expire_without_a_client_call(db: devkit::pg::TestDatabase) {
+    let cursors = methods::SqlCursors::with_idle(Duration::from_secs(1));
+    let w = world_with_api(
+        db,
+        Default::default(),
+        PgPoolOptions::new().max_connections(READ_CONNECTIONS),
+        |api| api.sql_cursors = cursors.clone(),
+    )
+    .await;
+    let mut conn = sqlx::PgConnection::connect(&w._db.url(None)).await.unwrap();
+    async fn read(w: &World, cursor: Option<&str>) -> Value {
+        surface::request_as(
+            w,
+            "/v1/sql",
+            READ,
+            sql_request(
+                "SELECT n FROM generate_series(1,4) n",
+                Some(1),
+                cursor,
+                command_surface::Deadline::None,
+            ),
+        )
+        .await
+        .1
+    }
+    let first = read(&w, None).await;
+    let second = read(&w, None).await;
+    let abandoned = first["value"]["page"]["cursor"].as_str().unwrap();
+    let continued = second["value"]["page"]["cursor"].as_str().unwrap();
+    assert_eq!(cursors.len().await, 2);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let third = read(&w, Some(continued)).await;
+    let refreshed = third["value"]["page"]["cursor"].as_str().unwrap();
+    wait_for_sql_backends(&mut conn, 1).await;
+    assert_eq!(cursors.len().await, 1);
+    assert_eq!(
+        read(&w, Some(abandoned)).await["error"]["kind"],
+        "stale_cursor"
+    );
+    assert_eq!(read(&w, Some(refreshed)).await["value"]["rows"][0]["n"], 3);
+    wait_for_sql_backends(&mut conn, 0).await;
+    assert_eq!(cursors.len().await, 0);
 }
