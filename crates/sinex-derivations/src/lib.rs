@@ -125,6 +125,10 @@ impl Computed {
     }
 }
 
+/// Supplemental reads determined by the primary window's evidence.
+/// The runner resolves these in the same snapshot and records all spans.
+pub type Context<K> = fn(&K, &[Event], &Env) -> Vec<InputQuery>;
+
 pub trait Keyed: Send + Sync {
     type Key: Serialize + DeserializeOwned + Send + Sync;
     const HISTORY: sinex_model::DerivationHistory = sinex_model::DerivationHistory::Recompute;
@@ -144,6 +148,8 @@ pub trait Keyed: Send + Sync {
     fn keys_for(&self, input: &KeyView<'_>, env: &Env) -> Vec<Self::Key>;
 
     fn inputs(&self, key: &Self::Key, env: &Env) -> Option<InputQuery>;
+
+    const CONTEXT: Option<Context<Self::Key>> = None;
 
     /// Whether this key's inputs are exactly the events `keys_for` names it
     /// for. The store then keeps that list as the events are admitted, and
@@ -280,6 +286,10 @@ pub trait AnyKeyed: Send + Sync {
     }
     fn keys_for(&self, input: &KeyView<'_>, env: &Env) -> Vec<Value>;
     fn inputs(&self, key: &Value, env: &Env) -> Option<InputQuery>;
+
+    fn context(&self) -> Option<Context<Value>> {
+        None
+    }
     fn stores_inputs(&self, _: &Value) -> bool {
         false
     }
@@ -327,6 +337,14 @@ impl<K: Keyed> AnyKeyed for K {
             &serde_json::from_value::<K::Key>(key.clone()).ok()?,
             env,
         )
+    }
+    fn context(&self) -> Option<Context<Value>> {
+        K::CONTEXT.map(|_| {
+            (|key: &Value, inputs: &[Event], env: &Env| {
+                serde_json::from_value::<K::Key>(key.clone())
+                    .map_or_else(|_| Vec::new(), |key| K::CONTEXT.unwrap()(&key, inputs, env))
+            }) as Context<Value>
+        })
     }
     fn stores_inputs(&self, key: &Value) -> bool {
         serde_json::from_value::<K::Key>(key.clone())

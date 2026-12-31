@@ -9,13 +9,13 @@ impl Keyed for ActivitySpans {
     const NAME: &'static str = "activity.spans";
     const VERSION: u32 = 7;
     const USES_TIME_SETTINGS: bool = true;
-    const INPUTS: &'static [&'static str] = INPUTS;
+    const INPUTS: &'static [&'static str] = SPAN_INPUTS;
     const OUTPUTS: &'static [&'static str] = &["activity.span"];
     fn keys_for(&self, input: &KeyView<'_>, env: &Env) -> Vec<Self::Key> {
-        hours(input, env)
+        hours(input, env, &SPAN_EVIDENCE)
     }
     fn inputs(&self, key: &Self::Key, env: &Env) -> Option<InputQuery> {
-        inputs(key, env)
+        inputs(key, env, &SPAN_EVIDENCE)
     }
     fn key_state(&self, key: &Self::Key, env: &Env) -> KeyState {
         key_state(key, env)

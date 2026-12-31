@@ -106,6 +106,7 @@ fn a_point_dirties_its_civil_hour_and_only_fit_points_count() {
     assert_eq!(
         query.kinds,
         vec![crate::Kind {
+            nested: Vec::new(),
             event_type: "health.record".into(),
             equal: vec![("provider".into(), json!("google-fit"))],
         }]

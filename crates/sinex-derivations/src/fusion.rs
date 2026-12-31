@@ -1205,6 +1205,7 @@ impl AnyKeyed for Fusion {
                     equal.push((field.pointer[1..].to_owned(), json!(fields.get(*name)?)));
                 }
                 let kind = Kind {
+                    nested: Vec::new(),
                     event_type: member.event_type.to_owned(),
                     equal,
                 };
@@ -1213,6 +1214,7 @@ impl AnyKeyed for Fusion {
                 }
             }
             kinds.push(Kind {
+                nested: Vec::new(),
                 event_type: Duplicate::EVENT_TYPE.to_owned(),
                 equal: vec![
                     ("family".to_owned(), json!(family.name)),

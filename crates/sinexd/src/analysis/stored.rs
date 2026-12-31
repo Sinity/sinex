@@ -61,6 +61,7 @@ impl Keyed for StoredProducts {
         let request = key;
         let metrics = metrics(request);
         let mut kinds = vec![Kind {
+            nested: Vec::new(),
             event_type: "analysis.request".into(),
             equal: vec![("request".into(), json!(request.request))],
         }];
@@ -71,6 +72,7 @@ impl Keyed for StoredProducts {
         for metric in &metrics {
             for day in &days {
                 kinds.push(Kind {
+                    nested: Vec::new(),
                     event_type: "metric.figure".into(),
                     equal: vec![
                         ("grain".into(), json!("day")),
@@ -88,6 +90,7 @@ impl Keyed for StoredProducts {
         sources.dedup();
         for source in sources {
             kinds.push(Kind {
+                nested: Vec::new(),
                 event_type: "source.coverage".into(),
                 equal: vec![("observed_source".into(), json!(source))],
             });

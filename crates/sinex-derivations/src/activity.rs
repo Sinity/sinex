@@ -119,16 +119,75 @@ const STATES: &[&str] = &[
     "desktop.focus",
 ];
 
-fn relevant(kind: &str, payload: &Value) -> bool {
-    match kind {
-        "journal.entry" => payload["identifier"] == "systemd-sleep",
-        "state.interval" => payload["state_kind"]
-            .as_str()
-            .is_some_and(|state| STATES.contains(&state)),
-        "health.record" => REST.admits(kind, payload),
-        _ => true,
-    }
+// A window can only originate with an operator act. Absence and focus
+// change its geometry; other context is read only after we know its bounds.
+const SUPPORT: &[&str] = &[
+    "key.pressed",
+    "pointer.button",
+    "pointer.moved",
+    "pointer.scrolled",
+    "work.act",
+    "operator_log.entry",
+    "window.span",
+    "state.interval",
+    "health.record",
+    "journal.entry",
+];
+
+const SPAN_INPUTS: &[&str] = &[
+    "key.pressed",
+    "pointer.button",
+    "pointer.moved",
+    "pointer.scrolled",
+    "work.act",
+    "operator_log.entry",
+    "window.span",
+    "state.interval",
+    "health.record",
+    "journal.entry",
+    "presence.span",
+    "music.played",
+    "player.changed",
+    "input.coverage",
+];
+
+fn evidence(types: &[&'static str], delegated: bool) -> Vec<crate::Kind> {
+    use crate::Kind;
+    types
+        .iter()
+        .flat_map(|&kind| match kind {
+            "key.pressed" | "pointer.button" | "pointer.moved" | "pointer.scrolled" => vec![Kind {
+                nested: vec![
+                    (vec!["extra".into(), "layer".into()], json!("evdev")),
+                    (vec!["extra".into(), "virtual".into()], json!(false)),
+                ],
+                ..Kind::all(kind)
+            }],
+            "work.act" => {
+                let mut acts = vec![Kind::only(kind, &[("agency", "operator")])];
+                if delegated {
+                    acts.push(Kind::only(kind, &[("agency", "delegated")]));
+                }
+                acts
+            }
+            "state.interval" => vec![
+                Kind::only(kind, &[("state_kind", "desktop.focus")]),
+                Kind::only(kind, &[("state_kind", "desktop.lock"), ("label", "locked")]),
+                Kind::only(kind, &[("state_kind", "desktop.display"), ("label", "off")]),
+                Kind::only(
+                    kind,
+                    &[("state_kind", "machine.suspend"), ("label", "suspended")],
+                ),
+            ],
+            _ => kinds(&[kind]),
+        })
+        .collect()
 }
+
+static SPAN_EVIDENCE: std::sync::LazyLock<Vec<crate::Kind>> =
+    std::sync::LazyLock::new(|| evidence(SPAN_INPUTS, true));
+static WINDOW_SUPPORT: std::sync::LazyLock<Vec<crate::Kind>> =
+    std::sync::LazyLock::new(|| evidence(SUPPORT, false));
 
 fn kinds(types: &[&'static str]) -> Vec<crate::Kind> {
     types
@@ -145,8 +204,11 @@ fn kinds(types: &[&'static str]) -> Vec<crate::Kind> {
         .collect()
 }
 
-fn hours(input: &KeyView<'_>, env: &Env) -> Vec<HourKey> {
-    if !relevant(input.event_type, input.payload) {
+fn hours(input: &KeyView<'_>, env: &Env, selectors: &[crate::Kind]) -> Vec<HourKey> {
+    if !selectors
+        .iter()
+        .any(|kind| kind.admits(input.event_type, input.payload))
+    {
         return vec![];
     }
     let Some(start) = input.ts_orig else {
@@ -181,14 +243,15 @@ fn partition(key: &HourKey, env: &Env) -> Option<(i128, i128)> {
     ))
 }
 
-fn inputs(key: &HourKey, env: &Env) -> Option<InputQuery> {
+fn inputs(key: &HourKey, env: &Env, selectors: &[crate::Kind]) -> Option<InputQuery> {
     let (from, until) = partition(key, env)?;
     let mut query = InputQuery::of(
-        kinds(INPUTS),
+        selectors.to_vec(),
         timestamp(from - GAP_NS),
         timestamp(until + GAP_NS),
     );
-    query.intervals = INPUTS
+    query.intervals = query
+        .event_types()
         .iter()
         .filter_map(|kind| IntervalKind::of(kind))
         .collect();

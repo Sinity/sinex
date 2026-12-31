@@ -8,7 +8,7 @@ fn dirty_keys_use_the_same_local_hour_as_the_runner() {
         TimeSettings::new("Asia/Kolkata", 6, 30).unwrap(),
     );
     let at = Timestamp::from_unix_secs(1_718_438_400).unwrap();
-    let payload = json!({});
+    let payload = json!({"extra":{"layer":"evdev","virtual":false}});
     let selected = keys.keys(&KeyInput {
         id: uuid::Uuid::nil(),
         event_type: "key.pressed",

@@ -306,6 +306,7 @@ pub static METRICS: &[Metric] = &[
         records: Records::Stored(|| {
             (0..=3)
                 .map(|p| Kind {
+                    nested: Vec::new(),
                     event_type: "journal.entry".into(),
                     equal: vec![
                         ("priority".into(), json!(p)),
@@ -333,6 +334,7 @@ pub static METRICS: &[Metric] = &[
         description: "Pointer buttons pressed",
         records: Records::Stored(|| {
             vec![Kind {
+                nested: Vec::new(),
                 event_type: "pointer.button".into(),
                 equal: vec![("pressed".into(), json!(true))],
             }]

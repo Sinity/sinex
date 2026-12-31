@@ -956,3 +956,89 @@ proptest::proptest! {
         proptest::prop_assert_eq!(encode_spans(spans(&events, 0)), encode_spans(spans(&shuffled, 0)));
     }
 }
+
+#[devkit::test]
+fn evidence_and_clipped_context_match_whole_hour_outputs() {
+    let other = key(101 * SECOND, "other", false);
+    let events = [
+        key(SECOND, "box", false),
+        physical(100),
+        other,
+        key(102 * SECOND, "box", false),
+        physical(104),
+        key(104 * SECOND, "box", false),
+        sleep(140, 180),
+        key(201 * SECOND, "box", false),
+        physical(600),
+        key(600 * SECOND, "box", false),
+        key(601 * SECOND, "box", false),
+    ];
+    let env = env();
+    for d in [&ActivitySpans as &dyn Keyed, &ActivityWindows] {
+        let key = hour(0);
+        let primary = d.inputs(&key, &env).unwrap();
+        let support: Vec<_> = events
+            .iter()
+            .filter(|e| primary.admits(e) == Some(true))
+            .cloned()
+            .collect();
+        let context = d
+            .context()
+            .map(|plan| plan(&key, &support, &env))
+            .unwrap_or_default();
+        let narrowed: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                std::iter::once(&primary)
+                    .chain(&context)
+                    .any(|q| q.admits(e) == Some(true))
+            })
+            .cloned()
+            .collect();
+        assert_eq!(support.len(), 4);
+        assert_eq!(
+            narrowed.len(),
+            if d.name() == "activity.windows" { 8 } else { 4 }
+        );
+        let oracle = d.compute(&key, &events, &env);
+        let actual = d.compute(&key, &narrowed, &env);
+        assert!(oracle.error.is_none() && actual.error.is_none());
+        assert!(!oracle.outputs.is_empty());
+        assert_eq!(oracle.wait, actual.wait);
+        assert_eq!(oracle.outputs.len(), actual.outputs.len());
+        for (old, new) in oracle.outputs.iter().zip(actual.outputs) {
+            assert_eq!(old.payload, new.payload);
+            assert_eq!(old.origin, new.origin);
+            assert_eq!(old.class, new.class);
+            assert_eq!(old.equivalence_key, new.equivalence_key);
+        }
+    }
+}
+
+#[devkit::test]
+fn input_without_device_provenance_neither_schedules_nor_populates_empty_hours() {
+    let env = env();
+    let mut event = physical(1000);
+    event.payload = json!({"session":"synthetic","n":1});
+    for d in [&ActivitySpans as &dyn Keyed, &ActivityWindows] {
+        let query = d.inputs(&hour(0), &env).unwrap();
+        for kind in [
+            "key.pressed",
+            "pointer.button",
+            "pointer.moved",
+            "pointer.scrolled",
+        ] {
+            event.event_type = kind.into();
+            let input = KeyView {
+                event_type: kind,
+                ts_orig: event.ts_orig.at,
+                payload: &event.payload,
+            };
+            assert!(d.keys_for(&input, &env).is_empty());
+            assert_eq!(query.admits(&event), Some(false));
+        }
+        if let Some(context) = d.context() {
+            assert!(context(&hour(0), &[], &env).is_empty());
+        }
+    }
+}

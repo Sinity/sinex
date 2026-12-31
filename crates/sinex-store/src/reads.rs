@@ -5,13 +5,29 @@
 //! not state a second, reverse description of what changes their keys.
 use crate::Result;
 use crate::admission::{DirtyKeys, KeyInput};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sinex_model::Timestamp;
 use sinex_model::clock::IntervalKind;
 use sinex_model::derivation::{Read, Span};
 use sqlx::PgConnection;
 use std::collections::HashSet;
 use time::OffsetDateTime;
+
+// Unknown selector encodings conservatively invalidate the key.
+fn matches_narrowing(fields: &Value, payload: &Value) -> bool {
+    match fields {
+        Value::Object(fields) => fields
+            .iter()
+            .all(|(key, value)| payload.get(key) == Some(value)),
+        Value::Array(pairs) => pairs.iter().all(|pair| {
+            let Some(path) = pair[0].as_array() else {
+                return true;
+            };
+            path.iter().try_fold(payload, |v, key| v.get(key.as_str()?)) == pair.get(1)
+        }),
+        _ => true,
+    }
+}
 
 /// The stored bounds are microseconds; widen to the enclosing ones.
 fn floor(at: Timestamp) -> OffsetDateTime {
@@ -42,9 +58,7 @@ pub(crate) async fn replace(
         for read in *reads {
             key.push((*k).clone());
             event_type.push(read.kind.event_type.clone());
-            narrowing.push(Value::Object(
-                read.kind.equal.iter().cloned().collect::<Map<_, _>>(),
-            ));
+            narrowing.push(read.kind.narrowing());
             match read.span {
                 Span::UnknownTime => {
                     from.push(None);
@@ -159,12 +173,7 @@ pub(crate) async fn touched(
             let Some(input) = usize::try_from(row.n - 1).ok().and_then(|n| group.get(n)) else {
                 continue;
             };
-            let narrowed = row.narrowing.as_object().is_none_or(|fields| {
-                fields
-                    .iter()
-                    .all(|(field, value)| input.payload.get(field) == Some(value))
-            });
-            if narrowed {
+            if matches_narrowing(&row.narrowing, input.payload) {
                 out.insert((row.derivation, row.key));
             }
         }

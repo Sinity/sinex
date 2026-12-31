@@ -41,6 +41,7 @@ impl WindowKey {
 
     fn stream(&self) -> Kind {
         Kind {
+            nested: Vec::new(),
             event_type: ROW.to_owned(),
             equal: vec![
                 ("database_generation".into(), json!(self.generation)),

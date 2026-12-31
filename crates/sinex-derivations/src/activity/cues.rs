@@ -27,19 +27,6 @@ pub(super) struct Piece<'a> {
     pub reason: Option<&'static str>,
 }
 
-fn physical(event: &Event) -> bool {
-    event
-        .payload
-        .pointer("/extra/layer")
-        .and_then(Value::as_str)
-        == Some("evdev")
-        && event
-            .payload
-            .pointer("/extra/virtual")
-            .and_then(Value::as_bool)
-            == Some(false)
-}
-
 /// A player's report lasts until the same player's next report, at most
 /// its length, as the store keeps it; one that is still ongoing reaches
 /// `horizon`, the end of the read window.
@@ -87,7 +74,9 @@ pub(super) fn pieces(inputs: &[Event], horizon: i128) -> Vec<Piece<'_>> {
         };
         let (cue, reason) = match kind {
             "key.pressed" | "pointer.button" | "pointer.moved" | "pointer.scrolled"
-                if physical(event) =>
+                if WINDOW_SUPPORT
+                    .iter()
+                    .any(|selector| selector.admits(kind, payload)) =>
             {
                 (Cue::Physical, None)
             }
@@ -148,16 +137,15 @@ pub(super) fn pieces(inputs: &[Event], horizon: i128) -> Vec<Piece<'_>> {
             .and_then(Value::as_str)
             .zip(next.event.payload.get("window").and_then(Value::as_str))
             .is_some_and(|(first, next)| !first.is_empty() && first == next);
-        let interrupted = pieces.iter().any(|piece| {
-            piece.scope == first.scope
-                && piece.cue == Cue::Focus
-                && piece.start > first.start
-                && piece.start < next.start
-        });
         let quiet = next.start - first.start > BOUT_NS
             && next.start - first.start <= GAP_NS
             && same_window
-            && !interrupted;
+            && !pieces.iter().any(|piece| {
+                piece.scope == first.scope
+                    && piece.cue == Cue::Focus
+                    && piece.start > first.start
+                    && piece.start < next.start
+            });
         if first.scope == next.scope && (next.start - first.start <= BOUT_NS || quiet) {
             pieces.push(Piece {
                 end: next.start,

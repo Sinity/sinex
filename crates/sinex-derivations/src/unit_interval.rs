@@ -200,6 +200,7 @@ impl Keyed for UnitIntervals {
     /// its runs and the first after them, which fences a run left open.
     fn inputs(&self, key: &Self::Key, _: &Env) -> Option<InputQuery> {
         let boots = Kind {
+            nested: Vec::new(),
             event_type: "boot.started".into(),
             equal: vec![("host".into(), json!(key.host))],
         };

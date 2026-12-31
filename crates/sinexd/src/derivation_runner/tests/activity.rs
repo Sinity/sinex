@@ -3,6 +3,10 @@ use sinex_model::event_types::input::KeyPressed;
 use sinex_model::event_types::{ActivitySession, ActivitySpan, ActivityWindow};
 
 pub(super) fn physical(start: i64) -> Event {
+    input(start, false)
+}
+
+fn input(start: i64, virtual_input: bool) -> Event {
     let payload = KeyPressed {
         session: "test-input".into(),
         logged_at: at(start),
@@ -14,8 +18,10 @@ pub(super) fn physical(start: i64) -> Event {
         clipboard: None,
         window: None,
         n: 0,
-        extra: serde_json::from_value(json!({"host":"test","layer":"evdev","virtual":false}))
-            .unwrap(),
+        extra: serde_json::from_value(
+            json!({"host":"test","layer":"evdev","virtual":virtual_input}),
+        )
+        .unwrap(),
     };
     Event::build(
         &payload,
@@ -303,4 +309,43 @@ async fn switching_projects_returns_a_boundary_span_to_its_own_hour(db: devkit::
     let cmp = runner.compare(NAME, None, 1).await.unwrap();
     assert_eq!((cmp.same, cmp.behind, cmp.refused), (1, 0, 0), "{cmp}");
     assert_eq!((cmp.added, cmp.changed, cmp.removed), (0, 0, 0), "{cmp}");
+}
+
+#[devkit::test]
+async fn only_in_window_context_invalidates_and_replaces_activity(db: devkit::pg::TestDatabase) {
+    let world = World::new(db).await;
+    let dirty_windows = "SELECT count(*) FROM derivation.dirty WHERE derivation='activity.windows'";
+    let dirty_spans = "SELECT count(*) FROM derivation.dirty WHERE derivation='activity.spans'";
+    world.admit(vec![input(800, true)]).await;
+    assert_eq!(world.count(dirty_windows).await, 0);
+    assert_eq!(world.count(dirty_spans).await, 0);
+    world.admit(vec![physical(1000), physical(1010)]).await;
+    let mut runner = world.runner().await;
+    runner.clock = Some(at(86_400 * 5));
+    runner.catch_up().await.unwrap();
+    assert_eq!(
+        world.live::<ActivityWindow>().await[0].counts.records["key.pressed"],
+        2
+    );
+    world.admit(vec![input(1200, true)]).await;
+    assert_eq!(world.count(dirty_windows).await, 0);
+    assert_eq!(world.count(dirty_spans).await, 0);
+    let context = input(1005, true);
+    let id = context.id;
+    world.admit(vec![context]).await;
+    assert_eq!(world.count(dirty_windows).await, 1);
+    assert_eq!(world.count(dirty_spans).await, 0);
+    runner.catch_up().await.unwrap();
+    assert_eq!(
+        world.live::<ActivityWindow>().await[0].counts.records["key.pressed"],
+        3
+    );
+    for (act, count) in [(Act::Archive, 2), (Act::Restore, 3)] {
+        world.moved(act, vec![id]).await;
+        runner.catch_up().await.unwrap();
+        assert_eq!(
+            world.live::<ActivityWindow>().await[0].counts.records["key.pressed"],
+            count
+        );
+    }
 }

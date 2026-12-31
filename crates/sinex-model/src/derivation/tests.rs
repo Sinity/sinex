@@ -55,3 +55,26 @@ fn a_read_is_touched_by_what_it_could_have_returned() {
     assert!(unknown.touches("x", None, &a));
     assert!(!unknown.touches("x", Some(at(0)), &a));
 }
+
+#[test]
+fn nested_read_fields_are_separate_from_literal_names() {
+    let literal = Kind::only("x", &[("/extra/layer", "evdev")]);
+    let mut nested = Kind::all("x");
+    nested
+        .nested
+        .push((vec!["extra".into(), "virtual".into()], json!(false)));
+    let fields = json!({"extra":{"virtual":false,"host":"box","layer":"evdev"}});
+    assert_eq!(literal.narrowing(), json!({"/extra/layer":"evdev"}));
+    assert!(!literal.admits("x", &fields));
+    assert!(literal.admits("x", &literal.narrowing()));
+    assert_eq!(nested.narrowing(), json!([[["extra", "virtual"], false]]));
+    let dependency = read(nested, None, None, false);
+    assert!(dependency.touches("x", Some(at(1)), &fields));
+    for payload in [
+        json!({"extra":{"virtual":"false"}}),
+        json!({"extra":{"virtual":true}}),
+        json!({}),
+    ] {
+        assert!(!dependency.touches("x", Some(at(1)), &payload));
+    }
+}

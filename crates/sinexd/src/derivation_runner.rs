@@ -652,7 +652,12 @@ impl DerivationRunner {
                 .pop()
                 .map(|read| read.events)
         } else if let Some(q) = d.inputs(key, env) {
-            Some(KeyInputs::from(derivations::read_window(&mut snapshot, &q).await?).events)
+            let read = derivations::read_window(&mut snapshot, &q).await?;
+            Some(
+                window_inputs(&mut snapshot, d, key, env, read)
+                    .await?
+                    .events,
+            )
         } else {
             None
         };
@@ -2083,6 +2088,42 @@ impl From<derivations::Resolved> for KeyInputs {
     }
 }
 
+/// Keep the same event order and identity as one broad read, including
+/// when a supporting event is also returned as context.
+async fn window_inputs(
+    conn: &mut PgConnection,
+    derivation: &dyn AnyKeyed,
+    key: &Value,
+    env: &Env,
+    read: derivations::Resolved,
+) -> Result<KeyInputs> {
+    let Some(context) = derivation.context() else {
+        return Ok(read.into());
+    };
+    let order: Vec<_> = read.inputs.iter().map(|row| row.commit_seq).collect();
+    let mut inputs = KeyInputs::from(read);
+    let queries = context(key, &inputs.events, env);
+    if queries.is_empty() {
+        return Ok(inputs);
+    }
+    let mut rows: Vec<_> = inputs.events.into_iter().zip(order).collect();
+    for query in queries {
+        let extra = derivations::read_window(conn, &query).await?;
+        inputs.reads.extend(extra.reads);
+        inputs.refresh_at = inputs.refresh_at.into_iter().chain(extra.refresh_at).min();
+        rows.extend(
+            extra
+                .inputs
+                .into_iter()
+                .map(|row| (row.event, row.commit_seq)),
+        );
+    }
+    rows.sort_unstable_by_key(|(event, seq)| (event.ts_orig.at, *seq));
+    rows.dedup_by_key(|(event, _)| event.id);
+    inputs.events = rows.into_iter().map(|(event, _)| event).collect();
+    Ok(inputs)
+}
+
 async fn input_environment<'a>(
     conn: &mut PgConnection,
     derivation: &dyn AnyKeyed,
@@ -2181,7 +2222,10 @@ async fn compute_segment(
         counts.read += t.elapsed();
         let Some(done) = next else { break };
         for (window, read) in done {
-            let inputs = KeyInputs::from(read);
+            let t = Instant::now();
+            let inputs =
+                window_inputs(conn, derivation, &work[window_keys[window]].0, env, read).await?;
+            counts.read += t.elapsed();
             compute_one(
                 conn,
                 derivation,

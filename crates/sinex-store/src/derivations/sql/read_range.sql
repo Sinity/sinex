@@ -39,8 +39,6 @@ LEFT JOIN rules r ON r.name = e.event_type AND r.version = e.kind_version
 WHERE EXISTS (
   SELECT 1 FROM unnest($1::text[], $4::jsonb[]) AS k(event_type, contains)
   WHERE k.event_type = e.event_type
-    AND (k.contains = '{}'::jsonb OR (e.payload @> k.contains
-         AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                         WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text)))
+    AND (k.contains = '{}'::jsonb OR core.matches_kind(e.payload, k.contains))
 )
 AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)

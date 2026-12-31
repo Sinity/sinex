@@ -4,9 +4,7 @@
 WITH RECURSIVE matching AS NOT MATERIALIZED (
   SELECT e.id, e.event_type, e.ts_orig, e.payload
   FROM core.events e
-  WHERE e.event_type=$1 AND e.record_state='present' AND e.payload @> $4::jsonb
-    AND NOT EXISTS (SELECT FROM jsonb_each($4::jsonb) f
-                    WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text)
+  WHERE e.event_type=$1 AND e.record_state='present' AND core.matches_kind(e.payload, $4::jsonb)
 ), previous AS MATERIALIZED (
   SELECT e.ts_orig, e.payload
   FROM matching e

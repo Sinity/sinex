@@ -275,12 +275,16 @@ pub struct Kind {
     /// Conjunction, including repeated fields. A missing field never equals
     /// JSON null. Objects and arrays must match as whole values.
     pub equal: Vec<(String, Value)>,
+    /// Nested object keys, independent of punctuation in literal field names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested: Vec<(Vec<String>, Value)>,
 }
 
 impl Kind {
     pub fn all(event_type: &str) -> Self {
         Self {
             event_type: event_type.into(),
+            nested: Vec::new(),
             equal: Vec::new(),
         }
     }
@@ -288,6 +292,7 @@ impl Kind {
     pub fn only(event_type: &str, equal: &[(&str, &str)]) -> Self {
         Self {
             event_type: event_type.into(),
+            nested: Vec::new(),
             equal: equal
                 .iter()
                 .map(|(f, v)| ((*f).into(), Value::String((*v).to_owned())))
@@ -295,8 +300,30 @@ impl Kind {
         }
     }
 
+    /// The selector shared by SQL reads and the reverse index of recorded reads.
+    /// Keep literal field names in their original object representation.
+    pub fn narrowing(&self) -> Value {
+        if self.nested.is_empty() {
+            return Value::Object(self.equal.iter().cloned().collect());
+        }
+        Value::Array(
+            self.nested
+                .iter()
+                .map(|pair| serde_json::json!(pair))
+                .chain(
+                    self.equal
+                        .iter()
+                        .map(|(key, value)| serde_json::json!([[key], value])),
+                )
+                .collect(),
+        )
+    }
+
     pub fn admits(&self, event_type: &str, payload: &Value) -> bool {
         self.event_type == event_type
+            && self.nested.iter().all(|(path, value)| {
+                path.iter().try_fold(payload, |v, key| v.get(key)) == Some(value)
+            })
             && self
                 .equal
                 .iter()
