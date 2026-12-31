@@ -15,6 +15,8 @@ pub(crate) struct Volume {
     lowest_available_bytes: Option<u64>,
     first_sample: Option<Timestamp>,
     last_sample: Option<Timestamp>,
+    window_seconds: Option<u64>,
+    net_growth_bytes: Option<u64>,
     consumed_bytes: Option<u64>,
     seconds_left: Option<u64>,
     reason: Option<String>,
@@ -112,6 +114,7 @@ fn nanos(duration: Duration) -> i128 {
 /// only a few samples even when it coincides with the edge of a period.
 struct Trend {
     first: Timestamp,
+    net_growth_bytes: u64,
     consumed_bytes: u64,
     bytes_per_second: f64,
 }
@@ -141,16 +144,24 @@ fn trend(samples: &VecDeque<(Timestamp, u64)>, at: Timestamp) -> Option<Trend> {
         (ages / n, free / n)
     };
     let estimate = |start: usize, parts: i128| {
-        let first = samples.get(start)?.0;
+        let &(first, initial) = samples.get(start)?;
         let covered = age(first);
         if covered < nanos(MIN_HISTORY) {
             return None;
         }
         let split = samples.partition_point(|(t, _)| age(*t) > covered / parts);
         let (earlier, later) = (mean(start..split), mean(split..samples.len()));
-        let bytes_per_second = ((earlier.1 - later.1) / (earlier.0 - later.0)).max(0.);
+        // A temporary allocation can lower the second mean even after
+        // every byte has been returned. It establishes no net growth.
+        let net_growth_bytes = initial.saturating_sub(samples.back()?.1);
+        let bytes_per_second = if net_growth_bytes == 0 {
+            0.
+        } else {
+            ((earlier.1 - later.1) / (earlier.0 - later.0)).max(0.)
+        };
         Some(Trend {
             first,
+            net_growth_bytes,
             consumed_bytes: (bytes_per_second * (covered as f64 / 1e9)).round() as u64,
             bytes_per_second,
         })
@@ -220,6 +231,9 @@ impl History {
                 None => volume.reason = Some("insufficient history".into()),
                 Some(trend) => {
                     volume.first_sample = Some(trend.first);
+                    volume.window_seconds =
+                        u64::try_from((at.unix_ns() - trend.first.unix_ns()) / 1_000_000_000).ok();
+                    volume.net_growth_bytes = Some(trend.net_growth_bytes);
                     volume.consumed_bytes = Some(trend.consumed_bytes);
                     let seconds = trend.seconds_left(free);
                     if trend.consumed_bytes == 0 {

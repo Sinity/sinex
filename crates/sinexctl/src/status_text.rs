@@ -54,8 +54,21 @@ pub(crate) fn render(status: &Value) -> String {
         let low = disk["lowest_available_bytes"]
             .as_u64()
             .map_or_else(String::new, |bytes| format!(", window low {bytes} bytes"));
-        writeln!(out, "storage ({components}): {free}{low}, {estimate}")
-            .expect("writing to a String");
+        let growth = match (
+            disk["net_growth_bytes"].as_u64(),
+            disk["window_seconds"].as_u64(),
+        ) {
+            (Some(bytes), Some(seconds)) => format!(
+                ", net growth {bytes} bytes in {:.1} h",
+                seconds as f64 / 3600.
+            ),
+            _ => String::new(),
+        };
+        writeln!(
+            out,
+            "storage ({components}): {free}{low}{growth}, {estimate}"
+        )
+        .expect("writing to a String");
     }
     let reasons: Vec<_> = status["reasons"]
         .as_array()

@@ -199,3 +199,21 @@ fn a_missing_sample_preserves_the_three_day_window_and_its_low() {
     assert_eq!(stale.reason.as_deref(), Some("stale observation"));
     assert!(stale.available_bytes.is_none() && stale.seconds_left.is_none());
 }
+
+#[test]
+fn released_scratch_space_cannot_predict_a_full_disk() {
+    let mut history = History::default();
+    for hour in 0..12 {
+        disk(
+            &mut history,
+            hour * HOUR,
+            if hour < 7 { 100 } else { 5 } * GIB,
+        );
+    }
+    let recovered = disk(&mut history, 12 * HOUR, 100 * GIB);
+    assert_eq!(recovered.net_growth_bytes, Some(0));
+    assert_eq!(recovered.lowest_available_bytes, Some(5 * GIB));
+    assert_eq!(recovered.window_seconds, Some(12 * 3600));
+    assert_eq!(recovered.seconds_left, None);
+    assert_eq!(recovered.warning(), None);
+}

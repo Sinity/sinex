@@ -311,6 +311,15 @@ whose progress was not measured makes it `unknown`; unmeasured progress is never
 healthy. The parts are read concurrently, and a missed deadline names the parts still
 being read.
 
+`storage.filesystems` groups the database, store and broker by filesystem.
+`window_seconds` and `net_growth_bytes` describe the selected observation
+window and the positive drop in available space between its endpoints.
+`consumed_bytes` estimates growth from the means of two periods within it.
+A temporary drop can still appear in the three-day low. If the space has
+returned, that window supplies no positive rate for predicting time to full.
+The estimate considers both the last day and the longer baseline. A full
+filesystem is reported immediately even without enough history.
+
 `request_budgets` groups finished read budgets by declared operation or
 follow phase and outcome. `returned` means the operation produced a reply,
 which can itself report an error. `error` and `timeout` are failures of the

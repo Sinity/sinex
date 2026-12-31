@@ -76,11 +76,11 @@ fn summary_lists_problems_beside_a_healthy_verdict_and_turned_off_derivations() 
 #[test]
 fn storage_names_shared_paths_and_unmeasured_estimates() {
     let output = render(&json!({"storage":{"filesystems":[
-        {"components":["broker","store"],"available_bytes":8640,"lowest_available_bytes":4096,"seconds_left":259200},
+        {"components":["broker","store"],"available_bytes":8640,"lowest_available_bytes":4096,"seconds_left":259200,"net_growth_bytes":1440,"window_seconds":43200},
         {"components":["database"],"reason":"permission denied"}
     ]}}));
     assert_eq!(output.matches("8640 bytes available").count(), 1);
-    assert!(output.contains("window low 4096 bytes"));
+    assert!(output.contains("window low 4096 bytes, net growth 1440 bytes in 12.0 h"));
     assert!(output.contains("broker, store") && output.contains("3.00 days to full"));
     assert!(
         output.contains("database") && output.contains("time to full unknown (permission denied)")
