@@ -1,0 +1,128 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "agentctl.event",
+        "ts": "2024-01-01T00:00:00Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "record_kind": "queue-task",
+          "phase": "finished",
+          "job_id": "sample",
+          "project": "demo",
+          "operation": "check",
+          "pool": "normal",
+          "attempt": 1,
+          "outcome": "success",
+          "exit_code": 0,
+          "working_directory": "/work/demo",
+          "start_head": "aaa",
+          "end_head": "bbb",
+          "at": "2024-01-01T00:00:00Z",
+          "extra": {
+            "at": "legacy",
+            "label": "demo:check"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 428,
+    "failure": "kind is not text: None"
+  },
+  {
+    "record_offset": 448,
+    "events": [
+      {
+        "type": "agentctl.event",
+        "ts": "2024-01-01T00:00:00.264107Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "record_kind": "declared-operation",
+          "phase": null,
+          "job_id": null,
+          "project": null,
+          "operation": null,
+          "pool": null,
+          "attempt": null,
+          "outcome": null,
+          "exit_code": null,
+          "working_directory": null,
+          "start_head": null,
+          "end_head": null,
+          "at": "2024-01-01T00:00:00.264107Z",
+          "extra": {
+            "checkout": "default"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 549,
+    "events": [
+      {
+        "type": "agentctl.event",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "record_kind": "campaign",
+          "phase": null,
+          "job_id": null,
+          "project": null,
+          "operation": null,
+          "pool": null,
+          "attempt": null,
+          "outcome": null,
+          "exit_code": null,
+          "working_directory": null,
+          "start_head": null,
+          "end_head": null,
+          "at": null,
+          "extra": {
+            "wave_id": "w1"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 584,
+    "events": [
+      {
+        "type": "agentctl.event",
+        "ts": "2024-01-01T00:00:00Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "record_kind": "pause",
+          "phase": null,
+          "job_id": null,
+          "project": null,
+          "operation": null,
+          "pool": null,
+          "attempt": null,
+          "outcome": null,
+          "exit_code": null,
+          "working_directory": null,
+          "start_head": null,
+          "end_head": null,
+          "at": "2024-01-01T00:00:00Z",
+          "extra": {
+            "at": "2024-01-01T00:00:00Z",
+            "ended_at": "2024-01-02T00:00:00Z"
+          }
+        }
+      }
+    ]
+  }
+]

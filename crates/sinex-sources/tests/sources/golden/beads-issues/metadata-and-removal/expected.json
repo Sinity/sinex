@@ -1,0 +1,132 @@
+[
+  {
+    "record_offset": 0,
+    "events": []
+  },
+  {
+    "record_offset": 33,
+    "events": [
+      {
+        "type": "task.revised",
+        "ts": "2024-01-01T00:00:00Z",
+        "time": "Intrinsic",
+        "key": "209dbfda051df57bf92a961264a6e9c7562be02d7b306c5cf7b933a375d02a67",
+        "state": "Present",
+        "payload": {
+          "service": "beads",
+          "task_id": "demo-a1.2",
+          "list_id": "demo",
+          "title": "Fix it",
+          "list_title": null,
+          "notes": "what to do",
+          "status": "open",
+          "parent": "demo-epic",
+          "created_at": "2024-01-01T00:00:00Z",
+          "updated_at": null,
+          "due": null,
+          "completed_at": null,
+          "deleted_at": null,
+          "priority": "2",
+          "assignee": "lane-a",
+          "labels": [
+            "area:code"
+          ],
+          "extra": {
+            "dependencies": [
+              {
+                "type": "parent-child",
+                "depends_on_id": "demo-epic"
+              }
+            ],
+            "design": "how",
+            "notes": "progress"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 323,
+    "events": [
+      {
+        "type": "task.revised",
+        "ts": null,
+        "time": "Unknown",
+        "key": "0093021f15e0cffced267ffacc0bf3dca1c0bf84630cfa29c70852008f43c1bd",
+        "state": "Removed",
+        "payload": {
+          "service": "beads",
+          "task_id": "demo-b",
+          "list_id": "demo",
+          "title": null,
+          "list_title": null,
+          "notes": null,
+          "status": null,
+          "parent": null,
+          "created_at": null,
+          "updated_at": null,
+          "due": null,
+          "completed_at": null,
+          "deleted_at": null,
+          "deleted": true
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 391,
+    "events": [
+      {
+        "type": "task.revised",
+        "ts": null,
+        "time": "Unknown",
+        "key": "2de5a320745440444d04e0ab36cbd96f4d20cc58fce538f4eef7a516af487072",
+        "state": "Removed",
+        "payload": {
+          "service": "beads",
+          "task_id": "demo-c",
+          "list_id": "demo",
+          "title": null,
+          "list_title": null,
+          "notes": null,
+          "status": null,
+          "parent": null,
+          "created_at": null,
+          "updated_at": null,
+          "due": null,
+          "completed_at": null,
+          "deleted_at": "2024-01-02T00:00:00Z",
+          "deleted": true
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 486,
+    "events": [
+      {
+        "type": "task.revised",
+        "ts": null,
+        "time": "Unknown",
+        "key": "7ecf2ff61d6a859d2499cd758b2c217a1708af24a6ef7ff50c670517df74749b",
+        "state": "Removed",
+        "payload": {
+          "service": "beads",
+          "task_id": "demo-d",
+          "list_id": "demo",
+          "title": null,
+          "list_title": null,
+          "notes": null,
+          "status": null,
+          "parent": null,
+          "created_at": null,
+          "updated_at": null,
+          "due": null,
+          "completed_at": null,
+          "deleted_at": null,
+          "deleted": true
+        }
+      }
+    ]
+  }
+]

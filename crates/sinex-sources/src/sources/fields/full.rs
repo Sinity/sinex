@@ -73,8 +73,13 @@ impl<'a> BorrowedRow<'a> {
         name: &'static str,
         get: impl FnOnce(&'a Map<String, Value>, &'static str) -> T,
     ) -> T {
-        self.read.push(name);
+        self.omit(name);
         get(self.row, name)
+    }
+
+    /// Keep a field in the original record only.
+    pub(crate) fn omit(&mut self, name: &'static str) {
+        self.read.push(name);
     }
 
     pub(crate) fn rest(self) -> Map<String, Value> {

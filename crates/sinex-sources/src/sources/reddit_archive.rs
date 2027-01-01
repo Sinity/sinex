@@ -26,21 +26,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Guarded)
 };
 
-/// Fields read into the event; the rest go to `extra`.
-const KNOWN: &[&str] = &[
-    "id",
-    "name",
-    "created_utc",
-    "title",
-    "body",
-    "selftext",
-    "permalink",
-    "parent_id",
-    "link_id",
-    "subreddit",
-    "score",
-];
-
 pub struct RedditArchiveParser;
 
 impl StatelessParser for RedditArchiveParser {
@@ -53,7 +38,8 @@ impl StatelessParser for RedditArchiveParser {
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<PostPublished>, RecordError> {
         // `t1_` names a comment and `t3_` a post (a submission).
-        let name = fields::text(item, "name")?;
+        let mut row = fields::BorrowedRow::new(item);
+        let name = row.read("name", fields::text)?;
         let comment = match name.split_once('_') {
             Some(("t1", _)) => true,
             Some(("t3", _)) => false,
@@ -63,37 +49,44 @@ impl StatelessParser for RedditArchiveParser {
                 )));
             }
         };
-        let created = match item.get("created_utc") {
+        let created = match row.read("created_utc", Map::get) {
             Some(Value::Number(n)) => n.as_i64(),
             Some(Value::String(s)) => s.parse().ok(),
             _ => None,
         }
         .record("created_utc is not a number")?;
-        let text = |name: &str| fields::optional_text(item, name).filter(|t| !t.is_empty());
+        // A post and a comment share an export schema. Consume both
+        // alternatives even when a provider includes both on one line.
+        let body = row.read("body", JsonExt::str);
+        let self_text = row.read("selftext", JsonExt::str);
+        let parent = row
+            .read("parent_id", JsonExt::str)
+            .filter(|s| !s.is_empty());
+        let link = row.read("link_id", JsonExt::str).filter(|s| !s.is_empty());
         Ok(vec![PostPublished {
             service: "reddit".into(),
             kind: if comment { "comment" } else { "post" }.into(),
-            native_id: fields::text(item, "id")?,
+            native_id: row.read("id", fields::text)?,
             created_at: Some(
                 sinex_model::Timestamp::from_unix_secs(created)
                     .record_with(|| format!("created_utc {created} out of range"))?,
             ),
-            title: text("title"),
-            body: if comment {
-                text("body")
-            } else {
-                text("selftext")
-            },
-            url: text("permalink").map(|p| format!("https://www.reddit.com{p}")),
+            title: row.read("title", fields::optional_text),
+            body: if comment { body } else { self_text }
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            url: row
+                .read("permalink", fields::optional_text)
+                .map(|p| format!("https://www.reddit.com{p}")),
             parent: if comment {
-                text("parent_id").or_else(|| text("link_id"))
+                parent.or(link).map(str::to_owned)
             } else {
                 None
             },
-            community: text("subreddit"),
+            community: row.read("subreddit", fields::optional_text),
             tags: vec![],
-            score: item.i64("score"),
-            extra: fields::extra(item, KNOWN),
+            score: row.read("score", JsonExt::i64),
+            extra: row.rest(),
         }])
     }
 }

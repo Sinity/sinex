@@ -31,27 +31,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Open)
 };
 
-/// Fields read into the event's own; the rest go to `extra`.
-const KNOWN: &[&str] = &[
-    "kind",
-    "phase",
-    "job_id",
-    "project",
-    "operation",
-    "pool",
-    "attempt",
-    "outcome",
-    "exit_code",
-    "working_directory",
-    "emitted_at",
-    "completed_at",
-    "execution_receipt",
-    "execution_evidence",
-];
-
-/// The fields that can say when a line was written, in preference order.
-const TIMES: &[&str] = &["emitted_at", "completed_at", "at", "ended_at"];
-
 pub struct AgentctlParser;
 
 impl StatelessParser for AgentctlParser {
@@ -63,32 +42,43 @@ impl StatelessParser for AgentctlParser {
         line: &Map<String, Value>,
         _context: &RecordContext<'_>,
     ) -> Result<Vec<AgentctlEvent>, RecordError> {
+        let mut row = fields::BorrowedRow::new(line);
+        // Only the two heads leave the execution manifests.
+        row.omit("execution_evidence");
+        let receipt = row.read("execution_receipt", Map::get);
         let head = |side: &str| {
-            line.get("execution_receipt")
-                .and_then(|r| r.pointer(&format!("/{side}/head")))
-                .and_then(Value::as_str)
+            receipt
+                .and_then(|r| r.get(side))
+                .and_then(|side| side.str("head"))
                 .map(str::to_owned)
         };
-        let at = TIMES
-            .iter()
-            .find_map(|name| fields::optional_text(line, name))
-            .map(|t| fields::rfc3339(&t))
-            .transpose()?;
+        // Fallback clocks also remain in extra, as in older readings.
+        let at = [
+            row.read("emitted_at", JsonExt::str),
+            row.read("completed_at", JsonExt::str),
+            line.str("at"),
+            line.str("ended_at"),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|t| !t.is_empty())
+        .map(fields::rfc3339)
+        .transpose()?;
         Ok(vec![AgentctlEvent {
-            record_kind: fields::text(line, "kind")?,
-            phase: fields::optional_text(line, "phase"),
-            job_id: fields::optional_text(line, "job_id"),
-            project: fields::optional_text(line, "project"),
-            operation: fields::optional_text(line, "operation"),
-            pool: fields::optional_text(line, "pool"),
-            attempt: line.u64("attempt"),
-            outcome: fields::optional_text(line, "outcome"),
-            exit_code: line.i64("exit_code"),
-            working_directory: fields::optional_text(line, "working_directory"),
+            record_kind: row.read("kind", fields::text)?,
+            phase: row.read("phase", fields::optional_text),
+            job_id: row.read("job_id", fields::optional_text),
+            project: row.read("project", fields::optional_text),
+            operation: row.read("operation", fields::optional_text),
+            pool: row.read("pool", fields::optional_text),
+            attempt: row.read("attempt", JsonExt::u64),
+            outcome: row.read("outcome", fields::optional_text),
+            exit_code: row.read("exit_code", JsonExt::i64),
+            working_directory: row.read("working_directory", fields::optional_text),
             start_head: head("start"),
             end_head: head("end"),
             at,
-            extra: fields::extra(line, KNOWN),
+            extra: row.rest(),
         }])
     }
 }
@@ -104,6 +94,3 @@ pub const FORMAT: InputFormat = InputFormat {
         |_b| Ok(SPEC.boxed(Stateless(AgentctlParser))),
     )
 };
-
-#[cfg(test)]
-mod tests;

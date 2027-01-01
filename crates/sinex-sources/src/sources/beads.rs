@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sinex_model::Class;
 use sinex_model::event_types::account::TaskRevised;
-use sinex_model::{InputRef, Timestamp, json::JsonExt};
+use sinex_model::{InputRef, json::JsonExt};
 use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::DriverError;
@@ -37,24 +37,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Open)
 };
 
-/// Fields mapped to the payload's own; the rest are kept in `extra`.
-const KNOWN: &[&str] = &[
-    "_type",
-    MISSING_FROM_EXPORT,
-    "id",
-    "title",
-    "description",
-    "status",
-    "priority",
-    "assignee",
-    "labels",
-    "created_at",
-    "updated_at",
-    "closed_at",
-    "due_at",
-    "removed_at",
-];
-
 pub struct BeadsParser;
 
 impl StatelessParser for BeadsParser {
@@ -70,19 +52,21 @@ impl StatelessParser for BeadsParser {
             return Err(RecordError::new(format!("not a JSON line: {line}")));
         }
         // Exports with `--all` carry memories and other records too.
-        if issue.str("_type") != Some("issue") {
+        let mut row = fields::BorrowedRow::new(issue);
+        if row.read("_type", JsonExt::str) != Some("issue") {
             return Ok(Vec::new());
         }
-        let id = fields::text(issue, "id")?;
+        let id = row.read("id", fields::text)?;
         let store = id
             .rsplit_once('-')
             .map(|(prefix, _)| prefix.to_owned())
             .record_with(|| format!("issue ID {id:?} has no prefix"))?;
-        let time = |name: &str| -> Result<Option<Timestamp>, RecordError> {
-            fields::optional_text(issue, name)
-                .map(|t| fields::rfc3339(&t))
+        let time = |text: Option<&str>| {
+            text.filter(|t| !t.is_empty())
+                .map(fields::rfc3339)
                 .transpose()
         };
+        // Dependencies are also retained, including the parent relation.
         let parent = issue
             .array("dependencies")
             .into_iter()
@@ -94,45 +78,45 @@ impl StatelessParser for BeadsParser {
         // only `_type`, `id` and that time; Beads' own issues always carry
         // more. Such a record is read as missing from the export, with its
         // time unknown, so a replay does not restore the invented time.
-        let written_by_sinex = issue.len() == 3 && issue.contains_key("removed_at");
+        let removal = row.read("removed_at", Map::get);
+        let written_by_sinex = issue.len() == 3 && removal.is_some();
         let removed_at = if written_by_sinex {
             None
         } else {
-            time("removed_at")?
+            time(removal.and_then(Value::as_str))?
         };
+        let missing = row.read(MISSING_FROM_EXPORT, JsonExt::bool) == Some(true);
         let task = TaskRevised {
             service: "beads".into(),
             task_id: id,
             list_id: store,
             list_title: None,
-            title: fields::optional_text(issue, "title").filter(|t| !t.is_empty()),
+            title: row.read("title", fields::optional_text),
             // The issue's description; Beads' own `notes` stay in `extra`.
-            notes: fields::optional_text(issue, "description").filter(|t| !t.is_empty()),
-            status: fields::optional_text(issue, "status"),
+            notes: row.read("description", fields::optional_text),
+            status: row.read("status", fields::optional_text),
             parent,
-            created_at: time("created_at")?,
-            updated_at: time("updated_at")?,
-            due: fields::optional_text(issue, "due_at"),
-            completed_at: time("closed_at")?,
+            created_at: time(row.read("created_at", JsonExt::str))?,
+            updated_at: time(row.read("updated_at", JsonExt::str))?,
+            due: row.read("due_at", fields::optional_text),
+            completed_at: time(row.read("closed_at", JsonExt::str))?,
             // An issue gone from a later export was removed at some unknown
             // time since the export Sinex read before it.
-            deleted: removed_at.is_some()
-                || written_by_sinex
-                || issue.bool(MISSING_FROM_EXPORT) == Some(true),
+            deleted: removed_at.is_some() || written_by_sinex || missing,
             deleted_at: removed_at,
-            priority: issue.get("priority").and_then(|p| match p {
+            priority: row.read("priority", Map::get).and_then(|p| match p {
                 Value::Number(n) => Some(n.to_string()),
                 Value::String(s) => Some(s.clone()),
                 _ => None,
             }),
-            labels: issue
-                .array("labels")
+            labels: row
+                .read("labels", JsonExt::array)
                 .into_iter()
                 .flatten()
                 .filter_map(|l| l.as_str().map(str::to_owned))
                 .collect(),
-            assignee: fields::optional_text(issue, "assignee").filter(|a| !a.is_empty()),
-            extra: fields::extra(issue, KNOWN),
+            assignee: row.read("assignee", fields::optional_text),
+            extra: row.rest(),
         };
         Ok(vec![task])
     }

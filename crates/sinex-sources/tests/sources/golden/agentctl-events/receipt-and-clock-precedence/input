@@ -1,0 +1,5 @@
+{"kind":"queue-task","emitted_at":"2024-01-01T00:00:00Z","completed_at":"2024-01-02T00:00:00Z","at":"legacy","execution_receipt":{"start":{"head":"aaa","files":["a","b"]},"end":{"head":"bbb"}},"execution_evidence":{"selector":["check"]},"label":"demo:check","job_id":"sample","project":"demo","phase":"finished","operation":"check","pool":"normal","attempt":1,"exit_code":0,"outcome":"success","working_directory":"/work/demo"}
+{"phase":"started"}
+{"kind":"declared-operation","checkout":"default","completed_at":"2024-01-01T00:00:00.264107+00:00"}
+{"kind":"campaign","wave_id":"w1"}
+{"kind":"pause","at":"2024-01-01T00:00:00Z","ended_at":"2024-01-02T00:00:00Z"}

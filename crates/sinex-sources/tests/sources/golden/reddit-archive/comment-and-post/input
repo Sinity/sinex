@@ -1,0 +1,4 @@
+{"id":"r1","name":"t1_r1","created_utc":1704067200,"body":"a reply","selftext":"ignored","link_id":"t3_p1","parent_id":"t1_c1","subreddit":"demo","permalink":"/r/demo/r1/","score":4,"retrieved_on":1704153600}
+{"id":"x","name":"t5_x","created_utc":1}
+{"id":"p1","name":"t3_p1","created_utc":"1704067200","body":"ignored","title":"A question","selftext":"","url":"https://example.test/","parent_id":"do not expose","link_id":"ignored"}
+{"id":"r2","name":"t1_r2","created_utc":"1704067200","link_id":"t3_p1"}
