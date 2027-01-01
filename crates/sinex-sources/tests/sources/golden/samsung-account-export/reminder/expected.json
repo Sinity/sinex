@@ -1,0 +1,40 @@
+[
+  {
+    "record_offset": 0,
+    "events": []
+  },
+  {
+    "record_offset": 94,
+    "failure": "Reminder row without a record_id"
+  },
+  {
+    "record_offset": 140,
+    "events": [
+      {
+        "type": "task.revised",
+        "ts": "2024-01-01T00:00:00Z",
+        "time": "Intrinsic",
+        "key": "79eb5741261b3c584bdcadb814b3957e4cadf565b6ac40e922777ea6db17255e",
+        "state": "Present",
+        "payload": {
+          "service": "samsung-reminder",
+          "task_id": "R1",
+          "list_id": "LOCAL",
+          "list_title": null,
+          "title": "Water",
+          "notes": "Check, then water",
+          "status": "2",
+          "parent": null,
+          "created_at": "2024-01-01T00:00:00Z",
+          "updated_at": null,
+          "due": "2024-01-02T00:00:00Z",
+          "completed_at": null,
+          "deleted_at": null,
+          "extra": {
+            "event_status": 3
+          }
+        }
+      }
+    ]
+  }
+]

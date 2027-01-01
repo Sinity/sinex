@@ -60,6 +60,32 @@ impl FieldReader {
         Self(object)
     }
 
+    /// Consume even null and empty values, keeping the other fields in
+    /// export order. Some providers distinguish a literal null from absence.
+    pub(crate) fn raw(&mut self, name: &str) -> Option<Value> {
+        self.0.shift_remove(name)
+    }
+
+    /// Like fields::text, require a string but allow it to be empty.
+    pub(crate) fn literal_text(&mut self, name: &str) -> Result<String, RecordError> {
+        match self.raw(name) {
+            Some(Value::String(s)) => Ok(s),
+            other => Err(RecordError::new(format!("{name} is not text: {other:?}"))),
+        }
+    }
+
+    /// Like fields::optional_text, ignore non-string values.
+    pub(crate) fn optional_text(&mut self, name: &str) -> Option<String> {
+        match self.raw(name) {
+            Some(Value::String(s)) if !s.is_empty() => Some(s),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn optional_bool(&mut self, name: &str) -> Option<bool> {
+        self.raw(name).and_then(|v| v.as_bool())
+    }
+
     fn take(&mut self, name: &str) -> Option<Value> {
         match self.0.remove(name) {
             None | Some(Value::Null) => None,

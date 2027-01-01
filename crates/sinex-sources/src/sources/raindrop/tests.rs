@@ -186,3 +186,28 @@ fn repeated_csv_member_names_keep_their_own_headers_across_parts_restart_and_rep
         }
     }
 }
+
+#[devkit::test]
+fn api_keeps_literal_highlights_and_collection_but_skips_mistyped_options() {
+    let line = br#"{"_id":"","first":1,"link":"","title":64,"collectionId":-99,"important":"true","tags":[2,"","one"],"highlights":null,"removed":1,"last":{}}"#;
+    let (bookmarks, _) = RaindropParser
+        .parse(
+            &line.as_slice(),
+            &vec![],
+            &sinex_source_core::RecordContext::none(),
+        )
+        .unwrap();
+    let b = &bookmarks[0];
+    assert_eq!(b.native_id, "");
+    assert_eq!(b.url, "");
+    assert_eq!(b.title, None);
+    assert_eq!(b.tags, ["", "one"]);
+    assert_eq!(b.highlights, Some(Value::Null));
+    assert_eq!(b.favorite, None);
+    assert!(b.trashed);
+    assert_eq!(
+        b.extra.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["first", "collectionId", "last"]
+    );
+    assert_eq!(b.extra["collectionId"], -99);
+}

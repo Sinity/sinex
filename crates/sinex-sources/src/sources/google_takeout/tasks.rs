@@ -17,7 +17,6 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::account::TaskRevised;
-use sinex_model::json::JsonExt;
 use sinex_source_core::drivers::export_archive::{DocumentIndex, Framing};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult};
@@ -39,21 +38,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     framer: Framer::export(FRAMING),
     ..SourceSpec::of_class(Class::Guarded)
 };
-
-const KNOWN: &[&str] = &[
-    "id",
-    "title",
-    "notes",
-    "status",
-    "parent",
-    "created",
-    "updated",
-    "due",
-    "completed",
-    "deleted",
-    "kind",
-    "selfLink",
-];
 
 /// Each list's opening followed by its tasks, in document order. A list
 /// without tasks has nothing to locate.
@@ -130,7 +114,7 @@ impl Parser for TasksParser {
         if context.manifest.detail("framing").as_str() == Some("whole") {
             let document: Map<String, Value> =
                 serde_json::from_slice(record).record("record is not a JSON object")?;
-            return Ok((whole_document(&document)?, carry.clone()));
+            return Ok((whole_document(document)?, carry.clone()));
         }
         let text = std::str::from_utf8(record).record("task record is not UTF-8")?;
         if text.trim_end().ends_with('[') {
@@ -166,54 +150,63 @@ impl Parser for TasksParser {
         })?;
         let task: Map<String, Value> =
             serde_json::from_str(text).record("a task is not an object")?;
-        Ok((vec![task_revised(&task, list)?], carry.clone()))
+        Ok((vec![task_revised(task, list)?], carry.clone()))
     }
 }
 
-fn task_revised(task: &Map<String, Value>, list: &TaskList) -> Result<TaskRevised, RecordError> {
-    let time = |name: &str| -> Result<Option<sinex_model::Timestamp>, RecordError> {
-        fields::optional_text(task, name)
-            .map(|t| fields::rfc3339(&t))
-            .transpose()
-    };
-    let updated_at = time("updated")?;
-    let created_at = time("created")?;
-    let deleted = fields::optional_bool(task, "deleted") == Some(true);
+fn task_revised(task: Map<String, Value>, list: &TaskList) -> Result<TaskRevised, RecordError> {
+    let mut task = fields::FieldReader::new(task);
+    // API envelope fields, not task properties.
+    task.raw("kind");
+    task.raw("selfLink");
+    let time = |text: Option<String>| text.map(|t| fields::rfc3339(&t)).transpose();
+    let updated_at = time(task.optional_text("updated"))?;
+    let created_at = time(task.optional_text("created"))?;
+    let deleted = task.optional_bool("deleted") == Some(true);
     Ok(TaskRevised {
         service: "google-tasks".into(),
-        task_id: fields::text(task, "id")?,
+        task_id: task.literal_text("id")?,
         list_id: list.id.clone(),
         list_title: list.title.clone(),
-        title: fields::optional_text(task, "title"),
-        notes: fields::optional_text(task, "notes"),
-        status: fields::optional_text(task, "status"),
-        parent: fields::optional_text(task, "parent"),
+        title: task.optional_text("title"),
+        notes: task.optional_text("notes"),
+        status: task.optional_text("status"),
+        parent: task.optional_text("parent"),
         created_at,
         updated_at,
-        due: fields::optional_text(task, "due"),
-        completed_at: time("completed")?,
+        due: task.optional_text("due"),
+        completed_at: time(task.optional_text("completed"))?,
         deleted,
         // The export marks a task deleted, not when.
         deleted_at: None,
         priority: None,
         labels: Vec::new(),
         assignee: None,
-        extra: fields::extra(task, KNOWN),
+        extra: task.rest(),
     })
 }
 
 /// Every task of a document stored as one record.
-fn whole_document(doc: &Map<String, Value>) -> Result<Vec<TaskRevised>, RecordError> {
-    let lists = doc.array("items").record("no task lists (`items`)")?;
+fn whole_document(mut doc: Map<String, Value>) -> Result<Vec<TaskRevised>, RecordError> {
+    let Some(Value::Array(lists)) = doc.remove("items") else {
+        return Err(RecordError::new("no task lists (`items`)"));
+    };
     let mut out = Vec::new();
     for list in lists {
-        let list = list.as_object().record("a task list is not an object")?;
-        let context = TaskList {
-            id: fields::text(list, "id")?,
-            title: fields::optional_text(list, "title"),
+        let Value::Object(mut list) = list else {
+            return Err(RecordError::new("a task list is not an object"));
         };
-        for task in list.array("items").into_iter().flatten() {
-            let task = task.as_object().record("a task is not an object")?;
+        let context = TaskList {
+            id: fields::text(&list, "id")?,
+            title: fields::optional_text(&list, "title"),
+        };
+        let Some(Value::Array(tasks)) = list.remove("items") else {
+            continue;
+        };
+        for task in tasks {
+            let Value::Object(task) = task else {
+                return Err(RecordError::new("a task is not an object"));
+            };
             out.push(task_revised(task, &context)?);
         }
     }

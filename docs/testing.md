@@ -69,7 +69,8 @@ missing `_rowid` and adjusts expected offsets by the added prefix lengths.
 The examples
 cover shell histories (bash, fish, zsh and untimed text), ActivityWatch,
 Atuin, Chromium visits and URLs, file watches, udev, Hyprland, journal
-entries, notes, mail, Raindrop and Spotify.
+entries, notes, mail, Raindrop, Spotify, indexed Google Tasks lists and
+Samsung Reminder CSV exports.
 
 The daemon’s `ingress::tests::native_spool` tests start from rotated native
 Hyprland and journal export records. Each restarts the stopped publisher,

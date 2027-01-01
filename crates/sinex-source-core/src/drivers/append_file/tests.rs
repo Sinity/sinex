@@ -1213,6 +1213,40 @@ fn a_file_cut_and_grown_back_to_its_old_length_is_read_again() {
     assert_eq!(records(&read), ["new 1\n", "new 2\n"]);
 }
 
+#[devkit::test]
+fn an_empty_rotation_emits_no_material_and_the_next_record_continues_the_chain() {
+    let path = temp("log");
+    std::fs::write(&path, b"before\n").unwrap();
+    let driver = follow(&path);
+    let mut state = AppendState::default();
+    let first = driver.poll(NOW, &Value::Null, &mut state).unwrap();
+    let old = first.material.as_ref().unwrap();
+    std::fs::rename(&path, path.with_extension("1")).unwrap();
+    std::fs::write(&path, b"").unwrap();
+    let empty = driver.poll(NOW, &stored(&first), &mut state).unwrap();
+    assert!(empty.material.is_none());
+    assert!(empty.observation.unavailable.is_none());
+    let cursor = empty.cursor_without_material;
+    let pending = driver.poll(NOW, &cursor, &mut state).unwrap();
+    assert!(pending.material.is_none());
+    let cursor = pending.cursor_without_material;
+    std::fs::write(&path, b"after\n").unwrap();
+    let read = driver.poll(NOW, &cursor, &mut state).unwrap();
+    assert_eq!(read.revision, RevisionChange::Replaced);
+    assert_eq!(records(&read), ["after\n"]);
+    let next = read.material.as_ref().unwrap();
+    assert_eq!(next.previous_part, Some(old.id));
+    assert_eq!(next.part_index, old.part_index + 1);
+    assert_eq!(next.manifest.file_offset, Some(0));
+    assert!(
+        driver
+            .poll(NOW, &stored(&read), &mut state)
+            .unwrap()
+            .material
+            .is_none()
+    );
+}
+
 /// Rotation by rename and by copy and truncate. The new file repeats the old
 /// one's first line, and that line keeps its earlier reading. What the
 /// writer added to the renamed file after the last look is not in the

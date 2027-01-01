@@ -225,6 +225,7 @@ fn reminders_are_tasks_identified_by_their_record_id() {
     );
     assert_eq!(task.due.as_deref(), Some("2024-07-14T03:00:00Z"));
     assert_eq!(task.extra["event_status"], json!(3));
+    assert_eq!(task.extra.len(), 1);
 }
 
 #[devkit::test]

@@ -236,3 +236,27 @@ fn a_document_that_is_not_task_lists_is_one_failed_record() {
         out[0].1
     );
 }
+
+#[devkit::test]
+fn indexed_and_whole_tasks_keep_only_provider_extensions_in_order() {
+    let file = br#"{"items":[{"id":"L","items":[{"first":[],"kind":"tasks#task","id":"","notes":123,"title":" ","selfLink":"path","deleted":"true","due":"","last":{"a":1}}]}]}"#;
+    let indexed = read(file);
+    let whole = read_with(
+        file,
+        &sinex_model::Manifest::from_json(json!({"framing":"whole"})),
+        &[(0, file.len())],
+    );
+    for record in [&indexed[0], &whole[0]] {
+        let t = task(record);
+        assert_eq!(t.task_id, "");
+        assert_eq!(t.title.as_deref(), Some(" "));
+        assert_eq!(t.notes, None);
+        assert_eq!(t.due, None);
+        assert!(!t.deleted);
+        assert_eq!(
+            t.extra.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["first", "last"]
+        );
+        assert_eq!(t.extra["last"], json!({"a":1}));
+    }
+}

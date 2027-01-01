@@ -242,42 +242,34 @@ fn call(account_key: String, values: &Map<String, Value>) -> Result<CallLogged, 
 /// A Samsung Reminder row, identified by its `record_id` across exports. Its
 /// status is Samsung's `item_status` code; the other codes stay in `extra`.
 fn reminder(values: Map<String, Value>) -> Result<TaskRevised, RecordError> {
-    let task_id = values
-        .get("record_id")
+    let mut row = fields::FieldReader::new(values);
+    let task_id = row
+        .raw("record_id")
+        .as_ref()
         .map(id_text)
         .record("Reminder row without a record_id")?;
-    let text = |name: &str| {
-        values
-            .get(name)
+    let text = |value: Option<Value>| {
+        value
+            .as_ref()
             .map(id_text)
             .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty())
     };
-    let time = |name: &str| values.get(name).and_then(time_of);
-    let due = time("alarm_reminde_time")
+    let time = |value: Option<Value>| value.as_ref().and_then(time_of);
+    let due = time(row.raw("alarm_reminde_time"))
         .and_then(|t| serde_json::to_value(t).ok())
         .and_then(|t| t.as_str().map(str::to_owned));
-    const KNOWN: &[&str] = &[
-        "record_id",
-        "category_id",
-        "title",
-        "plainText",
-        "item_status",
-        "time_create",
-        "last_modified_time",
-        "alarm_reminde_time",
-    ];
     Ok(TaskRevised {
         service: "samsung-reminder".into(),
         task_id,
-        list_id: text("category_id").unwrap_or_default(),
+        list_id: text(row.raw("category_id")).unwrap_or_default(),
         list_title: None,
-        title: text("title"),
-        notes: text("plainText"),
-        status: text("item_status"),
+        title: text(row.raw("title")),
+        notes: text(row.raw("plainText")),
+        status: text(row.raw("item_status")),
         parent: None,
-        created_at: time("time_create"),
-        updated_at: time("last_modified_time"),
+        created_at: time(row.raw("time_create")),
+        updated_at: time(row.raw("last_modified_time")),
         due,
         completed_at: None,
         deleted: false,
@@ -285,7 +277,7 @@ fn reminder(values: Map<String, Value>) -> Result<TaskRevised, RecordError> {
         priority: None,
         labels: Vec::new(),
         assignee: None,
-        extra: fields::extra(&values, KNOWN),
+        extra: row.rest(),
     })
 }
 

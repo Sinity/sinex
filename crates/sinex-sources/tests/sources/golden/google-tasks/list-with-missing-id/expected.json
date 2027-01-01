@@ -1,0 +1,40 @@
+[
+  {
+    "record_offset": 10,
+    "events": []
+  },
+  {
+    "record_offset": 47,
+    "failure": "id is not text: None"
+  },
+  {
+    "record_offset": 71,
+    "events": [
+      {
+        "type": "task.revised",
+        "ts": "2024-01-01T00:00:00Z",
+        "time": "Intrinsic",
+        "key": "fc22699b85c3993b8636d02a4e2702fc2e8cc759133f9b480679493edaef201f",
+        "state": "Present",
+        "payload": {
+          "service": "google-tasks",
+          "task_id": "T",
+          "list_id": "L",
+          "list_title": "Garden",
+          "title": "Water",
+          "notes": null,
+          "status": "needsAction",
+          "parent": null,
+          "created_at": "2024-01-01T00:00:00Z",
+          "updated_at": null,
+          "due": null,
+          "completed_at": null,
+          "deleted_at": null,
+          "extra": {
+            "position": "07"
+          }
+        }
+      }
+    ]
+  }
+]

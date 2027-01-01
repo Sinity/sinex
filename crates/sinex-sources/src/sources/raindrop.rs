@@ -49,25 +49,11 @@ impl Parser for RaindropParser {
         if record.trim_ascii_start().starts_with(b"{") {
             let row: Map<String, Value> =
                 serde_json::from_slice(record).record("not a raindrop object")?;
-            return Ok((vec![api_row(&row)?], header.clone()));
+            return Ok((vec![api_row(row)?], header.clone()));
         }
         csv_row(record, header)
     }
 }
-
-const CSV_KNOWN: &[&str] = &[
-    "id",
-    "url",
-    "title",
-    "note",
-    "excerpt",
-    "folder",
-    "tags",
-    "created",
-    "cover",
-    "highlights",
-    "favorite",
-];
 
 fn csv_row(
     record: &[u8],
@@ -97,8 +83,9 @@ fn csv_row(
             Value::String(cells.get(i).cloned().unwrap_or_default()),
         );
     }
-    let t = |name| fields::optional_text(&object, name);
-    let tags = t("tags")
+    let mut row = fields::FieldReader::new(object);
+    let tags = row
+        .optional_text("tags")
         .map(|s| {
             s.split(',')
                 .map(|t| t.trim().to_owned())
@@ -108,86 +95,80 @@ fn csv_row(
         .unwrap_or_default();
     let payload = BookmarkSaved {
         service: "raindrop".into(),
-        native_id: fields::text(&object, "id")?,
-        url: fields::text(&object, "url")?,
-        title: t("title"),
-        note: t("note"),
-        excerpt: t("excerpt"),
-        folder: t("folder"),
+        native_id: row.literal_text("id")?,
+        url: row.literal_text("url")?,
+        title: row.optional_text("title"),
+        note: row.optional_text("note"),
+        excerpt: row.optional_text("excerpt"),
+        folder: row.optional_text("folder"),
         tags,
-        created_at: t("created").map(|c| fields::rfc3339(&c)).transpose()?,
+        created_at: row
+            .optional_text("created")
+            .map(|c| fields::rfc3339(&c))
+            .transpose()?,
         updated_at: None,
-        cover: t("cover"),
-        highlights: t("highlights").map(Value::String),
-        favorite: t("favorite").map(|f| f == "true"),
+        cover: row.optional_text("cover"),
+        highlights: row.optional_text("highlights").map(Value::String),
+        favorite: row.optional_text("favorite").map(|f| f == "true"),
         trashed: false,
         trashed_at: None,
-        extra: fields::extra(&object, CSV_KNOWN),
+        extra: row.rest(),
     };
     Ok((vec![payload], header.to_vec()))
 }
 
-const API_KNOWN: &[&str] = &[
-    "_id",
-    "link",
-    "title",
-    "note",
-    "excerpt",
-    "tags",
-    "created",
-    "lastUpdate",
-    "cover",
-    "highlights",
-    "important",
-    "removed",
-];
-
-fn api_row(row: &Map<String, Value>) -> Result<BookmarkSaved, RecordError> {
-    let t = |name| fields::optional_text(row, name);
-    let id = match row.get("_id") {
-        Some(Value::Number(n)) => n.to_string(),
-        Some(Value::String(s)) => s.clone(),
-        other => return Err(RecordError::new(format!("_id is not an ID: {other:?}"))),
-    };
+fn api_row(row: Map<String, Value>) -> Result<BookmarkSaved, RecordError> {
     let collection = row
         .get("collection")
         .and_then(|c| c.get("$id"))
         .and_then(Value::as_i64)
         .or_else(|| row.i64("collectionId"));
-    let updated_at = t("lastUpdate").map(|u| fields::rfc3339(&u)).transpose()?;
+    let mut row = fields::FieldReader::new(row);
+    let id = match row.raw("_id") {
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(s)) => s,
+        other => return Err(RecordError::new(format!("_id is not an ID: {other:?}"))),
+    };
+    let updated_at = row
+        .optional_text("lastUpdate")
+        .map(|u| fields::rfc3339(&u))
+        .transpose()?;
     let trashed =
-        fields::optional_bool(row, "removed") == Some(true) || collection == Some(TRASH_COLLECTION);
+        row.optional_bool("removed") == Some(true) || collection == Some(TRASH_COLLECTION);
     Ok(BookmarkSaved {
         service: "raindrop".into(),
         native_id: id,
-        url: fields::text(row, "link")?,
-        title: t("title"),
-        note: t("note"),
-        excerpt: t("excerpt"),
+        url: row.literal_text("link")?,
+        title: row.optional_text("title"),
+        note: row.optional_text("note"),
+        excerpt: row.optional_text("excerpt"),
         // The API names the collection by ID only (kept under `extra`); its
         // name is in the export's collections file, not on the bookmark.
         folder: None,
-        tags: row
-            .array("tags")
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default(),
-        created_at: t("created").map(|c| fields::rfc3339(&c)).transpose()?,
+        tags: match row.raw("tags") {
+            Some(Value::Array(tags)) => tags
+                .into_iter()
+                .filter_map(|v| match v {
+                    Value::String(tag) => Some(tag),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+        created_at: row
+            .optional_text("created")
+            .map(|c| fields::rfc3339(&c))
+            .transpose()?,
         updated_at,
-        cover: t("cover"),
+        cover: row.optional_text("cover"),
         highlights: row
-            .get("highlights")
-            .filter(|h| h.as_array().is_none_or(|a| !a.is_empty()))
-            .cloned(),
-        favorite: fields::optional_bool(row, "important"),
+            .raw("highlights")
+            .filter(|h| h.as_array().is_none_or(|a| !a.is_empty())),
+        favorite: row.optional_bool("important"),
         trashed,
         // The export says a bookmark is in the trash, not when it went there.
         trashed_at: None,
-        extra: fields::extra(row, API_KNOWN),
+        extra: row.rest(),
     })
 }
 
