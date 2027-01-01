@@ -67,7 +67,7 @@ fn outcomes(file: &[u8]) -> Vec<(usize, Result<String, String>)> {
     let (records, covered) = SPEC.framer.frame(file);
     assert_eq!(covered, file.len());
     let chunks = sinex_source_core::drain(
-        &source().parser,
+        &sinex_source_core::Stateless(FitParser),
         sinex_source_core::DrainInput {
             manifest: &manifest,
             source: SPEC.name,

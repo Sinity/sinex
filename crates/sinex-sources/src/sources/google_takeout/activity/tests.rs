@@ -1,6 +1,7 @@
 use super::super::cells;
 use super::*;
 use sinex_model::Class;
+use sinex_source_core::Stateless;
 
 fn cell(service: &str, body: &str, time: &str) -> Cell {
     let html = format!(

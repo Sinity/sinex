@@ -152,6 +152,8 @@ async fn archive_acquisition_restart_replay_and_privacy_use_real_admission(
     assert_eq!(originals.len(), 2);
     assert_ne!(originals[0].0, originals[1].0);
     assert_eq!(originals[0].1, originals[1].1);
+    let digest = blake3::hash(&std::fs::read(&path).unwrap());
+    assert_eq!(originals[0].1, format!("blake3:{}", digest.to_hex()));
     let materials: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM raw.materials WHERE parser <> 'source-observation'",
     )
@@ -177,6 +179,7 @@ async fn archive_acquisition_restart_replay_and_privacy_use_real_admission(
         assert_eq!(result.unwrap().to_json()["files_stored"], 0);
     }
     assert_eq!(events(&mut ctx.read_conn).await, before);
+    std::fs::remove_file(&path).unwrap();
     let report = crate::replay::run(
         &mut ctx.read_conn,
         &ctx.blobs,

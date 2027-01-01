@@ -16,10 +16,8 @@ use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::account::{NoteItem, NoteObserved};
 use sinex_source_core::drivers::export_archive::Framing;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{
-    Framer, RecordContext, RecordError, RecordResult, Stateless, StatelessParser,
-};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::{Framer, RecordContext, RecordError, RecordResult, StatelessParser};
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "google.assistant",
@@ -139,13 +137,6 @@ impl StatelessParser for AssistantParser {
             attachments: vec![],
             extra,
         }])
-    }
-}
-
-pub fn source() -> DeclaredSource<Stateless<AssistantParser>> {
-    DeclaredSource {
-        spec: SPEC,
-        parser: Stateless(AssistantParser),
     }
 }
 

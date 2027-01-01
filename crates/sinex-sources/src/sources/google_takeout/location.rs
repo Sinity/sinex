@@ -10,8 +10,8 @@ use sinex_model::Class;
 use sinex_model::event_types::account::LocationSample;
 use sinex_model::json::JsonExt;
 use sinex_source_core::drivers::export_archive::Framing;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::{Framer, RecordError, RecordResult, StatelessParser};
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "google.location-history",
@@ -80,13 +80,6 @@ impl StatelessParser for LocationParser {
             activity: fix.get("activity").cloned(),
             extra: fields::extra(fix, KNOWN),
         }])
-    }
-}
-
-pub fn source() -> DeclaredSource<Stateless<LocationParser>> {
-    DeclaredSource {
-        spec: SPEC,
-        parser: Stateless(LocationParser),
     }
 }
 

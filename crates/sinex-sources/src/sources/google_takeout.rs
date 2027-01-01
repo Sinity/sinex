@@ -14,51 +14,71 @@ use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::ExportArchive;
 use sinex_source_core::registry::SourceSpec;
 use sinex_source_core::stage::Structure;
-use sinex_source_core::{Source, binding};
+use sinex_source_core::{DeclaredSource, Parser, Source, Stateless, binding};
 
 /// Each product read from a Takeout archive: its spec, its parser and its
 /// member selector.
 type Product = (
     &'static SourceSpec,
-    fn() -> Box<dyn Source>,
+    fn(SourceSpec) -> Box<dyn Source>,
     fn(&str) -> bool,
 );
 
+fn declared(spec: SourceSpec, parser: impl Parser) -> Box<dyn Source> {
+    Box::new(DeclaredSource { spec, parser })
+}
+
 const PRODUCTS: &[Product] = &[
-    (&access::SPEC, || Box::new(access::source()), access::select),
+    (
+        &access::SPEC,
+        |spec| declared(spec, access::AccessParser),
+        access::select,
+    ),
     (
         &activity::MY_ACTIVITY,
-        || Box::new(activity::my_activity()),
+        |spec| declared(spec, Stateless(activity::MyActivityParser)),
         activity::select_my_activity,
     ),
     (
         &activity::YOUTUBE,
-        || Box::new(activity::youtube()),
+        |spec| declared(spec, Stateless(activity::YouTubeParser)),
         activity::select_youtube,
     ),
-    (&keep::SPEC, || Box::new(keep::source()), keep::select),
+    (
+        &keep::SPEC,
+        |spec| declared(spec, Stateless(keep::KeepParser)),
+        keep::select,
+    ),
     (
         &assistant::SPEC,
-        || Box::new(assistant::source()),
+        |spec| declared(spec, Stateless(assistant::AssistantParser)),
         assistant::select,
     ),
-    (&tasks::SPEC, || Box::new(tasks::source()), tasks::select),
+    (
+        &tasks::SPEC,
+        |spec| declared(spec, tasks::TasksParser),
+        tasks::select,
+    ),
     (
         &purchases::PLAY_STORE,
-        || Box::new(purchases::play_store()),
+        |spec| declared(spec, Stateless(purchases::PurchasesParser)),
         purchases::select_play_store,
     ),
     (
         &purchases::PURCHASES,
-        || Box::new(purchases::purchases()),
+        |spec| declared(spec, Stateless(purchases::PurchasesParser)),
         purchases::select_purchases,
     ),
     (
         &location::SPEC,
-        || Box::new(location::source()),
+        |spec| declared(spec, Stateless(location::LocationParser)),
         location::select,
     ),
-    (&fit::SPEC, || Box::new(fit::source()), fit::select),
+    (
+        &fit::SPEC,
+        |spec| declared(spec, Stateless(fit::FitParser)),
+        fit::select,
+    ),
 ];
 
 fn product(b: &Binding) -> Result<&'static Product, String> {
@@ -70,8 +90,8 @@ fn product(b: &Binding) -> Result<&'static Product, String> {
 
 /// The product reader shared by staging and resumed archive passes.
 pub fn driver(binding: &Binding) -> Result<ExportArchive, String> {
-    let (spec, _, select) = product(binding)?;
-    spec.framer.archive_driver(binding, *select)
+    let (spec, _, select) = *product(binding)?;
+    spec.framer.archive_driver(binding, select)
 }
 
 /// Whether an archive member is laid out as Google Takeout writes it: every
@@ -90,14 +110,15 @@ super::input_format! {
         if b.source == super::calendar::SPEC.name {
             return (super::calendar::FORMAT.source)(b);
         }
-        Ok((product(b)?.1)())
+        let (spec, source, _) = *product(b)?;
+        Ok(source(spec.clone()))
     },
     discovery: DiscoverySpec::system(&[Location::new("input", "takeout")]),
     accepts: [Structure::ArchiveLayout(takeout_member)],
     plan: |input, settings, walk| {
         let zoned = settings.clone().with_zone()?;
         let mut out = Vec::new();
-        for file in walk.files(input, false, binding::any,&settings.inputs)? {
+        for file in walk.files(input, false, binding::any, &settings.inputs)? {
             out.push(Binding::of(&super::calendar::SPEC, &file, zoned.clone()));
             out.extend(
                 PRODUCTS

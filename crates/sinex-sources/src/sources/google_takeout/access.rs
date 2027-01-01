@@ -6,7 +6,7 @@ use sinex_model::Class;
 use sinex_model::event_types::account::{AccountDevice, ServiceAccessed};
 use sinex_model::json::JsonExt;
 use sinex_source_core::drivers::export_archive::Framing;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult};
 
 pub const SPEC: SourceSpec = SourceSpec {
@@ -126,13 +126,6 @@ impl Parser for AccessParser {
             })
         };
         Ok((vec![event], header.clone()))
-    }
-}
-
-pub fn source() -> DeclaredSource<AccessParser> {
-    DeclaredSource {
-        spec: SPEC,
-        parser: AccessParser,
     }
 }
 

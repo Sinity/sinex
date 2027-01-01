@@ -111,7 +111,10 @@ fn route(cursor: Value, budget: usize) -> Route {
 fn source(
     index: usize,
 ) -> sinex_source_core::DeclaredSource<sinex_source_core::Stateless<fit::FitParser>> {
-    let mut source = fit::source();
+    let mut source = sinex_source_core::DeclaredSource {
+        spec: fit::SPEC,
+        parser: sinex_source_core::Stateless(fit::FitParser),
+    };
     source.spec.name = if index == 0 {
         "synthetic.fit-a"
     } else {

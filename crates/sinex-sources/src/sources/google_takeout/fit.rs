@@ -11,10 +11,8 @@ use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::health::HealthRecord;
 use sinex_source_core::drivers::export_archive::Framing;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{
-    Framer, RecordContext, RecordError, RecordResult, Stateless, StatelessParser,
-};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::{Framer, RecordContext, RecordError, RecordResult, StatelessParser};
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "google.fit",
@@ -90,13 +88,6 @@ impl StatelessParser for FitParser {
             )
             .record("invalid health record")?,
         ])
-    }
-}
-
-pub fn source() -> DeclaredSource<Stateless<FitParser>> {
-    DeclaredSource {
-        spec: SPEC,
-        parser: Stateless(FitParser),
     }
 }
 

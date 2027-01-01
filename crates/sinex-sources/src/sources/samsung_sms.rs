@@ -100,6 +100,10 @@ impl Parser for SmsParser {
     }
 }
 
+fn sms_file(name: &str) -> bool {
+    name.starts_with("SMS_") && name.ends_with(".csv")
+}
+
 super::input_format! {
     /// `stage --parser samsung-sms PATH`: each Samsung SMS backup (`SMS_*.csv`) under PATH.
     pub FORMAT = "samsung-sms" {
@@ -110,13 +114,10 @@ super::input_format! {
         walk.per_file(&SPEC, input, settings, true, |p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("SMS_") && n.ends_with(".csv"))
+                .is_some_and(sms_file)
         })
     },
-    reader: |b| SPEC.framer.archive_reader(b, |m| {
-        let name = m.rsplit('/').next().unwrap_or(m);
-        name.starts_with("SMS_") && name.ends_with(".csv")
-    }),
+    reader: |b| SPEC.framer.archive_reader(b, |m| sms_file(m.rsplit('/').next().unwrap_or(m))),
 } }
 
 #[cfg(test)]

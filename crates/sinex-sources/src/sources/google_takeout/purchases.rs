@@ -9,8 +9,8 @@ use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::account::PurchaseObserved;
 use sinex_source_core::drivers::export_archive::Framing;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::{Framer, RecordError, RecordResult, StatelessParser};
 
 pub const PLAY_STORE: SourceSpec = SourceSpec {
     name: "google.play-store",
@@ -149,20 +149,6 @@ fn observed(
         at,
         title,
         item,
-    }
-}
-
-pub fn play_store() -> DeclaredSource<Stateless<PurchasesParser>> {
-    DeclaredSource {
-        spec: PLAY_STORE,
-        parser: Stateless(PurchasesParser),
-    }
-}
-
-pub fn purchases() -> DeclaredSource<Stateless<PurchasesParser>> {
-    DeclaredSource {
-        spec: PURCHASES,
-        parser: Stateless(PurchasesParser),
     }
 }
 

@@ -13,8 +13,8 @@ use super::cells::{CELL, Cell};
 use sinex_model::Class;
 use sinex_model::event_types::account::{ActionRecorded, VideoSearched, VideoWatched};
 use sinex_source_core::drivers::export_archive::Framing;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{Framer, RecordError, Stateless, StatelessParser};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::{Framer, RecordError, StatelessParser};
 
 pub const MY_ACTIVITY: SourceSpec = SourceSpec {
     name: "google.my-activity",
@@ -177,20 +177,6 @@ pub fn video_id(url: &str) -> Option<String> {
         None
     };
     id.filter(|i| !i.is_empty())
-}
-
-pub fn my_activity() -> DeclaredSource<Stateless<MyActivityParser>> {
-    DeclaredSource {
-        spec: MY_ACTIVITY,
-        parser: Stateless(MyActivityParser),
-    }
-}
-
-pub fn youtube() -> DeclaredSource<Stateless<YouTubeParser>> {
-    DeclaredSource {
-        spec: YOUTUBE,
-        parser: Stateless(YouTubeParser),
-    }
 }
 
 /// Google writes the file as `MyActivity.html` under `My Activity/<service>/`,

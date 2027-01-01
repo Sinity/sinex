@@ -19,7 +19,7 @@ use sinex_model::Class;
 use sinex_model::event_types::account::TaskRevised;
 use sinex_model::json::JsonExt;
 use sinex_source_core::drivers::export_archive::{DocumentIndex, Framing};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult};
 use std::collections::HashMap;
 
@@ -218,13 +218,6 @@ fn whole_document(doc: &Map<String, Value>) -> Result<Vec<TaskRevised>, RecordEr
         }
     }
     Ok(out)
-}
-
-pub fn source() -> DeclaredSource<TasksParser> {
-    DeclaredSource {
-        spec: SPEC,
-        parser: TasksParser,
-    }
 }
 
 pub fn select(member: &str) -> bool {
