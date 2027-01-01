@@ -209,6 +209,16 @@ const QUERY_CURSOR_KEY: &str = "CREATE TABLE core.query_cursor_key (
 
 pub(crate) const MATCHES_KIND: &str = include_str!("matches_kind.sql");
 
+// A null array means no comparison needs event history. STRICT keeps
+// Timescale chunk planning off that path. Read all needed hashes together
+// so a run of confirmations decompresses each matching batch only once.
+pub(crate) const HEAD_HASHES: &str = r#"CREATE OR REPLACE FUNCTION core.head_hashes(ids uuid[])
+RETURNS TABLE(id uuid, source text, event_type text, record_hash bytea)
+LANGUAGE sql STABLE STRICT AS $$
+  SELECT e.id, e.source, e.event_type, e.record_hash
+  FROM core.events e WHERE e.id = ANY(ids)
+$$"#;
+
 /// One live reading per equivalence key.
 const LIVE_EQUIVALENCE: &str = "CREATE TABLE core.live_equivalence (
   source text NOT NULL,
@@ -216,7 +226,7 @@ const LIVE_EQUIVALENCE: &str = "CREATE TABLE core.live_equivalence (
   equivalence_key bytea NOT NULL,
   event_id uuid NOT NULL,
   reading_order bigint NOT NULL,
-  record_hash bytea NOT NULL,
+  record_hash bytea,
   PRIMARY KEY (source, event_type, equivalence_key)
 )";
 const LIVE_EQUIVALENCE_EVENT: &str =
@@ -343,6 +353,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   CONSTRAINT output_index_in_range CHECK (output_index >= 0),
   PRIMARY KEY (material_id, record_offset, event_type, output_index)
 )".into(),
+        HEAD_HASHES.into(),
         LIVE_EQUIVALENCE.into(),
         // Found by event: removal of live readings, and readings at a location.
         LIVE_EQUIVALENCE_EVENT.into(),

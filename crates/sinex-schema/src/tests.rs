@@ -830,3 +830,41 @@ async fn access_upgrade_registers_both_kinds(db: devkit::pg::TestDatabase) {
     let actual: Vec<(String, i64)> = sqlx::query_as(kinds).fetch_all(&mut conn).await.unwrap();
     assert_eq!(actual, expected);
 }
+
+#[devkit::test]
+async fn sparse_heads_upgrade_keeps_old_digest_head_and_confirmation_order(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    conn.execute(
+        "DROP FUNCTION core.head_hashes(uuid[]);
+         ALTER TABLE core.live_equivalence ALTER COLUMN record_hash SET NOT NULL;
+         INSERT INTO core.live_equivalence VALUES ('machine.journald','journal.entry',
+              core.encode_equivalence_key(repeat('ab',32)),uuidv7(),700,decode(repeat('cd',32),'hex'));
+         UPDATE sinex_schema.applied SET version=92, declaration_hash='before'",
+    ).await.unwrap();
+    let snapshot = "SELECT pg_relation_filenode('core.live_equivalence')::bigint, to_jsonb(h) FROM core.live_equivalence h";
+    let before: (i64, serde_json::Value) =
+        sqlx::query_as(snapshot).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(
+        apply(&mut conn).await.unwrap(),
+        Applied::Upgraded {
+            from: 92,
+            to: VERSION
+        }
+    );
+    assert_eq!(
+        sqlx::query_as::<_, (i64, serde_json::Value)>(snapshot)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap(),
+        before
+    );
+    conn.execute(
+        "INSERT INTO core.live_equivalence VALUES ('machine.journald','journal.entry',
+              core.encode_equivalence_key(repeat('bc',32)),uuidv7(),701,NULL)",
+    )
+    .await
+    .unwrap();
+    require_current(&mut conn).await.unwrap();
+}

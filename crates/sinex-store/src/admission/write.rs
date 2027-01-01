@@ -188,7 +188,10 @@ pub(super) async fn insert_admitted(
     let started = std::time::Instant::now();
     sqlx::query!(
         r#"INSERT INTO core.live_equivalence (source, event_type, equivalence_key, event_id, reading_order, record_hash)
-           SELECT s.source, s.event_type, (core.live_keys(s.event_type, s.equivalence_key, s.payload))[1], s.id, s.reading_order, s.record_hash
+           SELECT s.source, s.event_type, (core.live_keys(s.event_type, s.equivalence_key, s.payload))[1], s.id, s.reading_order,
+                  CASE WHEN s.replace_rule = 'suppress_repeat'
+                         AND s.event_type IN ('journal.entry','terminal.output','pointer.moved','pointer.scrolled')
+                       THEN NULL ELSE s.record_hash END
            FROM admission_stage s
            WHERE s.equivalence_key IS NOT NULL AND s.ord <> ALL($1)
            ORDER BY 1, 2, 3"#,

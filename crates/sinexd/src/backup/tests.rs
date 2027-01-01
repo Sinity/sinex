@@ -810,7 +810,11 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
         writer.sync().unwrap();
     };
     let mut capture = SpoolWriter::open(&spool, Rotation::default()).unwrap();
-    append(&mut capture, "original-cursor", "original-record");
+    append(
+        &mut capture,
+        "s=0123456789abcdef0123456789abcdef;i=10;b=sample",
+        "original-record",
+    );
     for (_, result) in binding_reader::read(
         &mut context.read_conn,
         &context.blobs,
@@ -834,7 +838,11 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
     .await
     .unwrap();
     assert_eq!(original_ids.len(), 1);
-    append(&mut capture, "pending-cursor", "pending-before-hold");
+    append(
+        &mut capture,
+        "s=0123456789abcdef0123456789abcdef;i=11;b=sample",
+        "pending-before-hold",
+    );
     let segment = spool.join("000000000000.stream");
     let pending = std::fs::read(&segment).unwrap();
     // Keep a real binding round in acquisition while backup fixes its position.
@@ -1006,6 +1014,21 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
     .await
     .unwrap();
     assert_eq!(restored_ids, original_ids);
+    // The dump carries the cursor's head and its event once. A confirmation
+    // must still be able to recover the exact event hash after restoration.
+    let restored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM core.live_equivalence k
+         JOIN core.head_hashes($1) h ON h.id=k.event_id
+         JOIN core.events e ON e.id=h.id
+         WHERE k.record_hash IS NULL AND h.record_hash=e.record_hash
+           AND get_byte(k.equivalence_key,0)=4
+           AND core.decode_equivalence_key(k.equivalence_key)=e.equivalence_key",
+    )
+    .bind(&restored_ids)
+    .fetch_one(&mut context.read_conn)
+    .await
+    .unwrap();
+    assert_eq!(restored, 1);
     let sink = Sink(context.blobs.clone());
     let mut resumed = vec![BindingReader::new(&journald::FORMAT, binding).unwrap()];
     for (_, result) in binding_reader::read(

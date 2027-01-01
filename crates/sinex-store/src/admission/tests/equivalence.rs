@@ -171,6 +171,30 @@ async fn pointer_heads_survive_retries_archive_and_restore_across_layouts(
     .await;
 }
 
+fn journal(position: u64, order: i64) -> Event {
+    let entry: sinex_model::event_types::machine::JournalEntry = serde_json::from_value(json!({
+        "cursor":format!("s=0123456789abcdef0123456789abcdef;i={position:x};b=other;t=123"),
+        "message":"fixture"
+    }))
+    .unwrap();
+    Event::build(
+        &entry,
+        "machine.journald",
+        keyed("s", 1, 1, 1).origin,
+        ReadingOrder(order),
+        [7; 32],
+        Class::Guarded,
+    )
+    .unwrap()
+}
+
+#[devkit::test]
+async fn journal_heads_survive_retries_archive_and_restore_across_layouts(
+    db: devkit::pg::TestDatabase,
+) {
+    check_heads(db, journal).await;
+}
+
 async fn check_heads(db: devkit::pg::TestDatabase, reading: fn(u64, i64) -> Event) {
     use crate::lifecycle::{self, tests::move_events};
     use sinex_model::lifecycle::Act;
@@ -188,6 +212,12 @@ async fn check_heads(db: devkit::pg::TestDatabase, reading: fn(u64, i64) -> Even
             .admitted,
         3
     );
+    let duplicated: i64 =
+        sqlx::query_scalar("SELECT count(record_hash) FROM core.live_equivalence")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(duplicated, 0);
     let keys: Vec<(Vec<u8>, String)> = sqlx::query_as(
         "SELECT equivalence_key, core.decode_equivalence_key(equivalence_key)
          FROM core.live_equivalence ORDER BY reading_order DESC",
@@ -274,4 +304,159 @@ async fn a_new_cast_winner_blocks_restoring_an_old_head(db: devkit::pg::TestData
         .await
         .unwrap();
     assert_eq!(live, [current.0]);
+}
+
+#[devkit::test]
+async fn sparse_heads_compare_only_when_needed_on_compressed_history(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let history: Vec<_> = (0..4096).map(|k| journal(k, 10)).collect();
+    let id = history[0].id.0;
+    assert_eq!(admit_one(&mut conn, &batch(history)).await.admitted, 4096);
+    let compressed: i64 =
+        sqlx::query_scalar("SELECT count(compress_chunk(c)) FROM show_chunks('core.events') c")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert!(compressed > 0);
+    sqlx::query("SET timescaledb.max_tuples_decompressed_per_dml_transaction=1")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let repeats: Vec<_> = (0..256).map(|n| journal(n, 10)).collect();
+    let mut tx = conn.begin().await.unwrap();
+    let classified =
+        classify::stage_and_classify(&mut tx, &repeats, &[], false, &mut Outcome::default())
+            .await
+            .unwrap();
+    assert_eq!(classified.resolved[0], Some(id));
+    assert!(classified.confirmed.is_empty());
+    // Make any history access fail inside this transaction. Retrying an
+    // immutable record at the same order must need only its head.
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION core.head_hashes(ids uuid[])
+         RETURNS TABLE(id uuid, source text, event_type text, record_hash bytea)
+         LANGUAGE plpgsql STABLE STRICT AS $$
+         BEGIN RAISE EXCEPTION 'unexpected event history read'; END $$",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let repeated =
+        classify::stage_and_classify(&mut tx, &repeats, &[], false, &mut Outcome::default())
+            .await
+            .unwrap();
+    assert_eq!(repeated.resolved, classified.resolved);
+    tx.rollback().await.unwrap();
+
+    let mut tx = conn.begin().await.unwrap();
+    let mut different = journal(0, 20);
+    different.record_hash = [8; 32];
+    let mut removal = journal(1, 10);
+    removal.record_state = sinex_model::RecordState::Removed;
+    removal.record_hash = [9; 32];
+    let mut revised = journal(2, 9);
+    revised.replace = Some(sinex_model::ReplaceRule::ReplaceWhenNewer);
+    revised.record_hash = [8; 32];
+    let mut outcome = Outcome::default();
+    let classified = classify::stage_and_classify(
+        &mut tx,
+        &[different, removal, revised, journal(3, 30)],
+        &[],
+        false,
+        &mut outcome,
+    )
+    .await
+    .unwrap();
+    assert_eq!(classified.ahead, [0]);
+    assert_eq!(classified.admit, [1]);
+    assert_eq!(outcome.older, 1);
+    assert_eq!(classified.confirmed.len(), 1);
+    assert_eq!(classified.confirmed[0].0, 3);
+    tx.rollback().await.unwrap();
+
+    let later: Vec<_> = (0..256).map(|n| journal(n, 40)).collect();
+    let outcome = admit_one(&mut conn, &batch(later)).await;
+    assert_eq!((outcome.admitted, outcome.repeats), (0, 256));
+    let live: (i64, i64) = sqlx::query_as(
+        "SELECT count(*),count(record_hash) FROM core.live_equivalence WHERE reading_order=40",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(live, (256, 256));
+}
+
+#[devkit::test]
+async fn reverse_sparse_heads_keeps_post_upgrade_writes_and_orders_on_compressed_storage(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::Executor;
+    const REVERSE: &str =
+        include_str!("../../../../sinex-schema/tests/fixtures/live-heads-v92.sql");
+    let url = db.url(None);
+    let mut writer = crate::AdmissionContext::connect(&url).await.unwrap();
+    let mut entries: Vec<_> = (0..300).map(|i| journal(i, 10)).collect();
+    entries.push(cast(8, 10));
+    assert_eq!(admit_one(&mut writer, &batch(entries)).await.admitted, 301);
+    let confirmed = admit_one(&mut writer, &batch(vec![journal(0, 40)])).await;
+    assert_eq!(confirmed.repeats, 1);
+    writer
+        .execute("SELECT compress_chunk(c) FROM show_chunks('core.events') c")
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    assert!(
+        conn.execute(REVERSE)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("stop the writer")
+    );
+    conn.execute("ROLLBACK").await.unwrap();
+    let released: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+        .bind(sinex_schema::WRITER_LOCK)
+        .fetch_one(&mut writer)
+        .await
+        .unwrap();
+    assert!(released);
+    writer.close().await.unwrap();
+    let snapshot = "SELECT event_id,core.decode_equivalence_key(equivalence_key),reading_order FROM core.live_equivalence ORDER BY event_id";
+    let before: Vec<(Uuid, String, i64)> =
+        sqlx::query_as(snapshot).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(before.iter().filter(|row| row.2 == 40).count(), 1);
+    let missing: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.live_equivalence WHERE record_hash IS NULL")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(missing, 300);
+    conn.execute(REVERSE).await.unwrap();
+    let after: Vec<(Uuid, String, i64)> =
+        sqlx::query_as(snapshot).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(after, before);
+    let restored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM core.live_equivalence k JOIN core.events e ON k.event_id=e.id
+         WHERE k.record_hash=e.record_hash
+           AND k.equivalence_key=(core.live_keys(e.event_type,e.equivalence_key,e.payload))[1]",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(restored, 301);
+    assert_eq!(
+        sinex_schema::apply(&mut conn).await.unwrap(),
+        sinex_schema::Applied::Upgraded {
+            from: 92,
+            to: sinex_schema::VERSION
+        }
+    );
+    let mut writer = crate::AdmissionContext::connect(&url).await.unwrap();
+    let repeats = admit_one(
+        &mut writer,
+        &batch(vec![journal(0, 41), journal(1, 42), cast(8, 43)]),
+    )
+    .await;
+    assert_eq!((repeats.admitted, repeats.repeats), (0, 3));
 }

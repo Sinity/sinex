@@ -303,6 +303,16 @@ pub(crate) const STEPS: &[Step] = &[
             vec!["ALTER TABLE core.blob_segments ADD COLUMN IF NOT EXISTS storage text NOT NULL DEFAULT 'present' CHECK (storage IN ('present','retiring','removed'))".into()]
         },
     },
+    Step::Sql {
+        name: "journal_cursor_and_sparse_heads",
+        statements: || {
+            vec![
+                crate::tables::LIVE_KEYS.into(),
+                crate::tables::HEAD_HASHES.into(),
+                "ALTER TABLE core.live_equivalence ALTER COLUMN record_hash DROP NOT NULL".into(),
+            ]
+        },
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and

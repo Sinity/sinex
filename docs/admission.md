@@ -66,13 +66,34 @@ PostgreSQL with TimescaleDB is the one transactional store, with data checksums 
 ### Liveness
 
 The live index prefixes the full key digest with a four-byte hash for
-each 128 positions of a terminal recording or each UTC minute of a
-`pointer.moved` or `pointer.scrolled` session. These fields are part of
+each 128 positions of a terminal recording, each UTC minute of a
+`pointer.moved` or `pointer.scrolled` session, or each 256 entries of a native
+journal sequence identified by the cursor’s `s=` and `i=` fields. An unrecognised
+cursor uses the plain digest. These fields are part of
 the declared key, so retries use the original bucket even on a later day.
 This keeps consecutive writes near one another. Bucket collisions cannot change identity. The single writer checks both this physical key
 and the original digest key before insertion or restore. Updating a winner
 leaves its key in place. Sealed readings retain their opaque keys. Events,
 producer order counters and public references use the original keys throughout.
+
+New immutable heads for these four stream kinds keep the comparison order
+and refer to the event for its record hash. A repeat at the same or lower
+order needs no event lookup. A later observation that could confirm the same
+content, a removal or a changed replacement rule compares the exact stored
+hash. Older heads, replacements and restored heads can still carry that hash.
+The schema change leaves existing rows in place. The writer fetches the
+hashes for a batch together and stores the hash on a confirmed head, so
+later comparisons do not need to fetch it again.
+
+Rollback normally uses the retained pre-upgrade cut and accounts for later
+writes before switching back. If those writes must be kept in the same store,
+rehearse [the v93 to v92 reversal](../crates/sinex-schema/tests/fixtures/live-heads-v92.sql)
+on an isolated copy with writers stopped. It scans the live key table under
+an exclusive lock, reads event hashes in groups of 256 for affected heads,
+rewrites those heads and validates the restored non-null column. It keeps
+the live comparison order, including confirmations after the cut. Allow space
+for the changed rows, indexes and WAL. Check the v92 schema and look up the
+post-cut records before using that copy. The reversal never runs at startup.
 
 **Liveness is recorded per record, for every kind,** because replay works on arbitrary records within a material, not only whole materials.
 

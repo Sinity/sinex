@@ -643,6 +643,9 @@ async fn apply_privacy(
 /// index locality. In particular, never send the recorded terminal output.
 fn live_position(event: &Event) -> Option<String> {
     let (a, b) = match event.event_type.as_str() {
+        "journal.entry" => {
+            return Some(serde_json::json!({"cursor":event.payload.get("cursor")}).to_string());
+        }
         "terminal.output" => ("recording", "sequence"),
         "pointer.moved" | "pointer.scrolled" => ("session", "logged_at"),
         _ => return None,

@@ -118,11 +118,16 @@ pub(super) async fn stage_and_classify(
                 }
             }
             "source_conflict" => return Err(source_conflict()),
+            "missing_event" => {
+                return Err(Error::Invalid(format!(
+                    "live record {} has no matching event",
+                    row.live_id.expect("missing live event")
+                )));
+            }
             other => return Err(Error::Invalid(format!("unknown admission state {other}"))),
         }
     }
-    // Only an existing keyless slot needs its source from the reading. Keep
-    // planning against event history off the new-material and keyed paths.
+    // Only an existing keyless slot needs this separate source check.
     if !located.is_empty() {
         let (ords, ids): (Vec<_>, Vec<_>) = located.into_iter().unzip();
         if sqlx::query_scalar!(
