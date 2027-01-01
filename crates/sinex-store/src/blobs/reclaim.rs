@@ -70,12 +70,13 @@ pub(crate) async fn finish_deleting_extents(
 ) -> Result<Finished> {
     let mut tx = conn.begin().await?;
     let rows = sqlx::query!(
-        r#"SELECT e.hash, e.descriptor,
+        r#"SELECT e.hash, e.descriptor, e.segment, s.committed_end AS "end?",
                   (EXISTS (SELECT 1 FROM core.blobs b WHERE b.hash=e.hash AND b.status='present')
                    OR EXISTS (SELECT 1 FROM raw.material_state m WHERE m.blob=e.hash AND m.status<>'tombstoned')
                    OR EXISTS (SELECT 1 FROM core.event_blobs b WHERE b.blob=e.hash)
                    OR EXISTS (SELECT 1 FROM core.blob_chunks c WHERE c.chunk=e.hash)) AS "survives!"
-           FROM core.blob_extents e WHERE e.deleting ORDER BY e.hash FOR UPDATE"#
+           FROM core.blob_extents e LEFT JOIN core.blob_segments s ON s.segment=e.segment
+           WHERE e.deleting ORDER BY e.hash FOR UPDATE OF e"#
     )
     .fetch_all(&mut *tx)
     .await?;
@@ -105,19 +106,14 @@ pub(crate) async fn finish_deleting_extents(
         {
             pending.entry(hash).or_default().push(extent);
         }
-        let mut extents = Vec::new();
+        let mut extents = BTreeMap::<(String, u64), Vec<Extent>>::new();
         for row in rows {
             if row.survives {
                 cancelled.push(row.hash);
                 continue;
             }
-            let extent = Extent::decode(&row.descriptor)?;
-            if parse(&row.hash)? != extent.hash {
-                return Err(crate::Error::Invalid(format!(
-                    "extent for {} differs from its catalog name",
-                    row.hash
-                )));
-            }
+            let extent =
+                located::decode_extent(parse(&row.hash)?, &row.descriptor, &row.segment, row.end)?;
             if pending
                 .get(&extent.hash)
                 .is_some_and(|held| held.contains(&&extent))
@@ -129,7 +125,10 @@ pub(crate) async fn finish_deleting_extents(
             {
                 finished.punched.push(row.hash);
                 descriptors.push(row.descriptor);
-                extents.push(extent);
+                extents
+                    .entry((row.segment, row.end.expect("checked boundary") as u64))
+                    .or_default()
+                    .push(extent);
             }
         }
         if !extents.is_empty() {
@@ -137,11 +136,25 @@ pub(crate) async fn finish_deleting_extents(
             // An error from punch or commit can leave the marker over punched
             // bytes. Admission may reuse marked bytes only after normal recovery.
             state.punch_incomplete = true;
-            state
-                .writer
-                .as_mut()
-                .expect("writer opened")
-                .punch(&extents)?;
+            for ((segment, end), ranges) in extents {
+                if segment == segments::name(state.base) {
+                    state
+                        .writer
+                        .as_mut()
+                        .expect("writer opened")
+                        .punch(&ranges)?;
+                } else {
+                    // Open must never truncate a sealed file to fit a stale snapshot.
+                    if segments::base(&segment)? >= state.base
+                        || blobs.root().join(&segment).metadata()?.len() != end
+                    {
+                        return Err(crate::Error::Invalid(
+                            "sealed segment differs from its committed boundary".into(),
+                        ));
+                    }
+                    SegmentWriter::open(blobs.root(), segment, end, &[], 0o600)?.punch(&ranges)?;
+                }
+            }
         }
     }
     if !cancelled.is_empty() {

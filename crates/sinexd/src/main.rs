@@ -108,6 +108,9 @@ enum Command {
         /// Content store directory.
         #[arg(long)]
         store: PathBuf,
+        /// Rotate after this many stored bytes, between committed groups.
+        #[arg(long)]
+        segment_bytes: Option<std::num::NonZeroU64>,
         /// Operator-configured producer read grants, keyed by authenticated NATS producer name.
         #[arg(long)]
         producer_grants: Option<PathBuf>,
@@ -418,6 +421,7 @@ async fn run(cli: Cli) -> std::process::ExitCode {
             producer_grants,
             database,
             store,
+            segment_bytes,
             broker,
             host,
             socket,
@@ -439,6 +443,7 @@ async fn run(cli: Cli) -> std::process::ExitCode {
                         producer_grants,
                         database,
                         store,
+                        segment_bytes,
                         broker: *broker,
                         host,
                         api,

@@ -194,6 +194,7 @@ pub(crate) struct Options {
     pub library_cache: PathBuf,
     pub database: String,
     pub store: PathBuf,
+    pub segment_bytes: Option<std::num::NonZeroU64>,
     pub broker: crate::BrokerOptions,
     pub producer_grants: ingress::fetch::ProducerGrants,
     pub host: String,
@@ -252,7 +253,10 @@ fn gathered(mut commits: watch::Receiver<u64>) -> watch::Receiver<u64> {
 }
 
 pub(crate) async fn run(o: Options) -> Result<()> {
-    let blobs = Blobs::open(&o.store)?;
+    let blobs = Blobs::open_with_segment_bytes(
+        &o.store,
+        o.segment_bytes.unwrap_or(std::num::NonZeroU64::MAX),
+    )?;
     let (stop_tx, stop) = watch::channel(false);
     let mut tasks = Tasks::default();
     // Supervise startup too: it can already own a writer transaction before

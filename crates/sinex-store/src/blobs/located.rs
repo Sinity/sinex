@@ -370,10 +370,16 @@ pub(super) async fn catalog_extents(
     checked(catalog_rows(conn, names, include_deleting).await?)
 }
 
-fn decode_extent(hash: Hash, descriptor: &[u8], end: Option<i64>) -> Result<Extent> {
+pub(crate) fn decode_extent(
+    hash: Hash,
+    descriptor: &[u8],
+    segment: &str,
+    end: Option<i64>,
+) -> Result<Extent> {
     let extent = Extent::decode(descriptor)?;
     let end = end.and_then(|n| u64::try_from(n).ok());
-    if extent.hash != hash || extent.segment != SEGMENT || end.is_none_or(|end| extent.end() > end)
+    segments::base(segment)?;
+    if extent.hash != hash || extent.segment != segment || end.is_none_or(|end| extent.end() > end)
     {
         return Err(crate::Error::Invalid(format!(
             "extent for {hash} differs from its catalog name or committed segment boundary"
@@ -393,15 +399,15 @@ async fn catalog_rows(
         return Ok(BTreeMap::new());
     }
     let rows = sqlx::query!(
-        "SELECT x.hash,x.descriptor,s.committed_end FROM core.blob_extents x LEFT JOIN core.blob_segments s ON s.segment=$2 WHERE x.hash=ANY($1) AND ($3 OR NOT x.deleting)",
-        names, SEGMENT, include_deleting,
+        "SELECT x.hash,x.descriptor,x.segment,s.committed_end FROM core.blob_extents x LEFT JOIN core.blob_segments s ON s.segment=x.segment WHERE x.hash=ANY($1) AND ($2 OR NOT x.deleting)",
+        names, include_deleting,
     ).fetch_all(conn).await?;
     let mut extents = BTreeMap::new();
     for row in rows {
         let hash = parse(&row.hash)?;
         extents.insert(
             hash,
-            decode_extent(hash, &row.descriptor, row.committed_end),
+            decode_extent(hash, &row.descriptor, &row.segment, row.committed_end),
         );
     }
     Ok(extents)

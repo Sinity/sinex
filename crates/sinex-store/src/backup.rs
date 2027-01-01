@@ -527,33 +527,19 @@ async fn validate_batches(
         .into_iter()
         .map(|s| (s.name, s.committed_end))
         .collect();
-    let mut rows = sqlx::query!("SELECT hash,descriptor FROM core.blob_extents WHERE NOT deleting")
-        .fetch(conn);
+    let mut rows =
+        sqlx::query!("SELECT hash,descriptor,segment FROM core.blob_extents WHERE NOT deleting")
+            .fetch(conn);
     let mut extents = Vec::with_capacity(batch);
     while let Some(row) = rows.try_next().await? {
-        let extent = hashed_blobs::Extent::decode(&row.descriptor)?;
-        if !std::path::Path::new(&extent.segment)
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)))
-        {
-            return Err(Error::Invalid(
-                "backup descriptor has a non-relative segment path".into(),
-            ));
-        }
-        if prefixes
-            .get(&extent.segment)
-            .is_none_or(|end| extent.end() > *end)
-        {
-            return Err(Error::Invalid(
-                "backup extent exceeds its protected committed prefix".into(),
-            ));
-        }
-        if extent.hash != crate::blobs::parse(&row.hash)? {
-            return Err(Error::Invalid(format!(
-                "backup descriptor differs from {}",
-                row.hash
-            )));
-        }
+        let extent = crate::blobs::decode_extent(
+            crate::blobs::parse(&row.hash)?,
+            &row.descriptor,
+            &row.segment,
+            prefixes
+                .get(&row.segment)
+                .and_then(|end| i64::try_from(*end).ok()),
+        )?;
         extents.push(extent);
         if extents.len() == batch {
             check_extents(root, std::mem::take(&mut extents)).await?;

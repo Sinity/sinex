@@ -821,7 +821,8 @@ const BLOB_SEGMENTS: &str = "CREATE TABLE core.blob_segments (
 const BLOB_EXTENTS: &str = "CREATE TABLE core.blob_extents (
   hash text PRIMARY KEY CHECK (hash ~ '^blake3:[0-9a-f]{64}$'),
   descriptor bytea NOT NULL,
-  deleting boolean NOT NULL DEFAULT false
+  deleting boolean NOT NULL DEFAULT false,
+  segment text NOT NULL DEFAULT 'segments/current.hb'
 )";
 pub(crate) const BLOB_EXTENTS_DELETING: &str =
     "CREATE INDEX IF NOT EXISTS blob_extents_deleting ON core.blob_extents (hash) WHERE deleting";

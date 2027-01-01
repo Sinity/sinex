@@ -291,6 +291,12 @@ pub(crate) const STEPS: &[Step] = &[
         name: "ordered_pointer_heads",
         statements: || vec![crate::tables::LIVE_KEYS.into()],
     },
+    Step::Sql {
+        name: "extent_segment",
+        statements: || {
+            vec!["ALTER TABLE core.blob_extents ADD COLUMN IF NOT EXISTS segment text NOT NULL DEFAULT 'segments/current.hb'".into()]
+        },
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and

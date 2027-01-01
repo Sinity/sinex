@@ -260,7 +260,7 @@ async fn release_is_an_attributed_committed_operation_and_an_identical_retry(
 async fn a_copy_is_refused_for_damage_in_any_live_extent(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let blobs = Blobs::open(dir.path()).unwrap();
+    let blobs = Blobs::open_with_segment_bytes(dir.path(), std::num::NonZeroU64::MIN).unwrap();
     blobs.load(&mut conn).await.unwrap();
     let mut names = Vec::new();
     for n in 0..7 {
@@ -275,8 +275,7 @@ async fn a_copy_is_refused_for_damage_in_any_live_extent(db: devkit::pg::TestDat
     }
     let id = OperationId::new();
     hold(&mut conn, id, "test").await.unwrap();
-    let path = dir.path().join("segments/current.hb");
-    let intact = std::fs::read(&path).unwrap();
+    assert_eq!(segments(&mut conn, id).await.unwrap().len(), names.len());
     // One batch, several with a partial last one, and an exact multiple.
     for batch in [1, 3, 7, 100] {
         validate_batches(&mut conn, id, dir.path(), batch)
@@ -291,6 +290,8 @@ async fn a_copy_is_refused_for_damage_in_any_live_extent(db: devkit::pg::TestDat
                 .await
                 .unwrap();
         let extent = hashed_blobs::Extent::decode(&descriptor).unwrap();
+        let path = dir.path().join(&extent.segment);
+        let intact = std::fs::read(&path).unwrap();
         let mut damaged = intact.clone();
         damaged[usize::try_from(extent.offset).unwrap() + 5] ^= 1;
         std::fs::write(&path, &damaged).unwrap();
@@ -311,6 +312,7 @@ async fn a_copy_is_refused_for_damage_in_any_live_extent(db: devkit::pg::TestDat
         validate_batches(&mut conn, id, dir.path(), 3)
             .await
             .unwrap();
+        std::fs::write(&path, intact).unwrap();
         sqlx::query("UPDATE core.blob_extents SET deleting=false WHERE hash=$1")
             .bind(name)
             .execute(&mut conn)

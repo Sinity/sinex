@@ -35,7 +35,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 mod database;
 mod located;
+pub(crate) use located::decode_extent;
 mod reclaim;
+mod segments;
 #[cfg(any(test, feature = "test-faults"))]
 pub use database::commit_pending_extents;
 pub(crate) use database::{changed_in_transaction, register};
@@ -67,7 +69,7 @@ fn uncancelled() -> hashed_blobs::Result<()> {
 }
 
 const SEGMENT: &str = "segments/current.hb";
-/// Names the database that last committed into [`SEGMENT`] and the end it
+/// Names the database that last committed into the log and the cumulative end it
 /// committed. Replaced durably when the writer opens; after each database
 /// commit its end is overwritten in place and synced before the commit is
 /// acknowledged, so it can lag the database only by commits no producer was
@@ -96,8 +98,9 @@ struct State {
     /// rolled back. Keep the writer's pending claim for a retry, never a
     /// catalog row. Reopening leaves any unclaimed bytes as segment holes.
     crossed: BTreeMap<Hash, Extent>,
+    base: u64,
     committed_end: u64,
-    /// Whether the database has a committed-end row for [`SEGMENT`].
+    /// Whether the database has a recorded segment.
     recorded: bool,
     /// The owner belongs to this database and legacy orphan discovery has
     /// committed. Old writers replace the record without this field.
@@ -108,6 +111,7 @@ struct State {
     punch_incomplete: bool,
 }
 struct Inner {
+    segment_bytes: std::num::NonZeroU64,
     root: PathBuf,
     state: Mutex<State>,
     pending_claims: RwLock<()>,
@@ -195,15 +199,24 @@ impl Blobs {
         &self.0.root
     }
     pub fn open(root: &Path) -> Result<Self> {
+        Self::open_with_segment_bytes(root, std::num::NonZeroU64::MAX)
+    }
+
+    /// Rotate before the next independent admission after reaching this many bytes.
+    pub fn open_with_segment_bytes(
+        root: &Path,
+        segment_bytes: std::num::NonZeroU64,
+    ) -> Result<Self> {
         std::fs::create_dir_all(root)?;
         Ok(Self(Arc::new(Inner {
             root: root.to_owned(),
+            segment_bytes,
             pending_claims: RwLock::new(()),
             owner: Mutex::new(0),
             synced: tokio::sync::watch::Sender::new(0),
             owner_unsynced: Default::default(),
             state: Mutex::new(State {
-                initialized: !root.join(SEGMENT).exists(),
+                initialized: !root.join(SEGMENT).try_exists()? && !root.join(OWNER).try_exists()?,
                 ..State::default()
             }),
         })))
@@ -387,6 +400,7 @@ impl Blobs {
             return Ok(());
         }
         self.open_writer(&mut state)?;
+        self.rotate_if_full(&mut state)?;
         let prepared: Vec<_> = parts
             .iter()
             .filter_map(|hash| state.prepared.remove(hash))
@@ -514,15 +528,22 @@ impl Blobs {
             // the length check until it drops the writer, so no append lands
             // between the check and the truncation in `SegmentWriter::open`.
             let lock = self.lock_writer()?;
-            self.refuse_foreign_tail(state)?;
+            self.refuse_foreign_tail(state, &segments::name(state.base), state.committed_end)?;
+            self.recover_successor(state)?;
+            let position = state.position()?;
             state.cited = !state.recorded
                 || self.read_owner().ok().flatten().is_some_and(|owner| {
                     owner.cited
                         && Some(&owner.database) == state.database.as_ref()
-                        && owner.committed == state.committed_end
+                        && owner.committed == position
                 });
-            let writer =
-                SegmentWriter::open(self.root(), SEGMENT, state.committed_end, &[], 0o600)?;
+            let writer = SegmentWriter::open(
+                self.root(),
+                segments::name(state.base),
+                state.committed_end,
+                &[],
+                0o600,
+            )?;
             // A writer is installed only once its owner record is durable.
             self.replace_owner(state)?;
             state.writer = Some(writer);
@@ -568,21 +589,21 @@ impl Blobs {
     /// Opening the writer cuts the segment back to the committed end. Allow
     /// that only for a tail this database appended and never committed: the
     /// owner record must name this database and no end beyond the one it records.
-    fn refuse_foreign_tail(&self, state: &State) -> Result<()> {
-        let segment = self.root().join(SEGMENT);
+    fn refuse_foreign_tail(&self, state: &State, path: &str, committed: u64) -> Result<()> {
+        let segment = self.root().join(path);
         let length = match std::fs::metadata(&segment) {
             Ok(metadata) => metadata.len(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        if length <= state.committed_end {
+        if length <= committed {
             return Ok(());
         }
         let refuse = |reason| {
             Err(crate::Error::SegmentAhead {
                 segment: segment.clone(),
                 length,
-                committed: state.committed_end,
+                committed,
                 reason,
             })
         };
@@ -599,7 +620,7 @@ impl Blobs {
         if state.database.as_deref() != Some(owner.database.as_str()) {
             return refuse("the segment was last committed by a different database");
         }
-        if owner.committed > state.committed_end {
+        if owner.committed > state.position()? {
             return refuse(
                 "this database committed further before, so it is older than the segment",
             );
@@ -652,7 +673,7 @@ impl Blobs {
         let mut file = std::fs::File::create(&partial)?;
         std::io::Write::write_all(
             &mut file,
-            Self::owner_text(database, state.committed_end).as_bytes(),
+            Self::owner_text(database, state.position()?).as_bytes(),
         )?;
         // advance_owner overwrites only the fixed-width prefix. A failed
         // migration or an older writer leaves no proof for the next opener.
@@ -662,8 +683,8 @@ impl Blobs {
         file.sync_all()?;
         std::fs::rename(&partial, &path)?;
         std::fs::File::open(path.parent().expect("owner parent"))?.sync_all()?;
-        *self.owner()? = state.committed_end;
-        self.0.synced.send_replace(state.committed_end);
+        *self.owner()? = state.position()?;
+        self.0.synced.send_replace(state.position()?);
         Ok(())
     }
 

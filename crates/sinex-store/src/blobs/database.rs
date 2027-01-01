@@ -49,12 +49,7 @@ pub(crate) struct Commit {
 impl Blobs {
     /// Load only the committed segment boundary. Reads resolve selected catalog rows.
     pub async fn load(&self, conn: &mut sqlx::PgConnection) -> Result<()> {
-        let end: Option<i64> = sqlx::query_scalar!(
-            "SELECT committed_end FROM core.blob_segments WHERE segment=$1",
-            SEGMENT,
-        )
-        .fetch_optional(&mut *conn)
-        .await?;
+        let active = segments::active(conn).await?;
         let database = database_identity(conn).await?;
         let mut state = self.state()?;
         if state.writer.is_some() || !state.groups.is_empty() {
@@ -62,10 +57,8 @@ impl Blobs {
                 "cannot reload an active blob writer".into(),
             ));
         }
-        state.committed_end = u64::try_from(end.unwrap_or(0)).map_err(|error| {
-            crate::Error::Invalid(format!("negative committed segment end: {error}"))
-        })?;
-        state.recorded = end.is_some();
+        (state.base, state.committed_end) = active.unwrap_or_default();
+        state.recorded = active.is_some();
         state.database = Some(database);
         state.initialized = true;
         Ok(())
@@ -80,15 +73,8 @@ impl Blobs {
         conn: &mut sqlx::PgConnection,
         limit: std::time::Duration,
     ) -> Result<()> {
-        let end: Option<i64> = sqlx::query_scalar!(
-            "SELECT committed_end FROM core.blob_segments WHERE segment=$1",
-            SEGMENT,
-        )
-        .fetch_optional(&mut *conn)
-        .await?;
-        let end = u64::try_from(end.unwrap_or(0)).map_err(|error| {
-            crate::Error::Invalid(format!("negative committed segment end: {error}"))
-        })?;
+        let (base, length) = segments::active(conn).await?.unwrap_or_default();
+        let end = segments::position(base, length)?;
         let mut synced = self.0.synced.subscribe();
         let waited = tokio::time::timeout(
             limit,
@@ -106,6 +92,7 @@ impl Blobs {
     /// The caller holds the database writer claim. Startup truncates tails and replays punches.
     pub async fn recover(&self, conn: &mut sqlx::PgConnection) -> Result<()> {
         self.load(conn).await?;
+        self.check_sealed(conn).await?;
         {
             let mut state = self.state()?;
             self.open_writer(&mut state)?;
@@ -244,13 +231,16 @@ impl Blobs {
         for extent in &selected {
             let name = extent.hash.to_string();
             let descriptor = extent.encode();
-            sqlx::query!("INSERT INTO core.blob_extents(hash,descriptor,deleting) VALUES($1,$2,COALESCE((SELECT status='deleting' FROM core.blobs WHERE hash=$1),false) AND NOT EXISTS(SELECT 1 FROM core.blob_chunks c JOIN core.blobs b ON b.hash=c.blob WHERE c.chunk=$1 AND c.blob<>$1 AND b.status<>'removed')) ON CONFLICT(hash) DO UPDATE SET descriptor=EXCLUDED.descriptor,deleting=EXCLUDED.deleting",name,descriptor).execute(&mut *conn).await?;
+            sqlx::query!("INSERT INTO core.blob_extents(hash,descriptor,segment,deleting) VALUES($1,$2,$3,COALESCE((SELECT status='deleting' FROM core.blobs WHERE hash=$1),false) AND NOT EXISTS(SELECT 1 FROM core.blob_chunks c JOIN core.blobs b ON b.hash=c.blob WHERE c.chunk=$1 AND c.blob<>$1 AND b.status<>'removed')) ON CONFLICT(hash) DO UPDATE SET descriptor=EXCLUDED.descriptor,segment=EXCLUDED.segment,deleting=EXCLUDED.deleting",name,descriptor,extent.segment).execute(&mut *conn).await?;
         }
         if let Some(group) = groups.last() {
+            let base = self.state()?.base;
+            segments::position(base, group.end)?;
+            let segment = segments::name(base);
             let end = i64::try_from(group.end).map_err(|error| {
                 crate::Error::Invalid(format!("segment end exceeds i64: {error}"))
             })?;
-            sqlx::query!("INSERT INTO core.blob_segments(segment,committed_end) VALUES($1,$2) ON CONFLICT(segment) DO UPDATE SET committed_end=greatest(core.blob_segments.committed_end,EXCLUDED.committed_end)",SEGMENT,end).execute(&mut *conn).await?;
+            sqlx::query!("INSERT INTO core.blob_segments(segment,committed_end) VALUES($1,$2) ON CONFLICT(segment) DO UPDATE SET committed_end=greatest(core.blob_segments.committed_end,EXCLUDED.committed_end)",segment,end).execute(&mut *conn).await?;
         }
         // Only newly selected lists are recorded. Previously committed direct
         // bytes or chunks retain their canonical representation.
@@ -322,7 +312,7 @@ impl Blobs {
             advanced = true;
         }
         let synced = match (advanced, &state.database) {
-            (true, Some(database)) => Some((database.clone(), state.committed_end)),
+            (true, Some(database)) => Some((database.clone(), state.position()?)),
             _ => None,
         };
         drop(state);

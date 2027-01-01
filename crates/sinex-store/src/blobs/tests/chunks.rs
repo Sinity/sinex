@@ -238,7 +238,7 @@ async fn removing_a_chunked_blob_keeps_the_chunks_another_blob_holds(db: devkit:
     let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let scratch = tempfile::tempdir().unwrap();
-    let blobs = Blobs::open(dir.path()).unwrap();
+    let blobs = Blobs::open_with_segment_bytes(dir.path(), std::num::NonZeroU64::MIN).unwrap();
     blobs.load(&mut conn).await.unwrap();
     let first = noise(1 << 20, 11);
     let mut second = first.clone();
@@ -265,6 +265,15 @@ async fn removing_a_chunked_blob_keeps_the_chunks_another_blob_holds(db: devkit:
         .fetch_one(&mut conn)
         .await
         .unwrap();
+    let segments: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT e.segment) FROM core.blob_chunks c
+         JOIN core.blob_extents e ON e.hash=c.chunk WHERE c.blob=$1",
+    )
+    .bind(name(&second))
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(segments, 2, "edited material spans both files");
     let only_first: Vec<String> = sqlx::query_scalar(
         "SELECT chunk FROM core.blob_chunks WHERE blob=$1
          EXCEPT SELECT chunk FROM core.blob_chunks WHERE blob=$2",

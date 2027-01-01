@@ -28,7 +28,12 @@ async fn lifecycle_upgrade_preserves_installed_state_and_history(db: devkit::pg:
     conn.execute(include_str!("../../tests/fixtures/lifecycle-v60-data.sql"))
         .await
         .unwrap();
-    let before = retained_state(&mut conn, "raw.materials").await;
+    let mut before = retained_state(&mut conn, "raw.materials").await;
+    // Every pre-rotation descriptor names the original file, including
+    // pending reclamation. No other bytes or flags may change.
+    for extent in before["extents"].as_array_mut().unwrap() {
+        extent["segment"] = Value::from("segments/current.hb");
+    }
     assert_eq!(
         before["visibility"],
         serde_json::json!([false, true, false, true])

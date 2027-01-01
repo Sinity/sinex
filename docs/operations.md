@@ -251,6 +251,8 @@ hold and SQL snapshot in a new output directory.
 
 Where the filesystem supports cloning, the segment artifact shares extents with the source, truncated to the held end, and later appends or punches cannot change it; otherwise it is an ordinary copy with the same manifest and restore contract.
 
+With `sinexd run --segment-bytes N`, the next independent append after a file reaches N bytes starts a new file. An admission and its pending retries can exceed the target. Omitting the option continues the latest file without scheduling further rotation. Existing bytes stay in place. Keep every file named by the database together on restore, including `current.hb`. Before enabling rotation, ensure the rollback writer understands schema 91 and numbered segments.
+
 The first writer opening an older catalog marks uncited extents and detaches ownerless chunk lists once. After the marks commit, the segment owner records `citations 1` alongside the database identity and committed end. Normal starts replay outstanding deletion marks. A restore without the matching owner, an older writer that replaced it, or a lagging end requires discovery again. An interrupted discovery can safely repeat. None of these checks relaxes the guard against truncating another database's tail.
 
 An admitted material or event publishes only the descriptors it cites. If a transaction aborts after syncing bytes, a later append can cross that range without publishing it. The same writer can reuse those bytes on retry. After a restart a range never cited inside the committed prefix remains dead space until segment compaction.
