@@ -185,15 +185,34 @@ pub(super) async fn mark_removing(conn: &mut PgConnection, names: &[String]) -> 
 /// Logical names without a surviving material or event. A shared physical
 /// chunk may still be needed after its logical name retires.
 pub(super) async fn unreferenced(conn: &mut PgConnection, names: &[String]) -> Result<Vec<String>> {
-    if names.is_empty() {
+    retiring(conn, names, &[], &[]).await
+}
+
+/// A preview still sees the selected claims. An applied batch has
+/// already removed them. Count each digest once across both kinds.
+pub(super) async fn retiring(
+    conn: &mut PgConnection,
+    names: &[String],
+    materials: &[Uuid],
+    events: &[Uuid],
+) -> Result<Vec<String>> {
+    if names.is_empty() && events.is_empty() {
         return Ok(Vec::new());
     }
     Ok(sqlx::query_scalar!(
-        r#"SELECT DISTINCT n.hash COLLATE "C" AS "hash!" FROM unnest($1::text[]) n(hash)
-           WHERE NOT EXISTS (SELECT 1 FROM raw.material_state m WHERE m.blob=n.hash AND m.status<>'tombstoned')
-             AND NOT EXISTS (SELECT 1 FROM core.event_blobs b WHERE b.blob=n.hash)
+        r#"WITH candidates(hash) AS (
+             SELECT unnest($1::text[])
+             UNION SELECT blob FROM core.event_blobs WHERE event_id=ANY($3)
+           )
+           SELECT n.hash COLLATE "C" AS "hash!" FROM candidates n
+           WHERE NOT EXISTS (SELECT 1 FROM raw.material_state m WHERE m.blob=n.hash
+                             AND m.status<>'tombstoned' AND NOT (m.id=ANY($2)))
+             AND NOT EXISTS (SELECT 1 FROM core.event_blobs b WHERE b.blob=n.hash
+                             AND NOT (b.event_id=ANY($3)))
            ORDER BY 1"#,
-        names
+        names,
+        materials,
+        events
     )
     .fetch_all(conn)
     .await?)

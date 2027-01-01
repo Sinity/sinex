@@ -158,7 +158,7 @@ pub(super) async fn finish_phase(
         )
         .execute(&mut *conn)
         .await?;
-        let (remove, kept) = unshared(conn, &ids).await?;
+        let (remove, kept) = unshared(conn, &ids, &[]).await?;
         super::bytes::mark_removing(conn, &remove).await?;
         moved.remove = remove;
         moved.kept = kept;
@@ -178,46 +178,54 @@ pub(super) async fn compare_phase(
     if check_grants {
         super::grants::materials(conn, &ids).await?;
     }
-    if !ids.is_empty() && to != MaterialStatus::Live {
-        let excluded: Vec<_> = moving.collect();
-        if let Some(refusal) = remaining(conn, &ids, to, &excluded, check_grants).await? {
-            return Ok(Finish::Refused(refusal));
-        }
+    let excluded: Vec<_> =
+        if to == MaterialStatus::Tombstoned || (!ids.is_empty() && to != MaterialStatus::Live) {
+            moving.collect()
+        } else {
+            Vec::new()
+        };
+    if !ids.is_empty()
+        && to != MaterialStatus::Live
+        && let Some(refusal) = remaining(conn, &ids, to, &excluded, check_grants).await?
+    {
+        return Ok(Finish::Refused(refusal));
     }
     let mut moved = Moved {
         materials: ids.len() as u64,
         ..Moved::default()
     };
     if to == MaterialStatus::Tombstoned {
-        (moved.remove, moved.kept) = unshared(conn, &ids).await?;
+        (moved.remove, moved.kept) = unshared(conn, &ids, &excluded).await?;
     }
     Ok(Finish::Moved(moved))
 }
 
-/// Of `materials`' bytes, those no other material and no event still holds,
-/// and the materials whose bytes something else holds.
-async fn unshared(conn: &mut PgConnection, materials: &[Uuid]) -> Result<(Vec<String>, Vec<Uuid>)> {
-    let rows = sqlx::query!(
-        r#"SELECT m.id, m.blob,
-             NOT EXISTS (SELECT 1 FROM raw.material_state o WHERE o.blob = m.blob
-                           AND NOT (o.id = ANY($1)) AND o.status <> 'tombstoned')
-             AND NOT EXISTS (SELECT 1 FROM core.event_blobs b WHERE b.blob = m.blob) AS "unshared!"
-           FROM raw.materials m WHERE m.id = ANY($1) ORDER BY m.id"#,
+/// Include event claims that would disappear in the same operation.
+async fn unshared(
+    conn: &mut PgConnection,
+    materials: &[Uuid],
+    events: &[Uuid],
+) -> Result<(Vec<String>, Vec<Uuid>)> {
+    if materials.is_empty() {
+        return Ok((
+            super::bytes::retiring(conn, &[], &[], events).await?,
+            Vec::new(),
+        ));
+    }
+    let (ids, names): (Vec<_>, Vec<_>) = sqlx::query!(
+        "SELECT id, blob FROM raw.materials WHERE id = ANY($1) ORDER BY id",
         materials
     )
     .fetch_all(&mut *conn)
-    .await?;
-    let mut remove = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut kept = Vec::new();
-    for r in rows {
-        if r.unshared {
-            if seen.insert(r.blob.clone()) {
-                remove.push(r.blob);
-            }
-        } else {
-            kept.push(r.id);
-        }
-    }
+    .await?
+    .into_iter()
+    .map(|r| (r.id, r.blob))
+    .unzip();
+    let remove = super::bytes::retiring(conn, &names, materials, events).await?;
+    let kept = ids
+        .into_iter()
+        .zip(names)
+        .filter_map(|(id, name)| remove.binary_search(&name).is_err().then_some(id))
+        .collect();
     Ok((remove, kept))
 }
