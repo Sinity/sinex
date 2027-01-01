@@ -7,7 +7,7 @@
 //! ```text
 //! #[event(
 //!     type = "command.executed",   // stored event type
-//!     key = ["native_id"],         // or `key = location`
+//!     key = ["native_id"],         // or `key = location`, `key = Self::key_rule`
 //!     key_when_nonempty(field = message_id, fields = ["service", "message_id"]),
 //!                                  // optional: these fields identify a record whose field holds
 //!                                  // non-blank text; `key` identifies the others
@@ -15,6 +15,7 @@
 //!     time = started_at,           // a `Timestamp` or `Option<Timestamp>` field; omit for unknown.
 //!                                  // `time = [kernel_at, logged_at]` takes the first one present
 //!     quality = intrinsic,         // TimeQuality variant, snake_case
+//!                                  // or time_evidence = field for instantaneous or inherited evidence
 //!     removed_when = deleted_at,   // optional `Option<_>` field: Some means removed at source
 //!     removed_if = trashed,        // or a `bool` field: true means removed at source, when the
 //!                                  // source marks removal without always giving its time
@@ -94,6 +95,7 @@ fn serde_value(attrs: &[syn::Attribute], key: &str) -> syn::Result<Option<LitStr
 }
 
 enum Key {
+    Rule(syn::Path),
     Location,
     Fields(Vec<LitStr>),
 }
@@ -138,6 +140,7 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
     let mut replace: Option<Ident> = None;
     let mut time: Vec<Ident> = Vec::new();
     let mut quality: Option<Ident> = None;
+    let mut time_evidence: Option<Ident> = None;
     let mut removed_when: Option<Ident> = None;
     let mut removed_if: Option<Ident> = None;
     let mut keep_known: Vec<LitStr> = Vec::new();
@@ -171,12 +174,14 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
                     syn::bracketed!(content in value);
                     let list = content.parse_terminated(|p| p.parse::<LitStr>(), syn::Token![,])?;
                     key = Some(Key::Fields(list.into_iter().collect()));
+                } else if value.peek(syn::Token![Self]) {
+                    key = Some(Key::Rule(value.parse()?));
                 } else {
                     let word: Ident = value.parse()?;
                     if word != "location" {
                         return Err(syn::Error::new_spanned(
                             word,
-                            "key is `location` or a list of field names",
+                            "key is `location`, a list of field names or an associated rule function",
                         ));
                     }
                     key = Some(Key::Location);
@@ -198,6 +203,8 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
                 if time.is_empty() {
                     return Err(meta.error("`time` names at least one field"));
                 }
+            } else if meta.path.is_ident("time_evidence") {
+                time_evidence = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("quality") {
                 quality = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("removed_when") {
@@ -329,7 +336,27 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             ));
         }
     };
-    if let Some(first) = time.first() {
+    let time_rule = if let Some(evidence) = &time_evidence {
+        let [field] = time.as_slice() else {
+            return Err(syn::Error::new_spanned(
+                evidence,
+                "`time_evidence` needs one `time` field",
+            ));
+        };
+        if quality.is_some() {
+            return Err(syn::Error::new_spanned(
+                evidence,
+                "`time_evidence` supplies the quality",
+            ));
+        }
+        if !is_timestamp(serialized_field(field, "time")?) {
+            return Err(syn::Error::new_spanned(field, "evidence needs a Timestamp"));
+        }
+        let ty = serialized_field(evidence, "time_evidence")?;
+        let field = field.to_string();
+        let evidence = evidence.to_string();
+        quote!(<#ty as ::sinex_model::kinds::TimeEvidence>::rule(#field.into(), #evidence.into()))
+    } else if let Some(first) = time.first() {
         let quality = quality
             .as_ref()
             .ok_or_else(|| syn::Error::new_spanned(first, "`time` needs `quality`"))?;
@@ -348,9 +375,16 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
                 ));
             }
         }
+        let fields = time.iter().map(Ident::to_string);
+        let variant = Ident::new(&camel(&quality.to_string()), quality.span());
+        quote!(::sinex_model::kinds::TimeRule::FirstPresent {
+            fields: ::std::vec![#(#fields.to_string()),*], quality: ::sinex_model::TimeQuality::#variant,
+        })
     } else if let Some(quality) = &quality {
         return Err(syn::Error::new_spanned(quality, "`quality` needs `time`"));
-    }
+    } else {
+        quote!(::sinex_model::kinds::TimeRule::Unknown)
+    };
     for field in &keep_known {
         let ident = Ident::new(&field.value(), field.span());
         if !is_option(field_type(&ident)?) {
@@ -424,6 +458,7 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
     }
 
     let key_rule = match &key {
+        Key::Rule(rule) => quote!(#rule()),
         Key::Location => quote!(::sinex_model::kinds::KeyRule::Location),
         Key::Fields(fields) => quote!(::sinex_model::kinds::KeyRule::Fields {
             fields: ::std::vec![#(#fields.to_string()),*]
@@ -440,16 +475,6 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
                     fields: ::std::vec![#(#fields.to_string()),*]
                 }),
                 otherwise: ::std::boxed::Box::new(#key_rule),
-            })
-        }
-    };
-    let time_rule = match &quality {
-        None => quote!(::sinex_model::kinds::TimeRule::Unknown),
-        Some(quality) => {
-            let fields = time.iter().map(Ident::to_string);
-            let variant = Ident::new(&camel(&quality.to_string()), quality.span());
-            quote!(::sinex_model::kinds::TimeRule::FirstPresent {
-                fields: ::std::vec![#(#fields.to_string()),*], quality: ::sinex_model::TimeQuality::#variant,
             })
         }
     };

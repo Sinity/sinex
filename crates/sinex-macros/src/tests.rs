@@ -81,6 +81,27 @@ fn declaration_rules_read_serialized_fields_of_their_types() {
         }),
         "`time` is a Timestamp or Option<Timestamp> field"
     );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.span", key = location, replace = newer, time = at, time_evidence = evidence)]
+            struct Span { at: Timestamp, #[serde(rename = "proof")] evidence: Evidence }
+        }),
+        "time_evidence names a serialized field; serde renames it"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.span", key = location, replace = newer, time = at, time_evidence = evidence, quality = intrinsic)]
+            struct Span { at: Timestamp, evidence: Evidence }
+        }),
+        "`time_evidence` supplies the quality"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.span", key = location, replace = newer, time = [at, end], time_evidence = evidence)]
+            struct Span { at: Timestamp, end: Timestamp, evidence: Evidence }
+        }),
+        "`time_evidence` needs one `time` field"
+    );
     let several: syn::DeriveInput = syn::parse_quote! {
         #[event(type = "synthetic.file", key = location, replace = newer,
             time = [measured_at, logged_at], quality = captured)]

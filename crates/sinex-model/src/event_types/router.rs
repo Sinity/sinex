@@ -50,7 +50,11 @@ pub struct DhcpLeaseSampled {
 /// period are running totals, each its own sample; a closed period's row
 /// is final and identified by the period and the row's fields, so a closed
 /// month read again is a repeat.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 2, type = "device_traffic.sampled",
+    key = Self::key_rule, replace = repeat,
+    time = sampled_at, quality = captured
+)]
 pub struct DeviceTrafficSampled {
     /// `current`, or the closed period's start as nlbwmon names it.
     pub period: String,
@@ -76,50 +80,18 @@ pub struct DeviceTrafficSampled {
 
 impl DeviceTrafficSampled {
     pub const CURRENT_PERIOD: &'static str = "current";
-}
 
-impl crate::EventPayload for DeviceTrafficSampled {
-    const VERSION: u64 = 2;
-    const EVENT_TYPE: &'static str = "device_traffic.sampled";
-    const REPLACE: crate::ReplaceRule = crate::ReplaceRule::SuppressRepeat;
-
-    fn declaration() -> &'static crate::KindDeclaration {
-        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
-            std::sync::OnceLock::new();
-        DECLARATION.get_or_init(|| crate::KindDeclaration {
-            recall_class: None,
-            kind: crate::KindRef {
-                name: Self::EVENT_TYPE.into(),
-                version: Self::VERSION,
-            },
-            declaring_producer: "sinex".into(),
-            payload_schema: Some(Self::payload_schema()),
-            normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(crate::kinds::KeyRule::WhenEqual {
-                field: "period".into(),
-                value: Self::CURRENT_PERIOD.into(),
-                then: Box::new(crate::kinds::KeyRule::Location),
-                otherwise: Box::new(crate::kinds::KeyRule::Fields {
-                    fields: ["period", "mac", "ip", "family", "proto", "port", "layer7"]
-                        .map(String::from)
-                        .to_vec(),
-                }),
+    fn key_rule() -> crate::kinds::KeyRule {
+        crate::kinds::KeyRule::WhenEqual {
+            field: "period".into(),
+            value: Self::CURRENT_PERIOD.into(),
+            then: Box::new(crate::kinds::KeyRule::Location),
+            otherwise: Box::new(crate::kinds::KeyRule::Fields {
+                fields: ["period", "mac", "ip", "family", "proto", "port", "layer7"]
+                    .map(String::from)
+                    .to_vec(),
             }),
-            replace_rule: Some(Self::REPLACE),
-            time_rule: Some(crate::kinds::TimeRule::FirstPresent {
-                fields: vec!["sampled_at".into()],
-                quality: crate::TimeQuality::Captured,
-            }),
-            removed_rule: Some(crate::kinds::RemovedRule::Never),
-            keep_known: vec![],
-            owned_blobs: vec![],
-            search: Self::SEARCH,
-            field_hints: vec![],
-        })
-    }
-
-    fn payload_schema() -> Value {
-        serde_json::to_value(schemars::schema_for!(Self)).expect("schemas serialize")
+        }
     }
 }
 

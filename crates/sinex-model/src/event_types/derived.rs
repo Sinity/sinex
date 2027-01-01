@@ -25,7 +25,11 @@ pub struct IntervalTimeEvidence {
 /// ActivityWatch bout. Derived from transitions by the
 /// interval derivation. Identified by its start evidence; the end may still
 /// be unknown (`ended_at` is `None` while the state holds).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 3, type = "state.interval",
+    key = ["interval_id"], replace = newer,
+    time = started_at, time_evidence = started_at_evidence
+)]
 pub struct StateInterval {
     /// `<state kind>:<subject>:<start record location or start time>`.
     pub interval_id: String,
@@ -48,43 +52,6 @@ pub struct StateInterval {
     pub end_event_type: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub attributes: std::collections::BTreeMap<String, String>,
-}
-
-impl crate::EventPayload for StateInterval {
-    const VERSION: u64 = 3;
-    const EVENT_TYPE: &'static str = "state.interval";
-    const REPLACE: crate::ReplaceRule = crate::ReplaceRule::ReplaceWhenNewer;
-
-    fn payload_schema() -> serde_json::Value {
-        serde_json::to_value(schemars::schema_for!(Self)).expect("interval schema serializes")
-    }
-
-    fn declaration() -> &'static crate::KindDeclaration {
-        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
-            std::sync::OnceLock::new();
-        DECLARATION.get_or_init(|| {
-            let mut declaration = crate::KindDeclaration::schemaless(
-                crate::KindRef {
-                    name: Self::EVENT_TYPE.into(),
-                    version: Self::VERSION,
-                },
-                "sinex".into(),
-                None,
-            );
-            declaration.normalization = crate::kinds::Normalization::Rust;
-            declaration.payload_schema = Some(Self::payload_schema());
-            declaration.key_rule = Some(crate::kinds::KeyRule::Fields {
-                fields: vec!["interval_id".into()],
-            });
-            declaration.replace_rule = Some(Self::REPLACE);
-            declaration.time_rule = Some(crate::kinds::TimeRule::Inherited {
-                field: "started_at".into(),
-                evidence_field: "started_at_evidence".into(),
-            });
-            declaration.search = Self::SEARCH;
-            declaration
-        })
-    }
 }
 
 /// One metric over one local hour or logical day: how many input events it

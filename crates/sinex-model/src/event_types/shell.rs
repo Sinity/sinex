@@ -86,7 +86,12 @@ pub struct CommandReported {
 /// Timed records keep their equivalence key across materials; untimed records use
 /// their material location because neither text nor an unknown start
 /// identifies a record.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 2, type = "command.imported",
+    index_text = words_and_trigram,
+    key = Self::key_rule, replace = repeat,
+    time = started_at, quality = intrinsic
+)]
 pub struct CommandImported {
     pub command: String,
     pub hostname: String,
@@ -108,54 +113,14 @@ pub struct CommandImported {
     pub n: u32,
 }
 
-impl crate::EventPayload for CommandImported {
-    const VERSION: u64 = 2;
-    const SEARCH_FIELDS: Option<crate::kinds::SearchFields> = Some(crate::kinds::SearchFields {
-        mode: crate::kinds::Search::WordsAndTrigram,
-        fields: &[],
-    });
-    const EVENT_TYPE: &'static str = "command.imported";
-    const REPLACE: crate::ReplaceRule = crate::ReplaceRule::SuppressRepeat;
-
-    fn declaration() -> &'static crate::KindDeclaration {
-        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
-            std::sync::OnceLock::new();
-        DECLARATION.get_or_init(|| crate::KindDeclaration {
-            recall_class: None,
-            kind: crate::KindRef {
-                name: Self::EVENT_TYPE.into(),
-                version: Self::VERSION,
-            },
-            declaring_producer: "sinex".into(),
-            payload_schema: Some(Self::payload_schema()),
-            normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(crate::kinds::KeyRule::WhenPresent {
-                field: "started_at".into(),
-                fields: ["hostname", "started_at", "command", "n"]
-                    .map(String::from)
-                    .to_vec(),
-            }),
-            replace_rule: Some(Self::REPLACE),
-            time_rule: Some(crate::kinds::TimeRule::FirstPresent {
-                fields: vec!["started_at".into()],
-                quality: crate::TimeQuality::Intrinsic,
-            }),
-            field_hints: Self::FIELD_HINTS
-                .iter()
-                .map(|(field, class)| crate::kinds::FieldHint {
-                    field: (*field).into(),
-                    class: *class,
-                })
-                .collect(),
-            removed_rule: Some(crate::kinds::RemovedRule::Never),
-            keep_known: vec![],
-            owned_blobs: vec![],
-            search: Self::SEARCH,
-        })
-    }
-
-    fn payload_schema() -> Value {
-        serde_json::to_value(schemars::schema_for!(Self)).expect("schemas serialize")
+impl CommandImported {
+    fn key_rule() -> crate::kinds::KeyRule {
+        crate::kinds::KeyRule::WhenPresent {
+            field: "started_at".into(),
+            fields: ["hostname", "started_at", "command", "n"]
+                .map(String::from)
+                .to_vec(),
+        }
     }
 }
 

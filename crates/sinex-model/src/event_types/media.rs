@@ -96,7 +96,12 @@ pub struct BookmarkSaved {
 /// it keeps one identity when the file is renamed or moved; a note without
 /// one by the vault and its path. An edit is a newer reading, and a note
 /// missing from a completed scan is removed at the source.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 4, type = "note.document",
+    index_text = words_and_trigram,
+    key = Self::key_rule, replace = newer,
+    time = modified_at, quality = file_mtime, removed_when = removed_at
+)]
 pub struct NoteDocument {
     /// Display name; equal folder names do not identify a vault.
     pub vault: String,
@@ -138,80 +143,41 @@ pub struct NoteDocument {
     pub front_matter: Option<NoteFrontMatter>,
 }
 
-impl crate::EventPayload for NoteDocument {
-    const VERSION: u64 = 4;
-    const SEARCH_FIELDS: Option<crate::kinds::SearchFields> = Some(crate::kinds::SearchFields {
-        mode: crate::kinds::Search::WordsAndTrigram,
-        fields: &[],
-    });
-    const EVENT_TYPE: &'static str = "note.document";
-    const REPLACE: crate::ReplaceRule = crate::ReplaceRule::ReplaceWhenNewer;
-
-    fn declaration() -> &'static crate::KindDeclaration {
-        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
-            std::sync::OnceLock::new();
-        DECLARATION.get_or_init(|| {
-            use crate::kinds::KeyRule;
-            let fields = KeyRule::WhenNonempty {
-                field: "note_id".into(),
-                trim: true,
-                then: Box::new(KeyRule::Fields {
-                    fields: ["host", "vault_path", "native_vault_path_bytes", "note_id"]
-                        .map(String::from)
-                        .to_vec(),
-                }),
-                otherwise: Box::new(KeyRule::Fields {
-                    fields: [
-                        "host",
-                        "vault_path",
-                        "native_vault_path_bytes",
-                        "path",
-                        "native_path_bytes",
-                    ]
+impl NoteDocument {
+    fn key_rule() -> crate::kinds::KeyRule {
+        use crate::kinds::KeyRule;
+        let fields = KeyRule::WhenNonempty {
+            field: "note_id".into(),
+            trim: true,
+            then: Box::new(KeyRule::Fields {
+                fields: ["host", "vault_path", "native_vault_path_bytes", "note_id"]
                     .map(String::from)
                     .to_vec(),
-                }),
-            };
-            let root = KeyRule::WhenNonempty {
-                field: "vault_path".into(),
-                trim: false,
-                then: Box::new(fields),
-                otherwise: Box::new(KeyRule::Location),
-            };
-            let key_rule = KeyRule::WhenNonempty {
-                field: "host".into(),
-                trim: false,
-                then: Box::new(root),
-                otherwise: Box::new(KeyRule::Location),
-            };
-            crate::KindDeclaration {
-                recall_class: None,
-                kind: crate::KindRef {
-                    name: Self::EVENT_TYPE.into(),
-                    version: Self::VERSION,
-                },
-                declaring_producer: "sinex".into(),
-                payload_schema: Some(Self::payload_schema()),
-                normalization: crate::kinds::Normalization::Rust,
-                key_rule: Some(key_rule),
-                replace_rule: Some(Self::REPLACE),
-                time_rule: Some(crate::kinds::TimeRule::FirstPresent {
-                    fields: vec!["modified_at".into()],
-                    quality: crate::TimeQuality::FileMtime,
-                }),
-                removed_rule: Some(crate::kinds::RemovedRule::WhenPresent {
-                    field: "removed_at".into(),
-                }),
-                keep_known: vec![],
-                owned_blobs: vec![],
-                search: Self::SEARCH,
-                field_hints: vec![],
-            }
-        })
-    }
-
-    fn payload_schema() -> Value {
-        serde_json::to_value(schemars::schema_for!(Self)).expect("schemas serialize")
+            }),
+            otherwise: Box::new(KeyRule::Fields {
+                fields: [
+                    "host",
+                    "vault_path",
+                    "native_vault_path_bytes",
+                    "path",
+                    "native_path_bytes",
+                ]
+                .map(String::from)
+                .to_vec(),
+            }),
+        };
+        let root = KeyRule::WhenNonempty {
+            field: "vault_path".into(),
+            trim: false,
+            then: Box::new(fields),
+            otherwise: Box::new(KeyRule::Location),
+        };
+        KeyRule::WhenNonempty {
+            field: "host".into(),
+            trim: false,
+            then: Box::new(root),
+            otherwise: Box::new(KeyRule::Location),
+        }
     }
 }
 

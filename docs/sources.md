@@ -63,11 +63,12 @@ Each source has one declaration in Rust, with its parser and event kinds beside 
 |---|---|
 | name | `<area>.<name>`, from the vocabulary |
 | intake | an input of one of the [input shapes](#input-shapes), or requests through the API (records the operator or an agent writes, stored as the request's bytes); a producer is a transport, not an intake |
+| framing | which bytes complete a record, whether the last record can grow, and whether a rewrite expires dropped records. The append reader uses the selected parser’s framing during capture, restart and replay |
 | change model | one of the [change models](#change-models), carried by the shape's driver settings; a shape's typed change-model settings (for example the SQLite `deletion_check` cadence) are source options |
 | canonical locations and discovery rule | where the input lives and how its roots expand ([capture by default](#capture-by-default)) |
 | material-only records | records the source stores without emitting a reading; a binding can select this for its ordinary records through an explicit setting |
 | source record key and reading-order rule | per event kind; the key kinds are defined in [events](events.md#identity) |
-| time quality | per event kind: which clock each time comes from, and its precision |
+| time quality | which clock each time comes from and its precision. A bundled kind can name a fixed quality or pair a timestamp with a `time_evidence` field that supplies source precision or an inherited boundary |
 | field hints | per payload field, from the [hint vocabulary](privacy.md#field-hints) |
 | correlation identifiers | window, process, session, request and other identifiers the source records; derivations join only on declared identifiers or on time |
 | `expect` | when the source should have something: `continuous { silent_after }` (a live stream whose silence past `silent_after` is a stall), `cadence { every }` (a poll), `export { products }` (an export-only provider, whose coverage is the span each export covers; an export is never "stale"), or `on_demand`. A fact about the provider, so it is declared, never set per host; declarations that share a source name declare one |

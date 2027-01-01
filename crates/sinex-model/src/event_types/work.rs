@@ -89,7 +89,11 @@ impl WorkTimeQuality {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 2, type = "work.act",
+    key = ["act"], replace = newer,
+    time = at, time_evidence = at_evidence
+)]
 pub struct WorkAct {
     pub act: String,
     pub session: String,
@@ -123,41 +127,6 @@ pub struct WorkAct {
     pub git_identity: Option<GitIdentity>,
     #[serde(default)]
     pub terminal: Option<TerminalIdentity>,
-}
-
-impl crate::EventPayload for WorkAct {
-    const VERSION: u64 = 2;
-    const EVENT_TYPE: &'static str = "work.act";
-    const REPLACE: crate::ReplaceRule = crate::ReplaceRule::ReplaceWhenNewer;
-    fn payload_schema() -> Value {
-        serde_json::to_value(schemars::schema_for!(Self)).expect("work act schema serializes")
-    }
-    fn declaration() -> &'static crate::KindDeclaration {
-        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
-            std::sync::OnceLock::new();
-        DECLARATION.get_or_init(|| {
-            let mut declaration = crate::KindDeclaration::schemaless(
-                crate::KindRef {
-                    name: Self::EVENT_TYPE.into(),
-                    version: Self::VERSION,
-                },
-                "sinex".into(),
-                None,
-            );
-            declaration.normalization = crate::kinds::Normalization::Rust;
-            declaration.payload_schema = Some(Self::payload_schema());
-            declaration.key_rule = Some(crate::kinds::KeyRule::Fields {
-                fields: vec!["act".into()],
-            });
-            declaration.replace_rule = Some(Self::REPLACE);
-            declaration.time_rule = Some(crate::kinds::TimeRule::InstantEvidence {
-                field: "at".into(),
-                evidence_field: "at_evidence".into(),
-            });
-            declaration.search = Self::SEARCH;
-            declaration
-        })
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]

@@ -135,6 +135,29 @@ pub enum TimeRule {
     },
 }
 
+/// The serialized evidence beside a timestamp determines how to read its quality.
+pub trait TimeEvidence {
+    fn rule(field: String, evidence_field: String) -> TimeRule;
+}
+
+impl TimeEvidence for crate::event_types::work::WorkTimeQuality {
+    fn rule(field: String, evidence_field: String) -> TimeRule {
+        TimeRule::InstantEvidence {
+            field,
+            evidence_field,
+        }
+    }
+}
+
+impl TimeEvidence for Option<crate::event_types::derived::IntervalTimeEvidence> {
+    fn rule(field: String, evidence_field: String) -> TimeRule {
+        TimeRule::Inherited {
+            field,
+            evidence_field,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rule", rename_all = "snake_case")]
 pub enum RemovedRule {
