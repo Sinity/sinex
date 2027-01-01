@@ -63,10 +63,17 @@ Within a record, event order determines the output ordinal.
 record readback with carry, and the expected payload, clock, key and failure
 reason. The daemon test
 `golden_materials_keep_record_offsets_output_ordinals_and_failures_on_replay`
-submits the bytes to the writer and replays the stored material. The examples
+submits the bytes to the writer and replays the stored material. For older
+SQLite examples with a database generation, it supplies the capture reader’s
+missing `_rowid` and adjusts expected offsets by the added prefix lengths.
+The examples
 cover shell histories (bash, fish, zsh and untimed text), ActivityWatch,
 Atuin, Chromium visits and URLs, file watches, udev, Hyprland, journal
 entries, notes, mail, Raindrop and Spotify.
+
+The daemon’s `ingress::tests::native_spool` tests start from rotated native
+Hyprland and journal export records. Each restarts the stopped publisher,
+removes its store and spool, and checks replay from the daemon’s uploaded bytes.
 
 Keep tests requiring more than one file or a live provider beside their
 readers. Examples include IMAP numbering and flags, Gmail history pages,

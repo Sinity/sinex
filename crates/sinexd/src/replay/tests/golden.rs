@@ -140,6 +140,27 @@ async fn golden_materials_keep_record_offsets_output_ordinals_and_failures_on_re
             .await
             .unwrap();
             assert_eq!(replayed, readings, "{key}");
+
+            // Independent examples reuse synthetic identities, notably one
+            // journal cursor. Leave no live head to suppress the next case.
+            if !readings.is_empty() {
+                let answer = crate::lifecycle::run(
+                    &mut f.ctx.read_conn,
+                    &f.ctx.writer,
+                    sinex_model::lifecycle::Act::Archive,
+                    "operator",
+                    sinex_model::lifecycle::Scope::Materials {
+                        materials: vec![id],
+                    },
+                    false,
+                )
+                .await
+                .unwrap();
+                assert!(
+                    matches!(answer, crate::lifecycle::Answer::Done(_)),
+                    "{key}: {answer:?}"
+                );
+            }
         }
     }
 }
