@@ -23,7 +23,7 @@ use sinex_model::event_types::communication::MailMessage;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{Framer, Parser, RecordError, Stateless, binding};
+use sinex_source_core::{Framer, Parser, RecordError, Stateless};
 use std::path::PathBuf;
 
 pub const PST: SourceSpec = SourceSpec {
@@ -169,7 +169,7 @@ super::input_format! {
     specs: [PST],
     parser: |_b| Stateless(mail::MailParser),
     discovery: DiscoverySpec::system(&[Location::new("input", "outlook")]),
-    plan: |i, s| staging::plan(i, s),
+    plan: |i, s, walk| staging::plan_with(walk, i, s, std::path::Path::new("readpst")),
     reader: |b| staging::reader(b),
 } }
 
@@ -179,8 +179,8 @@ super::input_format! {
     specs: [CSV],
     parser: |_b| CsvParser,
     discovery: DiscoverySpec::system(&[Location::new("input", "outlook-csv")]),
-    plan: |input, settings| {
-        binding::per_file(&CSV, input, settings, true, |p| {
+    plan: |input, settings, walk| {
+        walk.per_file(&CSV, input, settings, true, |p| {
             p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv"))
         })
     },

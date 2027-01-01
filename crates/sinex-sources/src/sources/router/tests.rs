@@ -273,13 +273,15 @@ fn day_files_are_planned_per_lane() {
         zone: Some("Europe/Warsaw".into()),
         ..sinex_source_core::Settings::new("host-a")
     };
-    let plan = FORMAT.plan.unwrap();
-    let planned = plan(root, &settings).unwrap();
+    let planned = FORMAT.plan(root, &settings).unwrap();
     let parsers: Vec<&str> = planned.iter().map(|b| b.parser.as_str()).collect();
     assert_eq!(parsers, ["router-nlbw", "router-nlbw", "router-syslog"]);
     assert!(planned.iter().all(|b| b.source == "network.router"));
     assert_eq!(planned[0].settings.zone.as_deref(), Some("Europe/Warsaw"));
-    assert_eq!(plan(&root.join("syslog"), &settings).unwrap().len(), 1);
+    assert_eq!(
+        FORMAT.plan(&root.join("syslog"), &settings).unwrap().len(),
+        1
+    );
     for b in &planned {
         assert_eq!((FORMAT.source)(b).unwrap().spec().parser, b.parser);
     }

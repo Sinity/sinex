@@ -12,7 +12,7 @@ use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{Framer, Parser, RecordError, RecordResult, binding};
+use sinex_source_core::{Framer, Parser, RecordError, RecordResult};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
@@ -233,8 +233,8 @@ super::input_format! {
     specs: [SPEC],
     parser: |_b| RaindropParser,
     discovery: DiscoverySpec::system(&[Location::new("input", "raindrop")]),
-    plan: |input, settings| {
-        binding::per_file(
+    plan: |input, settings, walk| {
+        walk.per_file(
             &SPEC,
             input,
             settings,

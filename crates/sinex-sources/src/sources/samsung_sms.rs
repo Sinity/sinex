@@ -9,7 +9,7 @@ use sinex_model::event_types::communication::ConversationMessage;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{Framer, Parser, RecordError, RecordResult, binding};
+use sinex_source_core::{Framer, Parser, RecordError, RecordResult};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
@@ -120,8 +120,8 @@ super::input_format! {
     specs: [SPEC],
     parser: |_b| SmsParser,
     discovery: DiscoverySpec::system(&[Location::new("input", "samsung-sms")]),
-    plan: |input, settings| {
-        binding::per_file(&SPEC, input, settings, true, |p| {
+    plan: |input, settings, walk| {
+        walk.per_file(&SPEC, input, settings, true, |p| {
             p.file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.starts_with("SMS_") && n.ends_with(".csv"))

@@ -476,8 +476,8 @@ super::input_format! {
     specs: [EXPORT_SPEC],
     parser: |_b| Stateless(JournalExportParser),
     discovery: DiscoverySpec::system(&[Location::new("input", "journal-json")]),
-    plan: |input, settings| {
-        sinex_source_core::binding::per_file(
+    plan: |input, settings, walk| {
+        walk.per_file(
             &EXPORT_SPEC,
             input,
             settings,

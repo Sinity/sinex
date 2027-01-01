@@ -336,9 +336,9 @@ fn an_unreadable_lane_directory_is_not_an_empty_lake() {
     let path = dir.path().join("activity/desktop");
     std::fs::create_dir_all(&path).unwrap();
     std::fs::write(path.join("clipboard"), "not a directory").unwrap();
-    let error =
-        (FORMAT.plan.unwrap())(dir.path(), &sinex_source_core::binding::Settings::default())
-            .unwrap_err();
+    let error = FORMAT
+        .plan(dir.path(), &sinex_source_core::binding::Settings::default())
+        .unwrap_err();
     assert!(error.contains("clipboard"), "{error}");
 }
 
@@ -346,19 +346,21 @@ fn an_unreadable_lane_directory_is_not_an_empty_lake() {
 fn a_missing_lake_root_is_not_an_empty_lake() {
     let directory = tempfile::tempdir().unwrap();
     assert!(
-        (FORMAT.plan.unwrap())(
-            &directory.path().join("missing"),
-            &sinex_source_core::binding::Settings::default()
-        )
-        .is_err()
+        FORMAT
+            .plan(
+                &directory.path().join("missing"),
+                &sinex_source_core::binding::Settings::default()
+            )
+            .is_err()
     );
     assert!(
-        (FORMAT.plan.unwrap())(
-            directory.path(),
-            &sinex_source_core::binding::Settings::default()
-        )
-        .unwrap()
-        .is_empty()
+        FORMAT
+            .plan(
+                directory.path(),
+                &sinex_source_core::binding::Settings::default()
+            )
+            .unwrap()
+            .is_empty()
     );
 }
 
@@ -515,7 +517,7 @@ fn material_only_bindings_keep_bytes_and_real_gaps() {
             options: json!({"material_only": option}),
             ..Settings::new("synthetic-host")
         };
-        let bindings = (FORMAT.plan.unwrap())(root.path(), &settings).unwrap();
+        let bindings = FORMAT.plan(root.path(), &settings).unwrap();
         assert!(
             bindings
                 .iter()
@@ -538,10 +540,7 @@ fn invalid_lake_options_fail_planning_and_source_construction() {
             options: options.clone(),
             ..binding::Settings::new("synthetic-host")
         };
-        assert!(
-            (FORMAT.plan.unwrap())(root.path(), &settings).is_err(),
-            "{options}"
-        );
+        assert!(FORMAT.plan(root.path(), &settings).is_err(), "{options}");
         for source in ["network.netflow", "desktop.clipboard"] {
             let binding = binding::Binding::of(
                 &lake_source(source).unwrap().spec,

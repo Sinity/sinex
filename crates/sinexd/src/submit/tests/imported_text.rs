@@ -13,7 +13,7 @@ async fn ingest(
 ) -> Binding {
     let mut settings = Settings::new("example-host");
     settings.options = options;
-    let binding = (format.plan.unwrap())(path, &settings).unwrap().remove(0);
+    let binding = format.plan(path, &settings).unwrap().remove(0);
     let reader = BindingReader::new(format, binding.clone()).unwrap();
     once(&mut ctx.read_conn, &ctx.blobs, &ctx.writer, vec![reader])
         .await

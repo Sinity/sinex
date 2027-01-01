@@ -362,7 +362,27 @@ pub fn discover_format(format: &InputFormat, context: &DiscoveryContext) -> Vec<
             if state == Availability::Capturing
                 && let Some(plan) = format.plan
             {
-                match plan(&input, &settings) {
+                let mut walk = sinex_source_core::binding::Walk::default();
+                let planned = plan(&input, &settings, &mut walk);
+                for (path, error) in walk.failures {
+                    let cause = match error.kind() {
+                        std::io::ErrorKind::PermissionDenied => Cause::PermissionDenied,
+                        _ => Cause::Failed,
+                    };
+                    let message = format!("{}: {error}", path.display());
+                    if path == input {
+                        state = Availability::Unavailable(cause);
+                        reason = Some(message);
+                    } else {
+                        out.push(make(
+                            Some(path),
+                            Availability::Unavailable(cause),
+                            Some(message),
+                            vec![],
+                        ));
+                    }
+                }
+                match planned {
                     Ok(planned) => {
                         bindings = planned
                             .into_iter()

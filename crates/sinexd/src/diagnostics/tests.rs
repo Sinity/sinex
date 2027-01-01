@@ -7,9 +7,7 @@ use sinex_sources::sources::documents;
 async fn capture(ctx: &mut ReaderContext, root: &Path) -> sinex_source_core::Binding {
     let mut settings = Settings::new("synthetic-host");
     settings.options = json!({"locate_media":true});
-    let binding = (documents::FORMAT.plan.unwrap())(root, &settings)
-        .unwrap()
-        .remove(0);
+    let binding = documents::FORMAT.plan(root, &settings).unwrap().remove(0);
     once(
         &mut ctx.read_conn,
         &ctx.blobs,

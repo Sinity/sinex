@@ -312,8 +312,8 @@ super::input_format! {
     specs: [SPEC],
     parser: |_b| InputLogParser,
     discovery: DiscoverySpec::system(&[Location::new("capture", "keylog")]),
-    plan: |input, settings| {
-        sinex_source_core::binding::per_file(&SPEC, input, settings, false, is_day_file)
+    plan: |input, settings, walk| {
+        walk.per_file(&SPEC, input, settings, false, is_day_file)
     },
     reader: appended(driver),
 } }

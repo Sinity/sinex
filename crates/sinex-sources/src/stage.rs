@@ -99,12 +99,11 @@ pub fn plan(
         match &item.parser {
             Some(name) => files.extend(named(formats, name, &item.path, settings, access)?),
             None => {
-                for path in sinex_source_core::binding::files(
-                    &item.path,
-                    true,
-                    sinex_source_core::binding::any,
-                    access,
-                )? {
+                let mut walk = sinex_source_core::binding::Walk::default();
+                let paths =
+                    walk.files(&item.path, true, sinex_source_core::binding::any, access)?;
+                walk.complete()?;
+                for path in paths {
                     files.extend(detect(formats, &path, settings, access)?);
                 }
             }
@@ -141,10 +140,7 @@ fn named(
                 planned_format_names(formats).join(", ")
             )
         })?;
-    let plan = format
-        .plan
-        .ok_or_else(|| format!("{name} is not read from a path"))?;
-    let bindings = plan(path, settings)?;
+    let bindings = format.plan(path, settings)?;
     if bindings.is_empty() {
         return Err(format!(
             "{name} finds nothing to read in {}",
@@ -296,8 +292,7 @@ fn by_member(
 ) -> Result<StagedFile, String> {
     let mut bindings = Vec::new();
     for format in archive_formats.iter().copied() {
-        let plan = format.plan.expect("only planned formats are detected");
-        for binding in plan(path, settings)? {
+        for binding in format.plan(path, settings)? {
             let selection = selection(format, &binding)?;
             bindings.push((format, binding, selection));
         }

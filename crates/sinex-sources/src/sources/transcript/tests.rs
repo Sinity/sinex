@@ -1,5 +1,6 @@
 use super::*;
 use sinex_model::{EventPayload, Manifest, RecordOutcome};
+use std::path::Path;
 fn read(format: Format, text: &[u8]) -> Result<Vec<TranscriptCue>, RecordError> {
     let parser = TranscriptParser {
         format,
@@ -197,12 +198,13 @@ fn every_import_format_reads_stored_bytes_with_its_registered_parser() {
         ),
     ];
     for (format, bytes, count) in formats {
-        let binding = (format.plan.unwrap())(
-            Path::new("/example/missing"),
-            &Settings::new("example-host"),
-        )
-        .unwrap()
-        .remove(0);
+        let binding = format
+            .plan(
+                Path::new("/example/missing"),
+                &Settings::new("example-host"),
+            )
+            .unwrap()
+            .remove(0);
         let source = (format.source)(&binding).unwrap();
         let sinex_source_core::Reading::Shared(reader) =
             (format.reader.unwrap())(&binding).unwrap()
@@ -509,14 +511,14 @@ fn imported_text_options_are_typed_and_do_not_enable_models() {
     let mut settings = sinex_source_core::Settings::new("host");
     for format in [&JSON_FORMAT, &super::super::ocr_import::JSON_FORMAT] {
         settings.options = serde_json::json!({});
-        assert!((format.plan.unwrap())(input.path(), &settings).is_ok());
+        assert!(format.plan(input.path(), &settings).is_ok());
         for options in [
             serde_json::json!("{}"),
             serde_json::json!({"run_model": true}),
             serde_json::json!({"input": "recording"}),
         ] {
             settings.options = options;
-            assert!((format.plan.unwrap())(input.path(), &settings).is_err());
+            assert!(format.plan(input.path(), &settings).is_err());
         }
     }
 }
@@ -533,12 +535,12 @@ fn confined_imports_keep_logical_paths_and_refuse_linked_children() {
     settings.inputs = sinex_source_core::input::InputAccess::within(vec![root.clone()]);
     let formats = [&JSON_FORMAT, &super::super::ocr_import::JSON_FORMAT];
     for format in formats {
-        let bindings = (format.plan.unwrap())(&root, &settings).unwrap();
+        let bindings = format.plan(&root, &settings).unwrap();
         assert_eq!(bindings.len(), 1);
         assert_eq!(bindings[0].input, file);
     }
     std::os::unix::fs::symlink(&file, nested.join("link.json")).unwrap();
     for format in formats {
-        assert!((format.plan.unwrap())(&root, &settings).is_err());
+        assert!(format.plan(&root, &settings).is_err());
     }
 }

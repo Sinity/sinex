@@ -357,8 +357,8 @@ fn the_machine_root_plans_one_binding_per_file_present() {
     }
     std::fs::create_dir(root.join("experiment")).unwrap();
     let settings = sinex_source_core::Settings::new("host-a");
-    let plan = FORMAT.plan.unwrap();
-    let mut sources: Vec<String> = plan(root, &settings)
+    let mut sources: Vec<String> = FORMAT
+        .plan(root, &settings)
         .unwrap()
         .into_iter()
         .map(|b| b.source)
@@ -372,10 +372,12 @@ fn the_machine_root_plans_one_binding_per_file_present() {
             "machine.generations"
         ]
     );
-    let one = plan(&root.join("generations.jsonl"), &settings).unwrap();
+    let one = FORMAT
+        .plan(&root.join("generations.jsonl"), &settings)
+        .unwrap();
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].parser, "machine-generations");
-    for b in plan(root, &settings).unwrap() {
+    for b in FORMAT.plan(root, &settings).unwrap() {
         assert_eq!((FORMAT.source)(&b).unwrap().spec().name, b.source);
         assert!((FORMAT.reader.unwrap())(&b).is_ok());
     }
@@ -386,11 +388,11 @@ fn a_refused_machine_record_is_not_an_absent_lane() {
     let root = tempfile::tempdir().unwrap();
     let mut settings = Settings::new("fixture-host");
     settings.inputs = sinex_source_core::input::InputAccess::within(vec![root.path().to_owned()]);
-    let plan = FORMAT.plan.unwrap();
-    assert!(plan(root.path(), &settings).unwrap().is_empty());
+    assert!(FORMAT.plan(root.path(), &settings).unwrap().is_empty());
     std::os::unix::fs::symlink("other", root.path().join("generations.jsonl")).unwrap();
     assert!(
-        plan(root.path(), &settings)
+        FORMAT
+            .plan(root.path(), &settings)
             .unwrap_err()
             .contains("generations.jsonl")
     );

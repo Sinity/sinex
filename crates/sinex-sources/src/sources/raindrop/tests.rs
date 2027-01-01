@@ -125,7 +125,8 @@ fn every_export_file_name_is_planned_and_nothing_else() {
     ] {
         std::fs::write(dir.path().join(name), "").unwrap();
     }
-    let plan = (FORMAT.plan.unwrap())(dir.path(), &sinex_source_core::binding::Settings::default())
+    let plan = FORMAT
+        .plan(dir.path(), &sinex_source_core::binding::Settings::default())
         .unwrap();
     let mut names: Vec<String> = plan
         .iter()

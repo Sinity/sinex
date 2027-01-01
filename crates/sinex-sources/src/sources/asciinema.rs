@@ -340,8 +340,8 @@ super::input_format! {
         }
     },
     discovery: DiscoverySpec::system(&[Location::new("capture", "asciinema")]),
-    plan: |input, settings| {
-        Ok(sinex_source_core::binding::files(input, true, |p| {
+    plan: |input, settings, walk| {
+        Ok(walk.files(input, true, |p| {
             p.file_name().is_some_and(|n| n == "session.cast" || n == "events.jsonl")
         },&settings.inputs)?
         .into_iter()

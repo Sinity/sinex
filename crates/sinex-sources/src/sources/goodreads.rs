@@ -128,8 +128,8 @@ super::input_format! {
     specs: [SPEC],
     parser: |b| GoodreadsParser { zone: b.settings.zone()? },
     discovery: DiscoverySpec::system(&[Location::new("input", "goodreads")]),
-    plan: |input, settings| {
-        sinex_source_core::binding::per_file(
+    plan: |input, settings, walk| {
+        walk.per_file(
             &SPEC,
             input,
             &settings.clone().with_zone()?,

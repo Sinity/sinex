@@ -55,15 +55,12 @@ impl Library<'_> {
         if let Some(root) = roots.first() {
             settings.options["root"] = json!(root);
         }
-        let binding = (format
-            .plan
-            .ok_or_else(|| Error::not_configured("library format has no planner"))?)(
-            path, &settings,
-        )
-        .map_err(Error::bad_value)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| Error::bad_request("library input has no binding"))?;
+        let binding = format
+            .plan(path, &settings)
+            .map_err(Error::bad_value)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::bad_request("library input has no binding"))?;
         let root_text = binding.input.display().to_string();
         let before = reads::copies(conn, self.host, &root_text).await?;
         let reader = crate::binding_reader::BindingReader::new(format, binding)?;

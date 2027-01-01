@@ -490,9 +490,7 @@ async fn rediscovery_reuses_saved_alias_and_cursor_after_restart(db: devkit::pg:
     std::fs::write(&real, b"").unwrap();
     symlink(&real, &alias).unwrap();
     let format = sources::format("zsh").unwrap();
-    let original = (format.plan.unwrap())(&alias, &Settings::new("h"))
-        .unwrap()
-        .remove(0);
+    let original = format.plan(&alias, &Settings::new("h")).unwrap().remove(0);
     crate::stage::record(&mut conn, &original).await.unwrap();
     let cursor = json!({"synthetic_offset":17});
     sqlx::query(
@@ -546,9 +544,7 @@ async fn rediscovery_keeps_location_admissions_and_progress(db: devkit::pg::Test
     std::fs::write(&history, b": 1700000000:0;echo synthetic\n").unwrap();
     symlink(&history, &alias).unwrap();
     let format = sources::format("zsh").unwrap();
-    let original = (format.plan.unwrap())(&alias, &Settings::new("h"))
-        .unwrap()
-        .remove(0);
+    let original = format.plan(&alias, &Settings::new("h")).unwrap().remove(0);
     let store = root.path().join("store");
     let url = db.url(None);
     let mut context = ReaderContext::open(
@@ -627,11 +623,7 @@ fn conflicting_saved_aliases_leave_other_inputs_reading_and_retry_when_resolved(
     let format = sources::format("zsh").unwrap();
     let saved: Vec<_> = [&input, &alias]
         .into_iter()
-        .map(|path| {
-            (format.plan.unwrap())(path, &Settings::new("h"))
-                .unwrap()
-                .remove(0)
-        })
+        .map(|path| format.plan(path, &Settings::new("h")).unwrap().remove(0))
         .collect();
     let config = config(json!({"discovery":{"inputs":{"zsh":[input, independent]}}}));
     let mut bindings = Bindings::default();

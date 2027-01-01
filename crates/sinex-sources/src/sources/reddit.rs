@@ -14,7 +14,7 @@ use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::stage::Structure;
-use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult, binding};
+use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
@@ -258,8 +258,8 @@ super::input_format! {
     parser: |_b| RedditParser,
     discovery: DiscoverySpec::system(&[Location::new("input", "reddit")]),
     accepts: [Structure::ArchiveLayout(select)],
-    plan: |input, settings| {
-        binding::per_file(&SPEC, input, settings, false, |p| {
+    plan: |input, settings, walk| {
+        walk.per_file(&SPEC, input, settings, false, |p| {
             p.extension().is_some_and(|e| e == "zip")
         })
     },

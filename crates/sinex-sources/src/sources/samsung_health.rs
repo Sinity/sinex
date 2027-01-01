@@ -349,11 +349,11 @@ super::input_format! {
     },
     discovery: DiscoverySpec::system(&[Location::new("input", "samsung-health")]),
     accepts: [Structure::ArchiveLayout(select)],
-    plan: |input, settings| {
+    plan: |input, settings, walk| {
         let zip = |p: &std::path::Path| p.extension().is_some_and(|e| e == "zip");
-        let mut out = binding::per_file(&SPEC, input, settings, true, zip)?;
+        let mut out = walk.per_file(&SPEC, input, settings, true, zip)?;
         out.extend(
-            binding::per_file(&ATTACHMENTS, input, settings, true, zip)?
+            walk.per_file(&ATTACHMENTS, input, settings, true, zip)?
                 .into_iter()
                 .map(|b| b.named("attachments")),
         );

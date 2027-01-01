@@ -721,7 +721,8 @@ async fn an_unchanged_append_only_file_is_not_polled_again(db: devkit::pg::TestD
         export_date: None,
         inputs: Default::default(),
     };
-    let mut bindings: Vec<BindingReader> = (format.plan.unwrap())(&history, &settings)
+    let mut bindings: Vec<BindingReader> = format
+        .plan(&history, &settings)
         .unwrap()
         .into_iter()
         .map(|b| BindingReader::new(format, b).unwrap())

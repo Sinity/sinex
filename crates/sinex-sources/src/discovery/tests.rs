@@ -64,6 +64,53 @@ fn thin_discovery_validates_full_only_formats_without_opening_them() {
     );
 }
 
+#[cfg(feature = "full")]
+#[devkit::test]
+fn status_keeps_readable_siblings_and_names_each_failed_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let nested = root.join("nested");
+    let denied = root.join("denied");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::create_dir(&denied).unwrap();
+    symlink(&root, nested.join("back")).unwrap();
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+    for (format, file) in [
+        ("srt", "sample.srt"),
+        ("hledger", "sample.journal"),
+        ("samsung-sms", "SMS_example.csv"),
+    ] {
+        let path = nested.join(file);
+        std::fs::write(&path, "").unwrap();
+        let mut ctx = context(&root);
+        ctx.inputs.insert(format.into(), vec![root.clone()]);
+        let inputs = status(&ctx).unwrap();
+        let mut selected = inputs.iter().filter(|input| input.format == format);
+        let bindings: Vec<_> = selected.clone().flat_map(|input| &input.bindings).collect();
+        assert_eq!(bindings.len(), 1, "{format}: {bindings:?}");
+        assert_eq!(bindings[0].input, path);
+        let failed = selected
+            .find(|input| input.input.as_ref() == Some(&denied))
+            .unwrap();
+        assert_eq!(
+            failed.availability,
+            Availability::Unavailable(Cause::PermissionDenied)
+        );
+        assert_eq!(failed.source, bindings[0].source);
+        assert!(failed.reason.as_deref().unwrap().contains("denied"));
+        assert!(failed.bindings.is_empty());
+        assert!(
+            sources::format(format)
+                .unwrap()
+                .plan(&root, &Settings::new("fixture"))
+                .unwrap_err()
+                .contains("denied")
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 #[devkit::test]
 fn discovers_late_inputs_and_distinguishes_empty_missing_and_unreadable() {
     let root = tempfile::tempdir().unwrap();
@@ -163,11 +210,13 @@ fn keeps_saved_spelling_suffix_and_name_when_settings_change() {
     std::fs::write(&input, b"").unwrap();
     symlink(&input, &alias).unwrap();
     let format = sources::format("atuin").unwrap();
-    let saved = (format.plan.unwrap())(&alias, &Settings::new("fixture"))
+    let saved = format
+        .plan(&alias, &Settings::new("fixture"))
         .unwrap()
         .remove(0)
         .named("table");
-    let mut proposed = (format.plan.unwrap())(&input, &Settings::new("fixture"))
+    let mut proposed = format
+        .plan(&input, &Settings::new("fixture"))
         .unwrap()
         .remove(0)
         .named("table");
@@ -186,7 +235,8 @@ fn keeps_saved_spelling_suffix_and_name_when_settings_change() {
             .name,
         saved.name
     );
-    let other = (format.plan.unwrap())(&input, &Settings::new("fixture"))
+    let other = format
+        .plan(&input, &Settings::new("fixture"))
         .unwrap()
         .remove(0)
         .named("other");
@@ -225,10 +275,12 @@ fn new_aliases_are_deduplicated_only_within_the_same_parser() {
     std::fs::write(&input, b"").unwrap();
     symlink(&input, &alias).unwrap();
     let format = sources::format("atuin").unwrap();
-    let first = (format.plan.unwrap())(&alias, &Settings::new("fixture"))
+    let first = format
+        .plan(&alias, &Settings::new("fixture"))
         .unwrap()
         .remove(0);
-    let second = (format.plan.unwrap())(&input, &Settings::new("fixture"))
+    let second = format
+        .plan(&input, &Settings::new("fixture"))
         .unwrap()
         .remove(0);
     assert_eq!(
@@ -423,12 +475,13 @@ fn invalid_capture_settings_do_not_disable_other_streams() {
 fn capture_selection_uses_the_formats_discovery_callback() {
     const FORMAT: InputFormat = InputFormat {
         discover: |format, context| {
-            let binding = (format.plan.unwrap())(
-                &context.spool.join("dynamic-device"),
-                &Settings::new(&context.host),
-            )
-            .unwrap()
-            .remove(0);
+            let binding = format
+                .plan(
+                    &context.spool.join("dynamic-device"),
+                    &Settings::new(&context.host),
+                )
+                .unwrap()
+                .remove(0);
             vec![DiscoveredInput {
                 format: format.name.into(),
                 source: binding.source.clone(),

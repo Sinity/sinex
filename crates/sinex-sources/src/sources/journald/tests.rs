@@ -609,11 +609,12 @@ fn registered_journal_export_reads_exact_bytes_and_final_unterminated_record() {
         .iter()
         .find(|f| f.name == "journal-json")
         .unwrap();
-    let bindings = (format.plan.unwrap())(
-        root.path(),
-        &sinex_source_core::binding::Settings::new("example-host"),
-    )
-    .unwrap();
+    let bindings = format
+        .plan(
+            root.path(),
+            &sinex_source_core::binding::Settings::new("example-host"),
+        )
+        .unwrap();
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0].input, path);
     let source = (format.source)(&bindings[0]).unwrap();

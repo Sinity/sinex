@@ -3,7 +3,7 @@ use sinex_source_core::discovery::{DiscoveredInput, DiscoveryContext, DiscoveryS
 use sinex_source_core::input::InputAccess;
 use sinex_source_core::registry::SourceSpec;
 use sinex_source_core::{Binding, InputFormat, Settings};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(crate) const fn spec(transcripts: bool) -> DiscoverySpec {
     const TRANSCRIPTS: &[Location] = &[Location::new("input", "transcripts")];
@@ -50,53 +50,37 @@ pub(crate) fn discover(format: &InputFormat, context: &DiscoveryContext) -> Vec<
     found
 }
 
-pub(super) fn plan(
+pub(in crate::sources) fn plan(
     spec: &SourceSpec,
     input: &Path,
     settings: &Settings,
+    walk: &mut sinex_source_core::binding::Walk,
 ) -> Result<Vec<Binding>, String> {
     super::Options::from_settings(settings)?;
     if input.as_os_str().is_empty() {
         return Err("import needs a path".into());
     }
     let path = std::path::absolute(input).map_err(|e| e.to_string())?;
-    let mut files = Vec::new();
-    if settings
+    // Explicit replay inputs can name a single file no longer on disk.
+    let files = if settings
         .inputs
         .is_dir(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
+        .map_err(|error| format!("{}: {error}", path.display()))?
     {
-        walk(&path, &mut files, &settings.inputs)?;
+        walk.select(
+            &path,
+            &settings.inputs,
+            sinex_source_core::binding::Links::Skip,
+            |_, _| true,
+        )?
     } else {
-        files.push(path);
-    }
-    files.sort();
+        vec![path]
+    };
     let mut bindings = Vec::new();
     for path in files {
         bindings.push(Binding::of(spec, &path, settings.clone()).named(spec.parser));
     }
     Ok(bindings)
-}
-
-fn walk(root: &Path, files: &mut Vec<PathBuf>, inputs: &InputAccess) -> Result<(), String> {
-    for entry in inputs
-        .entries(root)
-        .map_err(|e| format!("{}: {e}", root.display()))?
-    {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let path = root.join(entry.file_name());
-        let kind = match inputs {
-            InputAccess::Local => entry.file_type(),
-            InputAccess::Within(_) => inputs.metadata(&path).map(|metadata| metadata.file_type()),
-        }
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-        if kind.is_dir() {
-            walk(&path, files, inputs)?;
-        } else if kind.is_file() {
-            files.push(path);
-        }
-    }
-    Ok(())
 }
 
 fn matches(parser: &str, path: &Path, inputs: &InputAccess) -> Result<bool, String> {

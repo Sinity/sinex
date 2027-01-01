@@ -27,7 +27,7 @@ use sinex_model::event_types::desktop::{SampledWindow, WindowSampled};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{Parser, RecordError, RecordResult, binding};
+use sinex_source_core::{Parser, RecordError, RecordResult};
 use std::path::PathBuf;
 
 const MAGIC: &[u8] = b"arbtt-timelog-v1\n";
@@ -274,8 +274,8 @@ input_format! {
     specs: [SPEC],
     parser: |_b| ArbttParser,
     discovery: DiscoverySpec::system(&[Location::new("home", ".arbtt/capture.log")]),
-    plan: |input, settings| {
-        binding::per_file(&SPEC, input, settings, true, |p| {
+    plan: |input, settings, walk| {
+        walk.per_file(&SPEC, input, settings, true, |p| {
             p.file_name().is_some_and(|n| n == "capture.log")
         })
     },

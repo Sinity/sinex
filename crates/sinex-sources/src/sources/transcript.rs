@@ -8,7 +8,6 @@ use sinex_source_core::binding::{Binding, Settings};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordContext, RecordError, RecordResult};
-use std::path::Path;
 
 /// Imports read all fields supplied by the file and run no models.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -392,19 +391,12 @@ pub fn archive(binding: &Binding, framing: Framing) -> sinex_source_core::bindin
         part_bytes: PART_BYTES,
     })
 }
-pub(super) fn plan(
-    spec: &SourceSpec,
-    input: &Path,
-    settings: &Settings,
-) -> Result<Vec<Binding>, String> {
-    discovery::plan(spec, input, settings)
-}
 input_format! { pub JSON_FORMAT = "transcript-json" {
     specs: [JSON],
     parser: |b| TranscriptParser { format: Format::Json, input: b.input.display().to_string() },
     discovery: discovery::spec(true),
     discover: discovery::discover,
-    plan: |input, settings| plan(&JSON, input, settings),
+    plan: |input, settings, walk| discovery::plan(&JSON, input, settings, walk),
     reader: |b| Ok(archive(b, JSON_FRAMING)),
 } }
 
@@ -413,7 +405,7 @@ input_format! { pub WHISPER_FORMAT = "whisper-json" {
     parser: |b| TranscriptParser { format: Format::Whisper, input: b.input.display().to_string() },
     discovery: discovery::spec(true),
     discover: discovery::discover,
-    plan: |input, settings| plan(&WHISPER, input, settings),
+    plan: |input, settings, walk| discovery::plan(&WHISPER, input, settings, walk),
     reader: |b| Ok(archive(b, WHISPER_FRAMING)),
 } }
 
@@ -422,7 +414,7 @@ input_format! { pub TEXT_FORMAT = "transcript-text" {
     parser: |b| TranscriptParser { format: Format::Text, input: b.input.display().to_string() },
     discovery: discovery::spec(true),
     discover: discovery::discover,
-    plan: |input, settings| plan(&TEXT, input, settings),
+    plan: |input, settings, walk| discovery::plan(&TEXT, input, settings, walk),
     reader: |b| Ok(archive(b, Framing::Lines)),
 } }
 
@@ -431,7 +423,7 @@ input_format! { pub WEBVTT_FORMAT = "webvtt" {
     parser: |b| TranscriptParser { format: Format::WebVtt, input: b.input.display().to_string() },
     discovery: discovery::spec(true),
     discover: discovery::discover,
-    plan: |input, settings| plan(&WEBVTT, input, settings),
+    plan: |input, settings, walk| discovery::plan(&WEBVTT, input, settings, walk),
     reader: |b| Ok(archive(b, CUE_FRAMING)),
 } }
 
@@ -440,7 +432,7 @@ input_format! { pub SRT_FORMAT = "srt" {
     parser: |b| TranscriptParser { format: Format::Srt, input: b.input.display().to_string() },
     discovery: discovery::spec(true),
     discover: discovery::discover,
-    plan: |input, settings| plan(&SRT, input, settings),
+    plan: |input, settings, walk| discovery::plan(&SRT, input, settings, walk),
     reader: |b| Ok(archive(b, CUE_FRAMING)),
 } }
 

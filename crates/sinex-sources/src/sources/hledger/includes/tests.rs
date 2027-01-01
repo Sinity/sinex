@@ -13,7 +13,7 @@ fn nested_includes_keep_context_duplicate_references_cycles_missing_files_and_ch
     )
     .unwrap();
     let settings = Settings::new("example-host");
-    let bindings = plan(&root, &settings).unwrap();
+    let bindings = super::super::FORMAT.plan(&root, &settings).unwrap();
     assert_eq!(bindings.len(), 3);
     assert_ne!(bindings[0].name, bindings[1].name);
     assert_eq!(bindings[0].settings.options["initial_year"], 2032);
@@ -48,7 +48,7 @@ fn nested_includes_keep_context_duplicate_references_cycles_missing_files_and_ch
     // The child is an input of its own: its revision is not hidden by unchanged parent bytes.
     assert_eq!(bindings[0].input, child);
     std::fs::write(&child, "03/01 Changed\n  Assets:Example  2 TEST\n").unwrap();
-    let changed = plan(&root, &settings).unwrap();
+    let changed = super::super::FORMAT.plan(&root, &settings).unwrap();
     assert_eq!(changed.len(), 3);
     assert_eq!(changed[0].name, bindings[0].name);
     assert!(
@@ -68,7 +68,9 @@ fn recursive_globs_follow_relative_paths_and_exclude_the_current_file() {
     std::fs::write(dir.path().join("child.journal"), "; child\n").unwrap();
     std::fs::write(dir.path().join("sub/other.journal"), "; nested\n").unwrap();
     std::fs::write(dir.path().join(".hidden.journal"), "; hidden\n").unwrap();
-    let bindings = plan(&root, &Settings::new("example-host")).unwrap();
+    let bindings = super::super::FORMAT
+        .plan(&root, &Settings::new("example-host"))
+        .unwrap();
     assert_eq!(bindings.len(), 3);
     assert!(
         bindings
@@ -77,6 +79,7 @@ fn recursive_globs_follow_relative_paths_and_exclude_the_current_file() {
     );
     assert_eq!(
         resolve(
+            &mut Walk::default(),
             &root,
             "journal:child.journal",
             &Settings::new("example-host")
@@ -86,6 +89,7 @@ fn recursive_globs_follow_relative_paths_and_exclude_the_current_file() {
     );
     assert_eq!(
         resolve(
+            &mut Walk::default(),
             &root,
             "sub/../child.journal",
             &Settings::new("example-host")
@@ -152,7 +156,9 @@ fn nested_duplicate_include_paths_remain_distinct() {
         "2030-01-01 Leaf\n  Assets:Example\n",
     )
     .unwrap();
-    let bindings = plan(&root, &Settings::new("example-host")).unwrap();
+    let bindings = super::super::FORMAT
+        .plan(&root, &Settings::new("example-host"))
+        .unwrap();
     assert_eq!(bindings.len(), 7);
     assert_eq!(
         bindings
@@ -177,7 +183,9 @@ fn time_formats_are_kept_as_written_records_without_transactions() {
     let dot = b"2030/01/01\n  activities:example  ....\n";
     std::fs::write(dir.path().join("hours.data"), clock).unwrap();
     std::fs::write(dir.path().join("hours.timedot"), dot).unwrap();
-    let bindings = plan(&root, &Settings::new("example-host")).unwrap();
+    let bindings = super::super::FORMAT
+        .plan(&root, &Settings::new("example-host"))
+        .unwrap();
     assert_eq!(bindings.len(), 3);
     for (name, bytes, count, format) in [
         ("hours.data", clock.as_slice(), 2, "timeclock"),
@@ -216,12 +224,12 @@ fn declared_home_is_used_and_an_unknown_home_stays_unavailable() {
     let mut settings = Settings::new("example-host");
     settings.options = json!({"include_home":dir.path()});
     assert_eq!(
-        resolve(&parent, "~/child.journal", &settings).unwrap(),
+        resolve(&mut Walk::default(), &parent, "~/child.journal", &settings).unwrap(),
         vec![dir.path().join("child.journal")]
     );
     settings.options = json!({"include_home":null});
     assert!(
-        resolve(&parent, "~/child.journal", &settings)
+        resolve(&mut Walk::default(), &parent, "~/child.journal", &settings)
             .unwrap_err()
             .contains("unavailable")
     );
@@ -238,6 +246,7 @@ fn glob_dot_names_are_matched_at_their_own_path_component() {
     }
     assert_eq!(
         resolve(
+            &mut Walk::default(),
             &parent,
             "*/.child/*.journal",
             &Settings::new("example-host")
@@ -246,7 +255,13 @@ fn glob_dot_names_are_matched_at_their_own_path_component() {
         vec![dir.path().join("visible/.child/leaf.journal")]
     );
     assert_eq!(
-        resolve(&parent, "**.journal", &Settings::new("example-host")).unwrap(),
+        resolve(
+            &mut Walk::default(),
+            &parent,
+            "**.journal",
+            &Settings::new("example-host")
+        )
+        .unwrap(),
         vec![dir.path().join("visible/.child/leaf.journal")]
     );
 }
@@ -258,7 +273,9 @@ fn parsed_include_records_keep_one_resolution_list_per_duplicate() {
     let raw = b"include child.journal\ninclude child.journal\ninclude missing.journal\n";
     std::fs::write(&root, raw).unwrap();
     std::fs::write(dir.path().join("child.journal"), "; child\n").unwrap();
-    let bindings = plan(&root, &Settings::new("example-host")).unwrap();
+    let bindings = super::super::FORMAT
+        .plan(&root, &Settings::new("example-host"))
+        .unwrap();
     let binding = bindings.iter().find(|b| b.input == root).unwrap();
     let source = (super::super::FORMAT.source)(binding).unwrap();
     let events = super::super::tests::shared_read::export_restart(
@@ -284,7 +301,9 @@ fn changed_include_block_reports_unavailable_resolution_without_using_the_previo
     let root = dir.path().join("main.journal");
     std::fs::write(&root, "include child.journal\n").unwrap();
     std::fs::write(dir.path().join("child.journal"), "; child\n").unwrap();
-    let bindings = plan(&root, &Settings::new("example-host")).unwrap();
+    let bindings = super::super::FORMAT
+        .plan(&root, &Settings::new("example-host"))
+        .unwrap();
     let binding = bindings.iter().find(|b| b.input == root).unwrap();
     let source = (super::super::FORMAT.source)(binding).unwrap();
     let changed = b"include other.journal\n";
@@ -311,9 +330,13 @@ fn a_changed_parent_year_changes_the_child_binding_identity() {
     let child = dir.path().join("child.journal");
     std::fs::write(&child, "03/01 Child\n  Assets:Example\n").unwrap();
     std::fs::write(&root, "Y2032\ninclude child.journal\n").unwrap();
-    let first = plan(&root, &Settings::new("example-host")).unwrap();
+    let first = super::super::FORMAT
+        .plan(&root, &Settings::new("example-host"))
+        .unwrap();
     std::fs::write(&root, "Y2036\ninclude child.journal\n").unwrap();
-    let second = plan(&root, &Settings::new("example-host")).unwrap();
+    let second = super::super::FORMAT
+        .plan(&root, &Settings::new("example-host"))
+        .unwrap();
     let first = first.iter().find(|b| b.input == child).unwrap();
     let second = second.iter().find(|b| b.input == child).unwrap();
     assert_ne!(first.name, second.name);
@@ -337,7 +360,9 @@ fn prefixed_includes_strip_inline_comments_and_preserve_the_declared_format_and_
         "2032/02/29\n  activities:example ....\n",
     )
     .unwrap();
-    let bindings = plan(&root, &Settings::new("example-host")).unwrap();
+    let bindings = super::super::FORMAT
+        .plan(&root, &Settings::new("example-host"))
+        .unwrap();
     assert_eq!(bindings.len(), 3);
     assert_eq!(bindings[0].settings.options["initial_year"], 2032);
     assert_eq!(bindings[1].settings.options["journal_format"], "timedot");
@@ -374,17 +399,18 @@ fn confined_journal_checks_nested_includes_and_globs() {
     std::fs::write(&outside, "2030-01-01 Sample\n  Assets:Example  1 TEST\n").unwrap();
     let mut settings = Settings::new("example-host");
     settings.inputs = InputAccess::within(vec![root]);
-    let bindings = plan(&journal, &settings).unwrap();
+    let bindings = super::super::FORMAT.plan(&journal, &settings).unwrap();
     assert_eq!(bindings.len(), 2);
     assert_eq!(bindings[0].input, child);
 
     std::fs::write(&child, format!("include {}\n", outside.display())).unwrap();
-    assert!(plan(&journal, &settings).is_err());
+    assert!(super::super::FORMAT.plan(&journal, &settings).is_err());
     std::fs::remove_file(&child).unwrap();
     std::os::unix::fs::symlink(&outside, &child).unwrap();
-    assert!(plan(&journal, &settings).is_err());
+    assert!(super::super::FORMAT.plan(&journal, &settings).is_err());
     assert_eq!(
-        plan(&journal, &Settings::new("example-host"))
+        super::super::FORMAT
+            .plan(&journal, &Settings::new("example-host"))
             .unwrap()
             .len(),
         2

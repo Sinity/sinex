@@ -45,11 +45,11 @@ fn same_named_exports_have_stable_bindings_and_independent_reader_owned_staging(
         host: "fixture".into(),
         ..Default::default()
     };
-    let bindings = plan_with(&inputs, &settings, &converter).unwrap();
+    let bindings = plan_with(&mut Default::default(), &inputs, &settings, &converter).unwrap();
     assert_eq!(bindings.len(), 2);
     assert_eq!(
         bindings,
-        plan_with(&inputs, &settings, &converter).unwrap(),
+        plan_with(&mut Default::default(), &inputs, &settings, &converter).unwrap(),
         "scratch names cannot become source identities"
     );
     assert_ne!(bindings[0].name, bindings[1].name);
@@ -101,7 +101,13 @@ fn converter_failure_cleans_its_private_directory_and_preserves_the_export() {
     let input = root.path().join("archive.pst");
     let original = message("unchanged");
     std::fs::write(&input, &original).unwrap();
-    let error = plan_with(&input, &Settings::default(), &converter).unwrap_err();
+    let error = plan_with(
+        &mut Default::default(),
+        &input,
+        &Settings::default(),
+        &converter,
+    )
+    .unwrap_err();
     assert!(error.contains("23"), "{error}");
     let stage = std::fs::read_to_string(root.path().join("last-stage")).unwrap();
     assert!(!Path::new(&stage).exists());
@@ -119,7 +125,13 @@ fn folders_of_one_revision_share_conversion_until_the_last_reader_closes() {
     std::fs::write(&converter, script).unwrap();
     let input = root.path().join("archive.pst");
     std::fs::write(&input, message("shared folders")).unwrap();
-    let bindings = plan_with(&input, &Settings::default(), &converter).unwrap();
+    let bindings = plan_with(
+        &mut Default::default(),
+        &input,
+        &Settings::default(),
+        &converter,
+    )
+    .unwrap();
     assert_eq!(bindings.len(), 2);
     let Reading::Shared(a) = reader_with(&bindings[0], &converter).unwrap() else {
         panic!("shared reader");
@@ -160,7 +172,13 @@ fn empty_conversion_still_binds_and_keeps_its_original_pst() {
     std::fs::set_permissions(&converter, std::fs::Permissions::from_mode(0o700)).unwrap();
     let input = root.path().join("empty.pst");
     std::fs::write(&input, b"original empty PST fixture bytes").unwrap();
-    let bindings = plan_with(&input, &Settings::default(), &converter).unwrap();
+    let bindings = plan_with(
+        &mut Default::default(),
+        &input,
+        &Settings::default(),
+        &converter,
+    )
+    .unwrap();
     assert_eq!(
         bindings.len(),
         1,
@@ -198,7 +216,13 @@ fn folders_named_alike_up_to_a_dot_keep_their_own_identity_and_messages() {
     std::fs::write(&converter, script).unwrap();
     let input = root.path().join("archive.pst");
     std::fs::write(&input, b"synthetic store").unwrap();
-    let bindings = plan_with(&input, &Settings::default(), &converter).unwrap();
+    let bindings = plan_with(
+        &mut Default::default(),
+        &input,
+        &Settings::default(),
+        &converter,
+    )
+    .unwrap();
     let folders: Vec<PathBuf> = bindings.iter().map(|b| folder(b).unwrap()).collect();
     assert_eq!(
         folders,
@@ -227,7 +251,13 @@ fn folders_named_alike_up_to_a_dot_keep_their_own_identity_and_messages() {
     // Every reader is closed: the conversion is gone, and a new plan from a
     // new scratch directory gives the same bindings.
     assert!(!stage.exists());
-    let again = plan_with(&input, &Settings::default(), &converter).unwrap();
+    let again = plan_with(
+        &mut Default::default(),
+        &input,
+        &Settings::default(),
+        &converter,
+    )
+    .unwrap();
     assert_eq!(again, bindings);
     let (first_again, _, new_stage) = read(&again[0]);
     assert_eq!(first_again, first);
@@ -252,8 +282,8 @@ fn confined_conversion_reads_the_open_store_and_refuses_a_replaced_input() {
         inputs: InputAccess::within(vec![input.clone()]),
         ..Default::default()
     };
-    assert!(plan_with(&other, &settings, &converter).is_err());
-    let bindings = plan_with(&input, &settings, &converter).unwrap();
+    assert!(plan_with(&mut Default::default(), &other, &settings, &converter).is_err());
+    let bindings = plan_with(&mut Default::default(), &input, &settings, &converter).unwrap();
     let Reading::Shared(mut reader) = reader_with(&bindings[0], &converter).unwrap() else {
         panic!("shared reader");
     };

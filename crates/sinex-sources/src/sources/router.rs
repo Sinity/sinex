@@ -20,7 +20,7 @@ use sinex_model::{Class, Timestamp};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser, binding};
+use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
 use std::path::{Path, PathBuf};
 
 const fn spec(lane: &'static str, event_type: &'static [&'static str]) -> SourceSpec {
@@ -462,9 +462,9 @@ input_format! {
         Location::new("declared", "router"),
         Location::new("input", "router"),
     ]),
-    plan: |input, settings| {
+    plan: |input, settings, walk| {
         let settings = settings.clone().with_zone()?;
-        Ok(binding::files(input, true, |p| lane_of(p).is_some(),&settings.inputs)?
+        Ok(walk.files(input, true, |p| lane_of(p).is_some(),&settings.inputs)?
             .into_iter()
             .filter_map(|file| {
                 lane_of(&file)

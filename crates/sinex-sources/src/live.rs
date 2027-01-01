@@ -155,10 +155,8 @@ pub fn binding(
         options,
         ..Settings::new(host)
     };
-    let plan = k
-        .plan
-        .ok_or_else(|| format!("{format}: no spool binding"))?;
-    let binding = plan(spool, &settings)?
+    let binding = k
+        .plan(spool, &settings)?
         .into_iter()
         .next()
         .ok_or_else(|| format!("{format}: no binding"))?;

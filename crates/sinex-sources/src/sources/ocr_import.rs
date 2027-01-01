@@ -238,7 +238,7 @@ input_format! { pub JSON_FORMAT = "ocr-json" {
     parser: |b| OcrParser { format: Format::Json, input: b.input.display().to_string() },
     discovery: super::transcript::discovery::spec(false),
     discover: super::transcript::discovery::discover,
-    plan: |input, settings| super::transcript::plan(&JSON, input, settings),
+    plan: |input, settings, walk| super::transcript::discovery::plan(&JSON, input, settings, walk),
     reader: |b| Ok(super::transcript::archive(b, Framing::Whole)),
 } }
 
@@ -247,7 +247,7 @@ input_format! { pub TSV_FORMAT = "ocr-tsv" {
     parser: |b| OcrParser { format: Format::Tsv, input: b.input.display().to_string() },
     discovery: super::transcript::discovery::spec(false),
     discover: super::transcript::discovery::discover,
-    plan: |input, settings| super::transcript::plan(&TSV, input, settings),
+    plan: |input, settings, walk| super::transcript::discovery::plan(&TSV, input, settings, walk),
     reader: |b| Ok(super::transcript::archive(b, Framing::Lines)),
 } }
 
@@ -256,7 +256,7 @@ input_format! { pub TEXT_FORMAT = "ocr-text" {
     parser: |b| OcrParser { format: Format::Text, input: b.input.display().to_string() },
     discovery: super::transcript::discovery::spec(false),
     discover: super::transcript::discovery::discover,
-    plan: |input, settings| super::transcript::plan(&TEXT, input, settings),
+    plan: |input, settings, walk| super::transcript::discovery::plan(&TEXT, input, settings, walk),
     reader: |b| Ok(super::transcript::archive(b, Framing::Lines)),
 } }
 

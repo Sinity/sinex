@@ -147,7 +147,8 @@ fn binding_reader_retries_held_bytes_before_reading_an_append() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history");
     std::fs::write(&path, "pwd\npwd\n").unwrap();
-    let binding = (FORMAT.plan.unwrap())(&path, &binding::Settings::new("example-host"))
+    let binding = FORMAT
+        .plan(&path, &binding::Settings::new("example-host"))
         .unwrap()
         .remove(0);
     let mut reader = (FORMAT.reader.unwrap())(&binding)
@@ -186,7 +187,8 @@ fn lines_of_spaces_are_commands_and_empty_lines_are_not() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history");
     std::fs::write(&path, "\n   \n  \r\necho hi\n").unwrap();
-    let binding = (FORMAT.plan.unwrap())(&path, &binding::Settings::new("example-host"))
+    let binding = FORMAT
+        .plan(&path, &binding::Settings::new("example-host"))
         .unwrap()
         .remove(0);
     let mut reader = (FORMAT.reader.unwrap())(&binding)

@@ -39,11 +39,11 @@ macro_rules! input_format {
         discovery: $discovery:expr,
         $(accepts: [$($accept:expr),* $(,)?],)?
         $(discover: $discover:expr,)?
-        plan: |$i:ident, $s:ident| $body:expr, $($reader:tt)*
+        plan: |$i:ident, $s:ident $(, $walk:ident)?| $body:expr, $($reader:tt)*
     ) => {
         input_format!(@reading [$($attr),*] $vis $name = $format; ($specs); ($source);
             $discovery; [$($($accept),*)?]; [$($discover)?];
-            Some(|$i, $s| $body); $($reader)*
+            Some(|$i, $s, _walk| { $(let $walk = _walk;)? $body }); $($reader)*
         );
     };
     (@reading [$($attr:meta),*] $vis:vis $name:ident = $format:literal; ($specs:expr); ($source:expr);
@@ -86,8 +86,8 @@ macro_rules! input_format {
     (@capture $capture:expr) => { Some($capture) };
     (@reader none) => { None };
     (@reader $kind:ident($driver:path)) => { Some(|b| Ok(::sinex_source_core::binding::$kind($driver(b.input.clone(), b.settings.host.clone())))) };
-    (@plan ($specs:expr) single) => { Some(|i, s| Ok(::sinex_source_core::binding::single(($specs)()[0], i, s))) };
-    (@plan ($specs:expr) per_file) => { Some(|i, s| ::sinex_source_core::binding::per_file(($specs)()[0], i, s, false, ::sinex_source_core::binding::any)) };
+    (@plan ($specs:expr) single) => { Some(|i, s, _| Ok(::sinex_source_core::binding::single(($specs)()[0], i, s))) };
+    (@plan ($specs:expr) per_file) => { Some(|i, s, walk| walk.per_file(($specs)()[0], i, s, false, ::sinex_source_core::binding::any)) };
     (@plan ($specs:expr) none) => { None };
     (@plan ($specs:expr) $plan:expr) => { Some($plan) };
 }

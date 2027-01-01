@@ -57,7 +57,7 @@ fn capture_intervals_must_be_positive_whole_seconds() {
     let plan = |options: Value| {
         let mut settings = sinex_source_core::Settings::new("h");
         settings.options = options;
-        (FORMAT.plan.unwrap())(&spool, &settings)
+        FORMAT.plan(&spool, &settings)
     };
     assert!(plan(json!({"kind": "screen", "every": 30})).is_ok());
     assert!(plan(json!({"kind": "audio"})).is_ok());

@@ -13,7 +13,7 @@ use sinex_model::event_types::communication::{ChatLineKind, ChatMessage};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser, binding};
+use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
@@ -149,8 +149,8 @@ super::input_format! {
         })
     },
     discovery: DiscoverySpec::system(&[Location::new("data", "weechat/logs")]),
-    plan: |input, settings| {
-        binding::per_file(
+    plan: |input, settings, walk| {
+        walk.per_file(
             &SPEC,
             input,
             &settings.clone().with_zone()?,

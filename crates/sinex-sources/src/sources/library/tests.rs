@@ -477,7 +477,9 @@ fn library_format_plans_one_file_without_reading_its_neighbours() {
     std::fs::set_permissions(&unrelated, std::fs::Permissions::from_mode(0o000)).unwrap();
     let mut settings = sinex_source_core::Settings::new("synthetic");
     settings.options = serde_json::json!({"reference": true});
-    let bindings = (FORMAT.plan.unwrap())(&dir.path().join("selected.txt"), &settings).unwrap();
+    let bindings = FORMAT
+        .plan(&dir.path().join("selected.txt"), &settings)
+        .unwrap();
     assert_eq!(bindings.len(), 1);
     let binding = &bindings[0];
     assert_eq!(binding.source, SCAN.name);
@@ -886,9 +888,8 @@ fn staged_library_reads_only_the_selected_file_and_rechecks_it_at_poll() {
     std::fs::write(&other, png(30, 40)).unwrap();
     let mut settings = sinex_source_core::Settings::new("synthetic");
     settings.inputs = InputAccess::within(vec![selected.clone()]);
-    let plan = FORMAT.plan.unwrap();
-    assert!(plan(&other, &settings).is_err());
-    let binding = &plan(&selected, &settings).unwrap()[0];
+    assert!(FORMAT.plan(&other, &settings).is_err());
+    let binding = &FORMAT.plan(&selected, &settings).unwrap()[0];
     let poll = || {
         let mut reader = (FORMAT.reader.unwrap())(binding)
             .unwrap()

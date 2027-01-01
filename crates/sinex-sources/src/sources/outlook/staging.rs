@@ -162,13 +162,14 @@ fn folder(binding: &Binding) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub(super) fn plan(input: &Path, settings: &Settings) -> Result<Vec<Binding>, String> {
-    plan_with(input, settings, Path::new("readpst"))
-}
-
-fn plan_with(input: &Path, settings: &Settings, converter: &Path) -> Result<Vec<Binding>, String> {
+pub(super) fn plan_with(
+    walk: &mut sinex_source_core::binding::Walk,
+    input: &Path,
+    settings: &Settings,
+    converter: &Path,
+) -> Result<Vec<Binding>, String> {
     let mut bindings = Vec::new();
-    for pst in sinex_source_core::binding::files(
+    for pst in walk.files(
         input,
         true,
         |path| {

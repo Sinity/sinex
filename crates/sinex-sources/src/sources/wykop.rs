@@ -26,7 +26,7 @@ use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser, binding};
+use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
@@ -482,7 +482,7 @@ super::input_format! {
     specs: [SPEC],
     parser: |_b| Stateless(WykopParser),
     discovery: DiscoverySpec::system(&[Location::new("input", "wykop")]),
-    plan: |input, settings| binding::per_file(&SPEC, input, settings, false, is_own),
+    plan: |input, settings, walk| walk.per_file(&SPEC, input, settings, false, is_own),
     reader: shared(driver),
 } }
 

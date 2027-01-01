@@ -429,7 +429,7 @@ input_format! { pub FORMAT = "hledger" {
         config.options = options.into();
         crate::discovery::discover_format(format, &context)
     },
-    plan: |input, settings| includes::plan(input, settings),
+    plan: |input, settings, walk| includes::plan(input, settings, walk),
     reader: shared(driver),
 } }
 

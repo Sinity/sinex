@@ -210,10 +210,14 @@ pub fn driver(path: PathBuf, host: String, table: &'static str) -> SqliteRows {
 /// The bindings for `input`: a database file, or a directory of them
 /// (`*.sqlite`), one per table the file has. A file whose tables cannot be
 /// listed gets a binding for every table, and each says why it cannot read.
-fn plan(input: &Path, settings: &Settings) -> Result<Vec<Binding>, String> {
+fn plan(
+    input: &Path,
+    settings: &Settings,
+    walk: &mut sinex_source_core::binding::Walk,
+) -> Result<Vec<Binding>, String> {
     let is_database = |path: &Path| path.extension().is_some_and(|e| e == "sqlite");
     let mut bindings = Vec::new();
-    for file in sinex_source_core::binding::files(input, false, is_database, &settings.inputs)? {
+    for file in walk.files(input, false, is_database, &settings.inputs)? {
         let database = DatabaseInput::open(&file, &settings.inputs)
             .map_err(|error| format!("{}: {error}", file.display()))?;
         let present = tables(&database.path);
@@ -264,7 +268,7 @@ super::input_format! {
         Location::new("declared", "telemetry"),
         Location::new("input", "machine-telemetry"),
     ]),
-    plan: |i, s| plan(i, s),
+    plan: |i, s, walk| plan(i, s, walk),
     reader: |b| {
         Ok(sinex_source_core::binding::rows(driver(
             b.input.clone(),

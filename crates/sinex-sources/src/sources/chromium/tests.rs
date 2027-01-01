@@ -118,7 +118,7 @@ fn a_declared_history_file_keeps_the_same_profile_as_directory_discovery() {
             .contains(&direct[0])
     );
     let settings = sinex_source_core::Settings::new("fixture-host");
-    let bindings = (FORMAT.plan.unwrap())(&path, &settings).unwrap();
+    let bindings = FORMAT.plan(&path, &settings).unwrap();
     assert_eq!(bindings.len(), 2);
     assert!(bindings.iter().all(|binding| binding.input == path));
 }
@@ -331,11 +331,15 @@ fn confined_profiles_keep_logical_names_and_refuse_linked_history() {
     std::os::unix::fs::symlink("socket", directory.join("SingletonSocket")).unwrap();
     let mut settings = sinex_source_core::Settings::new("fixture-host");
     settings.inputs = InputAccess::within(vec![directory.clone()]);
-    let plan = FORMAT.plan.unwrap();
-    let bindings = plan(&directory, &settings).unwrap();
+    let bindings = FORMAT.plan(&directory, &settings).unwrap();
     assert_eq!(bindings.len(), 2);
     assert!(bindings.iter().all(|binding| binding.input == path));
     std::fs::rename(&path, profile.join("other")).unwrap();
     std::os::unix::fs::symlink("other", &path).unwrap();
-    assert!(plan(&directory, &settings).unwrap_err().contains("History"));
+    assert!(
+        FORMAT
+            .plan(&directory, &settings)
+            .unwrap_err()
+            .contains("History")
+    );
 }

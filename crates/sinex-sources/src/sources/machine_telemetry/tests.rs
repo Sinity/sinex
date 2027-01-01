@@ -217,7 +217,7 @@ fn a_directory_plans_each_database_and_table_it_has() {
     ] {
         std::fs::write(dir.join(other), b"").unwrap();
     }
-    let bindings = plan(&dir, &Settings::new("box")).unwrap();
+    let bindings = FORMAT.plan(&dir, &Settings::new("box")).unwrap();
     let mut names: Vec<String> = bindings
         .iter()
         .map(|b| {
@@ -254,12 +254,13 @@ fn confined_table_discovery_checks_the_database_sidecars() {
     let path = database(&dir.path().join("telemetry.sqlite"), false);
     let mut settings = Settings::new("box");
     settings.inputs = sinex_source_core::input::InputAccess::within(vec![dir.path().to_owned()]);
-    let bindings = plan(dir.path(), &settings).unwrap();
+    let bindings = FORMAT.plan(dir.path(), &settings).unwrap();
     assert_eq!(bindings.len(), 2);
     assert!(bindings.iter().all(|binding| binding.input == path));
     std::os::unix::fs::symlink("other", dir.path().join("telemetry.sqlite-wal")).unwrap();
     assert!(
-        plan(dir.path(), &settings)
+        FORMAT
+            .plan(dir.path(), &settings)
             .unwrap_err()
             .contains("telemetry.sqlite")
     );

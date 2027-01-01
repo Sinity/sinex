@@ -346,7 +346,7 @@ pub trait Reader: Send {
 }
 
 /// How a format finds its inputs: the bindings for `input`.
-pub type Plan = fn(&Path, &Settings) -> Result<Vec<Binding>, String>;
+pub type Plan = fn(&Path, &Settings, &mut Walk) -> Result<Vec<Binding>, String>;
 /// The parser of one binding.
 type SourceFor = fn(&Binding) -> Result<Box<dyn Source>, String>;
 /// How a binding is read: polled alone, or in a pass over a stored file
@@ -402,6 +402,17 @@ pub struct InputFormat {
 }
 
 impl InputFormat {
+    /// Explicit plans cannot silently omit part of the selected tree.
+    pub fn plan(&self, path: &Path, settings: &Settings) -> Result<Vec<Binding>, String> {
+        let plan = self
+            .plan
+            .ok_or_else(|| format!("{} is not read from a path", self.name))?;
+        let mut walk = Walk::default();
+        let bindings = plan(path, settings, &mut walk)?;
+        walk.complete()?;
+        Ok(bindings)
+    }
+
     /// Whether this format reads `spec_name`.
     pub fn reads(&self, spec_name: &str) -> bool {
         (self.specs)().iter().any(|s| s.name == spec_name)
@@ -414,21 +425,6 @@ impl InputFormat {
     }
 }
 
-/// Bindings of `spec` for each file `keep` accepts under `input` (or `input`
-/// itself when it is a file), in name order.
-pub fn per_file(
-    spec: &SourceSpec,
-    input: &Path,
-    settings: &Settings,
-    recursive: bool,
-    keep: fn(&Path) -> bool,
-) -> Result<Vec<Binding>, String> {
-    Ok(files(input, recursive, keep, &settings.inputs)?
-        .into_iter()
-        .map(|f| Binding::of(spec, &f, settings.clone()))
-        .collect())
-}
-
 /// One binding of `spec` on `input` as given.
 pub fn single(spec: &SourceSpec, input: &Path, settings: &Settings) -> Vec<Binding> {
     vec![Binding::of(spec, input, settings.clone())]
@@ -439,75 +435,125 @@ pub fn any(_: &Path) -> bool {
     true
 }
 
-/// `path` itself, or a directory's files in name order (recursively when
-/// `recursive`), keeping those `keep` accepts. Links to directories are
-/// followed, since an operator may link a directory into a declared
-/// location; each directory is entered once, by device and inode, so a link
-/// back up the tree does not loop.
-pub fn files(
-    path: &Path,
-    recursive: bool,
-    keep: fn(&Path) -> bool,
-    access: &crate::input::InputAccess,
-) -> Result<Vec<PathBuf>, String> {
-    walk(path, recursive, keep, access).map_err(|e| format!("{}: {e}", path.display()))
+/// A discovery pass can keep independent bindings when another branch
+/// fails. Explicit staging must instead reject an incomplete selection.
+#[derive(Default)]
+pub struct Walk {
+    pub failures: std::collections::BTreeMap<PathBuf, std::io::Error>,
 }
 
-fn walk(
-    path: &Path,
-    recursive: bool,
-    keep: fn(&Path) -> bool,
-    access: &crate::input::InputAccess,
-) -> std::io::Result<Vec<PathBuf>> {
-    use std::os::unix::fs::MetadataExt;
-    if access.metadata(path)?.is_file() {
-        return Ok(vec![path.to_owned()]);
+#[derive(Clone, Copy)]
+pub enum Links {
+    Follow,
+    Skip,
+}
+
+impl Walk {
+    pub fn complete(self) -> Result<(), String> {
+        if let Some((path, error)) = self.failures.into_iter().next() {
+            return Err(format!("{}: {error}", path.display()));
+        }
+        Ok(())
     }
-    let mut out = Vec::new();
-    let mut visited = std::collections::HashSet::new();
-    let mut dirs = vec![path.to_path_buf()];
-    while let Some(dir) = dirs.pop() {
-        let listing = access.metadata(&dir).and_then(|meta| {
-            if !visited.insert((meta.dev(), meta.ino())) {
-                return Ok(None);
-            }
-            access.entries(&dir).map(Some)
-        });
-        let entries = match listing {
-            Ok(Some(entries)) => entries,
-            Ok(None) => continue,
-            Err(error) if matches!(access, crate::input::InputAccess::Local) && dir != path => {
-                // A disappearing subtree must not hide its readable siblings.
-                eprintln!("cannot list {} during discovery: {error}", dir.display());
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) if matches!(access, crate::input::InputAccess::Local) => {
-                    eprintln!("cannot read directory entry in {}: {error}", dir.display());
+
+    /// Bindings of `spec` for each file `keep` accepts under `input` (or `input`
+    /// itself when it is a file), in name order.
+    pub fn per_file(
+        &mut self,
+        spec: &SourceSpec,
+        input: &Path,
+        settings: &Settings,
+        recursive: bool,
+        keep: fn(&Path) -> bool,
+    ) -> Result<Vec<Binding>, String> {
+        Ok(self
+            .files(input, recursive, keep, &settings.inputs)?
+            .into_iter()
+            .map(|f| Binding::of(spec, &f, settings.clone()))
+            .collect())
+    }
+
+    pub fn files(
+        &mut self,
+        path: &Path,
+        recursive: bool,
+        keep: fn(&Path) -> bool,
+        access: &crate::input::InputAccess,
+    ) -> Result<Vec<PathBuf>, String> {
+        self.select(path, access, Links::Follow, |name, dir| {
+            if dir { recursive } else { keep(name) }
+        })
+    }
+
+    /// The caller selects which directories to enter and which files to keep.
+    /// Operator links may alias a directory. Enter it once, by device and inode.
+    /// Confined discovery never follows a link even when local discovery would.
+    pub fn select(
+        &mut self,
+        path: &Path,
+        access: &crate::input::InputAccess,
+        links: Links,
+        keep: impl Fn(&Path, bool) -> bool,
+    ) -> Result<Vec<PathBuf>, String> {
+        use crate::input::InputAccess;
+        use std::os::unix::fs::MetadataExt;
+        let root = access
+            .metadata(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if root.is_file() {
+            return Ok(vec![path.to_owned()]);
+        }
+        let mut files = Vec::new();
+        let mut visited = std::collections::HashSet::from([(root.dev(), root.ino())]);
+        let mut dirs = vec![path.to_owned()];
+        while let Some(dir) = dirs.pop() {
+            let entries = match access.entries(&dir) {
+                Ok(entries) => entries,
+                Err(error) if dir != path && matches!(access, InputAccess::Local) => {
+                    self.failures.insert(dir, error);
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(format!("{}: {error}", dir.display())),
             };
-            let name = dir.join(entry.file_name());
-            let directory = match access {
-                crate::input::InputAccess::Local => name.is_dir(),
-                crate::input::InputAccess::Within(_) => entry.file_type()?.is_dir(),
-            };
-            if directory {
-                if recursive {
-                    dirs.push(name);
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) if matches!(access, InputAccess::Local) => {
+                        self.failures.insert(dir.clone(), error);
+                        continue;
+                    }
+                    Err(error) => return Err(format!("{}: {error}", dir.display())),
+                };
+                let name = dir.join(entry.file_name());
+                let metadata = match (access, links) {
+                    (InputAccess::Local, Links::Skip) | (InputAccess::Within(_), Links::Follow) => {
+                        access.symlink_metadata(&name)
+                    }
+                    _ => access.metadata(&name),
+                };
+                let metadata = match metadata {
+                    Ok(m) => m,
+                    Err(error) if matches!(access, InputAccess::Local) => {
+                        self.failures.insert(name, error);
+                        continue;
+                    }
+                    Err(error) => return Err(format!("{}: {error}", name.display())),
+                };
+                if metadata.is_dir() {
+                    if keep(&name, true) && visited.insert((metadata.dev(), metadata.ino())) {
+                        dirs.push(name);
+                    }
+                } else if (metadata.is_file()
+                    || (metadata.is_symlink() && matches!(access, InputAccess::Within(_))))
+                    && keep(&name, false)
+                {
+                    files.push(name);
                 }
-            } else if keep(&name) {
-                out.push(name);
             }
         }
+        files.sort();
+        Ok(files)
     }
-    out.sort();
-    Ok(out)
 }
 
 /// A driver polled independently of other bindings.

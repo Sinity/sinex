@@ -100,10 +100,10 @@ super::input_format! {
     },
     discovery: DiscoverySpec::system(&[Location::new("input", "takeout")]),
     accepts: [Structure::ArchiveLayout(takeout_member)],
-    plan: |input, settings| {
+    plan: |input, settings, walk| {
         let zoned = settings.clone().with_zone()?;
         let mut out = Vec::new();
-        for file in binding::files(input, false, binding::any,&settings.inputs)? {
+        for file in walk.files(input, false, binding::any,&settings.inputs)? {
             out.push(Binding::of(&super::calendar::SPEC, &file, zoned.clone()));
             out.extend(
                 PRODUCTS

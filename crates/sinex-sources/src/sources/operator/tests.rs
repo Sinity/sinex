@@ -117,8 +117,9 @@ fn each_steering_table_is_its_own_binding() {
         export_date: None,
         inputs: Default::default(),
     };
-    let planned =
-        (STEERING_FORMAT.plan.unwrap())(std::path::Path::new("/s.sqlite"), &settings).unwrap();
+    let planned = STEERING_FORMAT
+        .plan(std::path::Path::new("/s.sqlite"), &settings)
+        .unwrap();
     let mut names: Vec<&str> = planned.iter().map(|b| b.name.as_str()).collect();
     names.sort_unstable();
     names.dedup();
@@ -216,9 +217,7 @@ impl Log {
             export_date: None,
             inputs: Default::default(),
         };
-        let binding = (RAW_LOG_FORMAT.plan.unwrap())(path, &settings)
-            .unwrap()
-            .remove(0);
+        let binding = RAW_LOG_FORMAT.plan(path, &settings).unwrap().remove(0);
         Self {
             reader: (RAW_LOG_FORMAT.reader.unwrap())(&binding)
                 .unwrap()

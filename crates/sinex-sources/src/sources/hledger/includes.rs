@@ -4,13 +4,17 @@ use super::SPEC;
 use serde_json::json;
 use sinex_model::event_types::finance::{IncludeTarget, IncludedFrom};
 use sinex_model::json::JsonExt;
-use sinex_source_core::binding::{Binding, Settings};
+use sinex_source_core::binding::{Binding, Links, Settings, Walk};
 use sinex_source_core::input::InputAccess;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-pub(super) fn plan(input: &Path, settings: &Settings) -> Result<Vec<Binding>, String> {
+pub(super) fn plan(
+    input: &Path,
+    settings: &Settings,
+    walk: &mut Walk,
+) -> Result<Vec<Binding>, String> {
     if settings
         .option("journal_format")
         .is_some_and(|format| !matches!(format, "journal" | "timeclock" | "timedot"))
@@ -18,14 +22,32 @@ pub(super) fn plan(input: &Path, settings: &Settings) -> Result<Vec<Binding>, St
         return Err("unknown journal format".into());
     }
     let mut out = Vec::new();
-    let mut active = BTreeSet::new();
-    let roots = if settings.inputs.is_dir(input).map_err(|e| e.to_string())? {
-        journals(input, &settings.inputs)?
-    } else {
-        vec![input.to_path_buf()]
+    let roots = walk.files(
+        input,
+        true,
+        |path| {
+            matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("journal" | "hledger")
+            ) || path.file_name().is_some_and(|s| s == "journal_clean")
+        },
+        &settings.inputs,
+    )?;
+    let mut state = Includes {
+        walk,
+        active: BTreeSet::new(),
+        out: &mut out,
     };
     for root in roots {
-        visit(&root, &root, settings, None, None, &mut active, &mut out)?;
+        if let Err(reason) = state.visit(&root, &root, settings, None, None) {
+            if root == input || matches!(settings.inputs, InputAccess::Within(_)) {
+                return Err(reason);
+            }
+            state
+                .walk
+                .failures
+                .insert(root, std::io::Error::other(reason));
+        }
     }
     Ok(out)
 }
@@ -39,198 +61,179 @@ fn identity(inputs: &InputAccess, path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-fn journals(root: &Path, inputs: &InputAccess) -> Result<Vec<PathBuf>, String> {
-    let mut found = Vec::new();
-    let mut dirs = vec![root.to_path_buf()];
-    let mut seen = BTreeSet::new();
-    while let Some(dir) = dirs.pop() {
-        if !seen.insert(identity(inputs, &dir).map_err(|e| e.to_string())?) {
-            continue;
-        }
-        for entry in inputs.entries(&dir).map_err(|e| e.to_string())? {
-            let path = dir.join(entry.map_err(|e| e.to_string())?.file_name());
-            let is_dir = inputs.is_dir(&path).map_err(|e| e.to_string())?;
-            if is_dir {
-                dirs.push(path);
-            } else if matches!(
-                path.extension().and_then(|s| s.to_str()),
-                Some("journal" | "hledger")
-            ) || path.file_name().is_some_and(|s| s == "journal_clean")
-            {
-                found.push(path);
-            }
-        }
-    }
-    found.sort();
-    Ok(found)
+struct Includes<'a> {
+    walk: &'a mut Walk,
+    active: BTreeSet<PathBuf>,
+    out: &'a mut Vec<Binding>,
 }
 
-fn visit(
-    path: &Path,
-    journal: &Path,
-    settings: &Settings,
-    initial_year: Option<i16>,
-    from: Option<IncludedFrom>,
-    active: &mut BTreeSet<PathBuf>,
-    out: &mut Vec<Binding>,
-) -> Result<(), String> {
-    let inputs = &settings.inputs;
-    let id = identity(inputs, path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut file = inputs
-        .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut prefix = Vec::new();
-    file.by_ref()
-        .take(512)
-        .read_to_end(&mut prefix)
-        .map_err(|e| e.to_string())?;
-    let archive = prefix.starts_with(&[0x1f, 0x8b])
-        || prefix.starts_with(b"PK\x03\x04")
-        || prefix.starts_with(b"PK\x05\x06")
-        || prefix.get(257..262) == Some(b"ustar");
-    active.insert(id.clone());
-    let result = (|| -> Result<(), String> {
-        let mut includes = BTreeMap::<String, Vec<IncludeTarget>>::new();
-        let mut year = initial_year;
-        let mut counts = BTreeMap::<String, u64>::new();
-        // Archives are read by the shared archive reader. Journal include
-        // paths refer to the local filesystem, never to an extracted temporary tree.
-        if !archive && settings.option("journal_format").unwrap_or("journal") == "journal" {
-            file.rewind().map_err(|e| e.to_string())?;
-            let ranges = SPEC.framer.ranges(&mut file).map_err(|e| e.to_string())?;
-            for (start, end) in ranges {
-                file.seek(SeekFrom::Start(start as u64))
-                    .map_err(|e| e.to_string())?;
-                let mut header = String::new();
-                let read =
-                    BufReader::new(file.by_ref().take((end - start) as u64)).read_line(&mut header);
-                if let Err(error) = read {
-                    if error.kind() == std::io::ErrorKind::InvalidData {
-                        continue;
-                    }
-                    return Err(error.to_string());
-                }
-                let header = super::directive_body(header.trim());
-                if let Some(value) = header
-                    .strip_prefix('Y')
-                    .or_else(|| header.strip_prefix("year "))
-                    .or_else(|| header.strip_prefix("apply year "))
-                    && let Ok(value) = super::split_comment(value).0.trim().parse::<i16>()
-                {
-                    year = Some(value);
-                }
-                let Some(target) = header
-                    .strip_prefix("include ")
-                    .or_else(|| header.strip_prefix("include\t"))
-                else {
-                    continue;
-                };
-                file.seek(SeekFrom::Start(start as u64))
-                    .map_err(|e| e.to_string())?;
-                let mut hash = blake3::Hasher::new();
-                let mut block = file.by_ref().take((end - start) as u64);
-                let mut buffer = [0; 8192];
-                loop {
-                    let count = block.read(&mut buffer).map_err(|e| e.to_string())?;
-                    if count == 0 {
-                        break;
-                    }
-                    hash.update(&buffer[..count]);
-                }
-                let hash = hash.finalize().to_hex().to_string();
-                let duplicate = counts.entry(hash.clone()).or_default();
-                let key = format!("{hash}:{}", *duplicate);
-                let from = IncludedFrom {
-                    path: path.display().to_string(),
-                    block_hash: hash.clone(),
-                    duplicate: *duplicate,
-                    parent: from.clone().map(Box::new),
-                };
-                *duplicate += 1;
-                let target = target.split(';').next().unwrap().trim();
-                let targets = match resolve(path, target, settings) {
-                    Ok(targets) => targets,
-                    Err(reason) if matches!(inputs, InputAccess::Within(_)) => return Err(reason),
-                    Err(reason) => {
-                        includes.entry(key).or_default().push(IncludeTarget {
-                            path: target.trim().into(),
-                            reason: Some(reason),
-                        });
-                        continue;
-                    }
-                };
-                for target in targets {
-                    let reason = match identity(inputs, &target) {
-                        Err(e) if matches!(inputs, InputAccess::Within(_)) => {
-                            return Err(format!("{}: {e}", target.display()));
+impl Includes<'_> {
+    fn visit(
+        &mut self,
+        path: &Path,
+        journal: &Path,
+        settings: &Settings,
+        initial_year: Option<i16>,
+        from: Option<IncludedFrom>,
+    ) -> Result<(), String> {
+        let inputs = &settings.inputs;
+        let id = identity(inputs, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut file = inputs
+            .open(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut prefix = Vec::new();
+        file.by_ref()
+            .take(512)
+            .read_to_end(&mut prefix)
+            .map_err(|e| e.to_string())?;
+        let archive = prefix.starts_with(&[0x1f, 0x8b])
+            || prefix.starts_with(b"PK\x03\x04")
+            || prefix.starts_with(b"PK\x05\x06")
+            || prefix.get(257..262) == Some(b"ustar");
+        self.active.insert(id.clone());
+        let result = (|| -> Result<(), String> {
+            let mut includes = BTreeMap::<String, Vec<IncludeTarget>>::new();
+            let mut year = initial_year;
+            let mut counts = BTreeMap::<String, u64>::new();
+            // Archives are read by the shared archive reader. Journal include
+            // paths refer to the local filesystem, never to an extracted temporary tree.
+            if !archive && settings.option("journal_format").unwrap_or("journal") == "journal" {
+                file.rewind().map_err(|e| e.to_string())?;
+                let ranges = SPEC.framer.ranges(&mut file).map_err(|e| e.to_string())?;
+                for (start, end) in ranges {
+                    file.seek(SeekFrom::Start(start as u64))
+                        .map_err(|e| e.to_string())?;
+                    let mut header = String::new();
+                    let read = BufReader::new(file.by_ref().take((end - start) as u64))
+                        .read_line(&mut header);
+                    if let Err(error) = read {
+                        if error.kind() == std::io::ErrorKind::InvalidData {
+                            continue;
                         }
-                        Err(e) => Some(format!("{}: {e}", target.display())),
-                        Ok(id) if active.contains(&id) => Some("include cycle".into()),
-                        Ok(_) => {
-                            let format = target_format(header, &target);
-                            let mut child_settings = settings.clone();
-                            let mut options = child_settings
-                                .options
-                                .as_object()
-                                .cloned()
-                                .unwrap_or_default();
-                            options.insert("journal_format".into(), json!(format));
-                            child_settings.options = options.into();
-                            let result = visit(
-                                &target,
-                                journal,
-                                &child_settings,
-                                year,
-                                Some(from.clone()),
-                                active,
-                                out,
-                            );
-                            match inputs {
-                                InputAccess::Local => result.err(),
-                                InputAccess::Within(_) => {
-                                    result?;
-                                    None
-                                }
-                            }
+                        return Err(error.to_string());
+                    }
+                    let header = super::directive_body(header.trim());
+                    if let Some(value) = header
+                        .strip_prefix('Y')
+                        .or_else(|| header.strip_prefix("year "))
+                        .or_else(|| header.strip_prefix("apply year "))
+                        && let Ok(value) = super::split_comment(value).0.trim().parse::<i16>()
+                    {
+                        year = Some(value);
+                    }
+                    let Some(target) = header
+                        .strip_prefix("include ")
+                        .or_else(|| header.strip_prefix("include\t"))
+                    else {
+                        continue;
+                    };
+                    file.seek(SeekFrom::Start(start as u64))
+                        .map_err(|e| e.to_string())?;
+                    let mut hash = blake3::Hasher::new();
+                    let mut block = file.by_ref().take((end - start) as u64);
+                    let mut buffer = [0; 8192];
+                    loop {
+                        let count = block.read(&mut buffer).map_err(|e| e.to_string())?;
+                        if count == 0 {
+                            break;
+                        }
+                        hash.update(&buffer[..count]);
+                    }
+                    let hash = hash.finalize().to_hex().to_string();
+                    let duplicate = counts.entry(hash.clone()).or_default();
+                    let key = format!("{hash}:{}", *duplicate);
+                    let from = IncludedFrom {
+                        path: path.display().to_string(),
+                        block_hash: hash.clone(),
+                        duplicate: *duplicate,
+                        parent: from.clone().map(Box::new),
+                    };
+                    *duplicate += 1;
+                    let target = target.split(';').next().unwrap().trim();
+                    let targets = match resolve(self.walk, path, target, settings) {
+                        Ok(targets) => targets,
+                        Err(reason) if matches!(inputs, InputAccess::Within(_)) => {
+                            return Err(reason);
+                        }
+                        Err(reason) => {
+                            includes.entry(key).or_default().push(IncludeTarget {
+                                path: target.trim().into(),
+                                reason: Some(reason),
+                            });
+                            continue;
                         }
                     };
-                    includes
-                        .entry(key.clone())
-                        .or_default()
-                        .push(IncludeTarget {
-                            path: target.display().to_string(),
-                            reason,
-                        });
+                    for target in targets {
+                        let reason = match identity(inputs, &target) {
+                            Err(e) if matches!(inputs, InputAccess::Within(_)) => {
+                                return Err(format!("{}: {e}", target.display()));
+                            }
+                            Err(e) => Some(format!("{}: {e}", target.display())),
+                            Ok(id) if self.active.contains(&id) => Some("include cycle".into()),
+                            Ok(_) => {
+                                let format = target_format(header, &target);
+                                let mut child_settings = settings.clone();
+                                let mut options = child_settings
+                                    .options
+                                    .as_object()
+                                    .cloned()
+                                    .unwrap_or_default();
+                                options.insert("journal_format".into(), json!(format));
+                                child_settings.options = options.into();
+                                let result = self.visit(
+                                    &target,
+                                    journal,
+                                    &child_settings,
+                                    year,
+                                    Some(from.clone()),
+                                );
+                                match inputs {
+                                    InputAccess::Local => result.err(),
+                                    InputAccess::Within(_) => {
+                                        result?;
+                                        None
+                                    }
+                                }
+                            }
+                        };
+                        includes
+                            .entry(key.clone())
+                            .or_default()
+                            .push(IncludeTarget {
+                                path: target.display().to_string(),
+                                reason,
+                            });
+                    }
                 }
             }
-        }
-        let mut options = settings.options.as_object().cloned().unwrap_or_default();
-        options.insert("journal".into(), json!(journal.display().to_string()));
-        options.insert("initial_year".into(), json!(initial_year));
-        options.insert("included_from".into(), json!(from));
-        options.insert("includes".into(), json!(includes));
-        let mut binding = Binding::of(
-            &SPEC,
-            path,
-            Settings {
-                options: options.into(),
-                ..settings.clone()
-            },
-        );
-        if let Some(from) = from {
-            let parent = blake3::hash(
-                serde_json::to_string(&(from, initial_year))
-                    .unwrap()
-                    .as_bytes(),
-            )
-            .to_hex();
-            binding = binding.named(&format!("include:{parent}"));
-        }
-        out.push(binding);
-        Ok(())
-    })();
-    active.remove(&id);
-    result
+            let mut options = settings.options.as_object().cloned().unwrap_or_default();
+            options.insert("journal".into(), json!(journal.display().to_string()));
+            options.insert("initial_year".into(), json!(initial_year));
+            options.insert("included_from".into(), json!(from));
+            options.insert("includes".into(), json!(includes));
+            let mut binding = Binding::of(
+                &SPEC,
+                path,
+                Settings {
+                    options: options.into(),
+                    ..settings.clone()
+                },
+            );
+            if let Some(from) = from {
+                let parent = blake3::hash(
+                    serde_json::to_string(&(from, initial_year))
+                        .unwrap()
+                        .as_bytes(),
+                )
+                .to_hex();
+                binding = binding.named(&format!("include:{parent}"));
+            }
+            self.out.push(binding);
+            Ok(())
+        })();
+        self.active.remove(&id);
+        result
+    }
 }
 
 fn target_format(header: &str, path: &Path) -> &'static str {
@@ -253,7 +256,12 @@ fn target_format(header: &str, path: &Path) -> &'static str {
     }
 }
 
-fn resolve(parent: &Path, target: &str, settings: &Settings) -> Result<Vec<PathBuf>, String> {
+fn resolve(
+    walk: &mut Walk,
+    parent: &Path,
+    target: &str,
+    settings: &Settings,
+) -> Result<Vec<PathBuf>, String> {
     if target.is_empty() {
         return Err("include path is empty".into());
     }
@@ -310,45 +318,37 @@ fn resolve(parent: &Path, target: &str, settings: &Settings) -> Result<Vec<PathB
         .collect::<Result<Vec<_>, String>>()?;
     let inputs = &settings.inputs;
     let current = identity(inputs, &parent).map_err(|e| e.to_string())?;
-    let mut paths = Vec::new();
-    let mut dirs = vec![root.to_path_buf()];
-    let mut seen = BTreeSet::new();
-    while let Some(dir) = dirs.pop() {
-        let id = identity(inputs, &dir).map_err(|e| e.to_string())?;
-        if !seen.insert(id) {
-            continue;
+    let paths = walk.select(root, inputs, Links::Follow, |path, is_dir| {
+        if path
+            .file_name()
+            .is_some_and(|s| s.as_encoded_bytes().starts_with(b"."))
+        {
+            let literal_hidden = path
+                .to_str()
+                .is_some_and(|path| hidden_names.iter().any(|name| name.is_match(path)));
+            let nested_directory = pattern.contains("**")
+                && is_dir
+                && path
+                    .strip_prefix(root)
+                    .is_ok_and(|p| p.components().count() > 1);
+            if !literal_hidden && !nested_directory {
+                return false;
+            }
         }
-        for entry in inputs.entries(&dir).map_err(|e| e.to_string())? {
-            let path = dir.join(entry.map_err(|e| e.to_string())?.file_name());
-            let is_dir = inputs.is_dir(&path).map_err(|e| e.to_string())?;
-            if path
-                .file_name()
-                .is_some_and(|s| s.as_encoded_bytes().starts_with(b"."))
-            {
-                let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
-                let literal_hidden = path
-                    .to_str()
-                    .is_some_and(|path| hidden_names.iter().any(|name| name.is_match(path)));
-                let nested_directory =
-                    pattern.contains("**") && is_dir && relative.components().count() > 1;
-                if !literal_hidden && !nested_directory {
-                    continue;
-                }
-            }
-            if is_dir {
-                if pattern.contains("**")
-                    || dir.components().count() < Path::new(pattern).components().count() - 1
-                {
-                    dirs.push(path);
-                }
-            } else if path.to_str().is_some_and(|s| matcher.is_match(s))
-                && identity(inputs, &path).map_err(|e| e.to_string())? != current
-            {
-                paths.push(path);
-            }
+        if is_dir {
+            pattern.contains("**")
+                || path.components().count() < Path::new(pattern).components().count()
+        } else {
+            path.to_str().is_some_and(|s| matcher.is_match(s))
+        }
+    })?;
+    let mut selected = Vec::new();
+    for path in paths {
+        if identity(inputs, &path).map_err(|e| e.to_string())? != current {
+            selected.push(path);
         }
     }
-    paths.sort();
+    let paths = selected;
     if paths.is_empty() {
         return Err("include glob matches no other files".into());
     }

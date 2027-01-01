@@ -183,8 +183,9 @@ fn configuration_records_only_nonsecret_selection_and_reads_credentials_later() 
         config.credentials.refresh_token_file,
         dir.path().join("refresh")
     );
-    let bindings =
-        (FORMAT.plan.unwrap())(&path, &sinex_source_core::Settings::new("test-host")).unwrap();
+    let bindings = FORMAT
+        .plan(&path, &sinex_source_core::Settings::new("test-host"))
+        .unwrap();
     let options = &bindings[0].settings.options;
     assert_eq!(options["account"], "owner@example.test");
     assert!(!options.to_string().contains("secret"));

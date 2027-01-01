@@ -788,8 +788,8 @@ super::input_format! {
         Location::new("input", "calendar"),
         Location::new("input", "takeout"),
     ]),
-    plan: |input, settings| {
-        binding::per_file(
+    plan: |input, settings, walk| {
+        walk.per_file(
             &SPEC,
             input,
             &settings.clone().with_zone()?,
