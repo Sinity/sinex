@@ -765,6 +765,7 @@ async fn native_contact_work_does_not_follow_the_size_of_the_window(db: devkit::
     .bind(to)
     .bind(to)
     .bind(cut)
+    .bind(sinex_model::event_types::coverage::DISCOVERY_ONLY)
     .fetch_one(&mut conn)
     .await
     .unwrap();
