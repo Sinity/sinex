@@ -331,6 +331,31 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
         SELECT id,CASE WHEN record_offset<=128 AND record_offset%4=0 THEN 'matchingreuse common words private example'
                        WHEN record_offset<=128 THEN 'matchingreuse common words' ELSE 'unrelated history' END FROM inserted")
         .execute(&mut conn).await.unwrap();
+    // Each term occurs in 256 split events, saturating both probes.
+    // Only the original 128 events contain both, always in different
+    // pieces. First-word-only hits in either direction are unkeyed.
+    sqlx::query(
+        "INSERT INTO core.search_text(event_id,part,text)
+         SELECT id, 1, 'cobalt' FROM core.events WHERE record_offset <= 256
+         UNION ALL
+         SELECT id, 2, 'saffron' FROM core.events WHERE record_offset <= 128
+         UNION ALL
+         SELECT id, 1, 'saffron' FROM core.events WHERE record_offset BETWEEN 257 AND 384",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    for term in ["cobalt", "saffron"] {
+        let postings: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT event_id) FROM core.search_text
+             WHERE part > 0 AND tsv @@ plainto_tsquery('simple', $1)",
+        )
+        .bind(term)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        assert_eq!(postings, 256, "{term}");
+    }
     // A few dozen hits still need point probes. Both keyed groups
     // (64 and 60) and the four unkeyed hits mix guarded and open rows.
     sqlx::query(
@@ -395,28 +420,6 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
         .map(|r| r["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids.len(), 96);
-    // Each term occurs in 256 split events, saturating both probes.
-    // Only the original 128 events contain both, always in different
-    // pieces. First-word-only hits in either direction are unkeyed.
-    sqlx::query(
-        "INSERT INTO core.search_text(event_id,part,text)
-         SELECT id, 1, 'cobalt' FROM core.events WHERE record_offset <= 256
-         UNION ALL
-         SELECT id, 2, 'saffron' FROM core.events
-            WHERE record_offset <= 128 OR record_offset BETWEEN 257 AND 384",
-    )
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    let postings: (i64, i64) = sqlx::query_as(
-        "SELECT count(DISTINCT event_id) FILTER (WHERE tsv @@ plainto_tsquery('simple','cobalt')),
-                count(DISTINCT event_id) FILTER (WHERE tsv @@ plainto_tsquery('simple','saffron'))
-         FROM core.search_text WHERE part > 0",
-    )
-    .fetch_one(&mut conn)
-    .await
-    .unwrap();
-    assert_eq!(postings, (256, 256));
     let split = [
         "events where cobalt AND saffron | fields id",
         "events where saffron AND cobalt | fields id",
