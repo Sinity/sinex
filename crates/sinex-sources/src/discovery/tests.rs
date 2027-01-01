@@ -215,6 +215,7 @@ fn keeps_saved_spelling_suffix_and_name_when_settings_change() {
         .unwrap()
         .remove(0)
         .named("table");
+    let saved = SavedBinding::from(saved);
     let mut proposed = format
         .plan(&input, &Settings::new("fixture"))
         .unwrap()
@@ -249,7 +250,7 @@ fn keeps_saved_spelling_suffix_and_name_when_settings_change() {
     assert!(
         reconcile(
             vec![(format, proposed.clone())],
-            &[saved.clone(), proposed.clone()]
+            &[saved.clone(), proposed.clone().into()]
         )
         .unavailable
         .iter()
@@ -265,6 +266,24 @@ fn keeps_saved_spelling_suffix_and_name_when_settings_change() {
     );
     assert_eq!(kept.bindings[0].1.name, saved.name);
     assert_eq!(kept.bindings[0].1.input, input);
+
+    // Reusing the same spelling for different bytes must not transfer the
+    // old checkpoint. Reading the original target through its own name is safe.
+    let different = root.path().join("different");
+    std::fs::write(&different, b"other").unwrap();
+    symlink(&different, &saved.input).unwrap();
+    let moved = format
+        .plan(&saved.input, &Settings::new("fixture"))
+        .unwrap()
+        .remove(0)
+        .named("table");
+    let retargeted = reconcile([(format, moved)], std::slice::from_ref(&saved));
+    assert!(retargeted.bindings.is_empty());
+    assert_eq!(retargeted.unavailable[0].0.name, saved.name);
+    assert!(retargeted.unavailable[0].1.contains("another input"));
+    let original = reconcile([(format, proposed)], std::slice::from_ref(&saved));
+    assert_eq!(original.bindings[0].1.name, saved.name);
+    assert_eq!(original.bindings[0].1.input, input);
 }
 
 #[devkit::test]

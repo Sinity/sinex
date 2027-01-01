@@ -64,10 +64,16 @@ impl Args {
     }
 
     async fn drain(&self, ctx: &mut ReaderContext, config: &binding_runner::Config) -> Result<()> {
-        let plan = binding_runner::plan(config, &self.host)?;
         let saved = binding_runner::saved(&mut ctx.read_conn, &self.database, &self.host).await?;
         // Use the daemon's saved name even if discovery now spells the path differently.
-        let plan = sinex_sources::discovery::reconcile(plan, &saved);
+        let (_, plan) = binding_runner::plan_with_saved(config, &self.host, &saved)?;
+        if let Some((_, reason)) = plan
+            .unavailable
+            .iter()
+            .find(|(b, _)| b.name == self.binding)
+        {
+            return Err(Error::conflict(reason));
+        }
         let mut matches = plan
             .bindings
             .into_iter()
@@ -75,11 +81,7 @@ impl Args {
         let (format, binding) = matches.next().ok_or_else(|| {
             Error::bad_request(format!("{}: no available local binding", self.binding))
         })?;
-        if matches.next().is_some()
-            || saved
-                .iter()
-                .any(|old| old.name == self.binding && old.key_input != binding.key_input)
-        {
+        if matches.next().is_some() {
             return Err(Error::bad_request(format!(
                 "{}: ambiguous spool input",
                 self.binding

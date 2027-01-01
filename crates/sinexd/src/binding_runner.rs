@@ -185,25 +185,37 @@ impl Config {
         }
     }
 }
-use sinex_sources::discovery::{self, Availability, Cause};
+use sinex_sources::discovery::{self, Availability, Cause, SavedBinding};
 
+/// One discovery pass for the daemon and a stopped spool. Keep the typed
+/// observations for coverage and the conflicts for the requested binding.
+pub(crate) fn plan_with_saved(
+    config: &Config,
+    host: &str,
+    saved: &[SavedBinding],
+) -> Result<(Arc<[DiscoveredInput]>, discovery::BindingPlan)> {
+    let inputs: Arc<[DiscoveredInput]> = discovery::status(&config.context(host))
+        .map_err(Error::bad_value)?
+        .into();
+    let proposed = inputs
+        .iter()
+        .filter(|input| !input.capture)
+        .flat_map(|input| {
+            let format = sources::format(&input.format).expect("discovered format");
+            input
+                .bindings
+                .iter()
+                .cloned()
+                .map(move |binding| (format, binding))
+        });
+    let planned = discovery::reconcile(proposed, saved);
+    Ok((inputs, planned))
+}
+
+/// Configured inputs for callers without a database checkpoint.
 pub(crate) fn plan(config: &Config, host: &str) -> Result<Vec<(&'static InputFormat, Binding)>> {
-    let inputs = discovery::discover(&config.context(host)).map_err(Error::bad_value)?;
-    Ok(discovery::reconcile(
-        inputs
-            .into_iter()
-            .flat_map(|input| {
-                let format = sources::format(&input.format).expect("discovered format");
-                input
-                    .bindings
-                    .into_iter()
-                    .filter(move |_| !input.capture)
-                    .map(move |binding| (format, binding))
-            })
-            .collect(),
-        &[],
-    )
-    .bindings)
+    let (_, planned) = plan_with_saved(config, host, &[])?;
+    Ok(planned.bindings)
 }
 
 /// The bindings whose spools a backup must copy: spools still pending at the
@@ -380,7 +392,7 @@ pub(crate) async fn saved(
     conn: &mut PgConnection,
     database: &str,
     host: &str,
-) -> Result<Vec<Binding>> {
+) -> Result<Vec<SavedBinding>> {
     let rows = match sinex_store::bindings::all(conn).await {
         Ok(rows) => rows,
         Err(_) => {
@@ -400,25 +412,20 @@ pub(crate) async fn saved(
         if settings.host != host {
             continue;
         }
-        let parsers: std::collections::BTreeSet<_> = sources::specs()
-            .into_iter()
-            .filter(|spec| spec.name == row.source)
-            .map(|spec| spec.parser.to_owned())
-            .collect();
-        for parser in parsers {
-            out.push(Binding {
-                name: row.binding.clone(),
-                source: row.source.clone(),
-                input: std::path::PathBuf::from(&row.input),
-                key_input: sinex_source_core::binding::stored_key_input(
-                    &row.input,
-                    row.key_input.as_deref(),
-                ),
-                part: row.part.clone(),
-                parser,
-                settings: settings.clone(),
-            });
-        }
+        let key = sinex_source_core::BindingKey {
+            source: row.source,
+            host: settings.host,
+            input: sinex_source_core::binding::stored_key_input(
+                &row.input,
+                row.key_input.as_deref(),
+            ),
+            part: row.part,
+        };
+        out.push(SavedBinding {
+            name: row.binding,
+            input: row.input.into(),
+            key,
+        });
     }
     Ok(out)
 }
@@ -494,20 +501,19 @@ impl Bindings {
         &mut self,
         config: &Config,
         host: &str,
-        saved: &[Binding],
+        saved: &[SavedBinding],
         first: &FirstSight,
         coverage: &mut Coverage,
     ) -> Vec<(&'static InputFormat, Binding)> {
         let mut unseen = Vec::new();
-        let inputs: Arc<[DiscoveredInput]> = match discovery::status(&config.context(host)) {
-            Ok(inputs) => inputs.into(),
+        let (inputs, planned) = match plan_with_saved(config, host, saved) {
+            Ok(plan) => plan,
             Err(error) => {
                 self.say("plan", format!("sinexd: sources: {error}"));
                 return unseen;
             }
         };
         self.status.lock().unwrap().discovery = Some(inputs.clone());
-        let mut proposed = Vec::new();
         for input in inputs.iter() {
             let key = input_key(input);
             // An input that exists but cannot be read is missing coverage; one
@@ -565,18 +571,7 @@ impl Bindings {
             } else {
                 self.said.forget(&key);
             }
-            let format = sources::format(&input.format).expect("discovered format");
-            if !input.capture {
-                proposed.extend(
-                    input
-                        .bindings
-                        .iter()
-                        .cloned()
-                        .map(|binding| (format, binding)),
-                );
-            }
         }
-        let planned = discovery::reconcile(proposed, saved);
         // A binding the plan no longer names (its input was moved or removed)
         // is not read again, and its missing coverage is no current failure.
         let keys: Vec<String> = inputs.iter().map(input_key).collect();

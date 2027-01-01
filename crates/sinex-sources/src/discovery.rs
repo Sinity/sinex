@@ -2,7 +2,7 @@
 use crate::sources;
 use serde_json::json;
 pub use sinex_source_core::discovery::*;
-use sinex_source_core::{Binding, InputFormat, Settings};
+use sinex_source_core::{Binding, BindingKey, InputFormat, Settings};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -744,42 +744,70 @@ fn capture_format_inputs(
     out
 }
 
+/// A stored cursor has no parser. Keep its original spelling separately
+/// from its resolved key because a symlink can move or disappear.
+#[derive(Clone, Debug)]
+pub struct SavedBinding {
+    pub name: String,
+    pub input: PathBuf,
+    pub key: BindingKey,
+}
+
+impl From<Binding> for SavedBinding {
+    fn from(binding: Binding) -> Self {
+        Self {
+            key: binding.key(),
+            name: binding.name,
+            input: binding.input,
+        }
+    }
+}
+
 /// Reconciled bindings and inputs that cannot be read without choosing a cursor.
 #[derive(Default)]
 pub struct BindingPlan {
     pub bindings: Vec<(&'static InputFormat, Binding)>,
-    pub unavailable: Vec<(Binding, String)>,
+    pub unavailable: Vec<(SavedBinding, String)>,
 }
 
 /// Reuse persisted spellings and names. A conflict leaves that input's cursors untouched.
 pub fn reconcile(
-    mut proposed: Vec<(&'static InputFormat, Binding)>,
-    saved: &[Binding],
+    proposed: impl IntoIterator<Item = (&'static InputFormat, Binding)>,
+    saved: &[SavedBinding],
 ) -> BindingPlan {
     let mut out = BindingPlan::default();
-    let mut saved_by_input = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for binding in saved {
-        saved_by_input
-            .entry(binding.key())
-            .or_default()
-            .push(binding);
+    let mut saved_by_input = BTreeMap::<_, Vec<_>>::new();
+    let mut saved_names = BTreeSet::new();
+    for old in saved {
+        saved_by_input.entry(&old.key).or_default().push(old);
+        saved_names.insert(old.name.as_str());
     }
-    let mut proposed_by_input = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for (format, binding) in proposed.drain(..) {
+    let mut proposed_by_input = BTreeMap::<_, Vec<_>>::new();
+    for (format, binding) in proposed {
         proposed_by_input
-            .entry(binding.key())
+            .entry((binding.key(), binding.parser.clone()))
             .or_default()
             .push((format, binding));
     }
-    for (identity, mut group) in proposed_by_input {
-        let (format, mut binding) = group.remove(0);
-        let aliases: Vec<_> = group.into_iter().map(|(_, binding)| binding).collect();
-        let candidates = saved_by_input.remove(&identity).unwrap_or_default();
+    for ((identity, _parser), group) in proposed_by_input {
+        let mut group = group.into_iter();
+        let (format, mut binding) = group.next().expect("grouped a proposal");
+        let aliases = group.as_slice();
+        // Several real parsers can read the same input. Looking up the saved
+        // key for each group never manufactures readers for other parsers.
+        let candidates = saved_by_input.get(&identity).map_or(&[][..], Vec::as_slice);
         let reason = if candidates.len() > 1 {
             Some("several saved bindings match")
+        } else if candidates.is_empty()
+            && (saved_names.contains(binding.name.as_str())
+                || aliases
+                    .iter()
+                    .any(|(_, alias)| saved_names.contains(alias.name.as_str())))
+        {
+            Some("saved name identifies another input")
         } else if aliases
             .iter()
-            .any(|alias| alias.settings != binding.settings)
+            .any(|(_, alias)| alias.settings != binding.settings)
         {
             Some("conflicting settings")
         } else {
@@ -787,10 +815,10 @@ pub fn reconcile(
         };
         if let Some(reason) = reason {
             let reason = format!("discovery conflict for {}: {reason}", binding.name);
-            for alias in aliases
-                .into_iter()
-                .chain(candidates.into_iter().cloned())
-                .chain(std::iter::once(binding))
+            for alias in group
+                .map(|(_, alias)| SavedBinding::from(alias))
+                .chain(candidates.iter().copied().cloned())
+                .chain(std::iter::once(binding.into()))
             {
                 out.unavailable.push((alias, reason.clone()));
             }
@@ -800,7 +828,7 @@ pub fn reconcile(
             binding.name.clone_from(&old.name);
             // The saved spelling is kept while it still names the keyed
             // input; once it does not (a dead symlink), the planned one is read.
-            if sinex_source_core::binding::resolved(&old.input) == old.key_input {
+            if sinex_source_core::binding::resolved(&old.input) == old.key.input {
                 binding.input.clone_from(&old.input);
             }
         }

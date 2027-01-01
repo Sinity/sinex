@@ -148,12 +148,11 @@ pub struct Binding {
     pub settings: Settings,
 }
 
-/// What a binding reads. Discovery reuses a stored binding, its name and
-/// cursor, for a planned binding with the same key.
+/// The persisted identity of a source input. The parser belongs to the
+/// proposed reader, not to the stored name or checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BindingKey {
     pub source: String,
-    pub parser: String,
     pub host: String,
     pub input: PathBuf,
     pub part: Option<String>,
@@ -230,7 +229,6 @@ impl Binding {
     pub fn key(&self) -> BindingKey {
         BindingKey {
             source: self.source.clone(),
-            parser: self.parser.clone(),
             host: self.settings.host.clone(),
             input: self.key_input.clone(),
             part: self.part.clone(),

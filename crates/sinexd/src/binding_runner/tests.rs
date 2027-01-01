@@ -19,7 +19,7 @@ fn config(json: Value) -> Config {
 
 /// What a plan pass knows when every binding `config` plans, and every saved
 /// one, was recorded by an earlier read.
-fn all_positioned(config: &Config, saved: &[Binding]) -> FirstSight {
+fn all_positioned(config: &Config, saved: &[SavedBinding]) -> FirstSight {
     FirstSight {
         recorded: plan(config, "h")
             .unwrap()
@@ -515,8 +515,8 @@ async fn rediscovery_reuses_saved_alias_and_cursor_after_restart(db: devkit::pg:
     );
     for _ in 0..2 {
         let saved = saved(&mut conn, &db.url(None), "h").await.unwrap();
-        let proposed = plan(&config, "h").unwrap();
-        let planned = discovery::reconcile(proposed, &saved).bindings;
+        let (_, plan) = plan_with_saved(&config, "h", &saved).unwrap();
+        let planned = plan.bindings;
         assert_eq!(planned.len(), 1);
         assert_eq!(planned[0].1.name, original.name);
         assert_eq!(planned[0].1.input, alias);
@@ -587,7 +587,8 @@ async fn rediscovery_keeps_location_admissions_and_progress(db: devkit::pg::Test
     .await
     .unwrap();
     let saved = saved(&mut context.read_conn, &url, "h").await.unwrap();
-    let planned = discovery::reconcile(plan(&configuration, "h").unwrap(), &saved).bindings;
+    let (_, plan) = plan_with_saved(&configuration, "h", &saved).unwrap();
+    let planned = plan.bindings;
     assert_eq!(planned[0].1.name, original.name);
     let readers = planned
         .into_iter()
@@ -632,7 +633,13 @@ fn conflicting_saved_aliases_leave_other_inputs_reading_and_retry_when_resolved(
     let format = sources::format("zsh").unwrap();
     let saved: Vec<_> = [&input, &alias]
         .into_iter()
-        .map(|path| format.plan(path, &Settings::new("h")).unwrap().remove(0))
+        .map(|path| {
+            format
+                .plan(path, &Settings::new("h"))
+                .unwrap()
+                .remove(0)
+                .into()
+        })
         .collect();
     let config = config(json!({"discovery":{"inputs":{"zsh":[input, independent]}}}));
     let mut bindings = Bindings::default();
@@ -668,12 +675,13 @@ async fn saved_names_need_no_material_scan_and_a_bad_row_does_not_hide_other_bin
     for (name, settings) in [
         ("valid", json!({"host":"h"})),
         ("invalid", json!({"host":7})),
+        ("elsewhere", json!({"host":"peer"})),
     ] {
         sinex_store::bindings::save(
             &mut conn,
             &sinex_store::bindings::Stored {
                 binding: name.into(),
-                source: "terminal.zsh-history".into(),
+                source: "desktop.clipboard".into(),
                 input: format!("/synthetic/{name}"),
                 key_input: None,
                 part: None,
@@ -687,6 +695,30 @@ async fn saved_names_need_no_material_scan_and_a_bad_row_does_not_hide_other_bin
     let bindings = saved(&mut conn, &db.url(None), "h").await.unwrap();
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0].name, "valid");
+    // The local clipboard and its archived lane really share a source name.
+    // One saved row participates in exactly the proposed parser groups.
+    let proposed = sources::specs()
+        .into_iter()
+        .filter(|spec| spec.name == "desktop.clipboard")
+        .map(|spec| {
+            let format = sources::format_of_source(spec.name, spec.parser).unwrap();
+            let binding = Binding::of(spec, &bindings[0].input, Settings::new("h"));
+            (format, binding)
+        })
+        .collect::<Vec<_>>();
+    assert!(proposed.len() >= 2);
+    for count in [0, 1, proposed.len()] {
+        let planned = discovery::reconcile(proposed[..count].iter().cloned(), &bindings);
+        assert!(planned.unavailable.is_empty());
+        assert_eq!(planned.bindings.len(), count);
+        assert!(planned.bindings.iter().all(|(_, b)| b.name == "valid"));
+        let parsers = |rows: &[(&'static InputFormat, Binding)]| {
+            rows.iter()
+                .map(|(_, b)| b.parser.clone())
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(parsers(&planned.bindings), parsers(&proposed[..count]));
+    }
 }
 
 #[devkit::test]

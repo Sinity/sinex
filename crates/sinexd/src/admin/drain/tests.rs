@@ -89,4 +89,28 @@ async fn drain_resumes_the_saved_binding_and_commits_the_empty_segment(
         ).fetch_all(&mut conn).await.unwrap();
         assert_eq!(components, ["before", "pending"]);
     }
+
+    let before = sinex_store::positions::load(&mut conn, &binding.name)
+        .await
+        .unwrap();
+    let mut rival = sinex_store::bindings::load(&mut conn, &binding.name)
+        .await
+        .unwrap()
+        .unwrap();
+    rival.binding = "other-telemetry".into();
+    sinex_store::bindings::save(&mut conn, &rival)
+        .await
+        .unwrap();
+    let error = command(&binding.name).await.unwrap_err();
+    assert!(
+        error.to_string().contains("several saved bindings match"),
+        "{error}"
+    );
+    assert_eq!(live_stream::segments(&spool).unwrap(), [1]);
+    assert_eq!(
+        sinex_store::positions::load(&mut conn, &binding.name)
+            .await
+            .unwrap(),
+        before
+    );
 }
