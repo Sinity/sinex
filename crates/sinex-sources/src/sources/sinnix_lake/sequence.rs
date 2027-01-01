@@ -39,7 +39,7 @@ pub(super) fn failed(carry: &Carry) -> Carry {
     next
 }
 
-pub(super) fn observe(carry: &Carry, envelope: &Envelope) -> (Option<Gap>, Carry) {
+pub(super) fn observe(carry: &Carry, envelope: &Envelope<'_>) -> (Option<Gap>, Carry) {
     let mut next = carry.clone();
     let previous = next
         .0

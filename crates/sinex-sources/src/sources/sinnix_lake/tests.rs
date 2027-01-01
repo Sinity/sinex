@@ -630,3 +630,39 @@ fn a_notification_image_is_described_and_its_pixels_stay_in_the_record() {
     assert_eq!(again.record_hash, event.record_hash);
     assert_eq!(again.payload, event.payload);
 }
+
+#[devkit::test]
+fn notification_projection_does_not_duplicate_the_decoded_image() {
+    // Count only the projection from an already decoded record. Its raw
+    // bytes and the original JSON array must both survive for citation.
+    let record = envelope_line(
+        "notifications",
+        1,
+        json!({"summary":"A message", "hints":{
+            "image_data":[64,64,256,true,8,4,pixels()],
+            "icon_data":[1,1,3,false,8,3,[1,2,3]],
+            "image-data":["unexpected shape"], "vendor":{"data":[7,8]}
+        }}),
+    );
+    let mut result = None;
+    let measured = allocation_counter::measure(|| {
+        result = Some(parse("desktop.notifications", &record).unwrap());
+    });
+    let events = result.unwrap();
+    let [LakeEvent::Observation(observation)] = events.as_slice() else {
+        panic!("expected a notification")
+    };
+    let hints = &observation.payload["hints"];
+    assert_eq!(hints["image_data"]["pixel_bytes"], 16384);
+    assert_eq!(hints["icon_data"]["pixel_bytes"], 3);
+    assert_eq!(hints["image-data"], json!(["unexpected shape"]));
+    assert_eq!(hints["vendor"], json!({"data":[7,8]}));
+    let pixels = record["payload"]["hints"]["image_data"][6]
+        .as_array()
+        .unwrap();
+    let one_copy = std::mem::size_of_val(pixels.as_slice()) as u64;
+    assert!(
+        measured.bytes_max < one_copy,
+        "one copy {one_copy}, projection {measured:?}"
+    );
+}

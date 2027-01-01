@@ -16,44 +16,34 @@ pub enum CaptureProgram {
     Sinnix,
 }
 
-/// The hints that hold an image as raw pixels: `image-data`, and the two
-/// names earlier versions of the notification specification gave it.
-const IMAGE_HINTS: [&str; 3] = ["image-data", "image_data", "icon_data"];
-
-/// Replace each raw image hint, `(width, height, rowstride, has_alpha,
-/// bits_per_sample, channels, pixel bytes)`, by its description and the
-/// number of pixel bytes. A megabyte of pixels written as a JSON array of
-/// numbers is not something a reading's payload should hold: the stored
-/// record keeps them, at the reading's location. A hint of another shape is
-/// left as sent.
-pub fn describe_image_hints(hints: &mut Map<String, Value>) {
-    for name in IMAGE_HINTS {
-        let Some(Value::Array(image)) = hints.get(name) else {
-            continue;
-        };
-        let [
-            width,
-            height,
-            rowstride,
-            has_alpha,
-            bits_per_sample,
-            channels,
-            Value::Array(pixels),
-        ] = image.as_slice()
-        else {
-            continue;
-        };
-        let described = serde_json::json!({
-            "width": width,
-            "height": height,
-            "rowstride": rowstride,
-            "has_alpha": has_alpha,
-            "bits_per_sample": bits_per_sample,
-            "channels": channels,
-            "pixel_bytes": pixels.len(),
-        });
-        hints.insert(name.into(), described);
+/// Describe a notification image directly from its stored hint. Older
+/// senders use two other spellings. Leave unrelated hints and other shapes
+/// intact. The original source record retains the pixel bytes.
+pub fn image_description(name: &str, hint: &Value) -> Option<Value> {
+    if !matches!(name, "image-data" | "image_data" | "icon_data") {
+        return None;
     }
+    let [
+        width,
+        height,
+        rowstride,
+        has_alpha,
+        bits_per_sample,
+        channels,
+        Value::Array(pixels),
+    ] = hint.as_array()?.as_slice()
+    else {
+        return None;
+    };
+    Some(serde_json::json!({
+        "width": width,
+        "height": height,
+        "rowstride": rowstride,
+        "has_alpha": has_alpha,
+        "bits_per_sample": bits_per_sample,
+        "channels": channels,
+        "pixel_bytes": pixels.len(),
+    }))
 }
 
 /// A desktop notification was asked for (`org.freedesktop.Notifications.Notify`).

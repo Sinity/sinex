@@ -46,15 +46,45 @@ fn decode<T: DeserializeOwned>(lane: &str, payload: &Value) -> Result<T, RecordE
     T::deserialize(payload).record_with(|| format!("{lane} payload"))
 }
 
+/// Copy the fields that belong in the reading. Cloning the whole payload
+/// first would duplicate the decoded pixel array just to discard it.
+fn notification_payload(payload: &Value) -> Value {
+    use sinex_model::event_types::session::image_description;
+    let Some(fields) = payload.as_object() else {
+        return payload.clone();
+    };
+    let mut result = Map::with_capacity(fields.len());
+    for (key, value) in fields {
+        let field = match (key.as_str(), value) {
+            ("hints", Value::Object(hints)) => Value::Object(
+                hints
+                    .iter()
+                    .map(|(name, hint)| {
+                        let value = image_description(name, hint).unwrap_or_else(|| hint.clone());
+                        (name.clone(), value)
+                    })
+                    .collect(),
+            ),
+            _ => value.clone(),
+        };
+        result.insert(key.clone(), field);
+    }
+    Value::Object(result)
+}
+
 /// The events of one envelope record of `lane`.
-pub(super) fn events(envelope: &Envelope) -> Result<Vec<LakeEvent>, RecordError> {
+pub(super) fn events(envelope: &Envelope<'_>) -> Result<Vec<LakeEvent>, RecordError> {
     let lane = envelope.lane.as_str();
-    let payload = &envelope.payload;
+    let payload = envelope.payload;
     let at = envelope.observed_at;
     Ok(match lane {
         "clipboard" | "primary" | "notifications" | "mpris" | "a11y" | "idle-inhibitors"
         | "screen-frames" | "audio-devices" | "audio-topology" | "audio-index" | "netflow" => {
-            let mut payload = payload.clone();
+            let mut payload = if lane == "notifications" {
+                notification_payload(payload)
+            } else {
+                payload.clone()
+            };
             if matches!(lane, "clipboard" | "primary")
                 && let Some(fields) = payload.as_object_mut()
                 && fields
@@ -65,12 +95,6 @@ pub(super) fn events(envelope: &Envelope) -> Result<Vec<LakeEvent>, RecordError>
                 // PostgreSQL cannot store NUL in JSON strings. The original
                 // clipboard bytes are still available through the citation.
                 fields.remove("text");
-            }
-            if lane == "notifications"
-                && let Some(Value::Object(hints)) = payload.get_mut("hints")
-            {
-                // An image sent as raw pixels: the stored record keeps them.
-                sinex_model::event_types::session::describe_image_hints(hints);
             }
             vec![LakeEvent::Observation(LakeObservation {
                 observed_at: at,

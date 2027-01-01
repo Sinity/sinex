@@ -275,19 +275,22 @@ fn material_only(settings: &binding::Settings) -> Result<bool, String> {
 }
 
 /// The `sinnix-capture-v1` envelope around every record.
-struct Envelope {
+struct Envelope<'a> {
     lane: String,
     host: String,
     seq: u64,
     boot: Option<String>,
     session: Option<String>,
     observed_at: Timestamp,
-    payload: Value,
+    payload: &'a Value,
     /// The path of a file the record describes (a frame, an audio segment).
     raw_ref: Option<String>,
 }
 
-fn envelope(record: &Map<String, Value>, source: &LakeSource) -> Result<Envelope, RecordError> {
+fn envelope<'a>(
+    record: &'a Map<String, Value>,
+    source: &LakeSource,
+) -> Result<Envelope<'a>, RecordError> {
     match record.str("schema") {
         Some("sinnix-capture-v1") => {}
         other => {
@@ -327,10 +330,7 @@ fn envelope(record: &Map<String, Value>, source: &LakeSource) -> Result<Envelope
         boot: generation(record, "boot_id")?,
         session: generation(record, "session_id")?.or(generation(record, "session")?),
         observed_at: lanes::seconds(ts)?,
-        payload: record
-            .get("payload")
-            .cloned()
-            .record("envelope has no payload")?,
+        payload: record.get("payload").record("envelope has no payload")?,
         raw_ref: record.str("raw_ref").map(str::to_owned),
     })
 }
@@ -367,7 +367,7 @@ impl Parser for EnvelopeParser {
             || self
                 .lake_source
                 .material_only
-                .is_some_and(|rule| (rule.matches)(&envelope.payload))
+                .is_some_and(|rule| (rule.matches)(envelope.payload))
         {
             Vec::new()
         } else {

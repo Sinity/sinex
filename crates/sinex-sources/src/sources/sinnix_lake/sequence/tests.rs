@@ -1,7 +1,6 @@
 use super::*;
-use serde_json::json;
 
-fn record(host: &str, lane: &str, sequence: u64, boot: Option<&str>) -> Envelope {
+fn record(host: &str, lane: &str, sequence: u64, boot: Option<&str>) -> Envelope<'static> {
     Envelope {
         host: host.into(),
         lane: lane.into(),
@@ -9,7 +8,7 @@ fn record(host: &str, lane: &str, sequence: u64, boot: Option<&str>) -> Envelope
         boot: boot.map(str::to_owned),
         session: None,
         observed_at: Timestamp::from_unix_secs(sequence as i64).unwrap(),
-        payload: json!({}),
+        payload: &serde_json::Value::Null,
         raw_ref: None,
     }
 }

@@ -7,7 +7,7 @@ use sinex_model::bus::decode;
 use sinex_model::event_types::bus::{Attribution, BusBootstrap, BusMessage, NotificationReply};
 use sinex_model::event_types::session::{
     CaptureProgram, NotificationAction, NotificationClosed, NotificationShown, PlayerChanged,
-    describe_image_hints,
+    image_description,
 };
 use sinex_model::json::JsonExt;
 use sinex_model::{Event, EventPayload};
@@ -267,7 +267,11 @@ fn shown(
     );
     let (app, replaces, icon, summary, body, actions, mut hints, expire_timeout_ms): Notify =
         arguments(args)?;
-    describe_image_hints(&mut hints);
+    for (name, hint) in &mut hints {
+        if let Some(description) = image_description(name, hint) {
+            *hint = description;
+        }
+    }
     let mut extra = Map::new();
     if let Some((product, delivery)) = signals::notifications::signal_origin(
         hints
