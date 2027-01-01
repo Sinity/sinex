@@ -190,7 +190,7 @@ async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
     let grants = serde_json::from_value(json!({
         "node": {"kind_prefixes": [], "classes": [], "write": {
             "family": "sinex", "host": "test-host", "source_prefixes": ["machine.journald"],
-            "kind_prefixes": ["journal.entry","capture.gap"], "classes": ["open","guarded"]
+            "kind_prefixes": ["journal.entry","capture.gap"], "classes": ["guarded"]
         }}
     }))
     .unwrap();
@@ -249,7 +249,11 @@ async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
         rpc(
             &h.client,
             subject.clone(),
-            serde_json::to_vec(&ProducerHello::default()).unwrap(),
+            serde_json::to_vec(&ProducerHello {
+                class: sinex_model::Class::Guarded,
+                ..Default::default()
+            })
+            .unwrap(),
         )
         .await
         .unwrap();
@@ -262,9 +266,16 @@ async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
         status.value().unwrap()["capture_unavailable"],
         json!([{"producer":"node","source":"machine.journald","stream":"journald","reason":"capture requires journalctl"}])
     );
-    let journal = || async {
+    let cached = discovery::status(&context).unwrap();
+    h.api.source_status.lock().unwrap().discovery = Some(cached.into());
+    let journal = async |last_plan: bool| {
         let answer = h
-            .socket::<Value>("reader", "/v1/discover", "discover", json!({}))
+            .socket::<Value>(
+                "reader",
+                "/v1/discover",
+                "discover",
+                json!({"last_plan":last_plan}),
+            )
             .await;
         answer.value().unwrap()["inputs"]
             .as_array()
@@ -274,7 +285,8 @@ async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
             .unwrap()
             .clone()
     };
-    let row = journal().await;
+    let row = journal(false).await;
+    assert_eq!(journal(true).await["reason"], "capture requires journalctl");
     assert_eq!(row["availability"], json!({"unavailable":"failed"}));
     assert_eq!(row["reason"], "capture requires journalctl");
     let send = async |body: Value| {
@@ -289,7 +301,7 @@ async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
         ("journald", "journald", "/private/path"),
     ] {
         send(json!({"unavailable":[{"format":format,"stream":stream,"missing":[missing]}]})).await;
-        assert_eq!(journal().await["reason"], "capture requires journalctl");
+        assert_eq!(journal(true).await["reason"], "capture requires journalctl");
     }
     let previous = h.api.source_status.lock().unwrap().capture.clone();
     h.api
@@ -300,8 +312,8 @@ async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
         .get_mut("node")
         .unwrap()
         .0 -= Duration::from_secs(151);
-    assert_eq!(journal().await["availability"], "producer_reported");
+    assert_eq!(journal(true).await["availability"], "producer_reported");
     h.api.source_status.lock().unwrap().capture = previous;
     send(json!({"unavailable":[]})).await;
-    assert_eq!(journal().await["availability"], "producer_reported");
+    assert_eq!(journal(true).await["availability"], "producer_reported");
 }

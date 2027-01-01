@@ -1317,7 +1317,8 @@ impl Requests {
             else {
                 return;
             };
-            let source = (format.specs)()[0].name;
+            let spec = (format.specs)()[0];
+            let source = spec.name;
             let Some(stream) = format
                 .discovery
                 .streams
@@ -1327,6 +1328,7 @@ impl Requests {
                 return;
             };
             if !write_access::matches(&write.source_prefixes, source)
+                || !write.classes.contains(&spec.class)
                 || report.missing.iter().any(|name| {
                     !format.discovery.capabilities.contains(&name.as_str())
                         && !stream.capabilities.contains(&name.as_str())

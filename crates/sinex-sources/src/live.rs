@@ -661,7 +661,20 @@ where
             continue;
         }
         if session.is_none() {
-            let hello = declaration(lives.iter().map(|live| live.source.as_ref()), context)?;
+            let mut hello = declaration(lives.iter().map(|live| live.source.as_ref()), context)?;
+            // When no program can start, use the planned sources' class.
+            // A guarded-only credential cannot declare an empty open producer.
+            if lives.is_empty()
+                && let Some(class) = captures
+                    .status
+                    .unavailable
+                    .iter()
+                    .filter_map(|report| sources::format(&report.format))
+                    .map(|format| (format.specs)()[0].class)
+                    .max()
+            {
+                hello.class = class;
+            }
             let setup = async {
                 let connected = connection.connect(&hello, store).await?;
                 let state = positions.to_owned();
