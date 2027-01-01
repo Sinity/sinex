@@ -208,3 +208,78 @@ async fn requests_planned_at_one_position_commit_only_the_winning_step(
     assert_eq!(events.len(), 1);
     assert_eq!(committed.reply, serde_json::json!(events));
 }
+
+#[devkit::test]
+async fn revocation_during_receipt_write_rolls_back_events_and_retry_succeeds(
+    db: devkit::pg::TestDatabase,
+) {
+    let url = db.url(None);
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    let [batch] = batches(&mut conn, ["late-receipt"]).await;
+    let (handle, queues) = channels();
+    let writer = tokio::spawn(run(
+        url.clone(),
+        AdmissionContext::connect(&url).await.unwrap(),
+        queues,
+        Arc::new(sinex_store::NoDerivations),
+        None,
+    ));
+    let accepted = handle
+        .begin_request(
+            "agent".into(),
+            "receipt".into(),
+            "agent".into(),
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    let send = |check| {
+        handle.submit_request(
+            Priority::Live,
+            Some(batch.clone()),
+            RequestStep {
+                request: StepRequest::Accepted(accepted.operation),
+                index: 0,
+                response: Arc::new(|_| Ok(serde_json::json!({"saved":true}))),
+            },
+            check,
+            None,
+        )
+    };
+    let unlock = crate::material_access::sealing::Unlock::new(
+        sinex_sealing::Identity::generate(),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let checked = unlock.clone();
+    let outcome = interrupt_write(
+        &mut conn,
+        "LOCK TABLE core.operations IN SHARE MODE",
+        send(Arc::new(move || checked.check())),
+        || unlock.revoke(),
+    )
+    .await;
+    assert!(matches!(outcome, Err(WriteError::Refused(_))));
+    assert!(
+        sinex_store::requests::step(&mut conn, accepted.operation, 0)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core.events")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(send(Arc::new(|| Ok(()))).await.unwrap().outcome.admitted, 1);
+    assert!(
+        sinex_store::requests::step(&mut conn, accepted.operation, 0)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    drop(handle);
+    writer.await.unwrap().unwrap();
+}

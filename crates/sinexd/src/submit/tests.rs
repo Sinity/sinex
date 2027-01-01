@@ -838,3 +838,60 @@ async fn abandoned_submission_cancels_owned_file_preparation() {
     let error = result.await.unwrap().unwrap_err();
     assert_eq!(error, "submission cancelled");
 }
+
+#[devkit::test]
+async fn partial_owned_file_preparation_closes_every_incoming_file(db: devkit::pg::TestDatabase) {
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(&dir.path().join("store")).unwrap();
+    let mut acquired = acquisition("partial-files");
+    let files = &mut acquired.material.as_mut().unwrap().owned_files;
+    for name in ["first", "second", "absent"] {
+        let path = dir.path().join(name);
+        if name != "absent" {
+            std::fs::write(&path, name).unwrap();
+        }
+        files.push(drivers::OwnedFile {
+            inputs: Default::default(),
+            path,
+            blob: blobs
+                .prepare_seekable(std::io::Cursor::new(name.as_bytes()))
+                .unwrap()
+                .hash()
+                .to_string(),
+        });
+    }
+    let incoming = blobs.root().canonicalize().unwrap().join("incoming");
+    let count = || {
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .filter(|p| p.starts_with(&incoming))
+            .count()
+    };
+    let owner = materials(blobs.clone());
+    let failure = drivers::prepare(
+        &forecast::REQUEST.source(),
+        "partial-files",
+        RunId::new(),
+        acquired,
+        Value::Null,
+        &owner.sink(Arc::new(|| Ok(()))),
+        Limits::default(),
+    )
+    .err()
+    .unwrap();
+    assert!(failure.to_string().contains("absent"), "{failure}");
+    assert_eq!(count(), 3);
+    drop(owner);
+    assert_eq!(count(), 0);
+    let mut reader = <PgConnection as sqlx::Connection>::connect(&db.url(None))
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core.blob_extents")
+            .fetch_one(&mut reader)
+            .await
+            .unwrap(),
+        0
+    );
+}

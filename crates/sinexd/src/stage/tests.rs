@@ -42,11 +42,12 @@ fn unparsed_capture_refuses_a_replaced_file_and_accepts_retry() {
     std::fs::write(&replaced, b"other file").unwrap();
     std::fs::rename(replaced, &path).unwrap();
 
-    let error = prepare_unparsed_file(&blobs, &path, &input).unwrap_err();
+    let error = prepare_unparsed_file(&blobs.preparations(), &path, &input).unwrap_err();
     assert!(error.to_string().contains("file changed during capture"));
 
     let retry = InputFile::open(&path).unwrap();
-    let (blob, length, observation) = prepare_unparsed_file(&blobs, &path, &retry).unwrap();
+    let (blob, length, observation) =
+        prepare_unparsed_file(&blobs.preparations(), &path, &retry).unwrap();
     assert_eq!(blob, blobs.put(b"other file").unwrap());
     assert_eq!(length, 10);
     assert!(drivers::same_file(
@@ -560,8 +561,42 @@ async fn frozen_sqlite_resume_keeps_the_image_before_rows_commit(db: devkit::pg:
         )
         .await
         .unwrap();
-    let before = &stopped.inventory.files[0];
+    // A pre-existing stop must not publish the image. Interrupt the next
+    // attempt at the event write, after the image commits in its own transaction.
+    assert!(stopped.inventory.files[0].material.is_none());
+    assert!(!stopped.inventory.files[0].finished());
+    running.send(false).unwrap();
+    let mut observer = <PgConnection as sqlx::Connection>::connect(&db.url(None))
+        .await
+        .unwrap();
+    let interrupted = crate::writer::tests::interrupt_write(
+        &mut observer,
+        "LOCK TABLE core.events IN SHARE MODE",
+        stage.resume(
+            operation,
+            &request,
+            request.plan().unwrap(),
+            tokio::sync::oneshot::channel().0,
+        ),
+        || running.send(true).unwrap(),
+    )
+    .await
+    .unwrap();
+    let before = &interrupted.inventory.files[0];
     let material = before.material.unwrap();
+    let saved = sinex_store::stages::show(&mut observer, operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.inventory.inventory.files[0].material, Some(material));
+    assert!(saved.inventory.checkpoints.is_empty());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core.events")
+            .fetch_one(&mut observer)
+            .await
+            .unwrap(),
+        0
+    );
     assert!(!before.finished());
     running.send(false).unwrap();
     // Matching file size and parser do not authorize a different image.

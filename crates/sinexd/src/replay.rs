@@ -301,7 +301,13 @@ pub(crate) async fn run(
     if !o.compare && starting {
         crate::request_deadline::finish_read(read_conn).await?;
         writer
-            .record_replay(operation, o.actor.clone(), saved_scope.clone(), vec![])
+            .record_replay(
+                operation,
+                o.actor.clone(),
+                saved_scope.clone(),
+                vec![],
+                o.unlock.clone(),
+            )
             .await?;
     }
     let mut report = Report {
@@ -329,6 +335,7 @@ pub(crate) async fn run(
                             o.actor.clone(),
                             saved_scope.clone(),
                             refusals.clone(),
+                            o.unlock.clone(),
                         )
                         .await?;
                 }

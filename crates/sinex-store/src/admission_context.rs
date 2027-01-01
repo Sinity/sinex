@@ -247,7 +247,16 @@ impl AdmissionTransaction<'_> {
         Ok(())
     }
 
-    pub async fn commit(mut self) -> Result<()> {
+    pub async fn commit(self) -> Result<()> {
+        self.commit_checked(|| Ok(())).await
+    }
+
+    /// Check cancellation after all fallible side writes and extent sync. Once
+    /// SQL COMMIT is sent, finish ownership and acknowledgment even on disconnect.
+    pub async fn commit_checked<E: From<crate::Error>>(
+        mut self,
+        check: impl FnOnce() -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
         // Adding or reviving stored bytes takes a commit position, so a backup
         // snapshot that matches its hold's position holds the same blobs.
         if !self.required_blobs.is_empty() && !self.positioned {
@@ -269,6 +278,7 @@ impl AdmissionTransaction<'_> {
         } else {
             None
         };
+        check()?;
         self.held.before_commit(&self.hold_changes);
         if let Err(error) = self
             .transaction
@@ -278,7 +288,7 @@ impl AdmissionTransaction<'_> {
             .await
         {
             self.held.not_committed(&self.hold_changes);
-            return Err(error.into());
+            return Err(crate::Error::from(error).into());
         }
         self.held.after_commit(&self.hold_changes);
         self.committed = true;

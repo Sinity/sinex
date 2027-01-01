@@ -82,7 +82,8 @@ async fn a_later_prepared_batch_refusal_rolls_back_the_entire_replay_range(
     if let RecordOutcome::Events { events, .. } = &mut refused.records[0] {
         events[0].payload["command"] = serde_json::json!("nul\u{0}");
     }
-    let request = sequence(vec![early, refused]);
+    let request = sequence(vec![early.clone(), refused]);
+    let root = request.root;
     let operation = request.operation;
     handle
         .record_replay(
@@ -90,6 +91,7 @@ async fn a_later_prepared_batch_refusal_rolls_back_the_entire_replay_range(
             request.actor.clone(),
             serde_json::json!({}),
             vec![],
+            None,
         )
         .await
         .unwrap();
@@ -116,8 +118,87 @@ async fn a_later_prepared_batch_refusal_rolls_back_the_entire_replay_range(
         .unwrap(),
         0
     );
+    // A valid range reaches the event write with the sequence receipt
+    // already in its transaction. The unlock can expire during that await.
+    let replay = |check| {
+        handle.replay(ReplaySequence {
+            operation,
+            root,
+            check,
+            ..sequence(vec![early.clone()])
+        })
+    };
+    let unlock = crate::material_access::sealing::Unlock::new(
+        sinex_sealing::Identity::generate(),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let checked = unlock.clone();
+    let cancelled = interrupt_write(
+        &mut connection,
+        "LOCK TABLE core.events IN SHARE MODE",
+        replay(Arc::new(move || checked.check())),
+        || unlock.revoke(),
+    )
+    .await;
+    assert!(matches!(cancelled, Err(WriteError::Refused(_))));
+    assert!(sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT FROM core.events) AND NOT EXISTS(SELECT FROM core.replayed_sequences)").fetch_one(&mut connection).await.unwrap());
+    let (retried, _) = replay(Arc::new(|| Ok(()))).await.unwrap();
+    assert_eq!(retried[0].admitted, 1);
     assert_eq!(
         handle.submit(Priority::Live, live).await.unwrap().admitted,
+        1
+    );
+    drop(handle);
+    writer.await.unwrap().unwrap();
+}
+
+#[devkit::test]
+async fn revocation_during_replay_refusal_rolls_back_its_operation(db: devkit::pg::TestDatabase) {
+    let url = db.url(None);
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    let (handle, queues) = channels();
+    let writer = tokio::spawn(run(
+        url.clone(),
+        AdmissionContext::connect(&url).await.unwrap(),
+        queues,
+        Arc::new(sinex_store::NoDerivations),
+        None,
+    ));
+    let operation = OperationId::new();
+    let record = |unlock| {
+        handle.record_replay(
+            operation,
+            "operator".into(),
+            serde_json::json!({}),
+            vec![serde_json::json!({"material":operation.0,"reason":"parser_unavailable"})],
+            unlock,
+        )
+    };
+    let unlock = crate::material_access::sealing::Unlock::new(
+        sinex_sealing::Identity::generate(),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let result = interrupt_write(
+        &mut conn,
+        "LOCK TABLE core.replay_refusals IN SHARE MODE",
+        record(Some(unlock.clone())),
+        || unlock.revoke(),
+    )
+    .await;
+    assert!(matches!(result, Err(WriteError::Refused(_))));
+    let empty: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM core.replay_refusals) AND NOT EXISTS(SELECT FROM core.operations WHERE id=$1)").bind(operation.0).fetch_one(&mut conn).await.unwrap();
+    assert!(empty);
+    record(None).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM core.replay_refusals WHERE operation_id=$1"
+        )
+        .bind(operation.0)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap(),
         1
     );
     drop(handle);

@@ -284,6 +284,7 @@ async fn segment_copy_keeps_holes_and_the_hold_state_while_the_writer_advances(
         inventory.files[0].material = Some(id);
         writer
             .stage(crate::writer::StageWrite::Progress {
+                check: std::sync::Arc::new(|| Ok(())),
                 operation: stage,
                 inventory,
                 unparsed: Some(Box::new(sinex_store::stages::Unparsed {

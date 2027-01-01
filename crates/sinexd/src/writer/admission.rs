@@ -263,10 +263,10 @@ async fn admit_attempt(
     store: Option<&Blobs>,
 ) -> Result<Attempt, WriteError> {
     let batch = admit.batch();
-    let check = &*admit.check;
+    let check = || (admit.check)().map_err(|error| WriteError::Refused(error.to_string()));
     let unavailable = |e: &dyn std::fmt::Display| WriteError::Unavailable(e.to_string());
     let checks_started = std::time::Instant::now();
-    check().map_err(|error| WriteError::Refused(error.to_string()))?;
+    check()?;
     let names: Vec<String> = batch
         .into_iter()
         .flat_map(Batch::stored_bytes)
@@ -324,7 +324,7 @@ async fn admit_attempt(
                     serde_json::from_value(recorded).map_err(|error| {
                         WriteError::Internal(format!("committed request outcome: {error}"))
                     })?;
-                tx.commit().await?;
+                tx.commit_checked(check).await?;
                 return Ok(Attempt::Committed(Admitted {
                     outcome: recorded.outcome(),
                     reply: Some(recorded.reply),
@@ -349,13 +349,7 @@ async fn admit_attempt(
             }
         },
     };
-    let saved = async {
-        let reply = save_side_write(&mut tx, side_write, &mut outcome, keys).await?;
-        check().map_err(|error| WriteError::Refused(error.to_string()))?;
-        Ok(reply)
-    }
-    .await;
-    let reply = match saved {
+    let reply = match save_side_write(&mut tx, side_write, &mut outcome, keys).await {
         Ok(reply) => reply,
         Err(error) => {
             tx.rollback().await?;
@@ -363,7 +357,7 @@ async fn admit_attempt(
         }
     };
     let started = Instant::now();
-    tx.commit().await?;
+    tx.commit_checked(check).await?;
     outcome.timings.insert("commit", started.elapsed());
     outcome.timings.insert("checks", checks_time);
     outcome.timings.insert("begin", begin_time);

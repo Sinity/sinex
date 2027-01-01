@@ -43,7 +43,7 @@ impl MaterialSink for Sink {
 
 #[derive(Clone)]
 pub(crate) struct MaterialAccess {
-    plain: Sink,
+    plain: Arc<sinex_store::blobs::Preparations>,
     class: Class,
     sealing: Option<Arc<SealingSink>>,
     unlock: Option<Unlock>,
@@ -61,7 +61,7 @@ impl MaterialAccess {
             None
         };
         Ok(Self {
-            plain: Sink(blobs),
+            plain: Arc::new(blobs.preparations()),
             class,
             sealing,
             unlock: access.unlock.cloned(),
@@ -122,9 +122,9 @@ impl MaterialAccess {
         match &self.sealing {
             Some(sealing) => sealing.put_validated_reader(reader, validate),
             None => {
-                let prepared = self.plain.0.prepare_seekable(reader)?;
+                let prepared = self.plain.store.prepare_seekable(reader)?;
                 validate()?;
-                Ok(self.plain.0.put_prepared(prepared)?)
+                Ok(self.plain.put_prepared(prepared)?)
             }
         }
     }
@@ -142,7 +142,7 @@ impl MaterialAccess {
         match &self.sealing {
             Some(sealing) => {
                 let key = sealing.key(&located.name())?;
-                Ok(Input::Seekable(Box::new(self.plain.0.read_sealed(
+                Ok(Input::Seekable(Box::new(self.plain.store.read_sealed(
                     located,
                     Some(length),
                     &key,
@@ -150,7 +150,7 @@ impl MaterialAccess {
                     move || check().map_err(Into::into),
                 )?)))
             }
-            None => Ok(Input::Sequential(Box::new(self.plain.0.read_plain(
+            None => Ok(Input::Sequential(Box::new(self.plain.store.read_plain(
                 located,
                 Some(length),
                 move || check().map_err(Into::into),
@@ -173,10 +173,11 @@ impl MaterialAccess {
         &self,
         check: crate::writer::AdmissionCheck,
     ) -> crate::writer::AdmissionCheck {
-        let unlock = self.unlock.clone();
+        // The queued check shares the preparation even when the caller disconnects.
+        let material = self.clone();
         Arc::new(move || {
             check()?;
-            unlock.as_ref().map_or(Ok(()), Unlock::check)
+            material.check()
         })
     }
     pub(crate) async fn reopen(
@@ -187,7 +188,7 @@ impl MaterialAccess {
     ) -> Result<Option<MaterialId>> {
         let stored = reopen_stored(
             conn,
-            &self.plain.0,
+            &self.plain.store,
             source,
             acquired,
             self.sealing.as_deref(),
@@ -233,7 +234,7 @@ impl MaterialAccess {
                 records: Some(_),
                 ..
             }) = &material.stored
-            && self.plain.0.locate(conn, name).await?.is_sealed()
+            && self.plain.store.locate(conn, name).await?.is_sealed()
         {
             let unlock = self
                 .unlock

@@ -504,6 +504,30 @@ async fn source_content_refusals_keep_material_failures_and_advance_the_cursor(
             .unwrap();
     assert_eq!(positions, 0);
     assert!(blobs.contains(&mut reader, &owned_blob).await.unwrap());
+    let unlock = crate::material_access::sealing::Unlock::new(
+        sinex_sealing::Identity::generate(),
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let checked = unlock.clone();
+    let cancelled = interrupt_write(
+        &mut reader,
+        "LOCK TABLE core.blob_extents IN SHARE MODE",
+        handle.submit_source(
+            Priority::Live,
+            bad.clone(),
+            Arc::new(move || checked.check()),
+            None,
+        ),
+        || unlock.revoke(),
+    )
+    .await;
+    assert!(matches!(cancelled, Err(WriteError::Refused(_))));
+    let empty: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM raw.positions) AND NOT EXISTS(SELECT FROM raw.failures) AND NOT EXISTS(SELECT FROM core.events) AND NOT EXISTS(SELECT FROM core.blob_extents)").fetch_one(&mut reader).await.unwrap();
+    assert!(
+        empty,
+        "a revoked refusal cannot publish a cursor or its material"
+    );
     let outcome = handle
         .submit_source(Priority::Live, bad, Arc::new(|| Ok(())), None)
         .await
@@ -1013,4 +1037,166 @@ async fn failed_export_releases_only_its_fresh_hold(db: devkit::pg::TestDatabase
             .released_at
             .is_none()
     );
+}
+
+/// Block the actual side write, leaving preceding reads and admission free.
+pub(crate) async fn interrupt_write<T>(
+    conn: &mut PgConnection,
+    lock: &'static str,
+    write: impl std::future::Future<Output = T>,
+    interrupt: impl FnOnce(),
+) -> T {
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query(lock).execute(&mut *tx).await.unwrap();
+    let blocked = async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))"
+            ).fetch_one(&mut *tx).await.unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        interrupt();
+        tx.rollback().await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(write, blocked).0
+    })
+    .await
+    .expect("writer did not reach the locked side write")
+}
+
+#[devkit::test]
+async fn cancelled_stage_sync_stays_private_across_an_unrelated_commit(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_model::stage::{File, FileReading, Inventory};
+    let url = db.url(None);
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(dir.path()).unwrap();
+    let (handle, queues) = channels();
+    let writer = tokio::spawn(run(
+        url.clone(),
+        AdmissionContext::connect(&url).await.unwrap(),
+        queues,
+        Arc::new(sinex_store::NoDerivations),
+        Some(blobs.clone()),
+    ));
+    let inventory = |tag: &str, material| Inventory {
+        files: vec![File {
+            path: tag.into(),
+            container: None,
+            size: Some(tag.len() as u64),
+            reading: FileReading::Unparsed { candidates: vec![] },
+            members: vec![],
+            products: Default::default(),
+            material,
+        }],
+    };
+    let begin = |tag: &str, operation| {
+        handle.stage(StageWrite::Begin {
+            operation,
+            actor: "operator".into(),
+            scope: serde_json::json!({"items":[{"path":tag}]}),
+            inventory: inventory(tag, None),
+        })
+    };
+    let progress = |tag: &str, operation, id, blob: String, check| {
+        handle.stage(StageWrite::Progress {
+            operation,
+            check,
+            inventory: inventory(tag, Some(id)),
+            unparsed: Some(Box::new(sinex_store::stages::Unparsed {
+                id,
+                binding: tag.into(),
+                input: sinex_model::InputRef {
+                    kind: "file".into(),
+                    locator: tag.into(),
+                    host: "test".into(),
+                },
+                observation: Default::default(),
+                blob,
+                length: tag.len() as u64,
+                manifest: Default::default(),
+            })),
+        })
+    };
+    let a = OperationId::new();
+    let id = MaterialId::new();
+    begin("first", a).await.unwrap();
+    let owner = blobs.preparations();
+    let name = owner
+        .put_prepared(
+            blobs
+                .prepare_seekable(std::io::Cursor::new(b"first"))
+                .unwrap(),
+        )
+        .unwrap();
+    let (stop, requested) = watch::channel(false);
+    let check: AdmissionCheck = Arc::new(move || {
+        if *requested.borrow() {
+            Err(Error::refused("stopped stage"))
+        } else {
+            Ok(())
+        }
+    });
+    let result = interrupt_write(
+        &mut conn,
+        "LOCK TABLE core.blob_extents IN SHARE MODE",
+        progress("first", a, id, name.clone(), check),
+        || stop.send(true).unwrap(),
+    )
+    .await;
+    assert!(
+        matches!(result,Err(WriteError::Refused(message)) if message.contains("stopped stage"))
+    );
+    drop(owner);
+    let saved = sinex_store::stages::show(&mut conn, a)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.inventory.inventory.files[0].material.is_none());
+    let empty: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM raw.materials) AND NOT EXISTS(SELECT FROM core.blob_extents) AND NOT EXISTS(SELECT FROM core.blob_segments)").fetch_one(&mut conn).await.unwrap();
+    assert!(empty);
+
+    let b = OperationId::new();
+    begin("second", b).await.unwrap();
+    let other = blobs.put(b"second").unwrap();
+    progress(
+        "second",
+        b,
+        MaterialId::new(),
+        other.clone(),
+        Arc::new(|| Ok(())),
+    )
+    .await
+    .unwrap();
+    let published: Vec<String> = sqlx::query_scalar("SELECT hash FROM core.blob_extents")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(published, vec![other]);
+    let end = std::fs::metadata(dir.path().join("segments/current.hb"))
+        .unwrap()
+        .len();
+    progress("first", a, id, name.clone(), Arc::new(|| Ok(())))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(dir.path().join("segments/current.hb"))
+            .unwrap()
+            .len(),
+        end
+    );
+    assert_eq!(
+        blobs
+            .read(&blobs.locate(&mut conn, &name).await.unwrap())
+            .unwrap(),
+        b"first"
+    );
+    drop(handle);
+    writer.await.unwrap().unwrap();
 }

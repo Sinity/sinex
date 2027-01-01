@@ -194,6 +194,7 @@ enum WriterJob {
         actor: String,
         scope: Value,
         refusals: Vec<Value>,
+        unlock: Option<crate::material_access::sealing::Unlock>,
         reply: Reply<()>,
     },
     Stage(StageWrite, Reply<()>),
@@ -230,6 +231,7 @@ pub(crate) enum StageWrite {
         operation: OperationId,
         inventory: sinex_model::stage::Inventory,
         unparsed: Option<Box<sinex_store::stages::Unparsed>>,
+        check: AdmissionCheck,
     },
     /// A stage that stopped early is being resumed: it has no result again.
     Reopen { operation: OperationId },
@@ -490,12 +492,14 @@ impl WriterHandle {
         actor: String,
         scope: Value,
         refusals: Vec<Value>,
+        unlock: Option<crate::material_access::sealing::Unlock>,
     ) -> Result<(), WriteError> {
         self.ask(Priority::Derived, |reply| WriterJob::RecordReplay {
             operation,
             actor,
             scope,
             refusals,
+            unlock,
             reply,
         })
         .await
@@ -851,11 +855,30 @@ pub(crate) async fn run_notifying(
                 actor,
                 scope,
                 refusals,
+                unlock,
                 reply,
             } => {
                 answer!(
                     reply,
-                    record_replay(&mut connection, operation, &actor, &scope, &refusals).await
+                    record_replay(
+                        &mut connection,
+                        operation,
+                        &actor,
+                        &scope,
+                        &refusals,
+                        || {
+                            if reply.is_closed() {
+                                return Err(WriteError::Refused(
+                                    "replay was cancelled before commit".into(),
+                                ));
+                            }
+                            unlock.as_ref().map_or(Ok(()), |key| {
+                                key.check()
+                                    .map_err(|error| WriteError::Refused(error.to_string()))
+                            })
+                        }
+                    )
+                    .await
                 );
             }
             WriterJob::Lifecycle {
@@ -948,7 +971,7 @@ pub(crate) async fn run_notifying(
                 answer!(reply, result);
             }
             WriterJob::Stage(write, reply) => {
-                answer!(reply, stage_write(&mut connection, write).await);
+                answer!(reply, stage_write(&mut connection, write, &reply).await);
             }
         }
     }
@@ -1109,7 +1132,9 @@ async fn replay_sequence(
         // A refused replacement keeps its authorised scope, so another parse
         // cannot reuse that operation. Event changes still commit together.
         replay::begin(&mut scope_tx, sequence.operation, &sequence.actor, scope).await?;
-        scope_tx.commit().await?;
+        scope_tx
+            .commit_checked(|| (sequence.check)().map_err(|e| refuse(&e)))
+            .await?;
     }
     let mut tx = connection.begin().await?;
     if let ReplayMode::Producer { ingress, .. } = &sequence.mode {
@@ -1211,11 +1236,11 @@ async fn replay_sequence(
     if matches!(sequence.mode, ReplayMode::Compare(_)) {
         tx.rollback().await?;
     } else {
-        (sequence.check)().map_err(|e| refuse(&e))?;
         if !matches!(sequence.mode, ReplayMode::Apply) {
             replay::claim_sequence(&mut tx, sequence.operation, sequence.root).await?;
         }
-        tx.commit().await?;
+        tx.commit_checked(|| (sequence.check)().map_err(|e| refuse(&e)))
+            .await?;
     }
     let held = started.elapsed();
     if let Some(first) = outcomes.first_mut() {
@@ -1238,10 +1263,12 @@ async fn record_replay(
     actor: &str,
     scope: &Value,
     refusals: &[Value],
+    check: impl FnOnce() -> Result<(), WriteError>,
 ) -> Result<(), WriteError> {
     let mut tx = connection.begin().await?;
     replay::begin(&mut tx, operation, actor, scope).await?;
     replay::record_refusals(&mut tx, operation, refusals).await?;
+    check()?;
     tx.commit().await?;
     Ok(())
 }
@@ -1249,6 +1276,7 @@ async fn record_replay(
 async fn stage_write(
     connection: &mut AdmissionContext,
     write: StageWrite,
+    reply: &Reply<()>,
 ) -> Result<(), WriteError> {
     use sinex_store::stages;
     let mut tx = connection.begin().await?;
@@ -1263,6 +1291,7 @@ async fn stage_write(
             operation,
             inventory,
             unparsed,
+            ..
         } => {
             async {
                 if let Some(unparsed) = unparsed {
@@ -1292,7 +1321,18 @@ async fn stage_write(
         }
     };
     match written {
-        Ok(()) => tx.commit().await?,
+        Ok(()) => {
+            tx.commit_checked(|| {
+                if let StageWrite::Progress { check, .. } = &write {
+                    if reply.is_closed() {
+                        return Err(WriteError::Refused("stage stopped before commit".into()));
+                    }
+                    check().map_err(|e| WriteError::Refused(e.to_string()))?;
+                }
+                Ok::<_, WriteError>(())
+            })
+            .await?
+        }
         Err(error) => {
             tx.rollback().await?;
             return Err(WriteError::from(error));
@@ -1509,7 +1549,7 @@ async fn lifecycle_end(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 // A failed punch stays marked in PostgreSQL and the next reopen retries it.
 fn tracing_punch_error(error: &sinex_store::Error) {

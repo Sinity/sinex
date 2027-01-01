@@ -187,7 +187,9 @@ impl Blobs {
                             crate::Error::Invalid("chunk length exceeds address space".into())
                         })
                     })?;
-                    if prepared.kind() != &Kind::Plain || prepared.decoded_len() != length {
+                    if prepared.bytes.kind() != &Kind::Plain
+                        || prepared.bytes.decoded_len() != length
+                    {
                         return Err(crate::Error::Invalid(
                             "repeated blob name has a different length or sealing key reference"
                                 .into(),

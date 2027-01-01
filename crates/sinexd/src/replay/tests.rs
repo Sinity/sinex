@@ -25,7 +25,7 @@ impl SequenceReader {
     ) -> Result<Read> {
         if !compare {
             writer
-                .record_replay(self.operation, actor.clone(), scope, vec![])
+                .record_replay(self.operation, actor.clone(), scope, vec![], None)
                 .await?;
         }
         self.prepare(conn, None)

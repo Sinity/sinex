@@ -170,7 +170,7 @@ async fn paired(db: devkit::pg::TestDatabase, part: Part) {
     } = reader.prepare(&mut context.read_conn, None).await.unwrap();
     let writer = &context.writer;
     writer
-        .record_replay(operation, "t".into(), saved, vec![])
+        .record_replay(operation, "t".into(), saved, vec![], None)
         .await
         .unwrap();
     let (send, wait) = oneshot::channel();

@@ -109,7 +109,7 @@ impl State {
             if !found.contains_key(hash)
                 && let Some(value) = self.prepared.get(hash)
             {
-                found.insert(*hash, Part::Prepared(value.try_clone()?));
+                found.insert(*hash, Part::Prepared(value.bytes.try_clone()?));
             }
         }
         for located in self

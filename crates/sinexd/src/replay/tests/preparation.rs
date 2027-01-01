@@ -365,7 +365,7 @@ async fn start_replay(
     let next = batches.range().end.unwrap();
     context
         .writer
-        .record_replay(operation, "t".into(), scope, vec![])
+        .record_replay(operation, "t".into(), scope, vec![], None)
         .await
         .unwrap();
     let (results, diff) = context

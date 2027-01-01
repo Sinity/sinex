@@ -32,7 +32,7 @@ use hashed_blobs::{Extent, Hash, Kind, Preparation, Prepared, SegmentWriter, Syn
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 mod compact;
 pub use compact::compact_segment;
 mod database;
@@ -87,12 +87,53 @@ struct PendingChunk {
     hash: Hash,
     held: Option<Located>,
 }
+/// Only unsynced files can be abandoned. Once sync takes the bytes, segment
+/// ownership and the committed boundary govern retry and recovery.
+struct Incoming {
+    bytes: Prepared,
+    // None for bytes held by a producer independently of this capture.
+    owner: Option<Weak<Claim>>,
+}
+
+struct Claim {
+    store: Blobs,
+    hash: Hash,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.store.state()
+            && let Some(owner) = state
+                .prepared
+                .get(&self.hash)
+                .and_then(|file| file.owner.as_ref())
+            && std::ptr::eq(owner.as_ptr(), self)
+        {
+            state.prepared.remove(&self.hash);
+        }
+    }
+}
+
+/// Keep this capture's incoming files until admission takes them or the
+/// capture is abandoned. Independent captures may hold the same file.
+pub struct Preparations {
+    pub store: Blobs,
+    claims: Mutex<Vec<Arc<Claim>>>,
+}
+
+impl Preparations {
+    pub fn put_prepared(&self, prepared: Prepared) -> Result<String> {
+        let mut claims = self.claims.lock().map_err(claim_lock_error)?;
+        self.store.register_prepared(prepared, Some(&mut claims))
+    }
+}
+
 #[derive(Default)]
 struct State {
     writer: Option<SegmentWriter>,
     /// Held while `writer` exists; see [`Blobs::lock_writer`].
     writer_lock: Option<std::fs::File>,
-    prepared: BTreeMap<Hash, Prepared>,
+    prepared: BTreeMap<Hash, Incoming>,
     /// Only chunk lists not yet recorded by an admission.
     unrecorded_chunk_lists: BTreeMap<Hash, Vec<PendingChunk>>,
     groups: Vec<Arc<SyncedGroup>>,
@@ -249,7 +290,22 @@ impl Blobs {
     fn preparation(&self) -> Result<Preparation> {
         Ok(Preparation::new(self.root().join("incoming"))?)
     }
+    pub fn preparations(&self) -> Preparations {
+        Preparations {
+            store: self.clone(),
+            claims: Mutex::default(),
+        }
+    }
+
     fn prepare(&self, prepared: Prepared) -> Result<String> {
+        self.register_prepared(prepared, None)
+    }
+
+    fn register_prepared(
+        &self,
+        prepared: Prepared,
+        claims: Option<&mut Vec<Arc<Claim>>>,
+    ) -> Result<String> {
         let hash = prepared.hash();
         let mut state = self.state()?;
         if state.unrecorded_chunk_lists.contains_key(&hash) {
@@ -262,7 +318,7 @@ impl Blobs {
                 state
                     .prepared
                     .get(&hash)
-                    .map(|value| (value.decoded_len(), value.kind().clone()))
+                    .map(|file| (file.bytes.decoded_len(), file.bytes.kind().clone()))
             });
         if let Some((length, kind)) = known {
             if length != prepared.decoded_len() || &kind != prepared.kind() {
@@ -271,7 +327,31 @@ impl Blobs {
                 ));
             }
         } else {
-            state.prepared.insert(hash, prepared);
+            state.prepared.insert(
+                hash,
+                Incoming {
+                    bytes: prepared,
+                    owner: claims.is_some().then(Weak::new),
+                },
+            );
+        }
+        if let Some(file) = state.prepared.get_mut(&hash) {
+            if let Some(claims) = claims {
+                if let Some(owner) = &mut file.owner {
+                    // The last holder can be dropping while waiting for this lock.
+                    let claim = owner.upgrade().unwrap_or_else(|| {
+                        let claim = Arc::new(Claim {
+                            store: self.clone(),
+                            hash,
+                        });
+                        *owner = Arc::downgrade(&claim);
+                        claim
+                    });
+                    claims.push(claim);
+                }
+            } else {
+                file.owner = None;
+            }
         }
         Ok(hash.to_string())
     }
@@ -387,7 +467,8 @@ impl Blobs {
         let mut state = self.state()?;
         for hash in parts {
             if let (Some(prepared), Some(extent)) = (state.prepared.get(hash), known.get(hash))
-                && (prepared.decoded_len() != extent.decoded_len || prepared.kind() != &extent.kind)
+                && (prepared.bytes.decoded_len() != extent.decoded_len
+                    || prepared.bytes.kind() != &extent.kind)
             {
                 return Err(crate::Error::Invalid(
                     "repeated blob name has a different length or sealing key reference".into(),
@@ -406,7 +487,7 @@ impl Blobs {
         let prepared: Vec<_> = parts
             .iter()
             .filter_map(|hash| state.prepared.remove(hash))
-            .map(Ok)
+            .map(|file| Ok(file.bytes))
             .collect();
         let group = state
             .writer

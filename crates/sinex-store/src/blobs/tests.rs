@@ -1253,3 +1253,57 @@ async fn a_segment_owned_by_another_database_is_not_truncated(db: devkit::pg::Te
         boundary as u64
     );
 }
+
+#[devkit::test]
+async fn abandoned_capture_releases_only_its_incoming_files(db: devkit::pg::TestDatabase) {
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(dir.path()).unwrap();
+    let mut writer = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap()
+        .with_blobs(Some(blobs.clone()));
+    let bytes = b"shared capture";
+    let put = |owner: &Preparations| {
+        owner
+            .put_prepared(blobs.prepare_seekable(std::io::Cursor::new(bytes)).unwrap())
+            .unwrap()
+    };
+    let one = blobs.preparations();
+    let two = blobs.preparations();
+    let name = put(&one);
+    assert_eq!(name, put(&two));
+    drop(one);
+    assert_eq!(
+        blobs
+            .read(&blobs.locate(&mut writer, &name).await.unwrap())
+            .unwrap(),
+        bytes
+    );
+    drop(two);
+    assert!(!blobs.contains(&mut writer, &name).await.unwrap());
+
+    let survivor = blobs.preparations();
+    put(&survivor);
+    let other = blobs.preparations();
+    put(&other);
+    drop(other);
+    let mut admit = writer.begin().await.unwrap();
+    admit
+        .register_unparsed(&material(&name, bytes.len() as u64))
+        .await
+        .unwrap();
+    admit.commit().await.unwrap();
+    // A new registration for the same digest must outlive the old claim.
+    let later = blobs.preparations();
+    put(&later);
+    drop(survivor);
+    assert_eq!(blobs.state().unwrap().prepared.len(), 1);
+    drop(later);
+    assert!(blobs.state().unwrap().prepared.is_empty());
+    assert_eq!(
+        blobs
+            .read(&blobs.locate(&mut writer, &name).await.unwrap())
+            .unwrap(),
+        bytes
+    );
+}

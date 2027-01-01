@@ -586,9 +586,19 @@ impl Staging<'_> {
         } in std::mem::take(&mut progress.pending)
         {
             let path = progress.inventory.files[index].path.clone();
+            let preparations = Arc::new(self.blobs.preparations());
+            let check = capture_check(self.stop.clone(), self.access.unlock.cloned());
+            if let Err(error) = check() {
+                failures.push(error.to_string());
+                break;
+            }
             let unparsed = if planned.is_empty() {
                 match self
-                    .prepare_unparsed(request, &progress.inventory.files[index])
+                    .prepare_unparsed(
+                        request,
+                        &progress.inventory.files[index],
+                        preparations.clone(),
+                    )
                     .await
                 {
                     Ok(unparsed) => {
@@ -625,7 +635,7 @@ impl Staging<'_> {
                 }) {
                     let file = &progress.inventory.files[index];
                     let (export, original) = match self
-                        .database_export(request, file, inputs.clone(), &planned)
+                        .database_export(request, file, inputs.clone(), &planned, &preparations)
                         .await
                     {
                         Ok(result) => result,
@@ -647,6 +657,7 @@ impl Staging<'_> {
                         progress.inventory.files[index].material = Some(original.id);
                         self.writer
                             .stage(StageWrite::Progress {
+                                check: check.clone(),
                                 operation,
                                 inventory: progress.inventory.clone(),
                                 unparsed: Some(Box::new(original)),
@@ -743,6 +754,7 @@ impl Staging<'_> {
             if let Err(error) = self
                 .writer
                 .stage(StageWrite::Progress {
+                    check,
                     operation,
                     inventory: progress.inventory.clone(),
                     unparsed,
@@ -834,6 +846,7 @@ impl Staging<'_> {
         file: &File,
         inputs: InputAccess,
         bindings: &[(&sinex_source_core::InputFormat, Binding)],
+        preparations: &sinex_store::blobs::Preparations,
     ) -> Result<(DatabaseExport, Option<sinex_store::stages::Unparsed>)> {
         let policy = sinex_store::privacy::load(
             self.read_conn,
@@ -882,7 +895,7 @@ impl Staging<'_> {
             ));
         }
         let length = prepared.decoded_len();
-        let blob = self.blobs.put_prepared(prepared)?;
+        let blob = preparations.put_prepared(prepared)?;
         let original = Self::original(request, file, blob, length, observation.clone());
         Ok((
             DatabaseExport {
@@ -900,6 +913,7 @@ impl Staging<'_> {
         &mut self,
         request: &Request,
         file: &File,
+        preparations: Arc<sinex_store::blobs::Preparations>,
     ) -> Result<sinex_store::stages::Unparsed> {
         let candidates = match &file.reading {
             FileReading::Unparsed { candidates } => candidates.clone(),
@@ -917,14 +931,13 @@ impl Staging<'_> {
             )));
         }
         let path = file.path.clone();
-        let blobs = self.blobs.clone();
         let confine = self.confine.clone();
         let (blob, length, observation) = tokio::task::spawn_blocking(move || {
             let input = match &confine {
                 Some(roots) => open_within(&path, roots)?,
                 None => InputFile::open(&path).map_err(|error| Error::file(&path, error))?,
             };
-            prepare_unparsed_file(&blobs, &path, &input)
+            prepare_unparsed_file(&preparations, &path, &input)
         })
         .await??;
         Ok(Self::original(request, file, blob, length, observation))
@@ -980,7 +993,7 @@ impl Staging<'_> {
 }
 
 fn prepare_unparsed_file(
-    blobs: &Blobs,
+    blobs: &sinex_store::blobs::Preparations,
     path: &Path,
     input: &InputFile,
 ) -> Result<(String, u64, ObservationFacts)> {
@@ -991,7 +1004,9 @@ fn prepare_unparsed_file(
         ));
     }
     let observation = drivers::file_facts_of(input).map_err(|error| Error::file(path, error))?;
-    let prepared = blobs.prepare_seekable(std::io::BufReader::new(input))?;
+    let prepared = blobs
+        .store
+        .prepare_seekable(std::io::BufReader::new(input))?;
     let length = prepared.decoded_len();
     let after = drivers::file_facts_of(input).map_err(|error| Error::file(path, error))?;
     let current = drivers::file_facts(path).map_err(|error| Error::file(path, error))?;
@@ -1166,17 +1181,7 @@ pub(crate) async fn drive(
     let material =
         crate::material_access::MaterialAccess::new(sink.0.clone(), effective_class, access)
             .map_err(|e| Error::bad_request(format!("{}: {e}", source.spec().name)))?;
-    let checked_stop = stop.clone();
-    let check: std::sync::Arc<dyn Fn() -> Result<()> + Send + Sync> =
-        std::sync::Arc::new(move || {
-            if *checked_stop.borrow() {
-                return Err(Error::new(
-                    command_surface::FailureKind::Cancelled,
-                    "capture cancelled",
-                ));
-            }
-            Ok(())
-        });
+    let check = capture_check(stop.clone(), None);
     let mut looked_before = false;
     let exhausted = loop {
         if *stop.borrow() {
@@ -1251,6 +1256,21 @@ pub(crate) async fn drive(
     };
     totals.wall = started.elapsed();
     Ok((totals, exhausted))
+}
+
+fn capture_check(
+    stop: watch::Receiver<bool>,
+    unlock: Option<crate::material_access::sealing::Unlock>,
+) -> writer::AdmissionCheck {
+    Arc::new(move || {
+        if *stop.borrow() {
+            return Err(Error::new(
+                command_surface::FailureKind::Cancelled,
+                "capture cancelled",
+            ));
+        }
+        unlock.as_ref().map_or(Ok(()), |key| key.check())
+    })
 }
 
 /// Returns once `stop` is requested, and never when nobody can request it.

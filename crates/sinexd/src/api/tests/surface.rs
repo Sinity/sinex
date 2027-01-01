@@ -546,7 +546,7 @@ async fn missing_accepted_subject_reports_failure_and_keeps_committed_write(
     let w = world(db).await;
     let missing = sinex_model::OperationId::new();
     w.writer
-        .record_replay(missing, "operator".into(), json!({}), vec![])
+        .record_replay(missing, "operator".into(), json!({}), vec![], None)
         .await
         .unwrap();
     let request = json!({"operation":"rows","request_id":"missing-selected","arguments":{"selection":"operations where actor = operator","steps":[{"verb":"read"},{"verb":"save","name":"selected"}]},"deadline":null});

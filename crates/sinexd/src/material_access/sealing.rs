@@ -14,7 +14,7 @@ pub(crate) use unlock::{Unlock, read_limits};
 /// material gets a fresh data key, its bytes are sealed under it, and the key
 /// waits here until the batch that registers the material is sealed with it.
 pub(crate) struct SealingSink {
-    blobs: Blobs,
+    blobs: sinex_store::blobs::Preparations,
     recipient: sinex_sealing::Recipient,
     state: std::sync::Mutex<SealingState>,
 }
@@ -34,7 +34,7 @@ struct SealingKey {
 impl SealingSink {
     pub(crate) fn new(blobs: Blobs, recipient: sinex_sealing::Recipient) -> Self {
         Self {
-            blobs,
+            blobs: blobs.preparations(),
             recipient,
             state: Default::default(),
         }
@@ -115,7 +115,7 @@ impl SealingSink {
         validate: impl FnOnce() -> Result<()>,
     ) -> Result<String> {
         let data = sinex_sealing::new_key()?;
-        let prepared = self.blobs.prepare_sealed_reader(reader, &data)?;
+        let prepared = self.blobs.store.prepare_sealed_reader(reader, &data)?;
         validate()?;
         let wrapped = sinex_sealing::wrap(&data, &self.recipient)?;
         let name = self.blobs.put_prepared(prepared)?;
