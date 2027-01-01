@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sinex_model::event_types::telemetry::ResourceCounter;
-use sinex_model::{Class, InputRef, Timestamp};
+use sinex_model::{Class, InputRef};
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec, Location};
 use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -182,7 +182,7 @@ impl Collector<'_> {
         read: impl FnOnce() -> io::Result<(u64, Vec<u8>)>,
     ) -> io::Result<()> {
         let clock = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
-        let received = Timestamp::now();
+        let received = self.writer.now();
         let (inode, data) = match read() {
             Ok((inode, bytes)) => (Some(inode), Ok(STANDARD.encode(bytes))),
             Err(error) => (None, Err(error.to_string())),
@@ -289,7 +289,7 @@ fn capture(spool: &Path, stop: &sinex_source_core::capture::CaptureStop) -> io::
         boot_id: fs::read_to_string("/proc/sys/kernel/random/boot_id")?
             .trim()
             .into(),
-        writer: SpoolWriter::open_unwatched(spool, Rotation::default())?,
+        writer: SpoolWriter::open_unwatched(stop.clock(), spool, Rotation::default())?,
         count: 0,
     };
     while !stop.stopped() {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::NOW;
 
 fn older_bundle(files: &[(&str, &[u8], i128)]) -> sinex_model::Manifest {
     let mut end = 0;
@@ -68,7 +69,7 @@ fn unchanged_older_bundle_input_checkpoints_without_new_material_and_retries_unt
     state.remember_members(&manifest, 6).unwrap();
     state.finish_remembering();
     let d = driver(dir.path().to_owned(), 4096);
-    let first = d.poll(&committed, &mut state).unwrap();
+    let first = d.poll(NOW, &committed, &mut state).unwrap();
     assert!(first.material.is_none());
     let memory = first.memory.as_ref().unwrap();
     assert_eq!(memory.material, material);
@@ -112,14 +113,19 @@ fn unchanged_older_bundle_input_checkpoints_without_new_material_and_retries_unt
     assert!(batches[0].records.is_empty());
     assert_eq!(progress.memory.as_ref().unwrap().material, material);
     // Lost acknowledgment must not clear the cache upgrade in the running reader.
-    assert!(d.poll(&committed, &mut state).unwrap().memory.is_some());
+    assert!(
+        d.poll(NOW, &committed, &mut state)
+            .unwrap()
+            .memory
+            .is_some()
+    );
     // A restart after the database committed needs no second observation/material.
     let mut restarted = DirState::default();
     restarted
         .remember_saved(&progress.memory.as_ref().unwrap().bytes, 6)
         .unwrap();
     restarted.finish_remembering();
-    let quiet = d.poll(&progress.cursor, &mut restarted).unwrap();
+    let quiet = d.poll(NOW, &progress.cursor, &mut restarted).unwrap();
     assert!(quiet.material.is_none());
     assert!(quiet.memory.is_none());
 }
@@ -129,7 +135,7 @@ fn newer_tar_facts_win_over_older_bundle_members() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.md"), b"modern").unwrap();
     let current = driver(dir.path().to_owned(), 4096)
-        .poll(&Value::Null, &mut DirState::default())
+        .poll(NOW, &Value::Null, &mut DirState::default())
         .unwrap();
     let modern = current.material.unwrap();
     let old = older_bundle(&[("a.md", b"older", 11), ("b.md", b"beta", 12)]);
@@ -156,7 +162,7 @@ fn changed_older_bundle_bytes_use_current_tar_and_original_removal_offsets_survi
     state.finish_remembering();
     let mut d = driver(dir.path().to_owned(), 4096);
     d.removed_at_source = true;
-    let next = d.poll(&cursor(material, 11), &mut state).unwrap();
+    let next = d.poll(NOW, &cursor(material, 11), &mut state).unwrap();
     let next = next.material.unwrap();
     assert_eq!(
         next.manifest.media_type.as_deref(),
@@ -228,17 +234,17 @@ fn only_the_checkpoint_cursor_acknowledges_a_pending_memory_save() {
         .restore(&prior, stored_part(material, old, Some(6)))
         .unwrap();
     reader.restored().unwrap();
-    let first = reader.poll(&prior).unwrap();
+    let first = reader.poll(NOW, &prior).unwrap();
     assert!(first.material.is_none());
     assert!(first.memory.is_some());
     reader.committed(&prior).unwrap();
-    let retry = reader.poll(&prior).unwrap();
+    let retry = reader.poll(NOW, &prior).unwrap();
     assert!(
         retry.memory.is_some(),
         "an old or partial ACK cannot clear the pending save"
     );
     reader.committed(&retry.cursor_without_material).unwrap();
-    let quiet = reader.poll(&retry.cursor_without_material).unwrap();
+    let quiet = reader.poll(NOW, &retry.cursor_without_material).unwrap();
     assert!(quiet.material.is_none());
     assert!(quiet.memory.is_none());
 }
@@ -316,7 +322,7 @@ fn older_metadata_fills_only_saved_file_locations_within_its_admitted_prefix() {
             .unwrap()
     );
     reader.restored().unwrap();
-    let upgraded = reader.poll(&committed).unwrap();
+    let upgraded = reader.poll(NOW, &committed).unwrap();
     assert!(
         upgraded.material.is_none(),
         "older metadata must not resurrect obsolete files"
@@ -324,7 +330,7 @@ fn older_metadata_fills_only_saved_file_locations_within_its_admitted_prefix() {
     reader.committed(&upgraded.cursor_without_material).unwrap();
     std::fs::remove_file(dir.path().join("b.md")).unwrap();
     let removed = reader
-        .poll(&upgraded.cursor_without_material)
+        .poll(NOW, &upgraded.cursor_without_material)
         .unwrap()
         .material
         .unwrap();
@@ -371,11 +377,13 @@ fn older_bundle_observations_follow_the_existing_part_target_without_duplicate_m
     state.finish_remembering();
     let d = driver(dir.path().to_owned(), 6);
     let prior = cursor(MaterialId::new(), 11);
-    let first = d.poll(&prior, &mut state).unwrap();
+    let first = d.poll(NOW, &prior, &mut state).unwrap();
     assert!(first.material.is_none());
     assert!(state.files[Path::new("a.md")].unwrap().changed_ns.is_some());
     assert!(state.files[Path::new("b.md")].unwrap().changed_ns.is_none());
-    let second = d.poll(&first.cursor_without_material, &mut state).unwrap();
+    let second = d
+        .poll(NOW, &first.cursor_without_material, &mut state)
+        .unwrap();
     assert!(second.material.is_none());
     assert!(state.files[Path::new("b.md")].unwrap().changed_ns.is_some());
     assert_eq!(second.cursor_without_material["through"], prior["through"]);
@@ -429,7 +437,7 @@ fn a_checkpoint_behind_the_admitted_prefix_keeps_the_newer_suffix_facts() {
                 .unwrap()
         );
         reader.restored().unwrap();
-        let polled = reader.poll(&cursor(material, 12)).unwrap();
+        let polled = reader.poll(NOW, &cursor(material, 12)).unwrap();
         assert!(
             polled.material.is_none(),
             "suffix facts must override saved facts, including a removal"
@@ -484,7 +492,7 @@ fn checkpoint_prefix_skips_unadmitted_suffix_and_refuses_beyond() {
     reader.restored().unwrap();
     assert!(
         reader
-            .poll(&cursor(material, 6))
+            .poll(NOW, &cursor(material, 6))
             .unwrap()
             .material
             .is_none()

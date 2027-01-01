@@ -25,7 +25,7 @@ pub(super) async fn store_original(
     let path = acquisition.path.clone();
     let expected = acquisition.facts.clone();
     let check = Arc::new(move || {
-        let now = inputs.facts(&path)?;
+        let now = inputs.revision(&path)?;
         if drivers::same_file(&expected, &now) {
             Ok(())
         } else {

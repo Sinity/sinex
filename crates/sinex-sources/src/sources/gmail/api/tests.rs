@@ -1,4 +1,5 @@
 use super::*;
+use sinex_source_core::test_support::NOW;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -91,7 +92,7 @@ fn baseline_is_committed_before_full_mailbox_listing() {
         Ok(json!({"emailAddress":"owner@example.test", "historyId":"184467440737095516169999"})),
     );
     let api = gmail(fake.clone());
-    let page = api.fetch(&Value::Null).unwrap();
+    let page = api.fetch(NOW, &Value::Null).unwrap();
     assert_eq!(page.records[0]["kind"], "profile");
     assert_eq!(page.next, value(initial()));
     fake.done();
@@ -106,10 +107,10 @@ fn authenticated_account_and_cursor_account_are_checked() {
         Ok(json!({"emailAddress":"other@example.test", "historyId":"1"})),
     );
     let api = gmail(fake.clone());
-    assert!(api.fetch(&Value::Null).is_err());
+    assert!(api.fetch(NOW, &Value::Null).is_err());
     let mut state = initial();
     state.account = "other@example.test".into();
-    assert!(api.fetch(&value(state)).is_err());
+    assert!(api.fetch(NOW, &value(state)).is_err());
     fake.done();
 }
 
@@ -140,18 +141,18 @@ fn empty_list_pages_advance_and_then_cover_arrivals_during_listing() {
         Ok(json!({"id":"new","threadId":"t","historyId":"184467440737095516170001","raw":"YQ"})),
     );
     let api = gmail(fake.clone());
-    let first = api.fetch(&value(initial())).unwrap();
+    let first = api.fetch(NOW, &value(initial())).unwrap();
     assert_eq!(first.records[0]["kind"], "listing");
     assert_eq!(first.next["page_token"], "page two");
-    let second = api.fetch(&first.next).unwrap();
+    let second = api.fetch(NOW, &first.next).unwrap();
     assert_eq!(second.next["mode"], "history");
-    let history = api.fetch(&second.next).unwrap();
+    let history = api.fetch(NOW, &second.next).unwrap();
     assert_eq!(history.records[0]["kind"], "history");
     assert_eq!(
         history.next["completed_history_id"],
         "184467440737095516169999"
     );
-    let message = api.fetch(&history.next).unwrap();
+    let message = api.fetch(NOW, &history.next).unwrap();
     assert_eq!(message.records[0]["response"]["id"], "new");
     assert_eq!(
         message.next["completed_history_id"],
@@ -185,10 +186,10 @@ fn history_baseline_stays_fixed_through_multiple_empty_pages() {
     let api = gmail(fake.clone());
     let mut state = initial();
     state.mode = Mode::History;
-    let first = api.fetch(&value(state)).unwrap();
+    let first = api.fetch(NOW, &value(state)).unwrap();
     assert!(first.records.is_empty());
     assert_eq!(first.next["start_history_id"], "184467440737095516169999");
-    let second = api.fetch(&first.next).unwrap();
+    let second = api.fetch(NOW, &first.next).unwrap();
     assert!(second.records.is_empty());
     assert_eq!(second.next["completed_history_id"], "201");
     assert_eq!(second.next["start_history_id"], "201");
@@ -214,7 +215,7 @@ fn gap_is_stored_before_restart_automatically_lists_from_a_new_baseline() {
     fake.steps.lock().unwrap()[0]
         .query
         .push(("pageToken".into(), "expired-page".into()));
-    let gap = api.fetch(&value(state)).unwrap();
+    let gap = api.fetch(NOW, &value(state)).unwrap();
     assert_eq!(gap.records[0]["kind"], "gap");
     assert_eq!(gap.next["mode"], "baseline");
     fake.add(
@@ -223,7 +224,7 @@ fn gap_is_stored_before_restart_automatically_lists_from_a_new_baseline() {
         Ok(json!({"emailAddress":"owner@example.test", "historyId":"new-baseline"})),
     );
     let restarted = gmail(fake.clone());
-    let baseline = restarted.fetch(&gap.next).unwrap();
+    let baseline = restarted.fetch(NOW, &gap.next).unwrap();
     assert_eq!(baseline.records[0]["kind"], "profile");
     assert_eq!(baseline.next["mode"], "list");
     assert!(baseline.next["page_token"].is_null());
@@ -233,7 +234,7 @@ fn gap_is_stored_before_restart_automatically_lists_from_a_new_baseline() {
         Ok(json!({})),
     );
     labels(&fake);
-    let listed = restarted.fetch(&baseline.next).unwrap();
+    let listed = restarted.fetch(NOW, &baseline.next).unwrap();
     assert_eq!(listed.next["mode"], "history");
     assert_eq!(listed.next["start_history_id"], "new-baseline");
     fake.done();
@@ -262,7 +263,7 @@ fn unavailable_pages_do_not_return_progress_or_turn_into_gaps() {
         let mut state = initial();
         state.mode = Mode::History;
         let cursor = value(state);
-        assert!(api.fetch(&cursor).is_err());
+        assert!(api.fetch(NOW, &cursor).is_err());
         assert_eq!(cursor["completed_history_id"], "184467440737095516169999");
         fake.done();
     }
@@ -293,13 +294,13 @@ fn successful_messages_are_stored_before_a_later_fetch_fails() {
         Err(Error::Status(404)),
     );
     let api = gmail(fake.clone());
-    let listing = api.fetch(&value(initial())).unwrap();
-    let first = api.fetch(&listing.next).unwrap();
+    let listing = api.fetch(NOW, &value(initial())).unwrap();
+    let first = api.fetch(NOW, &listing.next).unwrap();
     assert_eq!(first.records[0]["response"]["id"], "one");
     assert!(first.next["page_token"].is_null());
-    assert!(api.fetch(&first.next).is_err());
+    assert!(api.fetch(NOW, &first.next).is_err());
     let restarted = gmail(fake.clone());
-    let missing = restarted.fetch(&first.next).unwrap();
+    let missing = restarted.fetch(NOW, &first.next).unwrap();
     assert_eq!(missing.records[0]["kind"], "missing");
     assert_eq!(missing.records[0]["response"]["provider_message_id"], "two");
     assert_eq!(missing.next["page_token"], "later");
@@ -322,7 +323,7 @@ fn repeated_labels_and_deletions_keep_the_history_object_whole() {
     let api = gmail(fake.clone());
     let mut state = initial();
     state.mode = Mode::History;
-    let page = api.fetch(&value(state)).unwrap();
+    let page = api.fetch(NOW, &value(state)).unwrap();
     assert_eq!(page.records[0]["response"], history);
     assert_eq!(page.next["pending"]["ids"], json!(["m"]));
     fake.done();
@@ -377,7 +378,7 @@ fn http_encodes_opaque_tokens_and_invalidates_authorization_without_echoing_bodi
     let tokens = TokenProvider::new(
         files,
         HttpExchange(std::sync::atomic::AtomicUsize::new(0)),
-        oauth::SystemClock,
+        NOW,
     );
     let mut http = Http::new(tokens, "owner@example.test");
     assert!(http.endpoint.ends_with("/users/owner%40example.test"));
@@ -407,7 +408,7 @@ fn malformed_page_and_labels_do_not_advance_progress() {
         Ok(Value::Null),
     );
     let api = gmail(fake.clone());
-    assert!(api.fetch(&value(initial())).is_err());
+    assert!(api.fetch(NOW, &value(initial())).is_err());
     fake.done();
     let fake = Fake::new();
     fake.add(
@@ -417,7 +418,7 @@ fn malformed_page_and_labels_do_not_advance_progress() {
     );
     fake.add("/labels", &[], Ok(Value::Null));
     let api = gmail(fake.clone());
-    assert!(api.fetch(&value(initial())).is_err());
+    assert!(api.fetch(NOW, &value(initial())).is_err());
     fake.done();
 }
 
@@ -436,8 +437,8 @@ fn raw_response_must_name_the_requested_message() {
         Ok(json!({"id":"different","historyId":"h","threadId":"t","raw":"YQ"})),
     );
     let api = gmail(fake.clone());
-    let listing = api.fetch(&value(initial())).unwrap();
-    assert!(api.fetch(&listing.next).is_err());
+    let listing = api.fetch(NOW, &value(initial())).unwrap();
+    assert!(api.fetch(NOW, &listing.next).is_err());
     assert_eq!(listing.next["pending"]["index"], 0);
     fake.done();
 }
@@ -480,7 +481,7 @@ fn http_history_404_stores_a_gap_without_tokens_or_the_error_body() {
     let tokens = TokenProvider::new(
         files,
         HttpExchange(std::sync::atomic::AtomicUsize::new(0)),
-        oauth::SystemClock,
+        NOW,
     );
     let mut http = Http::new(tokens, "owner@example.test");
     http.endpoint = endpoint;
@@ -493,7 +494,7 @@ fn http_history_404_stores_a_gap_without_tokens_or_the_error_body() {
     .unwrap();
     let mut reader =
         super::super::GmailReader::new(http, "owner@example.test".into(), "test-host".into());
-    let material = reader.poll(&cursor).unwrap().material.unwrap();
+    let material = reader.poll(NOW, &cursor).unwrap().material.unwrap();
     let Some(sinex_source_core::drivers::StoredBytes::FramedMemory(bytes)) = &material.stored
     else {
         panic!()
@@ -535,8 +536,8 @@ fn an_empty_raw_response_is_not_a_missing_message() {
         Ok(json!({"id":"empty","historyId":"history","threadId":"thread","raw":""})),
     );
     let api = gmail(fake.clone());
-    let listing = api.fetch(&value(initial())).unwrap();
-    let message = api.fetch(&listing.next).unwrap();
+    let listing = api.fetch(NOW, &value(initial())).unwrap();
+    let message = api.fetch(NOW, &listing.next).unwrap();
     assert_eq!(message.records[0]["kind"], "message");
     assert_eq!(message.records[0]["response"]["raw"], "");
     fake.done();
@@ -558,7 +559,7 @@ fn a_completed_empty_history_walk_has_a_stable_cursor() {
     let mut state = initial();
     state.mode = Mode::History;
     let previous = value(state);
-    let empty = api.fetch(&previous).unwrap();
+    let empty = api.fetch(NOW, &previous).unwrap();
     assert!(empty.records.is_empty());
     assert_eq!(empty.next, previous);
     fake.done();
@@ -611,7 +612,7 @@ fn http_keeps_a_message_response_larger_than_ten_mebibytes() {
     let tokens = TokenProvider::new(
         files,
         HttpExchange(std::sync::atomic::AtomicUsize::new(0)),
-        oauth::SystemClock,
+        NOW,
     );
     let mut http = Http::new(tokens, "owner@example.test");
     http.endpoint = endpoint;

@@ -434,15 +434,19 @@ impl AppendFile {
     /// of every byte before it. Reads the whole file once and stores nothing.
     /// A trailing record the framer cannot yet decide stays after the
     /// boundary and is read when it completes.
-    pub fn follow_from(&self) -> Result<Value, DriverError> {
-        self.follow(&InputAccess::Local)
+    pub fn follow_from(&self, clock: crate::Clock) -> Result<Value, DriverError> {
+        self.follow(clock, &InputAccess::Local)
     }
 
-    pub(crate) fn follow(&self, access: &InputAccess) -> Result<Value, DriverError> {
+    pub(crate) fn follow(
+        &self,
+        clock: crate::Clock,
+        access: &InputAccess,
+    ) -> Result<Value, DriverError> {
         let mut file = access
             .open(&self.path)
             .map_err(|e| DriverError::file(&self.path, e))?;
-        let facts = file_facts_of(&file).map_err(|e| DriverError::file(&self.path, e))?;
+        let facts = file_facts_of(clock, &file).map_err(|e| DriverError::file(&self.path, e))?;
         let mut prefix = Prefix::empty();
         let mut offset = 0u64;
         let mut pending = Vec::new();
@@ -464,7 +468,7 @@ impl AppendFile {
         }
         let after = access
             .open(&self.path)
-            .and_then(|f| file_facts_of(&f))
+            .and_then(|f| super::file_revision_of(&f))
             .map_err(|e| DriverError::file(&self.path, e))?;
         if after.inode != facts.inode
             || after.size != facts.size
@@ -497,18 +501,25 @@ impl AppendFile {
         .expect("cursor serializes"))
     }
 
-    pub fn poll(&self, cursor: &Value, state: &mut AppendState) -> Result<Acquired, DriverError> {
-        self.poll_in_parts(cursor, state, PART)
+    pub fn poll(
+        &self,
+        clock: crate::Clock,
+        cursor: &Value,
+        state: &mut AppendState,
+    ) -> Result<Acquired, DriverError> {
+        self.poll_in_parts(clock, cursor, state, PART)
     }
 
     /// [`poll`](Self::poll) reading at most `part` bytes past the cursor.
     pub fn poll_in_parts(
         &self,
+        clock: crate::Clock,
         cursor: &Value,
         state: &mut AppendState,
         part: u64,
     ) -> Result<Acquired, DriverError> {
         self.read(
+            clock,
             cursor,
             state,
             part,
@@ -520,11 +531,20 @@ impl AppendFile {
 
     pub(crate) fn acquire(
         &self,
+        clock: crate::Clock,
         cursor: &Value,
         state: &mut AppendState,
         access: &InputAccess,
     ) -> Result<Acquired, DriverError> {
-        self.read(cursor, state, PART, SameFile::Inode, access, self.framer)
+        self.read(
+            clock,
+            cursor,
+            state,
+            PART,
+            SameFile::Inode,
+            access,
+            self.framer,
+        )
     }
 
     /// The next records of a segment in a capture's own spool. It only grows,
@@ -535,6 +555,7 @@ impl AppendFile {
     /// wait for more bytes.
     pub(crate) fn acquire_spooled(
         &self,
+        clock: crate::Clock,
         cursor: &Value,
         read: &mut Option<SpoolRead>,
         access: &InputAccess,
@@ -542,6 +563,7 @@ impl AppendFile {
         closed: bool,
     ) -> Result<Acquired, DriverError> {
         self.read(
+            clock,
             cursor,
             &mut AppendState::default(),
             PART,
@@ -554,6 +576,7 @@ impl AppendFile {
     /// One look at the file.
     fn read(
         &self,
+        clock: crate::Clock,
         cursor: &Value,
         state: &mut AppendState,
         part: u64,
@@ -579,11 +602,12 @@ impl AppendFile {
         }
         let (mut file, facts) = match access
             .open(&self.path)
-            .and_then(|file| file_facts_of(&file).map(|facts| (file, facts)))
+            .and_then(|file| file_facts_of(clock, &file).map(|facts| (file, facts)))
         {
             Ok(f) => f,
             Err(e) => {
                 return Ok(Acquired::unavailable(
+                    clock,
                     self.input(),
                     cursor,
                     format!("{}: {e}", self.path.display()),
@@ -663,7 +687,7 @@ impl AppendFile {
             return Ok(Acquired::without_material(
                 self.input(),
                 facts,
-                self.follow(access)?,
+                self.follow(clock, access)?,
             ));
         }
         let (start, revision) = if cursor.is_null() {
@@ -723,7 +747,7 @@ impl AppendFile {
         if consumed > 0 {
             let after = access
                 .open(&self.path)
-                .and_then(|f| file_facts_of(&f))
+                .and_then(|f| super::file_revision_of(&f))
                 .map_err(|e| DriverError::file(&self.path, e))?;
             let same_file = after.inode == facts.inode;
             let changed = after.size != facts.size
@@ -801,7 +825,9 @@ impl AppendFile {
                 // Grown or edited: read as a new record below.
                 Some(&(0, _)) => replaced = Some(open.location()),
                 // The record is no longer there to read.
-                _ => return self.read(cursor, state, part, SameFile::Rewritten, access, eof),
+                _ => {
+                    return self.read(clock, cursor, state, part, SameFile::Rewritten, access, eof);
+                }
             }
         }
         let restarted = start == 0 && !cursor.is_null();

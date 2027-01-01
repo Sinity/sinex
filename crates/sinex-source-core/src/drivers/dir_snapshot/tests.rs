@@ -2,6 +2,7 @@ mod historical;
 mod restore_tar;
 
 use super::*;
+use crate::test_support::NOW;
 
 fn vault() -> PathBuf {
     let d = std::env::temp_dir().join(format!("sinex-dir-{}", uuid::Uuid::now_v7()));
@@ -34,17 +35,17 @@ fn reads_changed_files_and_records_removed_ones() {
     let root = vault();
     let d = driver(root.clone(), 1 << 20);
     let mut state = DirState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     assert_eq!(paths(&first), vec!["a.md", "sub/b.md"]);
     let m = first.material.as_ref().unwrap();
     assert_eq!(record(m, 1), b"beta");
     let cursor = (m.cursor_at)(m.records.last().unwrap().1).unwrap();
 
-    assert!(d.poll(&cursor, &mut state).unwrap().material.is_none());
+    assert!(d.poll(NOW, &cursor, &mut state).unwrap().material.is_none());
 
     std::fs::write(root.join("a.md"), "alpha 2").unwrap();
     std::fs::remove_file(root.join("sub/b.md")).unwrap();
-    let next = d.poll(&cursor, &mut state).unwrap();
+    let next = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(paths(&next), vec!["a.md", "sub/b.md"]);
     let m = next.material.as_ref().unwrap();
     assert_eq!(record(m, 1), &removed_marker("sub/b.md")[..]);
@@ -57,7 +58,7 @@ fn a_walk_cut_by_the_part_size_does_not_record_removed_files() {
     let root = vault();
     let mut state = DirState::default();
     let small = driver(root.clone(), 6);
-    let first = small.poll(&Value::Null, &mut state).unwrap();
+    let first = small.poll(NOW, &Value::Null, &mut state).unwrap();
     assert_eq!(paths(&first), vec!["a.md"]);
     assert_eq!(
         first
@@ -71,6 +72,7 @@ fn a_walk_cut_by_the_part_size_does_not_record_removed_files() {
     let m = first.material.as_ref().unwrap();
     let second = small
         .poll(
+            NOW,
             &(m.cursor_at)(m.records.last().unwrap().1).unwrap(),
             &mut state,
         )
@@ -94,15 +96,15 @@ fn one_walk_reaches_later_parts_while_the_first_file_keeps_changing() {
     let mut state = DirState::default();
     let mut cursor = Value::Null;
     for name in ["a.md", "b.md", "c.md"] {
-        let part = d.poll(&cursor, &mut state).unwrap();
+        let part = d.poll(NOW, &cursor, &mut state).unwrap();
         assert_eq!(paths(&part), [name]);
         std::fs::write(root.path().join("a.md"), format!("changed after {name}")).unwrap();
-        let retry = d.poll(&cursor, &mut state).unwrap();
+        let retry = d.poll(NOW, &cursor, &mut state).unwrap();
         assert_eq!(final_cursor(&retry), final_cursor(&part));
         cursor = final_cursor(&part);
     }
     assert_eq!(SELECTED.load(Ordering::Relaxed), 3);
-    let next = d.poll(&cursor, &mut state).unwrap();
+    let next = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(paths(&next), ["a.md"]);
     assert_eq!(
         record(next.material.as_ref().unwrap(), 0),
@@ -124,7 +126,7 @@ fn excluded_subtrees_are_never_selected_and_cannot_prove_a_removal() {
     let mut d = driver(alias.clone(), 1 << 20);
     d.removed_at_source = true;
     let mut state = DirState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let cursor = final_cursor(&first);
     state.committed(&cursor);
     let location = state.locations[Path::new("owned/old.md")];
@@ -132,20 +134,22 @@ fn excluded_subtrees_are_never_selected_and_cannot_prove_a_removal() {
     std::fs::write(owned.join("deep/child.md"), "private subtree").unwrap();
     std::fs::remove_file(root.join("owned-sibling.md")).unwrap();
     d.select = |_| panic!("selection must not see the excluded subtree");
-    let part = d.poll_excluding(&cursor, &mut state, &[owned]).unwrap();
+    let part = d
+        .poll_excluding(NOW, &cursor, &mut state, &[owned])
+        .unwrap();
     assert_eq!(paths(&part), ["owned-sibling.md"]);
     let cursor = final_cursor(&part);
     state.committed(&cursor);
     assert_eq!(state.locations[Path::new("owned/old.md")], location);
     assert!(
-        d.poll_excluding(&cursor, &mut state, &[alias])
+        d.poll_excluding(NOW, &cursor, &mut state, &[alias])
             .unwrap()
             .material
             .is_none()
     );
 
     d.select = |_| true;
-    let visible = d.poll(&cursor, &mut state).unwrap();
+    let visible = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(paths(&visible), ["owned/deep/child.md", "owned/old.md"]);
     assert_eq!(visible.material.unwrap().removed, [location]);
 }
@@ -155,13 +159,16 @@ fn new_exclusions_take_effect_between_parts_of_a_walk() {
     let root = vault();
     let mut state = DirState::default();
     let d = driver(root.clone(), 1);
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let cursor = final_cursor(&first);
     let next = d
-        .poll_excluding(&cursor, &mut state, &[root.join("sub")])
+        .poll_excluding(NOW, &cursor, &mut state, &[root.join("sub")])
         .unwrap();
     assert!(next.material.is_none());
-    assert_eq!(paths(&d.poll(&cursor, &mut state).unwrap()), ["sub/b.md"]);
+    assert_eq!(
+        paths(&d.poll(NOW, &cursor, &mut state).unwrap()),
+        ["sub/b.md"]
+    );
 }
 
 #[devkit::test]
@@ -169,7 +176,7 @@ fn metadata_changes_are_captured_even_when_content_stays_equal() {
     let root = vault();
     let d = driver(root.clone(), 1 << 20);
     let mut state = DirState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let cursor = (m.cursor_at)(m.records.last().unwrap().1).unwrap();
     let f = std::fs::File::options()
@@ -178,7 +185,7 @@ fn metadata_changes_are_captured_even_when_content_stays_equal() {
         .unwrap();
     f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
         .unwrap();
-    let updated = d.poll(&cursor, &mut state).unwrap();
+    let updated = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(paths(&updated), ["a.md"]);
     assert_eq!(record(updated.material.as_ref().unwrap(), 0), b"alpha");
 }
@@ -217,7 +224,7 @@ fn failed_storage_retries_the_same_unnamed_capture_before_new_source_changes() {
     let d = driver(root.clone(), 1 << 20);
     let source = notes::source();
     let mut state = DirState::default();
-    let acquired = d.poll(&Value::Null, &mut state).unwrap();
+    let acquired = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = acquired.material.as_ref().unwrap();
     let id = m.id;
     let Some(StoredBytes::FramedFile(file)) = &m.stored else {
@@ -246,7 +253,7 @@ fn failed_storage_retries_the_same_unnamed_capture_before_new_source_changes() {
     );
     assert!(state.files.is_empty(), "acquisition is not admission");
     std::fs::write(root.join("a.md"), "new source bytes").unwrap();
-    let retry = d.poll(&Value::Null, &mut state).unwrap();
+    let retry = d.poll(NOW, &Value::Null, &mut state).unwrap();
     assert_eq!(retry.material.as_ref().unwrap().id, id);
     assert_eq!(record(retry.material.as_ref().unwrap(), 0), b"alpha");
     let blobs = tempfile::tempdir().unwrap();
@@ -270,7 +277,7 @@ fn failed_storage_retries_the_same_unnamed_capture_before_new_source_changes() {
         progress.material.unwrap().blob,
         format!("blake3:{}", blake3::hash(&expected_bytes).to_hex())
     );
-    let next = d.poll(&progress.cursor, &mut state).unwrap();
+    let next = d.poll(NOW, &progress.cursor, &mut state).unwrap();
     assert_ne!(next.material.as_ref().unwrap().id, id);
     assert_eq!(
         record(next.material.as_ref().unwrap(), 0),
@@ -290,7 +297,7 @@ fn partial_admission_resumes_original_member_offsets_and_only_final_cursor_updat
     let mut state = DirState::default();
     let blobs = tempfile::tempdir().unwrap();
     let sink = FixtureSink::open(blobs.path()).unwrap();
-    let acquired = d.poll(&Value::Null, &mut state).unwrap();
+    let acquired = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let id = acquired.material.as_ref().unwrap().id;
     let original_records = acquired.material.as_ref().unwrap().records.clone();
     let prepared = prepare(
@@ -312,7 +319,7 @@ fn partial_admission_resumes_original_member_offsets_and_only_final_cursor_updat
     };
     assert_eq!(progress.cursor["through"], original_records[0].1);
     drop(prepared);
-    let acquired = d.poll(&progress.cursor, &mut state).unwrap();
+    let acquired = d.poll(NOW, &progress.cursor, &mut state).unwrap();
     let m = acquired.material.as_ref().unwrap();
     assert_eq!(m.id, id);
     assert_eq!(m.records, original_records[1..]);
@@ -343,7 +350,7 @@ fn partial_admission_resumes_original_member_offsets_and_only_final_cursor_updat
     };
     assert_eq!(progress.cursor["through"], original_records[1].1);
     assert!(
-        d.poll(&progress.cursor, &mut state)
+        d.poll(NOW, &progress.cursor, &mut state)
             .unwrap()
             .material
             .is_none()
@@ -355,11 +362,11 @@ fn partial_admission_resumes_original_member_offsets_and_only_final_cursor_updat
 fn missing_directory_is_unavailable_and_accessible_empty_is_not() {
     let dir = tempfile::tempdir().unwrap();
     let d = driver(dir.path().join("missing"), 1024);
-    let missing = d.poll(&Value::Null, &mut DirState::default()).unwrap();
+    let missing = d.poll(NOW, &Value::Null, &mut DirState::default()).unwrap();
     assert!(missing.observation.unavailable.is_some());
     assert!(missing.material.is_none());
     let d = driver(dir.path().to_owned(), 1024);
-    let empty = d.poll(&Value::Null, &mut DirState::default()).unwrap();
+    let empty = d.poll(NOW, &Value::Null, &mut DirState::default()).unwrap();
     assert!(empty.observation.unavailable.is_none());
     assert!(empty.material.is_none());
     assert!(empty.cursor_without_material.is_null());
@@ -383,7 +390,7 @@ fn empty_and_nonempty_members_keep_body_ranges_in_every_order() {
             std::fs::write(dir.path().join(format!("{index}.md")), body).unwrap();
         }
         let acquired = driver(dir.path().to_owned(), 1 << 20)
-            .poll(&Value::Null, &mut DirState::default())
+            .poll(NOW, &Value::Null, &mut DirState::default())
             .unwrap();
         let m = acquired.material.unwrap();
         assert!(m.records.windows(2).all(|ranges| ranges[0].1 < ranges[1].1));
@@ -440,7 +447,7 @@ fn a_restart_remembers_the_files_of_admitted_records_only() {
     std::fs::write(root.join("a.md"), b"").unwrap();
     let d = driver(root.clone(), 1 << 20);
     let mut fresh = DirState::default();
-    let acquired = d.poll(&Value::Null, &mut fresh).unwrap();
+    let acquired = d.poll(NOW, &Value::Null, &mut fresh).unwrap();
     let material = acquired.material.as_ref().unwrap();
     let mut restored = DirState::default();
     restored
@@ -471,7 +478,7 @@ fn a_restart_remembers_the_files_of_admitted_records_only() {
         Some((4, *blake3::hash(b"beta").as_bytes()))
     );
     assert!(
-        d.poll(&Value::Null, &mut restored)
+        d.poll(NOW, &Value::Null, &mut restored)
             .unwrap()
             .material
             .is_none(),
@@ -484,12 +491,12 @@ fn a_newer_bundle_decides_a_path_before_an_older_one() {
     let root = vault();
     let d = driver(root.clone(), 1 << 20);
     let mut state = DirState::default();
-    let older = d.poll(&Value::Null, &mut state).unwrap();
+    let older = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let older = older.material.unwrap();
     let cursor = (older.cursor_at)(older.records.last().unwrap().1).unwrap();
-    let _ = d.poll(&cursor, &mut state).unwrap();
+    let _ = d.poll(NOW, &cursor, &mut state).unwrap();
     std::fs::remove_file(root.join("sub/b.md")).unwrap();
-    let newer = d.poll(&cursor, &mut state).unwrap();
+    let newer = d.poll(NOW, &cursor, &mut state).unwrap();
     let newer = newer.material.unwrap();
     let mut restored = DirState::default();
     restored
@@ -513,12 +520,12 @@ fn failed_disappearance_is_retried_before_a_reappeared_file() {
     let root = vault();
     let d = driver(root.clone(), 1 << 20);
     let mut state = DirState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let cursor = (m.cursor_at)(m.records.last().unwrap().1).unwrap();
-    assert!(d.poll(&cursor, &mut state).unwrap().material.is_none());
+    assert!(d.poll(NOW, &cursor, &mut state).unwrap().material.is_none());
     std::fs::remove_file(root.join("a.md")).unwrap();
-    let gone = d.poll(&cursor, &mut state).unwrap();
+    let gone = d.poll(NOW, &cursor, &mut state).unwrap();
     let id = gone.material.as_ref().unwrap().id;
     let source = notes::source();
     assert!(
@@ -535,7 +542,7 @@ fn failed_disappearance_is_retried_before_a_reappeared_file() {
     );
     assert!(state.files.contains_key(Path::new("a.md")));
     std::fs::write(root.join("a.md"), "reappeared").unwrap();
-    let retry = d.poll(&cursor, &mut state).unwrap();
+    let retry = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(retry.material.as_ref().unwrap().id, id);
     assert_eq!(
         record(retry.material.as_ref().unwrap(), 0),
@@ -557,7 +564,7 @@ fn failed_disappearance_is_retried_before_a_reappeared_file() {
     let BatchKind::Source(progress) = batch.kind else {
         panic!()
     };
-    let newer = d.poll(&progress.cursor, &mut state).unwrap();
+    let newer = d.poll(NOW, &progress.cursor, &mut state).unwrap();
     assert_ne!(newer.material.as_ref().unwrap().id, id);
     assert_eq!(record(newer.material.as_ref().unwrap(), 0), b"reappeared");
 }
@@ -632,7 +639,7 @@ fn raw_names_survive_restart_changes_and_removal() {
         std::fs::write(dir.path().join(name), index.to_string()).unwrap();
     }
     let d = driver(dir.path().to_owned(), 1 << 20);
-    let first = d.poll(&Value::Null, &mut DirState::default()).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut DirState::default()).unwrap();
     let memory = first.memory.as_ref().unwrap().bytes.clone();
     let material = first.material.unwrap();
     assert_eq!(material.records.len(), names.len());
@@ -675,7 +682,7 @@ fn raw_names_survive_restart_changes_and_removal() {
                 .unwrap();
         }
         state.finish_remembering();
-        assert!(d.poll(&cursor, &mut state).unwrap().material.is_none());
+        assert!(d.poll(NOW, &cursor, &mut state).unwrap().material.is_none());
         for name in &names {
             assert!(state.files.contains_key(name));
         }
@@ -687,7 +694,7 @@ fn raw_names_survive_restart_changes_and_removal() {
     state.finish_remembering();
     std::fs::write(dir.path().join(&names[0]), "changed bytes").unwrap();
     std::fs::remove_file(dir.path().join(&names[1])).unwrap();
-    let changed = d.poll(&cursor, &mut state).unwrap();
+    let changed = d.poll(NOW, &cursor, &mut state).unwrap();
     let material = changed.material.unwrap();
     assert_eq!(material.records.len(), 2);
     assert_eq!(record(&material, 0), b"changed bytes");
@@ -716,7 +723,11 @@ fn an_unreadable_entry_fails_only_its_record_and_is_retried() {
     let mut d = driver(dir.path().to_owned(), 1);
     d.select = select;
     let mut state = DirState::default();
-    let material = d.poll(&Value::Null, &mut state).unwrap().material.unwrap();
+    let material = d
+        .poll(NOW, &Value::Null, &mut state)
+        .unwrap()
+        .material
+        .unwrap();
     assert_eq!(material.records.len(), 2);
     let chunks = drain(
         &crate::Stateless(NotesParser),
@@ -748,7 +759,7 @@ fn an_unreadable_entry_fails_only_its_record_and_is_retried() {
     let cursor = (material.cursor_at)(material.records.last().unwrap().1).unwrap();
     std::fs::write(&bad, "readable now").unwrap();
     d.select = |_| true;
-    let retried = d.poll(&cursor, &mut state).unwrap().material.unwrap();
+    let retried = d.poll(NOW, &cursor, &mut state).unwrap().material.unwrap();
     assert_eq!(retried.records.len(), 1);
     assert_eq!(retried.manifest.members[0].path, "a.md");
     assert_eq!(record(&retried, 0), b"readable now");
@@ -824,10 +835,13 @@ fn poll_entries(
     };
     let scan = Scan::new(entries, Vec::new(), &state.files);
     d.poll_entries(
+        NOW,
         cursor,
         state,
         previous,
-        crate::drivers::file_facts(&d.root).unwrap(),
+        crate::input::InputAccess::Local
+            .facts(NOW, &d.root)
+            .unwrap(),
         scan,
     )
     .unwrap()
@@ -840,7 +854,7 @@ fn tar_members_with_verbatim_percent_names_restore_without_new_records() {
         std::fs::write(dir.path().join(name), "text").unwrap();
     }
     let d = driver(dir.path().to_owned(), 1 << 20);
-    let first = d.poll(&Value::Null, &mut DirState::default()).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut DirState::default()).unwrap();
     let material = first.material.as_ref().unwrap();
     let mut state = DirState::default();
     state
@@ -850,7 +864,12 @@ fn tar_members_with_verbatim_percent_names_restore_without_new_records() {
         )
         .unwrap();
     state.finish_remembering();
-    assert!(d.poll(&Value::Null, &mut state).unwrap().material.is_none());
+    assert!(
+        d.poll(NOW, &Value::Null, &mut state)
+            .unwrap()
+            .material
+            .is_none()
+    );
     assert!(state.files.contains_key(Path::new("100% done.md")));
     assert!(state.files.contains_key(Path::new("foo%20bar.md")));
     assert_eq!(paths(&first), ["100% done.md", "foo%20bar.md"]);
@@ -873,7 +892,7 @@ fn failures_are_recorded_on_change_and_after_recovery_only() {
     let cursor = final_cursor(&first);
     // Before admission the identical material is offered again.
     assert_eq!(
-        d.poll(&Value::Null, &mut state)
+        d.poll(NOW, &Value::Null, &mut state)
             .unwrap()
             .material
             .unwrap()
@@ -894,7 +913,7 @@ fn failures_are_recorded_on_change_and_after_recovery_only() {
         "missing"
     );
     std::fs::write(dir.path().join("a.md"), "readable").unwrap();
-    let recovered = d.poll(&cursor, &mut state).unwrap();
+    let recovered = d.poll(NOW, &cursor, &mut state).unwrap();
     let cursor = final_cursor(&recovered);
     let again = poll_entries(&d, &cursor, &mut state, failed("missing"));
     assert!(again.material.is_some());
@@ -963,7 +982,7 @@ fn changing_files_are_skipped_without_failures_and_retried() {
     assert!(state.files.is_empty());
     assert!(state.failures.is_empty());
     let retried = d
-        .poll(&changed.cursor_without_material, &mut state)
+        .poll(NOW, &changed.cursor_without_material, &mut state)
         .unwrap();
     assert_eq!(paths(&retried), vec!["a.md"]);
     assert_eq!(
@@ -1039,7 +1058,7 @@ fn changing_files_retry_even_when_their_facts_return_to_the_cached_values() {
     assert!(changed.material.is_none());
     assert!(state.failures.is_empty());
     let retry = d
-        .poll(&changed.cursor_without_material, &mut state)
+        .poll(NOW, &changed.cursor_without_material, &mut state)
         .unwrap();
     assert_eq!(record(retry.material.as_ref().unwrap(), 0), b"after");
 }
@@ -1063,10 +1082,10 @@ fn failed_files_retry_even_when_their_facts_match_the_cache() {
         .failures
         .insert(PathBuf::from("a.md"), "denied".into());
     let d = driver(dir.path().to_owned(), 1024);
-    let retry = d.poll(&Value::Null, &mut state).unwrap();
+    let retry = d.poll(NOW, &Value::Null, &mut state).unwrap();
     assert_eq!(record(retry.material.as_ref().unwrap(), 0), b"after");
     let cursor = final_cursor(&retry);
-    assert!(d.poll(&cursor, &mut state).unwrap().material.is_none());
+    assert!(d.poll(NOW, &cursor, &mut state).unwrap().material.is_none());
     assert!(state.failures.is_empty());
 }
 
@@ -1093,11 +1112,11 @@ fn unstable_file_with_unchanged_content_keeps_new_metadata() {
     assert!(changed.material.is_none());
     assert!(state.retries.contains(Path::new("a.md")));
     let retry = d
-        .poll(&changed.cursor_without_material, &mut state)
+        .poll(NOW, &changed.cursor_without_material, &mut state)
         .unwrap();
     assert_eq!(record(retry.material.as_ref().unwrap(), 0), b"same");
     let cursor = final_cursor(&retry);
-    assert!(d.poll(&cursor, &mut state).unwrap().material.is_none());
+    assert!(d.poll(NOW, &cursor, &mut state).unwrap().material.is_none());
     assert!(state.retries.is_empty());
 }
 
@@ -1117,7 +1136,7 @@ fn sparse_member_reader_checks_packed_lengths_and_extent_order_before_reading() 
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("a.md"), b"abcd").unwrap();
     let mut manifest = driver(root.path().into(), 1 << 20)
-        .poll(&Value::Null, &mut DirState::default())
+        .poll(NOW, &Value::Null, &mut DirState::default())
         .unwrap()
         .material
         .unwrap()
@@ -1174,7 +1193,7 @@ fn a_link_replacing_a_known_subtree_cannot_withdraw_its_members() {
     let mut d = driver(root.path().to_owned(), 1 << 20);
     d.removed_at_source = true;
     let mut state = DirState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let cursor = final_cursor(&first);
     state.committed(&cursor);
     let known = state.locations[Path::new("notes/old.md")];
@@ -1182,7 +1201,7 @@ fn a_link_replacing_a_known_subtree_cannot_withdraw_its_members() {
     std::fs::remove_dir_all(&subtree).unwrap();
     std::os::unix::fs::symlink(".", &subtree).unwrap();
     std::fs::write(root.path().join("sibling.md"), "new").unwrap();
-    let partial = d.poll(&cursor, &mut state).unwrap();
+    let partial = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(paths(&partial), ["notes", "sibling.md"]);
     let material = partial.material.as_ref().unwrap();
     assert_eq!(material.manifest.detail("scan_complete"), false);
@@ -1196,10 +1215,10 @@ fn a_link_replacing_a_known_subtree_cannot_withdraw_its_members() {
     let cursor = final_cursor(&partial);
     state.committed(&cursor);
     assert_eq!(state.locations[Path::new("notes/old.md")], known);
-    assert!(d.poll(&cursor, &mut state).unwrap().material.is_none());
+    assert!(d.poll(NOW, &cursor, &mut state).unwrap().material.is_none());
 
     std::fs::remove_file(subtree).unwrap();
-    let complete = d.poll(&cursor, &mut state).unwrap();
+    let complete = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(complete.material.unwrap().removed, [known]);
 }
 

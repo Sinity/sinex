@@ -1,5 +1,7 @@
 use super::*;
+use sinex_model::Timestamp;
 use sinex_source_core::Reader;
+use sinex_source_core::test_support::NOW;
 
 fn temp() -> PathBuf {
     let d = std::env::temp_dir().join(format!("sinex-fw-{}", uuid::Uuid::now_v7()));
@@ -82,9 +84,10 @@ fn capture_sees_changes_including_in_new_directories() {
         skip: vec!["target".into()],
         excluded_roots: vec![],
     };
-    let stop = std::sync::Arc::new(sinex_source_core::capture::CaptureStop::new(Some(
-        Duration::from_secs(30),
-    )));
+    let stop = std::sync::Arc::new(sinex_source_core::capture::CaptureStop::new(
+        NOW,
+        Some(Duration::from_secs(30)),
+    ));
     let capture_stop = stop.clone();
     let capture_spool = spool.clone();
     let capture = std::thread::spawn(move || capture_until(&roots, &capture_spool, &capture_stop));
@@ -160,7 +163,7 @@ fn capture_ignores_only_confirmed_sqlite_shared_memory_updates() {
     std::fs::write(&wal, wal_index).unwrap();
 
     let modified = EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content));
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer = SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap();
     let mut count = 0;
     for event in [
         notify::Event::new(modified).add_path(sidecar.clone()),
@@ -183,7 +186,7 @@ fn capture_ignores_only_confirmed_sqlite_shared_memory_updates() {
     writer.sync().unwrap();
 
     let material = driver(spool, "host".into())
-        .poll(&Value::Null)
+        .poll(NOW, &Value::Null)
         .unwrap()
         .material
         .unwrap();
@@ -216,7 +219,7 @@ fn inotify_overflow_records_unknown_gap_and_rescans_each_root() {
         skip: vec![],
         excluded_roots: vec![],
     };
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer = SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap();
     let event = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
     let mut rescanned = Vec::new();
     let mut count = 0;
@@ -237,7 +240,7 @@ fn inotify_overflow_records_unknown_gap_and_rescans_each_root() {
     assert_eq!(count, 1);
     assert_eq!(rescanned, roots.roots);
     let material = driver(spool, "host".into())
-        .poll(&Value::Null)
+        .poll(NOW, &Value::Null)
         .unwrap()
         .material
         .unwrap();
@@ -261,7 +264,7 @@ fn inotify_overflow_records_unknown_gap_and_rescans_each_root() {
 }
 
 fn captured_changes(reader: &mut LiveStream) -> Vec<Value> {
-    let Some(material) = reader.poll(&Value::Null).unwrap().material else {
+    let Some(material) = reader.poll(NOW, &Value::Null).unwrap().material else {
         return vec![];
     };
     let bytes = crate::test_support::body(&material);
@@ -310,7 +313,7 @@ fn capture_options_are_typed_and_empty_skip_is_explicit() {
 
     let empty = Roots::from_settings(&settings(json!({"roots": []}))).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    assert!(capture(&empty, &dir.path().join("spool"), Some(Duration::ZERO)).is_err());
+    assert!(capture(NOW, &empty, &dir.path().join("spool"), Some(Duration::ZERO)).is_err());
 
     // Replaying an existing spool needs its records, not a live watch scope.
     let binding = sinex_source_core::binding::Binding::of(
@@ -338,7 +341,7 @@ fn emitted_changes_obey_scope_and_keep_visible_rename_sides() {
     let generated = root.join("target/object");
     let excluded = root.join("temporary/draft");
     let outside = dir.path().join("outside");
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer = SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap();
     let mut count = 0;
     let modified = EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content));
     let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
@@ -403,7 +406,7 @@ fn directory_name_exclusions_do_not_hide_same_named_files_or_explicit_roots() {
         excluded_roots: vec![],
     };
     let spool = dir.path().join("spool");
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer = SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap();
     let mut count = 0;
     let event = notify::Event::new(EventKind::Modify(ModifyKind::Data(
         notify::event::DataChange::Content,
@@ -440,9 +443,10 @@ fn capture_excludes_its_own_writer_inside_a_watched_root() {
         skip: vec![],
         excluded_roots: vec![],
     };
-    let stop = std::sync::Arc::new(sinex_source_core::capture::CaptureStop::new(Some(
-        Duration::from_secs(15),
-    )));
+    let stop = std::sync::Arc::new(sinex_source_core::capture::CaptureStop::new(
+        NOW,
+        Some(Duration::from_secs(15)),
+    ));
     let capture_stop = stop.clone();
     let capture_spool = spool.clone();
     let capture = std::thread::spawn(move || capture_until(&roots, &capture_spool, &capture_stop));
@@ -509,9 +513,10 @@ fn moving_a_watched_root_stops_watching_its_old_subtree() {
         skip: vec![],
         excluded_roots: vec![],
     };
-    let stop = std::sync::Arc::new(sinex_source_core::capture::CaptureStop::new(Some(
-        Duration::from_secs(15),
-    )));
+    let stop = std::sync::Arc::new(sinex_source_core::capture::CaptureStop::new(
+        NOW,
+        Some(Duration::from_secs(15)),
+    ));
     let capture_stop = stop.clone();
     let capture_spool = spool.clone();
     let capture = std::thread::spawn(move || capture_until(&roots, &capture_spool, &capture_stop));

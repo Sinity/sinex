@@ -35,7 +35,9 @@ fn session_batch(f: &Fixture) -> (sinex_model::Batch, Vec<String>) {
         .map(|k| (*k).to_owned())
         .collect();
     let at = Timestamp::from_unix_secs(123).unwrap();
-    let mut writer = SpoolWriter::open_unwatched(&spool, Default::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open_unwatched(sinex_model::Timestamp::now, &spool, Default::default())
+            .unwrap();
     for line in [
         json!({"source":"shell","event":"command","execution":"cmd-1","shell":"zsh",
             "host":"fixture","command":"echo sunny","started_at":at}),
@@ -48,7 +50,7 @@ fn session_batch(f: &Fixture) -> (sinex_model::Batch, Vec<String>) {
     writer.sync().unwrap();
     drop(writer);
     let acquired = session_socket::driver(spool, "fixture".into())
-        .poll(&Value::Null)
+        .poll(sinex_model::Timestamp::now, &Value::Null)
         .unwrap();
     let batches = drivers::batches(
         source.as_ref(),

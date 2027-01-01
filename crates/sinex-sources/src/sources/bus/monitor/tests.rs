@@ -114,7 +114,14 @@ async fn private_bus_capture_keeps_every_message_and_counts_a_drop() {
     let bootstrap = bus.inventory.unique_name().unwrap().as_str();
     for overflow in [false, true] {
         let root = tempfile::tempdir().unwrap();
-        let mut writer = Writer::open(root.path(), &bus.id, bootstrap, false).unwrap();
+        let mut writer = Writer::open(
+            sinex_model::Timestamp::now,
+            root.path(),
+            &bus.id,
+            bootstrap,
+            false,
+        )
+        .unwrap();
         let accepted = packets.len() - usize::from(overflow);
         if overflow {
             writer.stall_until_close(accepted);

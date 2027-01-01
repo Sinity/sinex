@@ -171,7 +171,7 @@ input_format! {
     pub RAW_LOG_FORMAT = "raw-log" {
     specs: [RAW_LOG], parser: |b| Stateless(RawLogParser { zone: b.settings.zone()? }),
     discovery: DiscoverySpec::system(&[Location::new("declared", "raw-log")]),
-    plan: |input, settings| Ok(binding::single(&RAW_LOG, input, &settings.clone().with_zone()?)),
+    plan: |input, settings, walk| Ok(binding::single(&RAW_LOG, input, &settings.clone().with_zone(walk.local_zone.as_ref())?)),
     reader: |b| Ok(RAW_LOG.framer.append_reader(b)),
 } }
 

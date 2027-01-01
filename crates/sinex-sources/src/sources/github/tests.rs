@@ -1,4 +1,12 @@
 use super::*;
+use sinex_source_core::test_support::NOW;
+
+fn request(token: &str) -> Request<'_> {
+    Request {
+        token,
+        clock: Timestamp::now,
+    }
+}
 use sinex_source_core::Reader;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
@@ -345,7 +353,7 @@ fn asks_follow_what_changed() {
     });
     let mut d = ApiCursor { api: github(&url) };
 
-    let first = d.poll(&Value::Null).unwrap();
+    let first = d.poll(NOW, &Value::Null).unwrap();
     let read = records(&first);
     assert_eq!(
         kinds(&read),
@@ -369,7 +377,7 @@ fn asks_follow_what_changed() {
     );
 
     phase.store(1, Ordering::SeqCst);
-    let second = d.poll(&cursor(&first)).unwrap();
+    let second = d.poll(NOW, &cursor(&first)).unwrap();
     let read = records(&second);
     assert_eq!(kinds(&read), ["checks", "workflow_run"], "{read:?}");
     assert_eq!(read[0]["contexts"][0]["status"], json!("COMPLETED"));
@@ -386,7 +394,7 @@ fn asks_follow_what_changed() {
         "{issues:?}"
     );
 
-    let third = d.poll(&cursor(&second)).unwrap();
+    let third = d.poll(NOW, &cursor(&second)).unwrap();
     assert!(
         records(&third).is_empty(),
         "nothing changed: {:?}",
@@ -442,18 +450,18 @@ fn rest_only_pull_requests_advance_after_complete_pages_and_keep_timestamp_ties(
     second_page.set(format!("{url}/issues-page-two")).unwrap();
     let mut reader = ApiCursor { api: github(&url) };
     assert!(matches!(
-        reader.poll(&Value::Null),
+        reader.poll(NOW, &Value::Null),
         Err(DriverError::ReadAt {
             stage: "GitHub issue listing",
             ..
         })
     ));
-    let first = reader.poll(&Value::Null).unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap();
     assert!(first.material.is_none());
     let before = cursor(&first);
     assert_eq!(before["api"]["issues"]["read_at"], json!([7]));
     assert!(before["api"]["pull_requests"]["at"].is_null());
-    let second = reader.poll(&before).unwrap();
+    let second = reader.poll(NOW, &before).unwrap();
     assert_eq!(kinds(&records(&second)), ["issue", "issue"]);
     let material = second.material.as_ref().unwrap();
     assert_eq!(
@@ -462,7 +470,7 @@ fn rest_only_pull_requests_advance_after_complete_pages_and_keep_timestamp_ties(
     );
     let after = cursor(&second);
     assert_eq!(after["api"]["issues"]["at"], json!("2026-01-01T10:00:00Z"));
-    assert!(reader.poll(&after).unwrap().material.is_none());
+    assert!(reader.poll(NOW, &after).unwrap().material.is_none());
     let requests = asked.lock().unwrap();
     let starts: Vec<_> = requests
         .iter()
@@ -494,7 +502,10 @@ fn the_interval_holds_asks() {
         ..Position::default()
     };
     let polled = d
-        .poll(&json!({"api": position, "material": null, "part_index": 0}))
+        .poll(
+            NOW,
+            &json!({"api": position, "material": null, "part_index": 0}),
+        )
         .unwrap();
     assert!(polled.material.is_none());
     assert!(
@@ -518,7 +529,7 @@ fn a_rate_limit_holds_asks_until_its_reset() {
         )
     });
     let mut d = ApiCursor { api: github(&url) };
-    let refused = d.poll(&Value::Null).err().expect("refused");
+    let refused = d.poll(NOW, &Value::Null).err().expect("refused");
     assert!(refused.to_string().contains("rate limit"), "{refused}");
     assert!(matches!(
         refused,
@@ -530,7 +541,7 @@ fn a_rate_limit_holds_asks_until_its_reset() {
     ));
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert!(d.looked(), "the refused request was a look");
-    assert!(d.poll(&Value::Null).unwrap().material.is_none());
+    assert!(d.poll(NOW, &Value::Null).unwrap().material.is_none());
     assert_eq!(asked.lock().unwrap().len(), 1, "held until the reset");
     assert!(!d.looked(), "the held poll was not");
 }
@@ -549,7 +560,7 @@ fn labels_are_read_past_the_first_page() {
         "nodes": (0..100).map(|i| json!({"name": format!("label-{i}")})).collect::<Vec<_>>()});
     page_to_end(
         &github,
-        "synthetic-token",
+        request("synthetic-token"),
         &mut node,
         "/labels",
         "/id",
@@ -569,16 +580,20 @@ fn malformed_lists_and_page_information_are_errors() {
     let github = github(&url);
     assert!(
         github
-            .pull_requests("synthetic", "o", "r", &Since::default())
+            .pull_requests(request("synthetic"), "o", "r", &Since::default())
             .is_err()
     );
-    assert!(github.open_checks("synthetic", "o", "r").is_err());
+    assert!(github.open_checks(request("synthetic"), "o", "r").is_err());
     assert!(
         github
-            .issues("synthetic", format!("{url}/issues"), &Since::default())
+            .issues(
+                request("synthetic"),
+                format!("{url}/issues"),
+                &Since::default()
+            )
             .is_err()
     );
-    assert!(github.runs("synthetic", "o/r", None).is_err());
+    assert!(github.runs(request("synthetic"), "o/r", None).is_err());
     let mut seen = BTreeSet::new();
     assert!(
         next_cursor(
@@ -602,7 +617,7 @@ fn pagination_never_sends_the_token_to_another_api() {
     assert!(
         github
             .issues(
-                "synthetic-secret",
+                request("synthetic-secret"),
                 format!("{url}/issues"),
                 &Since::default()
             )
@@ -621,7 +636,7 @@ fn a_retry_deadline_outside_the_clock_range_is_an_error() {
         )
     });
     let error = github(&url)
-        .fetch(&Value::Null)
+        .fetch(NOW, &Value::Null)
         .err()
         .expect("unrepresentable deadline");
     assert!(error.to_string().contains("deadline"), "{error}");
@@ -635,7 +650,7 @@ fn a_retry_deadline_outside_the_clock_range_is_an_error() {
     let mut reader = github(&url);
     reader.interval = Duration::from_secs(u64::MAX);
     let error = reader
-        .fetch(&Value::Null)
+        .fetch(NOW, &Value::Null)
         .err()
         .expect("unrepresentable interval");
     assert!(error.to_string().contains("deadline"), "{error}");
@@ -733,13 +748,13 @@ fn a_new_attempt_of_an_older_finished_run_is_read() {
         (404, Vec::new(), json!({"message": "Not Found"}).to_string())
     });
     let mut d = ApiCursor { api: github(&url) };
-    let first = d.poll(&Value::Null).unwrap();
+    let first = d.poll(NOW, &Value::Null).unwrap();
     let read = records(&first);
     assert_eq!(kinds(&read), ["workflow_run"; 3]);
     let first_attempt = parse(&read[1]).remove(0);
 
     phase.store(1, Ordering::SeqCst);
-    let second = d.poll(&cursor(&first)).unwrap();
+    let second = d.poll(NOW, &cursor(&first)).unwrap();
     let read = records(&second);
     assert_eq!(kinds(&read), ["workflow_run"], "{read:?}");
     let second_attempt = parse(&read[0]).remove(0);
@@ -756,7 +771,7 @@ fn a_new_attempt_of_an_older_finished_run_is_read() {
         (Some("success"), Some("failure"))
     );
 
-    let third = d.poll(&cursor(&second)).unwrap();
+    let third = d.poll(NOW, &cursor(&second)).unwrap();
     assert!(records(&third).is_empty(), "{:?}", records(&third));
 }
 
@@ -773,7 +788,7 @@ fn graphql_error_types_cannot_supply_status_text() {
             stage,
             cause,
             detail,
-        }) = reader.poll(&Value::Null)
+        }) = reader.poll(NOW, &Value::Null)
         else {
             panic!("expected a classified provider refusal")
         };

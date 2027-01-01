@@ -3,12 +3,12 @@ use serde_json::json;
 use sinex_source_core::drivers::live_stream::{HEADER_LEN, Rotation, SpoolWriter};
 
 fn snapshot(positions: &Path, bindings: &[(Binding, Counter)]) -> Result<(), String> {
-    write(positions, read(bindings))
+    write(sinex_model::Timestamp::now, positions, read(bindings))
 }
 
 fn initialize_binding(positions: &Path, binding: &Binding) -> Result<Counter, String> {
     let format = sources::format_of_source(&binding.source, &binding.parser).unwrap();
-    let reader = format.reader.unwrap()(binding)?.into_polled()?;
+    let reader = format.reader.unwrap()(sinex_model::Timestamp::now, binding)?.into_polled()?;
     initialize(positions, binding, reader.spool().unwrap())
 }
 
@@ -21,7 +21,8 @@ fn counters_follow_capture_and_acknowledgments_without_reading_the_spool() {
     std::fs::create_dir_all(&spool).unwrap();
     let counter = initialize_binding(&positions, &binding).unwrap();
 
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default()).unwrap();
     writer
         .append(sinex_model::Timestamp::now(), b"workspacev2>>1,a\n")
         .unwrap();
@@ -271,7 +272,8 @@ fn streams_that_cannot_run_are_reported_with_their_reason() {
         ])
     );
     // The stream delivers a line: it runs.
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default()).unwrap();
     writer
         .append(sinex_model::Timestamp::now(), b"workspacev2>>1,a\n")
         .unwrap();

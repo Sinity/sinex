@@ -145,11 +145,12 @@ fn publish_gap(
 
 /// The time before this capture in which none ran, then watching from now.
 fn watching(
+    clock: sinex_source_core::Clock,
     spool: &Path,
     missing: &str,
     target: &str,
 ) -> std::io::Result<sinex_source_core::drivers::live_stream::Watch> {
-    media::watching(spool, |start, end, reason| {
+    media::watching(clock, spool, |start, end, reason| {
         write_gap(
             Recording::begin(spool)?,
             missing,
@@ -238,8 +239,8 @@ pub fn driver(spool: PathBuf, host: String, kind: &str) -> Media {
 }
 
 /// Outputs (monitors) and their pixel sizes, from Hyprland.
-pub fn outputs() -> Vec<(String, u32, u32)> {
-    outputs_until(&sinex_source_core::capture::CaptureStop::new(None))
+pub fn outputs(clock: sinex_source_core::Clock) -> Vec<(String, u32, u32)> {
+    outputs_until(&sinex_source_core::capture::CaptureStop::new(clock, None))
 }
 
 fn outputs_until(stop: &sinex_source_core::capture::CaptureStop) -> Vec<(String, u32, u32)> {
@@ -268,7 +269,7 @@ pub(crate) fn capture_screen(
     programs: &ScreenPrograms<'_>,
 ) -> std::io::Result<u64> {
     std::fs::create_dir_all(spool)?;
-    let _watch = watching(spool, "screen", "all")?;
+    let _watch = watching(stop.clock(), spool, "screen", "all")?;
     let mut n = 0;
     let mut reported = None;
     while !stop.stopped() {
@@ -283,7 +284,7 @@ pub(crate) fn capture_screen(
         }
         for (output, width, height) in targets {
             let recording = Recording::begin(spool)?;
-            let at = Timestamp::now();
+            let at = stop.now();
             let partial = recording.partial("jpg");
             let errors = recording.partial("stderr");
             let mut grim = Command::new(programs.still);
@@ -352,12 +353,12 @@ fn capture_audio(
                 .stderr(Stdio::null()),
         )
         .is_ok_and(|status| status.is_some_and(|s| s.success()));
-    let _watch = watching(spool, "audio", "default")?;
+    let _watch = watching(stop.clock(), spool, "audio", "default")?;
     let mut n = 0;
     let mut reported = None;
     while !stop.stopped() {
         let recording = Recording::begin(spool)?;
-        let start = Timestamp::now();
+        let start = stop.now();
         let wav = recording.partial("wav");
         let mut command = Command::new("pw-record");
         command
@@ -383,7 +384,7 @@ fn capture_audio(
                 Err(error)
             }
         };
-        let end = Timestamp::now();
+        let end = stop.now();
         if !wav.exists() {
             if stop.stopped() && ended.is_ok() {
                 remove_temporary(&errors);

@@ -189,7 +189,7 @@ impl Api for Export {
         }
     }
 
-    fn fetch(&self, cursor: &Value) -> Result<Page, DriverError> {
+    fn fetch(&self, _clock: sinex_source_core::Clock, cursor: &Value) -> Result<Page, DriverError> {
         let previous: Option<Position> = if cursor.is_null() {
             None
         } else {

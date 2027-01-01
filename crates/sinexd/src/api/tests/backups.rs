@@ -256,7 +256,8 @@ async fn backup_skips_staged_spool_directories_and_refuses_unreadable_spools(
     let staged = root.path().join("staged/hyprland-copy");
     let spool = root.path().join("spool");
     std::fs::create_dir_all(&spool).unwrap();
-    let mut writer = SpoolWriter::open(&staged, Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, &staged, Rotation::default()).unwrap();
     capture_lines(
         &b"activewindow>>kitty,synthetic\nworkspacev2>>1,one\n"[..],
         &mut writer,
@@ -334,7 +335,8 @@ async fn backup_skips_staged_spool_directories_and_refuses_unreadable_spools(
     // A kept clipboard spool under the spool root that the daemon cannot
     // read refuses the backup.
     let clipboard = spool.join("clipboard");
-    let mut writer = SpoolWriter::open(&clipboard, Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, &clipboard, Rotation::default()).unwrap();
     capture_lines(
         &b"synthetic clip\n"[..],
         &mut writer,

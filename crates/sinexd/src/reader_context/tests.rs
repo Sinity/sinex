@@ -28,7 +28,9 @@ async fn directory_resumes_from_admitted_cursor_with_original_bytes(db: devkit::
     let mut reader = binding::walked(notes::driver(root.clone(), "synthetic".into()))
         .into_polled()
         .unwrap();
-    let acquired = reader.poll(&Value::Null).unwrap();
+    let acquired = reader
+        .poll(sinex_model::Timestamp::now, &Value::Null)
+        .unwrap();
     let material = acquired.material.as_ref().unwrap();
     let id = material.id;
     let first_end = material.records[0].1;
@@ -75,7 +77,7 @@ async fn directory_resumes_from_admitted_cursor_with_original_bytes(db: devkit::
         original
     );
     std::fs::write(root.join("b.md"), "later bytes").unwrap();
-    let acquired = reader.poll(&cursor).unwrap();
+    let acquired = reader.poll(sinex_model::Timestamp::now, &cursor).unwrap();
     assert_eq!(acquired.material.as_ref().unwrap().id, id);
     let prepared = drivers::prepare(
         &source,
@@ -108,7 +110,7 @@ async fn directory_resumes_from_admitted_cursor_with_original_bytes(db: devkit::
         .unwrap()
         .unwrap();
     assert_eq!(cursor["through"], last_end);
-    let next = reader.poll(&cursor).unwrap();
+    let next = reader.poll(sinex_model::Timestamp::now, &cursor).unwrap();
     assert_ne!(next.material.as_ref().unwrap().id, id);
     ctx.close().await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();

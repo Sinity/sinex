@@ -3,6 +3,7 @@ use crate::sources::fields::WEBKIT_EPOCH_OFFSET_US;
 use rusqlite::Connection;
 use serde_json::json;
 use sinex_source_core::drivers::sqlite_rows::RowState;
+use sinex_source_core::test_support::NOW;
 
 const NOW_WEBKIT: i64 = 13_370_000_000_000_000;
 
@@ -26,7 +27,7 @@ fn history() -> PathBuf {
 }
 
 fn rows(d: &SqliteRows) -> (Vec<Map<String, Value>>, sinex_model::Manifest) {
-    let a = d.poll(&Value::Null, &mut RowState::default()).unwrap();
+    let a = d.poll(NOW, &Value::Null, &mut RowState::default()).unwrap();
     let m = a.material.unwrap();
     let sinex_source_core::drivers::StoredBytes::FramedFile(file) = m.stored.as_ref().unwrap()
     else {
@@ -202,7 +203,7 @@ fn committed_wal_visits_survive_restart_and_in_place_duration_updates() {
         .unwrap();
     let d = visits_driver(path, "fixture-host".into());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let sinex_source_core::drivers::StoredBytes::FramedFile(file) = m.stored.as_ref().unwrap()
     else {
@@ -221,14 +222,14 @@ fn committed_wal_visits_survive_restart_and_in_place_duration_updates() {
     writer
         .execute_batch("BEGIN; UPDATE visits SET visit_duration=2500000 WHERE id=12")
         .unwrap();
-    let unchanged = d.poll(&cursor, &mut restored).unwrap();
+    let unchanged = d.poll(NOW, &cursor, &mut restored).unwrap();
     assert!(
         unchanged.material.is_none(),
         "uncommitted duration is not captured"
     );
     writer.execute_batch("COMMIT").unwrap();
     let updated = d
-        .poll(&unchanged.cursor_without_material, &mut restored)
+        .poll(NOW, &unchanged.cursor_without_material, &mut restored)
         .unwrap();
     let next = updated.material.as_ref().unwrap();
     assert_eq!(next.records.len(), 1);
@@ -252,7 +253,12 @@ fn committed_wal_visits_survive_restart_and_in_place_duration_updates() {
         Some(key)
     );
     let after = (next.cursor_at)(bytes.len()).unwrap();
-    assert!(d.poll(&after, &mut restored).unwrap().material.is_none());
+    assert!(
+        d.poll(NOW, &after, &mut restored)
+            .unwrap()
+            .material
+            .is_none()
+    );
 }
 
 /// A database another connection holds exclusively is unavailable for that
@@ -264,7 +270,7 @@ fn an_exclusively_locked_database_is_unavailable_until_the_lock_is_released() {
     let path = history();
     let d = visits_driver(path.clone(), "fixture-host".into());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let sinex_source_core::drivers::StoredBytes::FramedFile(file) = m.stored.as_ref().unwrap()
     else {
@@ -279,7 +285,7 @@ fn an_exclusively_locked_database_is_unavailable_until_the_lock_is_released() {
             NOW_WEBKIT + 2
         ))
         .unwrap();
-    let locked = d.poll(&cursor, &mut state).unwrap();
+    let locked = d.poll(NOW, &cursor, &mut state).unwrap();
     assert!(locked.material.is_none());
     let reason = locked.observation.unavailable.as_deref().unwrap();
     assert!(reason.contains("database is locked"), "{reason}");
@@ -289,7 +295,7 @@ fn an_exclusively_locked_database_is_unavailable_until_the_lock_is_released() {
     );
 
     holder.execute_batch("COMMIT").unwrap();
-    let read = d.poll(&cursor, &mut state).unwrap();
+    let read = d.poll(NOW, &cursor, &mut state).unwrap();
     let next = read.material.as_ref().unwrap();
     let sinex_source_core::drivers::StoredBytes::FramedFile(file) = next.stored.as_ref().unwrap()
     else {

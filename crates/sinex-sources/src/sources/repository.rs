@@ -305,14 +305,14 @@ impl Api for Repository {
         }
     }
 
-    fn fetch(&self, cursor: &Value) -> Result<Page, DriverError> {
+    fn fetch(&self, clock: sinex_source_core::Clock, cursor: &Value) -> Result<Page, DriverError> {
         let seen: Seen = if cursor.is_null() {
             Seen::default()
         } else {
             serde_json::from_value(cursor.clone())
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
-        let observed_at = Timestamp::now();
+        let observed_at = clock();
         let repo = gix::open(&self.path).map_err(error)?;
         let repository = repo
             .workdir()

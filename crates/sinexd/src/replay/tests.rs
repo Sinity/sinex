@@ -88,7 +88,12 @@ async fn fixture(db: devkit::pg::TestDatabase) -> Fixture {
 /// Read `path` through the zsh driver to the end, as a stage does.
 async fn ingest(ctx: &mut ReaderContext, path: &Path, state: &mut AppendState) {
     let driver = zsh::SPEC.framer.append_driver(path.to_owned(), "h".into());
-    ingest_with(ctx, |cursor| driver.poll(cursor, state).unwrap()).await;
+    ingest_with(ctx, |cursor| {
+        driver
+            .poll(sinex_model::Timestamp::now, cursor, state)
+            .unwrap()
+    })
+    .await;
 }
 
 async fn ingest_with(ctx: &mut ReaderContext, poll: impl FnMut(&Value) -> drivers::Acquired) {
@@ -462,7 +467,9 @@ async fn replaying_an_interrupted_part_alone_stops_where_its_successor_starts(
         // The first part's first batch commits; the daemon stops before the rest.
         let driver = zsh::SPEC.framer.append_driver(path.clone(), "h".into());
         let source = zsh::source("h".into());
-        let mut acquired = driver.poll(&Value::Null, &mut state).unwrap();
+        let mut acquired = driver
+            .poll(sinex_model::Timestamp::now, &Value::Null, &mut state)
+            .unwrap();
         drivers::note_previous_through(&Value::Null, &mut acquired);
         let first = drivers::batches(
             &source,
@@ -563,7 +570,10 @@ async fn a_rewritten_history_file_is_aligned_and_replays_without_duplicates(
     )
     .await
     .unwrap();
-    ingest_with(&mut f.ctx, |cursor| restarted.poll(cursor).unwrap()).await;
+    ingest_with(&mut f.ctx, |cursor| {
+        restarted.poll(sinex_model::Timestamp::now, cursor).unwrap()
+    })
+    .await;
     assert_eq!(
         live_commands(&mut f.ctx.read_conn).await,
         vec!["a", "b", "a", "c"],
@@ -650,7 +660,10 @@ async fn an_expired_history_line_keeps_its_reading_through_a_rewrite_and_restart
     // The shell expires the oldest line and appends a new command.
     std::fs::write(&path, ": 2:0;kept\n: 3:0;kept\n: 4:0;new\n").unwrap();
     let mut reader = restarted(&mut f, &path).await;
-    ingest_with(&mut f.ctx, |cursor| reader.poll(cursor).unwrap()).await;
+    ingest_with(&mut f.ctx, |cursor| {
+        reader.poll(sinex_model::Timestamp::now, cursor).unwrap()
+    })
+    .await;
     assert_eq!(
         live_states(&mut f.ctx.read_conn).await,
         [
@@ -676,7 +689,10 @@ async fn an_expired_history_line_keeps_its_reading_through_a_rewrite_and_restart
         .write_all(b": 5:0;later\n")
         .unwrap();
     let mut reader = restarted(&mut f, &path).await;
-    ingest_with(&mut f.ctx, |cursor| reader.poll(cursor).unwrap()).await;
+    ingest_with(&mut f.ctx, |cursor| {
+        reader.poll(sinex_model::Timestamp::now, cursor).unwrap()
+    })
+    .await;
     assert_eq!(
         live_states(&mut f.ctx.read_conn).await,
         [
@@ -716,7 +732,10 @@ async fn a_second_rewrite_drops_a_kept_record(db: devkit::pg::TestDatabase, rest
                 .unwrap()
         };
         let mut running = reader();
-        ingest_with(&mut f.ctx, |cursor| running.poll(cursor).unwrap()).await;
+        ingest_with(&mut f.ctx, |cursor| {
+            running.poll(sinex_model::Timestamp::now, cursor).unwrap()
+        })
+        .await;
 
         // One record changes; the others are kept.
         std::fs::write(
@@ -724,7 +743,10 @@ async fn a_second_rewrite_drops_a_kept_record(db: devkit::pg::TestDatabase, rest
             ": 1:0;first\n: 2:0;SECOND\n: 3:0;third\n: 3:0;third\n",
         )
         .unwrap();
-        ingest_with(&mut f.ctx, |cursor| running.poll(cursor).unwrap()).await;
+        ingest_with(&mut f.ctx, |cursor| {
+            running.poll(sinex_model::Timestamp::now, cursor).unwrap()
+        })
+        .await;
         if restart {
             let old_blob: String =
                 sqlx::query_scalar("SELECT blob FROM raw.materials WHERE part_index = 0")
@@ -767,7 +789,10 @@ async fn a_second_rewrite_drops_a_kept_record(db: devkit::pg::TestDatabase, rest
         }
         // The next rewrite drops the first record and one exact duplicate.
         std::fs::write(&path, ": 2:0;SECOND\n: 3:0;third\n").unwrap();
-        ingest_with(&mut f.ctx, |cursor| running.poll(cursor).unwrap()).await;
+        ingest_with(&mut f.ctx, |cursor| {
+            running.poll(sinex_model::Timestamp::now, cursor).unwrap()
+        })
+        .await;
         let mut states = live_states(&mut f.ctx.read_conn).await;
         states.sort();
         assert_eq!(
@@ -1335,7 +1360,9 @@ async fn a_replay_under_a_changed_parser_equals_a_new_store_read_with_it(
         .append_driver(write(&clean.dir), "h".into());
     let mut state = AppendState::default();
     ingest_as(&mut clean.ctx, &changed(), |cursor| {
-        driver.poll(cursor, &mut state).unwrap()
+        driver
+            .poll(sinex_model::Timestamp::now, cursor, &mut state)
+            .unwrap()
     })
     .await;
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::NOW;
 
 #[devkit::test]
 fn segments_are_stored_one_per_poll_in_order_and_removed_after() {
@@ -23,18 +24,18 @@ fn segments_are_stored_one_per_poll_in_order_and_removed_after() {
             host: "h".into(),
         },
     };
-    let first = media.poll(&Value::Null).unwrap().material.unwrap();
+    let first = media.poll(NOW, &Value::Null).unwrap().material.unwrap();
     assert_eq!(first.bytes, b"a");
     assert_eq!(first.manifest.detail("started_ns"), 200);
     assert_eq!(first.records, vec![(0, 1)]);
     let cursor = (first.cursor_at)(1).unwrap();
-    let second = media.poll(&cursor).unwrap().material.unwrap();
+    let second = media.poll(NOW, &cursor).unwrap().material.unwrap();
     assert_eq!(second.bytes, b"bb");
     assert_eq!(second.manifest.detail("started_ns"), 100);
     assert_eq!(second.part_index, 1);
     assert!(
         media
-            .poll(&(second.cursor_at)(2).unwrap())
+            .poll(NOW, &(second.cursor_at)(2).unwrap())
             .unwrap()
             .material
             .is_none()
@@ -67,7 +68,7 @@ fn a_timestamp_cursor_does_not_authorize_deleting_an_earlier_unread_file() {
     let recording = Recording::begin(spool).unwrap();
     std::fs::write(recording.partial("wav"), b"new").unwrap();
     let data = recording.publish("wav", json!({"kind":"audio"})).unwrap();
-    let next = media.poll(&cursor).unwrap().material.unwrap();
+    let next = media.poll(NOW, &cursor).unwrap().material.unwrap();
     assert_eq!(next.bytes, b"new");
     let mut committed = (next.cursor_at)(3).unwrap();
     committed["keep_files"] = json!([data.as_os_str().as_bytes()]);
@@ -143,7 +144,7 @@ fn staged_segments_stay_in_the_spool_and_require_regular_paths() {
             host: "h".into(),
         },
     };
-    let material = media.poll(&Value::Null).unwrap().material.unwrap();
+    let material = media.poll(NOW, &Value::Null).unwrap().material.unwrap();
     assert_eq!(material.bytes, b"picture");
     assert_eq!(
         media.committed(&(material.cursor_at)(7).unwrap()).unwrap(),
@@ -163,7 +164,7 @@ fn staged_segments_stay_in_the_spool_and_require_regular_paths() {
         let target = dir.path().join(path.file_name().unwrap());
         std::fs::rename(&path, &target).unwrap();
         std::os::unix::fs::symlink(&target, &path).unwrap();
-        assert!(media.poll(&Value::Null).is_err());
+        assert!(media.poll(NOW, &Value::Null).is_err());
         std::fs::rename(target, path).unwrap();
     }
 }
@@ -186,7 +187,7 @@ fn drain_preserves_the_numbered_cursor_and_material_lineage() {
     let mut cursor = Value::Null;
     assert!(verify_drained(spool).is_err(), "still recording");
     recording.publish("wav", json!({"kind":"audio"})).unwrap();
-    let first = media.poll(&cursor).unwrap().material.unwrap();
+    let first = media.poll(NOW, &cursor).unwrap().material.unwrap();
     cursor = (first.cursor_at)(3).unwrap();
     assert!(verify_drained(spool).is_err(), "pair not drained");
     assert_eq!(media.committed(&cursor).unwrap(), 1);
@@ -205,7 +206,7 @@ fn drain_preserves_the_numbered_cursor_and_material_lineage() {
     );
     std::fs::write(resumed.partial("wav"), b"next").unwrap();
     resumed.publish("wav", json!({"kind":"audio"})).unwrap();
-    let next = media.poll(&cursor).unwrap().material.unwrap();
+    let next = media.poll(NOW, &cursor).unwrap().material.unwrap();
     assert_eq!(next.previous_part, Some(first.id));
     assert_eq!(next.part_index, 1);
     assert_eq!(next.bytes, b"next");

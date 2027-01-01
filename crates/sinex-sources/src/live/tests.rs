@@ -1,4 +1,5 @@
 use super::*;
+use sinex_source_core::test_support::NOW;
 
 #[devkit::test]
 fn options_keep_numbers_and_flags_and_collect_lists() {
@@ -49,8 +50,8 @@ const TEST_RETRY: Backoff = Backoff {
 
 static SYNTHETIC: InputFormat = InputFormat {
     capture: Some(|binding, _context, stop| {
-        let mut writer =
-            SpoolWriter::open(&binding.input, Rotation::default()).map_err(|e| e.to_string())?;
+        let mut writer = SpoolWriter::open(NOW, &binding.input, Rotation::default())
+            .map_err(|e| e.to_string())?;
         let mut count = 0;
         while !stop.stopped() && !binding.input.join("finished").exists() {
             count += 1;
@@ -540,6 +541,7 @@ async fn stopped_drain_recovers_a_lost_live_ack_only_after_sealing_the_spool() {
     let (format, binding) = binding("hyprland", &spool, "synthetic", Value::Null).unwrap();
     let store = Store::open(&dir.path().join("store")).unwrap();
     let connection = Connection {
+        clock: NOW,
         url: nats.url().into(),
         password_file: None,
         subjects,
@@ -550,6 +552,7 @@ async fn stopped_drain_recovers_a_lost_live_ack_only_after_sealing_the_spool() {
     };
     let context = DiscoveryContext::default();
     let mut writer = SpoolWriter::open(
+        NOW,
         &spool,
         Rotation {
             max_bytes: 1,
@@ -569,7 +572,7 @@ async fn stopped_drain_recovers_a_lost_live_ack_only_after_sealing_the_spool() {
     let source = sources::source_in_format(format, &binding).unwrap();
     let hello = declaration([source.as_ref()], &context).unwrap();
     let mut producer = connection.connect(&hello, &store).await.unwrap();
-    let mut reader = SpoolReader::open(format, &binding, &positions).unwrap();
+    let mut reader = SpoolReader::open(connection.clock, format, &binding, &positions).unwrap();
     let error = reader
         .publish(
             &mut producer,
@@ -659,6 +662,7 @@ async fn acknowledgment_timeout_keeps_capture_writing_and_recovery_drains_withou
     let (_, binding) = binding("hyprland", &spool, "synthetic", Value::Null).unwrap();
     let store = Store::open(&dir.path().join("store")).unwrap();
     let connection = Connection {
+        clock: NOW,
         url: nats.url().into(),
         password_file: None,
         subjects,
@@ -755,6 +759,7 @@ async fn a_failed_writer_and_unavailable_connection_do_not_stop_its_peer() {
     let store = Store::open(&dir.path().join("store")).unwrap();
     run_bindings(
         Connection {
+            clock: NOW,
             url,
             password_file: None,
             subjects: Subjects::sinex(),
@@ -812,6 +817,7 @@ async fn a_source_failure_restarts_capture_while_the_bus_is_unavailable() {
     let store = Store::open(&dir.path().join("store")).unwrap();
     run_bindings(
         Connection {
+            clock: NOW,
             url,
             password_file: None,
             subjects: Subjects::sinex(),
@@ -856,6 +862,7 @@ async fn a_dedicated_producer_reports_its_only_writer_failing() {
     let store = Store::open(&dir.path().join("store")).unwrap();
     let result = run_bindings(
         Connection {
+            clock: NOW,
             url: "nats://127.0.0.1:1".into(),
             password_file: None,
             subjects: Subjects::sinex(),
@@ -916,6 +923,7 @@ async fn a_missing_segment_pauses_only_its_publisher_and_keeps_capturing() {
     let mut running = Running(tokio::spawn(async move {
         run_bindings(
             Connection {
+                clock: NOW,
                 url: nats.url().into(),
                 password_file: None,
                 subjects,
@@ -995,6 +1003,7 @@ async fn backlogged_bindings_publish_materials_in_alternating_order() {
     for name in ["first", "second"] {
         let spool = dir.path().join(name);
         let mut writer = SpoolWriter::open(
+            NOW,
             &spool,
             Rotation {
                 max_bytes: 1,
@@ -1020,6 +1029,7 @@ async fn backlogged_bindings_publish_materials_in_alternating_order() {
     let mut running = Running(tokio::spawn(async move {
         run_bindings(
             Connection {
+                clock: NOW,
                 url: nats.url().into(),
                 password_file: None,
                 subjects,
@@ -1170,6 +1180,7 @@ async fn capture_recovers_when_nats_returns(initially_unavailable: bool) {
     let store = Store::open(&dir.path().join("store")).unwrap();
     let positions = dir.path().join("positions");
     let connection = Connection {
+        clock: NOW,
         url: nats.url(),
         password_file: None,
         subjects: subjects.clone(),
@@ -1429,6 +1440,7 @@ async fn a_refused_declaration_and_interrupted_backup_setup_keep_spooling_and_re
     let mut running = Running(tokio::spawn(INTERRUPT_BACKUP.scope(attempt, async move {
         run_bindings(
             Connection {
+                clock: NOW,
                 url,
                 password_file: None,
                 subjects,
@@ -1563,6 +1575,7 @@ async fn a_configuration_refusal_reconnects_and_recovers_the_saved_batch() {
     let mut running = Running(tokio::spawn(async move {
         run_bindings(
             Connection {
+                clock: NOW,
                 url,
                 password_file: None,
                 subjects,
@@ -1697,6 +1710,7 @@ fn a_failed_spool_directory_names_the_binding_and_path() {
     let name = binding.name.clone();
     let (failed, _failures) = tokio::sync::mpsc::unbounded_channel();
     let error = start(
+        NOW,
         format,
         binding,
         &root.path().join("positions"),
@@ -1728,6 +1742,7 @@ fn discovery_retries_only_the_binding_that_failed_to_start() {
     let mut captures = Captures::default();
     let discover = |captures: &mut Captures| {
         extend(
+            NOW,
             captures,
             CapturePlan {
                 bindings: vec![(&PAUSED, blocked.clone()), (&PAUSED, healthy.clone())],
@@ -1784,6 +1799,7 @@ fn redeclaration_uses_the_reconfigured_sources_and_privacy_class() {
     let mut captures = Captures::default();
     assert!(
         extend(
+            NOW,
             &mut captures,
             CapturePlan {
                 bindings: vec![(session, integration.clone()), (other, synthetic.clone())],
@@ -1809,6 +1825,7 @@ fn redeclaration_uses_the_reconfigured_sources_and_privacy_class() {
     integration.settings.class = Some(sinex_model::Class::Sealed);
     assert!(
         extend(
+            NOW,
             &mut captures,
             CapturePlan {
                 bindings: vec![(session, integration)],
@@ -1860,13 +1877,21 @@ fn streams_a_plan_cannot_run_are_marked_until_they_run_or_leave_the_plan() {
         ..Default::default()
     };
     let mut previous = Default::default();
-    note_unavailable(&unavailable("capture requires hyprland"), &mut previous);
+    note_unavailable(
+        NOW,
+        &unavailable("capture requires hyprland"),
+        &mut previous,
+    );
     let marked = live_stream::unable();
     assert_eq!(marked.len(), 1);
     assert_eq!(marked[0].0, spool);
     assert_eq!(marked[0].1.reason, "capture requires hyprland");
     let since = marked[0].1.since;
-    note_unavailable(&unavailable("capture requires hyprland"), &mut previous);
+    note_unavailable(
+        NOW,
+        &unavailable("capture requires hyprland"),
+        &mut previous,
+    );
     assert_eq!(
         live_stream::unable()[0].1.since,
         since,
@@ -1878,7 +1903,7 @@ fn streams_a_plan_cannot_run_are_marked_until_they_run_or_leave_the_plan() {
         bindings: vec![super::binding("hyprland", &spool, "synthetic", Value::Null).unwrap()],
         ..Default::default()
     };
-    note_unavailable(&planned, &mut previous);
+    note_unavailable(NOW, &planned, &mut previous);
     let marked = live_stream::unable();
     assert_eq!(marked[0].1.since, since);
     assert_eq!(
@@ -1888,8 +1913,12 @@ fn streams_a_plan_cannot_run_are_marked_until_they_run_or_leave_the_plan() {
     assert!(previous.is_empty());
 
     // Unavailable again, then gone from the plan (excluded): nothing to report.
-    note_unavailable(&unavailable("capture requires hyprland"), &mut previous);
-    note_unavailable(&CapturePlan::default(), &mut previous);
+    note_unavailable(
+        NOW,
+        &unavailable("capture requires hyprland"),
+        &mut previous,
+    );
+    note_unavailable(NOW, &CapturePlan::default(), &mut previous);
     assert_eq!(live_stream::unable(), []);
 }
 
@@ -1899,7 +1928,7 @@ fn a_refused_capture_leaves_the_writers_watch_mark_in_place() {
     use std::os::unix::fs::MetadataExt;
     let spool = tempfile::tempdir().unwrap();
     let (_, input) = binding("journald", spool.path(), "host", Value::Null).unwrap();
-    let mut writer = SpoolWriter::open_unwatched(spool.path(), Rotation::default()).unwrap();
+    let mut writer = SpoolWriter::open_unwatched(NOW, spool.path(), Rotation::default()).unwrap();
     writer.watching().unwrap();
     let mark = spool.path().join("unable.json");
     let inode = mark.metadata().unwrap().ino();
@@ -1907,13 +1936,13 @@ fn a_refused_capture_leaves_the_writers_watch_mark_in_place() {
         CaptureMode::Supervised,
         false,
         |input, _, _| {
-            SpoolWriter::open(&input.input, Rotation::default())
+            SpoolWriter::open(NOW, &input.input, Rotation::default())
                 .map(|_| 0)
                 .map_err(|e| e.to_string())
         },
         &input,
         &DiscoveryContext::default(),
-        &CaptureStop::new(None),
+        &CaptureStop::new(NOW, None),
     )
     .unwrap_err();
     assert!(error.contains("another writer or drain"), "{error}");
@@ -1936,7 +1965,7 @@ fn consecutive_finite_captures_do_not_report_an_outage() {
             CaptureMode::Standalone,
             true,
             |input, _, _| {
-                let mut writer = SpoolWriter::open(&input.input, Rotation::default())
+                let mut writer = SpoolWriter::open(NOW, &input.input, Rotation::default())
                     .map_err(|e| e.to_string())?;
                 writer
                     .append(sinex_model::Timestamp::now(), b"finite")
@@ -1946,7 +1975,7 @@ fn consecutive_finite_captures_do_not_report_an_outage() {
             },
             &input,
             &DiscoveryContext::default(),
-            &CaptureStop::new(None),
+            &CaptureStop::new(NOW, None),
         )
         .unwrap();
         assert_eq!(count, 1);
@@ -2002,7 +2031,7 @@ fn a_file_change_while_file_watch_was_stopped_lies_in_its_gap() {
     .unwrap();
     assert!(!format.catches_up);
     let watch_once = |during: &dyn Fn()| {
-        let stop = Arc::new(CaptureStop::new(None));
+        let stop = Arc::new(CaptureStop::new(NOW, None));
         let (task_stop, task_binding) = (stop.clone(), binding.clone());
         let capture = std::thread::spawn(move || {
             capture_once(

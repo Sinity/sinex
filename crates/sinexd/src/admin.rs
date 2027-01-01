@@ -569,7 +569,7 @@ pub(crate) async fn history_plan(database: &str, binding: &str) -> Result<serde_
             return Err(Error::bad_request("cannot compare a sealed history"));
         }
         let visits = tokio::task::spawn_blocking(move || {
-            chromium::waiting_visits(waiting.input.into(), settings)
+            chromium::waiting_visits(sinex_model::Timestamp::now, waiting.input.into(), settings)
         })
         .await??;
         sinex_store::query::set_grants(&mut tx, "guarded").await?;

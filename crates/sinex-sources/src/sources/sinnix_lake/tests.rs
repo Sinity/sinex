@@ -453,11 +453,13 @@ fn material_only_bindings_keep_bytes_and_real_gaps() {
             let binding: binding::Binding =
                 serde_json::from_value(serde_json::to_value(binding).unwrap()).unwrap();
             let source = (FORMAT.source)(&binding).unwrap();
-            let mut reader = (FORMAT.reader.unwrap())(&binding)
+            let mut reader = (FORMAT.reader.unwrap())(sinex_model::Timestamp::now, &binding)
                 .unwrap()
                 .into_polled()
                 .unwrap();
-            let acquired = reader.poll(&Value::Null).unwrap();
+            let acquired = reader
+                .poll(sinex_model::Timestamp::now, &Value::Null)
+                .unwrap();
             let sink = Sink::default();
             let batches = sinex_source_core::drivers::batches(
                 source.as_ref(),

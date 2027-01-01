@@ -143,12 +143,12 @@ impl Acquired {
         }
     }
 
-    fn unavailable(input: InputRef, cursor: &Value, reason: String) -> Self {
+    fn unavailable(clock: crate::Clock, input: InputRef, cursor: &Value, reason: String) -> Self {
         Self::without_material(
             input,
             ObservationFacts {
                 unavailable: Some(reason),
-                observed_at: Some(sinex_model::Timestamp::now()),
+                observed_at: Some(clock()),
                 ..Default::default()
             },
             cursor.clone(),
@@ -676,15 +676,25 @@ pub fn note_previous_through(cursor: &Value, acquired: &mut Acquired) {
     }
 }
 
-/// File facts for an observation.
-pub fn file_facts(path: &std::path::Path) -> std::io::Result<ObservationFacts> {
+/// Identity and file times for a comparison that makes no acquisition.
+pub fn file_revision(path: &std::path::Path) -> std::io::Result<ObservationFacts> {
     let metadata = std::fs::metadata(path)?;
     let file_system = rustix::fs::statvfs(path)?.f_fsid;
     Ok(facts(&metadata, file_system))
 }
 
 /// File facts for an observation of an already open input.
-pub fn file_facts_of(file: &std::fs::File) -> std::io::Result<ObservationFacts> {
+pub fn file_facts_of(
+    clock: crate::Clock,
+    file: &std::fs::File,
+) -> std::io::Result<ObservationFacts> {
+    let mut revision = file_revision_of(file)?;
+    revision.observed_at = Some(clock());
+    Ok(revision)
+}
+
+/// Identity and file times for a comparison that makes no acquisition.
+pub fn file_revision_of(file: &std::fs::File) -> std::io::Result<ObservationFacts> {
     let metadata = file.metadata()?;
     let file_system = rustix::fs::fstatvfs(file)?.f_fsid;
     Ok(facts(&metadata, file_system))
@@ -701,7 +711,7 @@ pub fn file_system_id(st_dev: u64, f_fsid: u64) -> u64 {
 fn facts(m: &std::fs::Metadata, f_fsid: u64) -> ObservationFacts {
     use std::os::unix::fs::MetadataExt;
     ObservationFacts {
-        observed_at: Some(sinex_model::Timestamp::now()),
+        observed_at: None,
         size: Some(m.len()),
         mtime_ns: Some(i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec())),
         ctime_ns: Some(i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec())),

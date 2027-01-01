@@ -810,7 +810,8 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
             .unwrap();
         writer.sync().unwrap();
     };
-    let mut capture = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut capture =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default()).unwrap();
     append(
         &mut capture,
         "s=0123456789abcdef0123456789abcdef;i=10;b=sample",
@@ -857,6 +858,7 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
     impl sinex_source_core::Reader for PausedPoll {
         fn poll(
             &mut self,
+            clock: sinex_source_core::Clock,
             cursor: &serde_json::Value,
         ) -> Result<sinex_source_core::drivers::Acquired, sinex_source_core::drivers::DriverError>
         {
@@ -866,7 +868,7 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
                     sinex_source_core::drivers::DriverError::Read(error.to_string())
                 })?;
             }
-            self.inner.poll(cursor)
+            self.inner.poll(clock, cursor)
         }
         fn committed(
             &mut self,
@@ -876,7 +878,7 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
         }
     }
     let sinex_source_core::Reading::Polled(inner) =
-        (journald::FORMAT.reader.unwrap())(&binding).unwrap()
+        (journald::FORMAT.reader.unwrap())(sinex_model::Timestamp::now, &binding).unwrap()
     else {
         panic!("journald has a polled spool reader")
     };
@@ -956,7 +958,8 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
         result.unwrap();
     }
     drop(capture);
-    let mut next = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut next =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default()).unwrap();
     append(&mut next, "later-cursor", "after-hold-record");
     for (_, result) in binding_reader::read(
         &mut context.read_conn,

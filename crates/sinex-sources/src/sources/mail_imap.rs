@@ -404,6 +404,7 @@ impl ImapMail {
     /// IDLE for `idle_seconds` (when set) and look once more.
     pub fn poll(
         &self,
+        clock: sinex_source_core::Clock,
         cursor: &Value,
         known: &Known,
         flags: &Flags,
@@ -545,7 +546,7 @@ impl ImapMail {
         let examined_next = known_next.map_or(start, |_| end.saturating_add(1));
         // The completed read is valid even if the server closes before BYE.
         c.run("LOGOUT", "logout").ok();
-        let now = Timestamp::now();
+        let now = clock();
         if messages.is_empty() && again.is_empty() && expunged.is_empty() && !renumbered {
             let next = Cursor {
                 uid_validity,
@@ -1054,7 +1055,10 @@ impl sinex_source_core::binding::Reader for ImapReader {
         true
     }
 
-    fn follow_from(&mut self) -> Result<Option<Value>, DriverError> {
+    fn follow_from(
+        &mut self,
+        _clock: sinex_source_core::Clock,
+    ) -> Result<Option<Value>, DriverError> {
         let (mut c, selected) = self.mail.select()?;
         c.run("LOGOUT", "logout").ok();
         let position = |name| {
@@ -1177,7 +1181,11 @@ impl sinex_source_core::binding::Reader for ImapReader {
         Ok(0)
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
+    fn poll(
+        &mut self,
+        clock: sinex_source_core::Clock,
+        cursor: &Value,
+    ) -> Result<Acquired, DriverError> {
         self.committed(cursor)?;
         if let Some((held, _)) = &self.held {
             return held.acquired(cursor);
@@ -1189,7 +1197,7 @@ impl sinex_source_core::binding::Reader for ImapReader {
             self.use_saved(validity);
             self.decided = HashSet::new();
         }
-        let polled = self.mail.poll(cursor, &self.known, &self.flags)?;
+        let polled = self.mail.poll(clock, cursor, &self.known, &self.flags)?;
         self.flags = polled.flags;
         let Some(known) = polled.known else {
             return Ok(polled.acquired);

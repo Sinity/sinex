@@ -214,7 +214,9 @@ fn backfill_of_a_large_file_peaks_well_under_its_size() {
     let mut events = 0;
     let mut after_first = None;
     loop {
-        let acquired = driver.poll_in_parts(&cursor, &mut state, 4 << 20).unwrap();
+        let acquired = driver
+            .poll_in_parts(sinex_model::Timestamp::now, &cursor, &mut state, 4 << 20)
+            .unwrap();
         if acquired.material.is_none() {
             break;
         }

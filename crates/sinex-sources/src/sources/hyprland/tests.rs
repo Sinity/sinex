@@ -2,6 +2,7 @@ use super::*;
 use serde_json::Value;
 use sinex_model::{MaterialId, ReadingOrder, RecordOutcome};
 use sinex_source_core::Reader;
+use sinex_source_core::test_support::NOW;
 use sinex_source_core::{DrainInput, Limits, Source};
 
 fn rec(line: &str, ns: i128) -> live_stream::Captured {
@@ -139,7 +140,7 @@ fn named_workspaces_do_not_fail() {
 #[devkit::test]
 fn spooled_capture_drains_to_typed_events() {
     let spool = std::env::temp_dir().join(format!("sinex-hypr-{}", uuid::Uuid::now_v7()));
-    let mut w = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut w = SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap();
     live_stream::capture_lines(
         &b"activewindow>>kitty,t\nactivewindowv2>>55aa\nwindowtitle>>55aa\nwindowtitlev2>>55aa,x\n"
             [..],
@@ -147,7 +148,7 @@ fn spooled_capture_drains_to_typed_events() {
         Duration::ZERO,
     )
     .unwrap();
-    let acquired = driver(spool, "h".into()).poll(&Value::Null).unwrap();
+    let acquired = driver(spool, "h".into()).poll(NOW, &Value::Null).unwrap();
     let m = acquired.material.unwrap();
     let chunks = DeclaredSource {
         spec: SPEC,
@@ -259,7 +260,7 @@ fn a_finished_connection_leaves_no_socket_registered_with_stop() {
     let socket = dir.path().join("socket2");
     let spool = dir.path().join("spool");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let stop = sinex_source_core::capture::CaptureStop::new(None);
+    let stop = sinex_source_core::capture::CaptureStop::new(NOW, None);
     let before = open_descriptors();
     for round in 0..8 {
         let server = std::thread::scope(|scope| {
@@ -288,7 +289,7 @@ fn stop_wakes_a_capture_blocked_on_a_silent_socket() {
     let socket = dir.path().join("socket2");
     let spool = dir.path().join("spool");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let stop = sinex_source_core::capture::CaptureStop::new(None);
+    let stop = sinex_source_core::capture::CaptureStop::new(NOW, None);
     std::thread::scope(|scope| {
         let attempt = scope.spawn(|| capture(std::slice::from_ref(&socket), &spool, &stop));
         let (mut connection, _) = listener.accept().unwrap();
@@ -425,7 +426,7 @@ fn the_interval_without_an_instance_is_recorded_as_a_gap_when_capture_resumes() 
     use std::io::Write;
     let dir = crate::test_sockets::socket_dir();
     let spool = dir.path().join("spool");
-    let stop = sinex_source_core::capture::CaptureStop::new(None);
+    let stop = sinex_source_core::capture::CaptureStop::new(NOW, None);
     let context = session(dir.path(), &[]);
     let refused = capture(&event_sockets(&context), &spool, &stop).unwrap_err();
     assert_eq!(

@@ -231,12 +231,18 @@ impl DirSnapshot {
         }
     }
 
-    pub fn poll(&self, cursor: &Value, state: &mut DirState) -> Result<Acquired, DriverError> {
-        self.poll_excluding(cursor, state, &[])
+    pub fn poll(
+        &self,
+        clock: crate::Clock,
+        cursor: &Value,
+        state: &mut DirState,
+    ) -> Result<Acquired, DriverError> {
+        self.poll_excluding(clock, cursor, state, &[])
     }
 
     pub fn poll_excluding(
         &self,
+        clock: crate::Clock,
         cursor: &Value,
         state: &mut DirState,
         excluded: &[PathBuf],
@@ -246,10 +252,11 @@ impl DirSnapshot {
         if let Some(held) = &state.held {
             return held.material.acquired(cursor);
         }
-        let facts = match state.access.facts(&self.root) {
+        let facts = match state.access.facts(clock, &self.root) {
             Ok(f) => f,
             Err(e) => {
                 return Ok(Acquired::unavailable(
+                    clock,
                     self.input(),
                     cursor,
                     format!("{}: {e}", self.root.display()),
@@ -291,18 +298,19 @@ impl DirSnapshot {
                 }
                 Scan::new(found, excluded, &state.files)
             });
-        self.poll_entries(cursor, state, previous, facts, scan)
+        self.poll_entries(clock, cursor, state, previous, facts, scan)
     }
 
     fn poll_entries(
         &self,
+        clock: crate::Clock,
         cursor: &Value,
         state: &mut DirState,
         previous: Cursor,
         mut facts: ObservationFacts,
         mut scan: Scan,
     ) -> Result<Acquired, DriverError> {
-        let now = Timestamp::now();
+        let now = clock();
         let membership_path = &scan.membership_path;
         let id = MaterialId::new();
         let mut bundle = tar::Archive::new(tempfile::tempfile()?);

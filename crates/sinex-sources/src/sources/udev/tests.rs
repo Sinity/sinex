@@ -83,7 +83,8 @@ fn an_event_without_an_action_is_a_failure() {
 #[devkit::test]
 fn capture_spools_one_record_per_block() {
     let spool = std::env::temp_dir().join(format!("sinex-udev-{}", uuid::Uuid::now_v7()));
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default()).unwrap();
     let stream = format!("header line\n\n{MONITOR_ADD}\n\n\nP: /devices/x\nE: SUBSYSTEM=y");
     let count = spool_blocks(stream.as_bytes(), &mut writer, Duration::from_secs(60)).unwrap();
     assert_eq!(count, 3, "the last block ends with the stream");

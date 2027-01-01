@@ -168,7 +168,7 @@ pub fn capture(
     spool: &Path,
     stop: &sinex_source_core::capture::CaptureStop,
 ) -> std::io::Result<u64> {
-    let mut writer = SpoolWriter::open_unwatched(spool, Rotation::default())?;
+    let mut writer = SpoolWriter::open_unwatched(stop.clock(), spool, Rotation::default())?;
     // The monitor starts first, so a change while the database is exported
     // is spooled after it rather than lost.
     let mut monitor = Command::new("udevadm");

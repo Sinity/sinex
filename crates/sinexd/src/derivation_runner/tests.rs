@@ -602,7 +602,9 @@ async fn telemetry_samples_carry_each_derivations_work_since_the_previous_sample
     // One sample's derivation measures by name.
     let dir = tempfile::tempdir().unwrap();
     let mut sample = async |work: &mut crate::telemetry::DerivationWork| {
-        let mut spool = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
+        let mut spool =
+            SpoolWriter::open(sinex_model::Timestamp::now, dir.path(), Rotation::default())
+                .unwrap();
         crate::telemetry::sample(
             &mut conn,
             &mut spool,

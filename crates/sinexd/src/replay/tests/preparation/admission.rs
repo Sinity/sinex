@@ -68,7 +68,9 @@ impl Part {
                 let driver = zsh::SPEC.framer.append_driver(path.clone(), "h".into());
                 let mut state = AppendState::default();
                 ingest_as(context, &zsh::source("h".into()), |cursor| {
-                    driver.poll(cursor, &mut state).unwrap()
+                    driver
+                        .poll(sinex_model::Timestamp::now, cursor, &mut state)
+                        .unwrap()
                 })
                 .await
             }
@@ -76,7 +78,9 @@ impl Part {
                 let driver = atuin::driver(path.clone(), "h".into());
                 let mut state = RowState::default();
                 ingest_as(context, &atuin::source(), |cursor| {
-                    driver.poll(cursor, &mut state).unwrap()
+                    driver
+                        .poll(sinex_model::Timestamp::now, cursor, &mut state)
+                        .unwrap()
                 })
                 .await
             }
@@ -94,7 +98,11 @@ fn live_batches(context: &ReaderContext, dir: &Path) -> Vec<Batch> {
     let acquired = zsh::SPEC
         .framer
         .append_driver(path, "probe".into())
-        .poll(&Value::Null, &mut AppendState::default())
+        .poll(
+            sinex_model::Timestamp::now,
+            &Value::Null,
+            &mut AppendState::default(),
+        )
         .unwrap();
     let batches = drivers::batches(
         &zsh::source("probe".into()),

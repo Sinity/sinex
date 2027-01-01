@@ -1,6 +1,7 @@
 use super::*;
 use sinex_model::{EventPayload, RecordState};
 use sinex_source_core::Reader;
+use sinex_source_core::test_support::NOW;
 use std::path::Path;
 
 fn line(id: &str, title: &str, status: &str) -> String {
@@ -100,10 +101,13 @@ fn a_changed_issue_is_read_again_and_a_missing_one_is_removed() {
         &[line("demo-a", "A", "open"), line("demo-b", "B", "open")],
     );
     let mut d = driver(path.clone(), "h".into());
-    let first = d.poll(&Value::Null).unwrap();
+    let first = d.poll(NOW, &Value::Null).unwrap();
     assert_eq!(ids(&records(&first)), ["demo-a", "demo-b"]);
     let at_first = cursor(&first);
-    assert!(d.poll(&at_first).unwrap().material.is_none(), "unchanged");
+    assert!(
+        d.poll(NOW, &at_first).unwrap().material.is_none(),
+        "unchanged"
+    );
 
     export(
         &path,
@@ -112,7 +116,7 @@ fn a_changed_issue_is_read_again_and_a_missing_one_is_removed() {
             line("demo-c", "C", "open"),
         ],
     );
-    let second = d.poll(&at_first).unwrap();
+    let second = d.poll(NOW, &at_first).unwrap();
     let read = records(&second);
     assert_eq!(ids(&read), ["demo-a", "demo-c", "demo-b"]);
     assert!(read[0].get("removed_at").is_none());
@@ -138,14 +142,16 @@ fn after_a_restart_an_unchanged_file_is_only_remembered() {
         &path,
         &[line("demo-a", "A", "open"), line("demo-b", "B", "open")],
     );
-    let first = driver(path.clone(), "h".into()).poll(&Value::Null).unwrap();
+    let first = driver(path.clone(), "h".into())
+        .poll(NOW, &Value::Null)
+        .unwrap();
     let at_first = cursor(&first);
 
     let mut restarted = driver(path.clone(), "h".into());
-    let again = restarted.poll(&at_first).unwrap();
+    let again = restarted.poll(NOW, &at_first).unwrap();
     assert!(records(&again).is_empty());
     export(&path, &[line("demo-a", "A", "open")]);
-    let read = records(&restarted.poll(&cursor(&again)).unwrap());
+    let read = records(&restarted.poll(NOW, &cursor(&again)).unwrap());
     assert_eq!(ids(&read), ["demo-b"]);
     assert_eq!(read[0].get("missing_from_export"), Some(&json!(true)));
     assert!(!read[0].contains_key("removed_at"));
@@ -158,17 +164,17 @@ fn asked_again_from_an_older_cursor_every_issue_is_read() {
     let path = file();
     export(&path, &[line("demo-a", "A", "open")]);
     let mut d = driver(path.clone(), "h".into());
-    let at_first = cursor(&d.poll(&Value::Null).unwrap());
+    let at_first = cursor(&d.poll(NOW, &Value::Null).unwrap());
     export(
         &path,
         &[line("demo-a", "A", "closed"), line("demo-b", "B", "open")],
     );
     assert_eq!(
-        ids(&records(&d.poll(&at_first).unwrap())),
+        ids(&records(&d.poll(NOW, &at_first).unwrap())),
         ["demo-a", "demo-b"]
     );
     assert_eq!(
-        ids(&records(&d.poll(&at_first).unwrap())),
+        ids(&records(&d.poll(NOW, &at_first).unwrap())),
         ["demo-a", "demo-b"]
     );
 }
@@ -182,7 +188,7 @@ fn removal_survives_a_failed_admission_and_a_restart() {
         &[line("demo-a", "A", "open"), line("demo-b", "B", "open")],
     );
     let mut reader = driver(path.clone(), "h".into());
-    let admitted = cursor(&reader.poll(&Value::Null).unwrap());
+    let admitted = cursor(&reader.poll(NOW, &Value::Null).unwrap());
     assert!(
         !admitted.to_string().contains("what to do"),
         "cursor holds no issue text"
@@ -190,7 +196,7 @@ fn removal_survives_a_failed_admission_and_a_restart() {
     export(&path, &[line("demo-a", "A", "open")]);
     for mut reader in [reader, driver(path.clone(), "h".into())] {
         for _ in 0..2 {
-            let acquired = reader.poll(&admitted).unwrap();
+            let acquired = reader.poll(NOW, &admitted).unwrap();
             let records = records(&acquired);
             assert_eq!(ids(&records), ["demo-b"]);
             assert_eq!(
@@ -213,14 +219,14 @@ fn a_damaged_export_does_not_claim_missing_issues_were_deleted() {
         &[line("demo-a", "A", "open"), line("demo-b", "B", "open")],
     );
     let mut reader = driver(path.clone(), "h".into());
-    let admitted = cursor(&reader.poll(&Value::Null).unwrap());
+    let admitted = cursor(&reader.poll(NOW, &Value::Null).unwrap());
     export(&path, &[line("demo-a", "A", "open"), "{damaged".into()]);
-    let damaged = reader.poll(&admitted).unwrap();
+    let damaged = reader.poll(NOW, &admitted).unwrap();
     let read = records(&damaged);
     assert_eq!(read.len(), 1);
     assert!(parse(&read[0]).is_err());
     export(&path, &[line("demo-a", "A", "open")]);
-    let removed = records(&reader.poll(&cursor(&damaged)).unwrap());
+    let removed = records(&reader.poll(NOW, &cursor(&damaged)).unwrap());
     assert_eq!(ids(&removed), ["demo-b"]);
     assert_eq!(
         parse(&removed[0]).unwrap()[0]

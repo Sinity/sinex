@@ -1,6 +1,7 @@
 use super::*;
 use sinex_model::{MaterialId, ReadingOrder, RecordOutcome};
 use sinex_source_core::Reader;
+use sinex_source_core::test_support::NOW;
 use sinex_source_core::{DrainInput, Limits, Source};
 
 #[devkit::test]
@@ -16,7 +17,7 @@ fn a_stored_segment_drains_to_one_event_from_its_manifest() {
     )
     .unwrap();
     let m = driver(dir.clone(), "h".into(), "screen")
-        .poll(&Value::Null)
+        .poll(NOW, &Value::Null)
         .unwrap()
         .material
         .unwrap();
@@ -79,7 +80,7 @@ fn read_spool(spool: &std::path::Path) -> Vec<(String, Value, Vec<u8>)> {
     let mut reader = driver(spool.to_owned(), "h".into(), "screen");
     let mut cursor = Value::Null;
     let mut out = Vec::new();
-    while let Some(m) = reader.poll(&cursor).unwrap().material {
+    while let Some(m) = reader.poll(NOW, &cursor).unwrap().material {
         let chunks = DeclaredSource {
             spec: SPEC,
             parser: Stateless(MediaParser),
@@ -132,7 +133,7 @@ fn a_failed_still_is_a_gap_for_its_output_and_the_next_still_is_kept() {
     )
     .unwrap();
     std::fs::set_permissions(&still, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let stop = sinex_source_core::capture::CaptureStop::new(None);
+    let stop = sinex_source_core::capture::CaptureStop::new(NOW, None);
     let outputs = |_: &sinex_source_core::capture::CaptureStop| {
         vec![
             ("left".to_owned(), 800, 600),
@@ -231,7 +232,7 @@ fn the_time_between_two_captures_is_a_gap() {
         outputs: &outputs,
     };
     let run = || {
-        let stop = sinex_source_core::capture::CaptureStop::new(None);
+        let stop = sinex_source_core::capture::CaptureStop::new(NOW, None);
         stop.stop();
         capture_screen(&spool, Duration::from_millis(20), &stop, &programs).unwrap();
         stop.stopped_at().unwrap()

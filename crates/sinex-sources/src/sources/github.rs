@@ -517,12 +517,19 @@ const MORE_CONTEXTS: &str = "query($id: ID!, $after: String) {
   node(id: $id) { ... on StatusCheckRollup {
     contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ...Context } } } } }";
 
+/// Every page uses the credentials and acquisition clock of this poll.
+#[derive(Clone, Copy)]
+struct Request<'a> {
+    token: &'a str,
+    clock: sinex_source_core::Clock,
+}
+
 /// Append the rest of the connection at `pointer` in `node` (`reviews`, the
 /// head commit's check contexts), asking `query` for each further page, and
 /// drop its page information.
 fn page_to_end(
     github: &Github,
-    token: &str,
+    request: Request<'_>,
     node: &mut Value,
     pointer: &str,
     id_pointer: &str,
@@ -546,7 +553,7 @@ fn page_to_end(
             .and_then(Value::as_str)
             .ok_or_else(|| DriverError::Read(format!("GitHub node without {id_pointer}")))?
             .to_owned();
-        let answer = github.graphql(token, query, json!({"id": id, "after": after}))?;
+        let answer = github.graphql(request, query, json!({"id": id, "after": after}))?;
         let more = answer
             .pointer(&format!("/node/{connection}"))
             .ok_or_else(|| DriverError::Read(format!("GitHub answer without {connection}")))?;
@@ -607,6 +614,7 @@ impl Github {
     /// Read an answer; a refusal holds further asks until GitHub's reset.
     fn answer(
         &self,
+        clock: sinex_source_core::Clock,
         what: &str,
         response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<(Value, Option<String>), DriverError> {
@@ -635,7 +643,7 @@ impl Github {
                 Some(Duration::from_secs(seconds))
             } else if remaining.as_deref() == Some("0") {
                 reset.map(|reset| {
-                    let now = Timestamp::now().unix_ns() / 1_000_000_000;
+                    let now = clock().unix_ns() / 1_000_000_000;
                     Duration::from_secs(u64::try_from(i128::from(reset) - now).unwrap_or(0))
                 })
             } else {
@@ -674,7 +682,7 @@ impl Github {
         Ok((value, next))
     }
 
-    fn get(&self, token: &str, url: &str) -> Result<(Value, Option<String>), DriverError> {
+    fn get(&self, request: Request<'_>, url: &str) -> Result<(Value, Option<String>), DriverError> {
         if !url.starts_with(&format!("{}/", self.api.trim_end_matches('/'))) {
             return Err(DriverError::Read(
                 "GitHub next page is outside the configured API".into(),
@@ -683,14 +691,19 @@ impl Github {
         let response = self
             .agent
             .get(url)
-            .header("Authorization", &format!("Bearer {token}"))
+            .header("Authorization", &format!("Bearer {}", request.token))
             .header("Accept", "application/vnd.github+json")
             .call();
-        self.answer(url, response)
+        self.answer(request.clock, url, response)
     }
 
     /// One GraphQL query; the fragments it uses are added to it.
-    fn graphql(&self, token: &str, query: &str, variables: Value) -> Result<Value, DriverError> {
+    fn graphql(
+        &self,
+        request: Request<'_>,
+        query: &str,
+        variables: Value,
+    ) -> Result<Value, DriverError> {
         let mut document = query.to_owned();
         for (name, fragment) in [
             ("...PullRequest", PULL_REQUEST),
@@ -707,10 +720,10 @@ impl Github {
         let response = self
             .agent
             .post(&format!("{}/graphql", self.api))
-            .header("Authorization", &format!("Bearer {token}"))
+            .header("Authorization", &format!("Bearer {}", request.token))
             .header("Content-Type", "application/json")
             .send(&body);
-        let (answer, _) = self.answer("GraphQL", response)?;
+        let (answer, _) = self.answer(request.clock, "GraphQL", response)?;
         if let Some(errors) = answer.array("errors")
             && !errors.is_empty()
         {
@@ -735,7 +748,7 @@ impl Github {
     /// Pull requests updated since `since`, newest first, each complete.
     fn pull_requests(
         &self,
-        token: &str,
+        request: Request<'_>,
         owner: &str,
         name: &str,
         since: &Since,
@@ -745,7 +758,7 @@ impl Github {
         let mut seen = std::collections::BTreeSet::new();
         'pages: loop {
             let data = self.graphql(
-                token,
+                request,
                 PULL_REQUESTS,
                 json!({"owner": owner, "name": name, "after": after}),
             )?;
@@ -769,7 +782,7 @@ impl Github {
                 }
                 page_to_end(
                     self,
-                    token,
+                    request,
                     &mut node,
                     "/reviews",
                     "/id",
@@ -778,7 +791,7 @@ impl Github {
                 )?;
                 page_to_end(
                     self,
-                    token,
+                    request,
                     &mut node,
                     "/labels",
                     "/id",
@@ -787,7 +800,7 @@ impl Github {
                 )?;
                 page_to_end(
                     self,
-                    token,
+                    request,
                     &mut node,
                     CONTEXTS,
                     ROLLUP_ID,
@@ -805,13 +818,18 @@ impl Github {
     }
 
     /// Every open pull request with its head commit's checks, complete.
-    fn open_checks(&self, token: &str, owner: &str, name: &str) -> Result<Vec<Value>, DriverError> {
+    fn open_checks(
+        &self,
+        request: Request<'_>,
+        owner: &str,
+        name: &str,
+    ) -> Result<Vec<Value>, DriverError> {
         let mut out = Vec::new();
         let mut after = Value::Null;
         let mut seen = std::collections::BTreeSet::new();
         loop {
             let data = self.graphql(
-                token,
+                request,
                 OPEN_CHECKS,
                 json!({"owner": owner, "name": name, "after": after}),
             )?;
@@ -827,7 +845,7 @@ impl Github {
             {
                 page_to_end(
                     self,
-                    token,
+                    request,
                     &mut node,
                     CONTEXTS,
                     ROLLUP_ID,
@@ -848,7 +866,7 @@ impl Github {
     /// cursor local until every page has been read and validated.
     fn issues(
         &self,
-        token: &str,
+        request: Request<'_>,
         url: String,
         previous: &Since,
     ) -> Result<(Since, Vec<Value>), DriverError> {
@@ -861,7 +879,7 @@ impl Github {
             if !seen.insert(url.clone()) {
                 return Err(DriverError::Read("GitHub repeated a page URL".into()));
             }
-            let (page, link) = self.get(token, &url)?;
+            let (page, link) = self.get(request, &url)?;
             for item in array(&page, "REST list")? {
                 let number = item_number(item, "number")?;
                 let updated = item_time(item, "updated_at")?;
@@ -882,7 +900,7 @@ impl Github {
     /// `floor`.
     fn runs(
         &self,
-        token: &str,
+        request: Request<'_>,
         repository: &str,
         floor: Option<Timestamp>,
     ) -> Result<Vec<Value>, DriverError> {
@@ -896,7 +914,7 @@ impl Github {
             if !seen.insert(url.clone()) {
                 return Err(DriverError::Read("GitHub repeated a page URL".into()));
             }
-            let (page, link) = self.get(token, &url)?;
+            let (page, link) = self.get(request, &url)?;
             let runs = array(&page["workflow_runs"], "workflow runs")?
                 .iter()
                 .cloned();
@@ -947,14 +965,14 @@ impl Api for Github {
         }
     }
 
-    fn fetch(&self, cursor: &Value) -> Result<Page, DriverError> {
+    fn fetch(&self, clock: sinex_source_core::Clock, cursor: &Value) -> Result<Page, DriverError> {
         let mut position: Position = if cursor.is_null() {
             Position::default()
         } else {
             serde_json::from_value(cursor.clone())
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
-        let now = Timestamp::now();
+        let now = clock();
         let held = self
             .wait_until
             .lock()
@@ -972,7 +990,7 @@ impl Api for Github {
                 next: cursor.clone(),
             });
         }
-        let result = self.ask(&mut position, now);
+        let result = self.ask(clock, &mut position, now);
         if result.is_err() {
             let mut wait = self.wait_until.lock().expect("lock");
             if wait.is_none_or(|until| until <= Instant::now()) {
@@ -1016,10 +1034,14 @@ fn request_error(error: DriverError, stage: &'static str) -> DriverError {
 impl Github {
     fn ask(
         &self,
+        clock: sinex_source_core::Clock,
         position: &mut Position,
         now: Timestamp,
     ) -> Result<Vec<Map<String, Value>>, DriverError> {
-        let token = self.token()?;
+        let request = Request {
+            token: &self.token()?,
+            clock,
+        };
         let repository = self.repository()?;
         let (owner, name) = repository.split_once('/').ok_or_else(|| {
             DriverError::Read(format!(
@@ -1029,7 +1051,7 @@ impl Github {
         let mut records = Vec::new();
 
         let pull_requests = self
-            .pull_requests(&token, owner, name, &position.pull_requests)
+            .pull_requests(request, owner, name, &position.pull_requests)
             .map_err(|error| request_error(error, "GitHub pull request listing"))?;
         let mut checked = BTreeMap::new();
         for node in &pull_requests {
@@ -1042,7 +1064,7 @@ impl Github {
         }
         let mut open_checks = BTreeMap::new();
         for node in self
-            .open_checks(&token, owner, name)
+            .open_checks(request, owner, name)
             .map_err(|error| request_error(error, "GitHub open checks"))?
         {
             let number = item_number(&node, "number")?;
@@ -1082,7 +1104,7 @@ impl Github {
             url.push_str(&format!("&since={}", at.as_str().unwrap_or_default()));
         }
         let (traversed, issues) = self
-            .issues(&token, url, &position.issues)
+            .issues(request, url, &position.issues)
             .map_err(|error| request_error(error, "GitHub issue listing"))?;
         position.issues = traversed;
         for item in issues {
@@ -1096,7 +1118,7 @@ impl Github {
             Timestamp::from_unix_ns(floor.unix_ns().checked_sub(window)?).ok()
         });
         let runs = self
-            .runs(&token, &repository, walk_floor)
+            .runs(request, &repository, walk_floor)
             .map_err(|error| request_error(error, "GitHub workflow listing"))?;
         let mut states = BTreeMap::new();
         let mut unfinished: Option<Timestamp> = None;

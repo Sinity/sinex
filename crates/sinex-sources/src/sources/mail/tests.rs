@@ -155,7 +155,13 @@ fn a_deleted_maildir_message_is_removed_where_it_was_read() {
     std::fs::write(root.join("cur/1.host:2,S"), "Message-ID: <1@x>\n\none\n").unwrap();
     std::fs::write(root.join("new/2.host"), "Message-ID: <2@x>\n\ntwo\n").unwrap();
     let (driver, mut state) = walked(root);
-    let first = driver.poll(&serde_json::Value::Null, &mut state).unwrap();
+    let first = driver
+        .poll(
+            sinex_model::Timestamp::now,
+            &serde_json::Value::Null,
+            &mut state,
+        )
+        .unwrap();
     let first = first.material.unwrap();
     let path_at = |m: &sinex_source_core::drivers::NewMaterial, record_offset: u64| {
         m.manifest
@@ -167,7 +173,7 @@ fn a_deleted_maildir_message_is_removed_where_it_was_read() {
     std::fs::rename(root.join("cur/1.host:2,S"), root.join("cur/1.host:2,RS")).unwrap();
     std::fs::remove_file(root.join("new/2.host")).unwrap();
     let second = driver
-        .poll(&admitted, &mut state)
+        .poll(sinex_model::Timestamp::now, &admitted, &mut state)
         .unwrap()
         .material
         .unwrap();

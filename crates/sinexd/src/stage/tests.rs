@@ -52,7 +52,7 @@ fn unparsed_capture_refuses_a_replaced_file_and_accepts_retry() {
     assert_eq!(length, 10);
     assert!(drivers::same_file(
         &observation,
-        &drivers::file_facts(&path).unwrap()
+        &drivers::file_revision(&path).unwrap()
     ));
 }
 

@@ -4440,6 +4440,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "sinex-features",
+ "sinex-model",
  "sinex-protocol",
  "sinex-source-core",
  "sinex-sources",

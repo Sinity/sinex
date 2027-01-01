@@ -365,7 +365,10 @@ pub fn discover_format(format: &InputFormat, context: &DiscoveryContext) -> Vec<
             if state == Availability::Capturing
                 && let Some(plan) = format.plan
             {
-                let mut walk = sinex_source_core::binding::Walk::default();
+                let mut walk = sinex_source_core::binding::Walk {
+                    local_zone: context.local_zone.clone(),
+                    ..Default::default()
+                };
                 let planned = plan(&input, &settings, &mut walk);
                 for (path, error) in walk.failures {
                     let cause = match error.kind() {

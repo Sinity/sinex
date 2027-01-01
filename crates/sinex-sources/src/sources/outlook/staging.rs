@@ -178,7 +178,7 @@ pub(super) fn plan_with(
         },
         &settings.inputs,
     )? {
-        let conversion = cache::get(&pst, converter, &settings.inputs)?;
+        let conversion = cache::get(None, &pst, converter, &settings.inputs)?;
         if conversion.files.is_empty() {
             bindings.push(Binding::of(&PST, &pst, settings.clone()).named(&format!(
                 "{}:",
@@ -197,17 +197,35 @@ pub(super) fn plan_with(
     Ok(bindings)
 }
 
-pub(super) fn reader(binding: &Binding) -> Result<Reading, String> {
-    reader_with(binding, Path::new("readpst"))
+pub(super) fn reader(
+    clock: sinex_source_core::Clock,
+    binding: &Binding,
+) -> Result<Reading, String> {
+    reader_with(clock, binding, Path::new("readpst"))
 }
 
-fn reader_with(binding: &Binding, converter: &Path) -> Result<Reading, String> {
-    Ok(Reading::Shared(Box::new(build_folder(binding, converter)?)))
+fn reader_with(
+    clock: sinex_source_core::Clock,
+    binding: &Binding,
+    converter: &Path,
+) -> Result<Reading, String> {
+    Ok(Reading::Shared(Box::new(build_folder(
+        clock, binding, converter,
+    )?)))
 }
 
-fn build_folder(binding: &Binding, converter: &Path) -> Result<Folder, String> {
+fn build_folder(
+    clock: sinex_source_core::Clock,
+    binding: &Binding,
+    converter: &Path,
+) -> Result<Folder, String> {
     let folder = folder(binding)?;
-    let conversion = cache::get(&binding.input, converter, &binding.settings.inputs)?;
+    let conversion = cache::get(
+        Some(clock),
+        &binding.input,
+        converter,
+        &binding.settings.inputs,
+    )?;
     let mbox = if folder.as_os_str().is_empty() {
         conversion
             .empty
@@ -230,6 +248,7 @@ fn build_folder(binding: &Binding, converter: &Path) -> Result<Folder, String> {
         })),
     };
     Ok(Folder {
+        clock,
         driver: pst_driver(mbox, binding.settings.host.clone()),
         acquisition,
         binding: binding.clone(),
@@ -247,6 +266,7 @@ fn same_revision(a: &ObservationFacts, b: &ObservationFacts) -> bool {
 }
 
 struct Folder {
+    clock: sinex_source_core::Clock,
     binding: Binding,
     converter: PathBuf,
     acquisition: Acquisition,
@@ -255,9 +275,10 @@ struct Folder {
 }
 impl SharedPass for Folder {
     fn refresh(&mut self) -> Result<(), DriverError> {
-        let now = self.binding.settings.inputs.facts(&self.binding.input)?;
+        let now = self.binding.settings.inputs.revision(&self.binding.input)?;
         if !same_revision(&now, &self.acquisition.facts) {
-            *self = build_folder(&self.binding, &self.converter).map_err(DriverError::Read)?;
+            *self = build_folder(self.clock, &self.binding, &self.converter)
+                .map_err(DriverError::Read)?;
         }
         Ok(())
     }

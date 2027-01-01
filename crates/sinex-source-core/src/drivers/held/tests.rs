@@ -3,6 +3,7 @@ use crate::Framer;
 use crate::binding::{Reader, StoredMaterial};
 use crate::drain::RecordRead;
 use crate::drivers::append_file::{AppendFile, lines};
+use crate::test_support::NOW;
 use sinex_model::{MaterialRef, RecordLocation};
 use std::path::Path;
 
@@ -60,14 +61,14 @@ fn a_failed_admission_retries_the_same_bytes_until_the_final_cursor() {
     let path = dir.path().join("input");
     std::fs::write(&path, b"alpha\nbeta\n").unwrap();
     let mut reader = reader(&path);
-    let acquired = reader.poll(&Value::Null).unwrap();
+    let acquired = reader.poll(NOW, &Value::Null).unwrap();
     let m = acquired.material.as_ref().unwrap();
     let first = (m.cursor_at)(6).unwrap();
     let id = m.id;
     std::fs::write(&path, b"beta\nalpha\nlater\n").unwrap();
-    let retried = reader.poll(&Value::Null).unwrap();
+    let retried = reader.poll(NOW, &Value::Null).unwrap();
     assert_eq!(retried.material.as_ref().unwrap().id, id);
-    let rest = reader.poll(&first).unwrap();
+    let rest = reader.poll(NOW, &first).unwrap();
     let rest = rest.material.as_ref().unwrap();
     assert_eq!(rest.id, id);
     assert_eq!(rest.records, vec![(6, 11)]);
@@ -82,14 +83,14 @@ fn a_restart_remembers_the_admitted_records_for_aligning_a_rewrite() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input");
     std::fs::write(&path, b"alpha\nbeta\n").unwrap();
-    let acquired = reader(&path).poll(&Value::Null).unwrap();
+    let acquired = reader(&path).poll(NOW, &Value::Null).unwrap();
     let m = acquired.material.as_ref().unwrap();
     let end = (m.cursor_at)(11).unwrap();
     let mut restarted = reader(&path);
     assert!(restarted.restore(&end, stored(&acquired, &end)).unwrap());
     restarted.restored().unwrap();
     std::fs::write(&path, b"beta\nalpha\nlater\n").unwrap();
-    let rewritten = restarted.poll(&end).unwrap();
+    let rewritten = restarted.poll(NOW, &end).unwrap();
     let m = rewritten.material.as_ref().unwrap();
     assert!(m.aligned);
     assert_eq!(m.records, vec![(11, 17)], "only the new record is read");
@@ -101,7 +102,7 @@ fn a_restart_inside_a_material_reads_on_from_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input");
     std::fs::write(&path, b"one\ntwo\nthree\n").unwrap();
-    let acquired = reader(&path).poll(&Value::Null).unwrap();
+    let acquired = reader(&path).poll(NOW, &Value::Null).unwrap();
     let m = acquired.material.as_ref().unwrap();
     let first = (m.cursor_at)(4).unwrap();
     let mut restarted = reader(&path);
@@ -111,7 +112,7 @@ fn a_restart_inside_a_material_reads_on_from_the_file() {
             .unwrap()
     );
     restarted.restored().unwrap();
-    let next = restarted.poll(&first).unwrap();
+    let next = restarted.poll(NOW, &first).unwrap();
     let next = next.material.unwrap();
     assert_ne!(next.id, m.id);
     assert_eq!(next.previous_part, Some(m.id));
@@ -129,7 +130,7 @@ fn an_admitted_material_is_released_without_another_poll() {
     let path = dir.path().join("input");
     std::fs::write(&path, b"alpha\nbeta\n").unwrap();
     let mut reader = reader(&path);
-    let acquired = reader.poll(&Value::Null).unwrap();
+    let acquired = reader.poll(NOW, &Value::Null).unwrap();
     let m = acquired.material.as_ref().unwrap();
     let partial = (m.cursor_at)(6).unwrap();
     let end = (m.cursor_at)(11).unwrap();
@@ -220,7 +221,7 @@ fn a_last_record_that_grows_is_read_again_and_replaces_its_reading() {
     let path = dir.path().join("log");
     std::fs::write(&path, b"- one\n- two\n").unwrap();
     let mut reader = entry_reader(&path);
-    let first = reader.poll(&Value::Null).unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap();
     assert_eq!(texts(&first), ["- one\n", "- two\n"]);
     let first_id = first.material.as_ref().unwrap().id;
     let after_first = end(&first);
@@ -228,12 +229,12 @@ fn a_last_record_that_grows_is_read_again_and_replaces_its_reading() {
         after_first["offset"], 6,
         "resting at the last entry's start"
     );
-    assert!(reader.poll(&after_first).unwrap().material.is_none());
+    assert!(reader.poll(NOW, &after_first).unwrap().material.is_none());
 
     // A continuation line: the entry is read whole again, and the shorter
     // reading is removed.
     append(&path, b"  more\n");
-    let second = reader.poll(&after_first).unwrap();
+    let second = reader.poll(NOW, &after_first).unwrap();
     assert_eq!(texts(&second), ["- two\n  more\n"]);
     let m = second.material.as_ref().unwrap();
     assert_eq!(second.revision, RevisionChange::Appended);
@@ -250,10 +251,10 @@ fn a_last_record_that_grows_is_read_again_and_replaces_its_reading() {
 
     // A line still being written is not part of any entry yet.
     append(&path, b"- thr");
-    let waiting = reader.poll(&after_second).unwrap();
+    let waiting = reader.poll(NOW, &after_second).unwrap();
     assert!(waiting.material.is_none());
     append(&path, b"ee\n");
-    let third = reader.poll(&waiting.cursor_without_material).unwrap();
+    let third = reader.poll(NOW, &waiting.cursor_without_material).unwrap();
     assert_eq!(
         texts(&third),
         ["- three\n"],
@@ -264,7 +265,7 @@ fn a_last_record_that_grows_is_read_again_and_replaces_its_reading() {
     assert_eq!(m.manifest.file_offset, Some(19));
     let third_id = m.id;
     let after_third = end(&third);
-    assert!(reader.poll(&after_third).unwrap().material.is_none());
+    assert!(reader.poll(NOW, &after_third).unwrap().material.is_none());
 
     // After a restart the stored parts are remembered without the reading
     // that was replaced: a rewrite dropping the first entry removes exactly
@@ -282,9 +283,15 @@ fn a_last_record_that_grows_is_read_again_and_replaces_its_reading() {
         );
     }
     restarted.restored().unwrap();
-    assert!(restarted.poll(&after_third).unwrap().material.is_none());
+    assert!(
+        restarted
+            .poll(NOW, &after_third)
+            .unwrap()
+            .material
+            .is_none()
+    );
     std::fs::write(&path, b"- two\n  more\n- three\n").unwrap();
-    let rewritten = restarted.poll(&after_third).unwrap();
+    let rewritten = restarted.poll(NOW, &after_third).unwrap();
     let m = rewritten.material.as_ref().unwrap();
     assert!(m.aligned);
     assert!(
@@ -316,7 +323,7 @@ fn a_last_record_deleted_in_place_is_removed() {
     let path = dir.path().join("log");
     std::fs::write(&path, b"- one\n- two\n").unwrap();
     let mut reader = entry_reader(&path);
-    let first = reader.poll(&Value::Null).unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap();
     let first_id = first.material.as_ref().unwrap().id;
     let after_first = end(&first);
     std::fs::OpenOptions::new()
@@ -325,7 +332,7 @@ fn a_last_record_deleted_in_place_is_removed() {
         .unwrap()
         .set_len(6)
         .unwrap();
-    let shortened = reader.poll(&after_first).unwrap();
+    let shortened = reader.poll(NOW, &after_first).unwrap();
     let m = shortened.material.as_ref().unwrap();
     assert_eq!(shortened.revision, RevisionChange::Rewritten);
     assert!(m.records.is_empty());

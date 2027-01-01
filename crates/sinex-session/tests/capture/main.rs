@@ -580,7 +580,8 @@ fn drain_reads_a_stopped_spool_without_session_capabilities_and_keeps_unacknowle
     ));
     let fixture = Fixture::new();
     let spool = fixture.root.join("state/spool/clipboard");
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default()).unwrap();
     writer
         .append(
             sinex_model::Timestamp::now(),

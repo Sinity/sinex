@@ -33,7 +33,15 @@ fn the_bundle_does_not_hold_whole_file_bodies_in_memory() {
 
     let mut acquired = None;
     let measured = allocation_counter::measure(|| {
-        acquired = Some(driver.poll(&serde_json::Value::Null, &mut state).unwrap());
+        acquired = Some(
+            driver
+                .poll(
+                    sinex_model::Timestamp::now,
+                    &serde_json::Value::Null,
+                    &mut state,
+                )
+                .unwrap(),
+        );
     });
     let acquired = acquired.unwrap();
     let material = acquired.material.unwrap();

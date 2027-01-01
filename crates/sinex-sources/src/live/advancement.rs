@@ -3,6 +3,7 @@ use super::*;
 use sinex_source_core::drivers::{live_stream, media, spool_health::Spool};
 
 pub(super) struct SpoolReader {
+    clock: sinex_source_core::Clock,
     reader: Box<dyn Reader>,
     kind: Spool,
     pub(super) health: Counter,
@@ -16,20 +17,23 @@ pub(super) enum Mode {
 
 impl SpoolReader {
     pub(super) fn open(
+        clock: sinex_source_core::Clock,
         format: &'static InputFormat,
         binding: &Binding,
         positions: &Path,
     ) -> Result<Self, String> {
-        let reader =
-            (format
-                .reader
-                .ok_or_else(|| format!("{}: no spool reader", format.name))?)(binding)?
-            .into_polled()?;
+        let reader = (format
+            .reader
+            .ok_or_else(|| format!("{}: no spool reader", format.name))?)(
+            clock, binding
+        )?
+        .into_polled()?;
         let kind = reader
             .spool()
             .ok_or_else(|| format!("{}: no spool reader", binding.name))?;
         let health = health::initialize(positions, binding, kind)?;
         Ok(Self {
+            clock,
             reader,
             kind,
             health,
@@ -63,12 +67,18 @@ impl SpoolReader {
             }
         }
         loop {
+            let clock = self.clock;
             let acquired = match mode {
-                Mode::Live => match self.reader.poll_live(&position.cursor, Instant::now())? {
-                    std::ops::ControlFlow::Break(until) => return Ok(Some(until)),
-                    std::ops::ControlFlow::Continue(acquired) => acquired,
-                },
-                Mode::Drain => self.reader.poll(&position.cursor)?,
+                Mode::Live => {
+                    match self
+                        .reader
+                        .poll_live(clock, &position.cursor, Instant::now())?
+                    {
+                        std::ops::ControlFlow::Break(until) => return Ok(Some(until)),
+                        std::ops::ControlFlow::Continue(acquired) => acquired,
+                    }
+                }
+                Mode::Drain => self.reader.poll(clock, &position.cursor)?,
             };
             if let Some(reason) = &acquired.observation.unavailable {
                 return Err(Error::Local(format!("{}: {reason}", binding.name)));
@@ -175,7 +185,7 @@ pub async fn drain(
                 binding.input.display()
             ));
         }
-        let mut spool = SpoolReader::open(format, &binding, positions)?;
+        let mut spool = SpoolReader::open(connection.clock, format, &binding, positions)?;
         producer.monitor(&binding.name, spool.health.clone());
         spool
             .publish(

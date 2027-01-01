@@ -1,5 +1,6 @@
 use super::*;
 use sinex_source_core::Reader;
+use sinex_source_core::test_support::NOW;
 use std::path::Path;
 use std::process::Command;
 
@@ -67,7 +68,7 @@ fn updates_after(
     d: &mut ApiCursor<Repository>,
     previous: &sinex_source_core::drivers::Acquired,
 ) -> Vec<GitRefUpdated> {
-    updates(&d.poll(&cursor(previous)).unwrap())
+    updates(&d.poll(NOW, &cursor(previous)).unwrap())
 }
 
 fn parse(record: &Map<String, Value>) -> Result<GitRecord, RecordError> {
@@ -85,7 +86,7 @@ fn only_newly_reachable_commits_are_read() {
         &["commit", "-q", "--allow-empty", "-m", "two\n\nbody"],
     );
     let mut d = driver(dir.clone(), "h".into());
-    let first = d.poll(&Value::Null).unwrap();
+    let first = d.poll(NOW, &Value::Null).unwrap();
     let read = commits(&first);
     assert_eq!(read.len(), 2);
     let newest = &read[0];
@@ -113,11 +114,11 @@ fn only_newly_reachable_commits_are_read() {
     );
 
     let cursor = cursor(&first);
-    assert!(d.poll(&cursor).unwrap().material.is_none());
+    assert!(d.poll(NOW, &cursor).unwrap().material.is_none());
 
     git(&dir, &["checkout", "-q", "-b", "side"]);
     git(&dir, &["commit", "-q", "--allow-empty", "-m", "three"]);
-    let next = d.poll(&cursor).unwrap();
+    let next = d.poll(NOW, &cursor).unwrap();
     let read = commits(&next);
     assert_eq!(read.len(), 1);
     assert_eq!(read[0]["message"], json!("three\n"));
@@ -127,7 +128,9 @@ fn only_newly_reachable_commits_are_read() {
 fn the_first_read_records_where_each_ref_points() {
     let dir = repository();
     git(&dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
-    let first = driver(dir.clone(), "h".into()).poll(&Value::Null).unwrap();
+    let first = driver(dir.clone(), "h".into())
+        .poll(NOW, &Value::Null)
+        .unwrap();
     let updates = updates(&first);
     assert_eq!(updates.len(), 1, "HEAD is not compared: {updates:?}");
     assert_eq!(updates[0].ref_name, "refs/heads/main");
@@ -148,11 +151,11 @@ fn a_force_push_is_a_rewrite_listing_the_commits_left_behind() {
     let two = rev(&dir, "HEAD~1");
     let three = rev(&dir, "HEAD");
     let mut d = driver(dir.clone(), "h".into());
-    let first = cursor(&d.poll(&Value::Null).unwrap());
+    let first = cursor(&d.poll(NOW, &Value::Null).unwrap());
 
     git(&dir, &["reset", "-q", "--hard", "HEAD~2"]);
     git(&dir, &["commit", "-q", "--allow-empty", "-m", "rewritten"]);
-    let next = d.poll(&first).unwrap();
+    let next = d.poll(NOW, &first).unwrap();
     let read = commits(&next);
     assert_eq!(read.len(), 1);
     assert_eq!(read[0]["message"], json!("rewritten\n"));
@@ -188,11 +191,11 @@ fn commits_another_ref_still_reaches_are_not_unreachable() {
     let side = rev(&dir, "HEAD");
     git(&dir, &["checkout", "-q", "main"]);
     let mut d = driver(dir.clone(), "h".into());
-    let first = d.poll(&Value::Null).unwrap();
+    let first = d.poll(NOW, &Value::Null).unwrap();
 
     // main goes back to `keep`; `side` still reaches `two`.
     git(&dir, &["reset", "-q", "--hard", "keep"]);
-    let reset = d.poll(&cursor(&first)).unwrap();
+    let reset = d.poll(NOW, &cursor(&first)).unwrap();
     let moved = updates(&reset);
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].change, RefChange::Rewritten);
@@ -219,7 +222,11 @@ fn each_commit_lists_its_changed_files_against_its_first_parent() {
     std::fs::write(dir.join("a.txt"), "a2\n").unwrap();
     git(&dir, &["mv", "sub/b.txt", "c.txt"]);
     git(&dir, &["commit", "-q", "-am", "change"]);
-    let read = commits(&driver(dir.clone(), "h".into()).poll(&Value::Null).unwrap());
+    let read = commits(
+        &driver(dir.clone(), "h".into())
+            .poll(NOW, &Value::Null)
+            .unwrap(),
+    );
     let parsed: Vec<GitCommit> = read
         .iter()
         .map(|r| serde_json::from_value(Value::Object(r.clone())).unwrap())
@@ -269,7 +276,11 @@ fn a_linked_worktree_head_is_read_and_named() {
         &linked,
         &["commit", "-q", "--allow-empty", "-m", "detached"],
     );
-    let read = commits(&driver(dir.clone(), "h".into()).poll(&Value::Null).unwrap());
+    let read = commits(
+        &driver(dir.clone(), "h".into())
+            .poll(NOW, &Value::Null)
+            .unwrap(),
+    );
     let detached = read
         .iter()
         .find(|r| r["message"] == json!("detached\n"))
@@ -315,7 +326,11 @@ fn a_name_that_is_not_utf8_keeps_its_bytes() {
         &latin1,
     );
     git(&dir, &["update-ref", "refs/heads/main", &commit]);
-    let read = commits(&driver(dir.clone(), "h".into()).poll(&Value::Null).unwrap());
+    let read = commits(
+        &driver(dir.clone(), "h".into())
+            .poll(NOW, &Value::Null)
+            .unwrap(),
+    );
     let GitRecord::Commit(commit) = parse(&read[0]).unwrap() else {
         panic!("a commit")
     };
@@ -358,7 +373,9 @@ fn a_non_utf8_message_does_not_drop_its_neighboring_commits() {
         &directory,
         &["commit", "-q", "--allow-empty", "-m", "after"],
     );
-    let acquired = driver(directory, "h".into()).poll(&Value::Null).unwrap();
+    let acquired = driver(directory, "h".into())
+        .poll(NOW, &Value::Null)
+        .unwrap();
     let read = commits(&acquired);
     assert_eq!(read.len(), 3);
     assert!(read.iter().any(|record| record["message"] == "before\n"));
@@ -377,11 +394,11 @@ fn a_ref_whose_commit_cannot_be_read_is_not_reported_deleted() {
     git(&dir, &["branch", "side"]);
     let side = rev(&dir, "side");
     let mut d = driver(dir.clone(), "h".into());
-    let first = d.poll(&Value::Null).unwrap();
+    let first = d.poll(NOW, &Value::Null).unwrap();
 
     // One poll from `cursor`: its ref updates and the cursor after it.
     let mut step = |cursor: &Value| -> (Vec<GitRefUpdated>, Value) {
-        let read = d.poll(cursor).unwrap();
+        let read = d.poll(NOW, cursor).unwrap();
         match &read.material {
             Some(_) => (updates(&read), self::cursor(&read)),
             None => (Vec::new(), read.cursor_without_material.clone()),

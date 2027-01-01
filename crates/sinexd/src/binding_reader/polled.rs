@@ -32,7 +32,7 @@ impl PolledReader {
             reader
                 .lock()
                 .map_err(|error| Error::internal(format!("{STOPPED}: {error}")))?
-                .follow_from()
+                .follow_from(sinex_model::Timestamp::now)
                 .map_err(Error::from)
         })
         .await?
@@ -53,13 +53,17 @@ impl PolledReader {
                 .lock()
                 .map_err(|error| Error::internal(format!("{STOPPED}: {error}")))?;
             let acquired = if priority == crate::writer::Priority::Live {
-                let turn = reader.poll_live(&cursor, std::time::Instant::now())?;
+                let turn = reader.poll_live(
+                    sinex_model::Timestamp::now,
+                    &cursor,
+                    std::time::Instant::now(),
+                )?;
                 let std::ops::ControlFlow::Continue(acquired) = turn else {
                     return Ok(None);
                 };
                 acquired
             } else {
-                reader.poll(&cursor)?
+                reader.poll(sinex_model::Timestamp::now, &cursor)?
             };
             Ok::<_, Error>(reader.looked().then(|| (acquired, reader.has_more())))
         })
@@ -114,11 +118,18 @@ impl Reader for PolledReader {
     fn restored(&mut self) -> Result<(), drivers::DriverError> {
         self.state()?.restored()
     }
-    fn follow_from(&mut self) -> Result<Option<Value>, drivers::DriverError> {
-        self.state()?.follow_from()
+    fn follow_from(
+        &mut self,
+        clock: sinex_source_core::Clock,
+    ) -> Result<Option<Value>, drivers::DriverError> {
+        self.state()?.follow_from(clock)
     }
-    fn poll(&mut self, cursor: &Value) -> Result<drivers::Acquired, drivers::DriverError> {
-        self.state()?.poll(cursor)
+    fn poll(
+        &mut self,
+        clock: sinex_source_core::Clock,
+        cursor: &Value,
+    ) -> Result<drivers::Acquired, drivers::DriverError> {
+        self.state()?.poll(clock, cursor)
     }
     fn looked(&self) -> bool {
         self.state().is_ok_and(|reader| reader.looked())

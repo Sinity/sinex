@@ -219,7 +219,7 @@ impl Log {
         };
         let binding = RAW_LOG_FORMAT.plan(path, &settings).unwrap().remove(0);
         Self {
-            reader: (RAW_LOG_FORMAT.reader.unwrap())(&binding)
+            reader: (RAW_LOG_FORMAT.reader.unwrap())(sinex_model::Timestamp::now, &binding)
                 .unwrap()
                 .into_polled()
                 .unwrap(),
@@ -238,7 +238,10 @@ impl Log {
     }
 
     fn poll(&mut self) {
-        let read = self.reader.poll(&self.cursor).unwrap();
+        let read = self
+            .reader
+            .poll(sinex_model::Timestamp::now, &self.cursor)
+            .unwrap();
         let Some(material) = read.material else {
             self.cursor = read.cursor_without_material;
             return;

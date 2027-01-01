@@ -54,7 +54,8 @@ impl BindingReader {
         let reader = kind
             .reader
             .ok_or_else(|| Error::internal(format!("{} is not read by a driver", kind.name)))?;
-        let mut reading = reader(&binding).map_err(Error::bad_value)?;
+        let mut reading =
+            reader(sinex_model::Timestamp::now, &binding).map_err(Error::bad_value)?;
         if let Some(inputs) = stage
             && let sinex_source_core::Reading::Polled(reader) = &mut reading
         {
@@ -384,7 +385,7 @@ pub(crate) async fn read(
                 } else {
                     b.binding.settings.inputs.clone()
                 };
-                let facts = inputs.facts(pass.path())?;
+                let facts = inputs.facts(sinex_model::Timestamp::now, pass.path())?;
                 let cursor = positions::load(conn, &b.binding.name)
                     .await?
                     .map(|(cursor, _)| cursor)

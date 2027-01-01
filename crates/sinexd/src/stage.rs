@@ -276,6 +276,7 @@ impl Request {
             }
         }
         sinex_sources::stage::plan(
+            sinex_model::Timestamp::now,
             sources::formats(),
             &self.items,
             &self.settings(),
@@ -308,6 +309,7 @@ impl Request {
         }
         // A planner error can name a private path reached through an input.
         let plan = sinex_sources::stage::plan(
+            sinex_model::Timestamp::now,
             sources::formats(),
             &self.items,
             &self.settings(),
@@ -867,9 +869,11 @@ impl Staging<'_> {
         let path = file.path.clone();
         let blobs = self.blobs.clone();
         let (image, observation, prepared) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let observation = inputs.facts(&path).map_err(|e| Error::file(&path, e))?;
+            let observation = inputs
+                .facts(sinex_model::Timestamp::now, &path)
+                .map_err(|e| Error::file(&path, e))?;
             let image = DatabaseInput::export(&path, &inputs).map_err(|e| Error::file(&path, e))?;
-            let after = inputs.facts(&path).map_err(|e| Error::file(&path, e))?;
+            let after = inputs.revision(&path).map_err(|e| Error::file(&path, e))?;
             if !drivers::same_file(&observation, &after) {
                 return Err(Error::conflict("SQLite export changed during capture"));
             }
@@ -1003,13 +1007,14 @@ fn prepare_unparsed_file(
             "unparsed staging requires a regular file",
         ));
     }
-    let observation = drivers::file_facts_of(input).map_err(|error| Error::file(path, error))?;
+    let observation = drivers::file_facts_of(sinex_model::Timestamp::now, input)
+        .map_err(|error| Error::file(path, error))?;
     let prepared = blobs
         .store
         .prepare_seekable(std::io::BufReader::new(input))?;
     let length = prepared.decoded_len();
-    let after = drivers::file_facts_of(input).map_err(|error| Error::file(path, error))?;
-    let current = drivers::file_facts(path).map_err(|error| Error::file(path, error))?;
+    let after = drivers::file_revision_of(input).map_err(|error| Error::file(path, error))?;
+    let current = drivers::file_revision(path).map_err(|error| Error::file(path, error))?;
     if length != metadata.len()
         || !drivers::same_file(&observation, &after)
         || !drivers::same_file(&observation, &current)

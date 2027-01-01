@@ -1,9 +1,9 @@
 //! Gmail's list and history walks. Progress contains provider IDs, never tokens.
-use super::oauth::{self, Clock, Exchange, TokenProvider};
+use super::oauth::{self, Exchange, TokenProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sinex_model::InputRef;
 use sinex_model::json::JsonExt;
-use sinex_model::{InputRef, Timestamp};
 use sinex_source_core::drivers::DriverError;
 use sinex_source_core::drivers::api_cursor::{Api, Page};
 use std::collections::BTreeSet;
@@ -24,14 +24,14 @@ pub trait Transport: Send + Sync {
     fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, Error>;
 }
 
-pub struct Http<E = oauth::GoogleExchange, C = oauth::SystemClock> {
-    tokens: TokenProvider<E, C>,
+pub struct Http<E = oauth::GoogleExchange> {
+    tokens: TokenProvider<E>,
     agent: ureq::Agent,
     endpoint: String,
 }
 
-impl<E: Exchange, C: Clock> Http<E, C> {
-    pub fn new(tokens: TokenProvider<E, C>, account: &str) -> Self {
+impl<E: Exchange> Http<E> {
+    pub fn new(tokens: TokenProvider<E>, account: &str) -> Self {
         // Address this mailbox so rotated credentials cannot capture another account.
         Self {
             tokens,
@@ -44,7 +44,7 @@ impl<E: Exchange, C: Clock> Http<E, C> {
     }
 }
 
-impl<E: Exchange, C: Clock> Transport for Http<E, C> {
+impl<E: Exchange> Transport for Http<E> {
     fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, Error> {
         let query = query
             .iter()
@@ -169,7 +169,7 @@ impl<T: Transport> Api for Gmail<T> {
         }
     }
 
-    fn fetch(&self, cursor: &Value) -> Result<Page, DriverError> {
+    fn fetch(&self, clock: sinex_source_core::Clock, cursor: &Value) -> Result<Page, DriverError> {
         if cursor.is_null() {
             let profile = self.transport.get("/profile", &[]).map_err(failure)?;
             if text(&profile, "emailAddress")? != self.account {
@@ -201,17 +201,21 @@ impl<T: Transport> Api for Gmail<T> {
             ));
         }
         if state.mode == Mode::Baseline {
-            return self.fetch(&Value::Null);
+            return self.fetch(clock, &Value::Null);
         }
         if state.pending.is_some() {
-            return self.fetch_pending(state);
+            return self.fetch_pending(clock, state);
         }
-        self.fetch_page(state)
+        self.fetch_page(clock, state)
     }
 }
 
 impl<T: Transport> Gmail<T> {
-    fn fetch_pending(&self, mut state: State) -> Result<Page, DriverError> {
+    fn fetch_pending(
+        &self,
+        clock: sinex_source_core::Clock,
+        mut state: State,
+    ) -> Result<Page, DriverError> {
         let pending = state.pending.as_mut().unwrap();
         let id = pending
             .ids
@@ -236,7 +240,7 @@ impl<T: Transport> Gmail<T> {
                 "missing",
                 json!({
                     "provider_message_id": id, "requested_history_id": state.start_history_id,
-                    "observed_at": Timestamp::now(),
+                    "observed_at": clock(),
                 }),
             ),
             Err(e) => return Err(failure(e)),
@@ -249,7 +253,11 @@ impl<T: Transport> Gmail<T> {
         page(vec![stored], state)
     }
 
-    fn fetch_page(&self, state: State) -> Result<Page, DriverError> {
+    fn fetch_page(
+        &self,
+        clock: sinex_source_core::Clock,
+        state: State,
+    ) -> Result<Page, DriverError> {
         let mut query = vec![("maxResults", "500")];
         if let Some(token) = state.page_token.as_deref() {
             query.push(("pageToken", token));
@@ -269,7 +277,7 @@ impl<T: Transport> Gmail<T> {
                     "gap",
                     json!({
                         "requested_history_id": state.start_history_id, "status": 404,
-                        "reason": "history_expired_or_unavailable", "observed_at": Timestamp::now(),
+                        "reason": "history_expired_or_unavailable", "observed_at": clock(),
                     }),
                 );
                 return page(

@@ -25,6 +25,7 @@ struct Key {
 }
 
 pub(super) fn get(
+    clock: Option<sinex_source_core::Clock>,
     input: &Path,
     converter: &Path,
     inputs: &InputAccess,
@@ -33,11 +34,12 @@ pub(super) fn get(
         InputAccess::Local => None,
         InputAccess::Within(_) => Some(inputs.open(input).map_err(|error| error.to_string())?),
     };
-    let facts = match &original {
-        Some(file) => sinex_source_core::drivers::file_facts_of(file),
-        None => inputs.facts(input),
+    let mut facts = match &original {
+        Some(file) => sinex_source_core::drivers::file_revision_of(file),
+        None => inputs.revision(input),
     }
     .map_err(|error| error.to_string())?;
+    facts.observed_at = clock.map(|now| now());
     let version = Command::new(converter)
         .arg("-V")
         .output()
@@ -80,7 +82,7 @@ pub(super) fn get(
     } else {
         None
     };
-    let after = inputs.facts(input).map_err(|error| error.to_string())?;
+    let after = inputs.revision(input).map_err(|error| error.to_string())?;
     if !same_revision(&facts, &after) {
         return Err("PST changed during conversion; retry an unchanged revision".into());
     }
@@ -91,6 +93,9 @@ pub(super) fn get(
         empty,
         _stage: stage,
     });
-    conversions.insert(key, Arc::downgrade(&conversion));
+    // A planning pass may reuse a reader, but cannot supply untimed bytes to one.
+    if clock.is_some() {
+        conversions.insert(key, Arc::downgrade(&conversion));
+    }
     Ok(conversion)
 }

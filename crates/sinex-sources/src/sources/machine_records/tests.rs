@@ -289,7 +289,9 @@ fn experiment_runs_start_and_finish() {
 
     let d = experiment_driver(root.clone(), "host-a".into());
     let mut state = DirState::default();
-    let acquired = d.poll(&Value::Null, &mut state).unwrap();
+    let acquired = d
+        .poll(sinex_model::Timestamp::now, &Value::Null, &mut state)
+        .unwrap();
     let events = drain_payloads(&Stateless(ExperimentParser), &acquired);
     let mut types: Vec<&str> = events.iter().map(|(t, _)| t.as_str()).collect();
     types.sort_unstable();
@@ -318,7 +320,9 @@ fn experiment_runs_start_and_finish() {
     let m = acquired.material.as_ref().unwrap();
     let cursor = (m.cursor_at)(m.records.last().unwrap().1).unwrap();
     std::fs::remove_file(run.join("started.json")).unwrap();
-    let after = d.poll(&cursor, &mut state).unwrap();
+    let after = d
+        .poll(sinex_model::Timestamp::now, &cursor, &mut state)
+        .unwrap();
     assert!(
         drain_payloads(&Stateless(ExperimentParser), &after).is_empty(),
         "a removed file says nothing about its run"
@@ -379,7 +383,7 @@ fn the_machine_root_plans_one_binding_per_file_present() {
     assert_eq!(one[0].parser, "machine-generations");
     for b in FORMAT.plan(root, &settings).unwrap() {
         assert_eq!((FORMAT.source)(&b).unwrap().spec().name, b.source);
-        assert!((FORMAT.reader.unwrap())(&b).is_ok());
+        assert!((FORMAT.reader.unwrap())(sinex_model::Timestamp::now, &b).is_ok());
     }
 }
 

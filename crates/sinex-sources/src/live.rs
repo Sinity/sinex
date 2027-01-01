@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 /// Connection settings, kept until capture has started so an unavailable bus
 /// cannot prevent spooling.
 pub struct Connection {
+    pub clock: sinex_source_core::Clock,
     pub url: String,
     pub password_file: Option<std::path::PathBuf>,
     pub subjects: sinex_protocol::Subjects,
@@ -217,13 +218,7 @@ pub fn capture_once(
         Ok(_) => (live_stream::Outage::Disconnected, "source ended"),
         Err(reason) => (live_stream::Outage::CaptureFailed, reason.as_str()),
     };
-    live_stream::mark_unable(
-        &binding.input,
-        sinex_model::Timestamp::now(),
-        outage,
-        reason,
-    )
-    .map_err(|error| {
+    live_stream::mark_unable(&binding.input, stop.now(), outage, reason).map_err(|error| {
         format!(
             "{}: {reason}; cannot record capture interruption: {error}",
             binding.name
@@ -234,6 +229,7 @@ pub fn capture_once(
 
 /// Start capture independently of publishing, retrying source failures.
 fn start(
+    clock: sinex_source_core::Clock,
     k: &'static InputFormat,
     binding: Binding,
     positions: &Path,
@@ -252,9 +248,9 @@ fn start(
     })?;
     check_spool(&binding.input).map_err(|e| format!("{} spool: {e}", binding.name))?;
     // Construct fallible readers before starting a capture that must be joined.
-    let spool = SpoolReader::open(k, &binding, positions)?;
+    let spool = SpoolReader::open(clock, k, &binding, positions)?;
     let source = sources::source_in_format(k, &binding)?;
-    let stop = Arc::new(CaptureStop::new(None));
+    let stop = Arc::new(CaptureStop::new(clock, None));
     let b = binding.clone();
     let thread_stop = stop.clone();
     let thread_health = spool.health.clone();
@@ -342,13 +338,14 @@ where
     let shutdown = sinex_source_core::capture::shutdown_signal().map_err(|e| e.to_string())?;
     let (failed, mut failures) = tokio::sync::mpsc::unbounded_channel();
     let state_positions = positions.to_owned();
+    let clock = connection.clock;
     let plan = select()?;
     // Keep local health current even while disconnected.
     let mut unavailable = Default::default();
-    note_unavailable(&plan, &mut unavailable);
+    note_unavailable(clock, &plan, &mut unavailable);
     let mut select = move || {
         let plan = select()?;
-        note_unavailable(&plan, &mut unavailable);
+        note_unavailable(clock, &plan, &mut unavailable);
         Ok(plan)
     };
     let first_failed = failed.clone();
@@ -357,6 +354,7 @@ where
     let mut captures = tokio::task::spawn_blocking(move || {
         let mut captures = Captures::default();
         extend(
+            clock,
             &mut captures,
             plan,
             &state_positions,
@@ -393,7 +391,7 @@ where
     };
     let result = tokio::select! {
         result = produce_spools(connection, store, positions, &mut captures, every, &mut select, failed, health_bindings, context, desktop_notifications) => result,
-        result = health::report(positions, health_changes) => result,
+        result = health::report(clock, positions, health_changes) => result,
         result = writer_failures => result,
         _ = shutdown => Ok(()),
         _ = deadline => Ok(()),
@@ -414,6 +412,7 @@ where
 /// (as a gap, for a capture that records one), or here when the stream is
 /// no longer planned at all.
 fn note_unavailable(
+    clock: sinex_source_core::Clock,
     plan: &CapturePlan,
     previous: &mut std::collections::BTreeMap<String, crate::discovery::UnavailableStream>,
 ) {
@@ -421,7 +420,7 @@ fn note_unavailable(
     for line in plan.changes(previous) {
         eprintln!("{line}");
     }
-    let now = sinex_model::Timestamp::now();
+    let now = clock();
     for stream in plan.unavailable.values() {
         if let Err(e) = live_stream::mark_unable(
             &stream.spool,
@@ -489,6 +488,7 @@ impl Captures {
 }
 
 fn extend(
+    clock: sinex_source_core::Clock,
     captures: &mut Captures,
     plan: CapturePlan,
     positions: &Path,
@@ -530,6 +530,7 @@ fn extend(
         }
         let previous = inactive.iter().position(|(b, _)| b.name == binding.name);
         match start(
+            clock,
             format,
             binding.clone(),
             positions,
@@ -640,6 +641,7 @@ where
                 Ok(plan) => {
                     report_due = true;
                     if extend(
+                        connection.clock,
                         captures,
                         plan,
                         positions,

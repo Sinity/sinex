@@ -1038,11 +1038,15 @@ fn clipboard_spool(dir: &Path, copies: usize) -> PathBuf {
         let received = sinex_model::Timestamp::from_unix_secs(1_600_000_000 + i as i64).unwrap();
         writer.append(received, &line).unwrap();
     };
-    let mut first = live_stream::SpoolWriter::open(&spool, Default::default()).unwrap();
+    let mut first =
+        live_stream::SpoolWriter::open(sinex_model::Timestamp::now, &spool, Default::default())
+            .unwrap();
     copy(&mut first, 42);
     first.sync().unwrap();
     drop(first);
-    let mut rest = live_stream::SpoolWriter::open(&spool, Default::default()).unwrap();
+    let mut rest =
+        live_stream::SpoolWriter::open(sinex_model::Timestamp::now, &spool, Default::default())
+            .unwrap();
     for i in (0..copies).filter(|i| *i != 42) {
         copy(&mut rest, i);
     }

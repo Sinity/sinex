@@ -145,7 +145,11 @@ fn a_row_has_one_key_in_every_file() {
     std::fs::copy(&active, &sealed).unwrap();
     let read = |path: &Path, table: &'static str| {
         let acquired = driver(path.to_path_buf(), "box".into(), table)
-            .poll(&Value::Null, &mut Default::default())
+            .poll(
+                sinex_model::Timestamp::now,
+                &Value::Null,
+                &mut Default::default(),
+            )
             .unwrap();
         drained(table, &acquired)
     };

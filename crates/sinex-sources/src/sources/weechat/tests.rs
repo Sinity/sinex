@@ -87,3 +87,70 @@ fn invalid_timestamp_is_a_record_error() {
         .unwrap_err();
     assert!(error.to_string().contains("invalid time"));
 }
+
+#[devkit::test]
+fn acquisition_time_comes_from_the_passed_clock() {
+    use serde_json::Value;
+    use sinex_source_core::{DrainInput, Limits, discovery::DiscoveryContext};
+
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("weechat/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("fixture.weechatlog"),
+        b"2024-07-01 12:00:00\tnick\thello\n",
+    )
+    .unwrap();
+    let context = DiscoveryContext {
+        host: "fixture".into(),
+        data_home: Some(dir.path().into()),
+        local_zone: Some(jiff::tz::TimeZone::get("Asia/Tokyo").unwrap()),
+        ..Default::default()
+    };
+    let binding = crate::discovery::discover_format(&FORMAT, &context)
+        .into_iter()
+        .flat_map(|input| input.bindings)
+        .next()
+        .unwrap();
+    assert_eq!(binding.settings.zone.as_deref(), Some("Asia/Tokyo"));
+    let mut reader = (FORMAT.reader.unwrap())(sinex_model::Timestamp::now, &binding)
+        .unwrap()
+        .into_polled()
+        .unwrap();
+    let clock = || Timestamp::from_unix_secs(1_730_000_123).unwrap();
+    let acquired = reader.poll(clock, &Value::Null).unwrap();
+    assert_eq!(acquired.observation.observed_at, Some(clock()));
+    let material = acquired.material.unwrap();
+    let restored = serde_json::from_value(serde_json::to_value(binding).unwrap()).unwrap();
+    let source = (FORMAT.source)(&restored).unwrap();
+    let chunks = source
+        .drain(DrainInput {
+            source: source.spec().name,
+            class: source.spec().class,
+            material: material.id,
+            bytes: material.record_bytes(),
+            records: &material.records,
+            carry: Value::Null,
+            reading_order: &|at| sinex_model::ReadingOrder(at as i64),
+            limits: Limits::default(),
+            manifest: &material.manifest,
+        })
+        .unwrap();
+    let sinex_model::RecordOutcome::Events { events, .. } = &chunks[0].outcomes[0] else {
+        panic!("expected message")
+    };
+    assert_eq!(
+        events[0].ts_orig.at,
+        Some(Timestamp::from_unix_secs(1_719_802_800).unwrap())
+    );
+    std::fs::remove_dir_all(&logs).unwrap();
+    let later = || Timestamp::from_unix_secs(1_730_000_999).unwrap();
+    // An uncommitted material keeps its original observation across a retry.
+    let held = reader.poll(later, &Value::Null).unwrap();
+    assert_eq!(held.observation.observed_at, Some(clock()));
+    assert_eq!(held.material.unwrap().id, material.id);
+    let cursor = (material.cursor_at)(material.records.last().unwrap().1).unwrap();
+    let missing = reader.poll(later, &cursor).unwrap();
+    assert!(missing.observation.unavailable.is_some());
+    assert_eq!(missing.observation.observed_at, Some(later()));
+}

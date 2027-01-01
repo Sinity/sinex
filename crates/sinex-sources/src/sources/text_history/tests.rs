@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::body;
 use sinex_model::{EventPayload, MaterialId, ReadingOrder, RecordOutcome};
+use sinex_source_core::test_support::NOW;
 use sinex_source_core::{DrainInput, Limits, binding};
 
 #[devkit::test]
@@ -103,7 +104,7 @@ fn append_restart_replacement_and_missing_source_use_shared_reader() {
         .append_driver(path.clone(), "example-host".into());
     let mut state = AppendState::default();
     let first = driver
-        .poll(&serde_json::Value::Null, &mut state)
+        .poll(NOW, &serde_json::Value::Null, &mut state)
         .unwrap()
         .material
         .unwrap();
@@ -117,17 +118,17 @@ fn append_restart_replacement_and_missing_source_use_shared_reader() {
         .write_all(b" line\npwd\n")
         .unwrap();
     let second = driver
-        .poll(&cursor, &mut restarted)
+        .poll(NOW, &cursor, &mut restarted)
         .unwrap()
         .material
         .unwrap();
     assert_eq!(body(&second), b"partial line\npwd\n");
     let cursor = (second.cursor_at)(body(&second).len()).unwrap();
     std::fs::write(&path, b"id\nid\n").unwrap();
-    let replacement = driver.poll(&cursor, &mut restarted).unwrap();
+    let replacement = driver.poll(NOW, &cursor, &mut restarted).unwrap();
     assert_eq!(body(&replacement.material.unwrap()), b"id\nid\n");
     std::fs::remove_file(&path).unwrap();
-    let missing = driver.poll(&cursor, &mut restarted).unwrap();
+    let missing = driver.poll(NOW, &cursor, &mut restarted).unwrap();
     assert!(missing.observation.unavailable.is_some());
     assert!(missing.material.is_none());
     for (start, end) in &first.records {
@@ -153,12 +154,12 @@ fn binding_reader_retries_held_bytes_before_reading_an_append() {
         .plan(&path, &binding::Settings::new("example-host"))
         .unwrap()
         .remove(0);
-    let mut reader = (FORMAT.reader.unwrap())(&binding)
+    let mut reader = (FORMAT.reader.unwrap())(NOW, &binding)
         .unwrap()
         .into_polled()
         .unwrap();
     let first = reader
-        .poll(&serde_json::Value::Null)
+        .poll(NOW, &serde_json::Value::Null)
         .unwrap()
         .material
         .unwrap();
@@ -169,14 +170,14 @@ fn binding_reader_retries_held_bytes_before_reading_an_append() {
         .write_all(b"pwd\n")
         .unwrap();
     let retry = reader
-        .poll(&serde_json::Value::Null)
+        .poll(NOW, &serde_json::Value::Null)
         .unwrap()
         .material
         .unwrap();
     assert_eq!(retry.id, first.id);
     assert_eq!(body(&retry), body(&first));
     let cursor = (first.cursor_at)(body(&first).len()).unwrap();
-    let next = reader.poll(&cursor).unwrap().material.unwrap();
+    let next = reader.poll(NOW, &cursor).unwrap().material.unwrap();
     assert_eq!(body(&next), b"pwd\n");
     assert_ne!(next.id, first.id);
 }
@@ -193,12 +194,12 @@ fn lines_of_spaces_are_commands_and_empty_lines_are_not() {
         .plan(&path, &binding::Settings::new("example-host"))
         .unwrap()
         .remove(0);
-    let mut reader = (FORMAT.reader.unwrap())(&binding)
+    let mut reader = (FORMAT.reader.unwrap())(NOW, &binding)
         .unwrap()
         .into_polled()
         .unwrap();
     let material = reader
-        .poll(&serde_json::Value::Null)
+        .poll(NOW, &serde_json::Value::Null)
         .unwrap()
         .material
         .unwrap();

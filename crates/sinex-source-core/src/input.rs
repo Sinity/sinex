@@ -45,10 +45,23 @@ impl InputAccess {
         std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))
     }
 
-    pub fn facts(&self, path: &Path) -> io::Result<sinex_model::ObservationFacts> {
+    pub fn facts(
+        &self,
+        clock: crate::Clock,
+        path: &Path,
+    ) -> io::Result<sinex_model::ObservationFacts> {
+        let mut revision = self.revision(path)?;
+        revision.observed_at = Some(clock());
+        Ok(revision)
+    }
+
+    /// Recheck a revision without attributing another observation.
+    pub fn revision(&self, path: &Path) -> io::Result<sinex_model::ObservationFacts> {
         match self {
-            Self::Local => crate::drivers::file_facts(path),
-            Self::Within(roots) => crate::drivers::file_facts_of(&open(roots, path, OFlags::PATH)?),
+            Self::Local => crate::drivers::file_revision(path),
+            Self::Within(roots) => {
+                crate::drivers::file_revision_of(&open(roots, path, OFlags::PATH)?)
+            }
         }
     }
 

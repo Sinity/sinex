@@ -285,7 +285,11 @@ fn appended_plain_records_keep_distinct_material_locations_on_replay() {
     let driver = SPEC.framer.append_driver(path.clone(), "h".into());
     let mut state = AppendState::default();
     let first = driver
-        .poll(&serde_json::Value::Null, &mut state)
+        .poll(
+            sinex_model::Timestamp::now,
+            &serde_json::Value::Null,
+            &mut state,
+        )
         .unwrap()
         .material
         .unwrap();
@@ -305,7 +309,7 @@ fn appended_plain_records_keep_distinct_material_locations_on_replay() {
         .write_all(b"b\npwd\n: 10:0;pwd\n")
         .unwrap();
     let second = driver
-        .poll(&cursor, &mut restarted)
+        .poll(sinex_model::Timestamp::now, &cursor, &mut restarted)
         .unwrap()
         .material
         .unwrap();

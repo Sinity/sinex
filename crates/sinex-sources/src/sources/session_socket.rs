@@ -153,12 +153,17 @@ impl Source for SessionSocket {
 /// Listen on `socket` and spool every line any connection writes, until
 /// `seconds` pass (forever otherwise). Stopping closes reception on accepted
 /// connections and drains their queued bytes before returning the lines captured.
-pub fn capture(socket: &Path, spool: &Path, seconds: Option<Duration>) -> std::io::Result<u64> {
+pub fn capture(
+    clock: sinex_source_core::Clock,
+    socket: &Path,
+    spool: &Path,
+    seconds: Option<Duration>,
+) -> std::io::Result<u64> {
     capture_until(
         socket,
         &socket.with_extension("pending"),
         spool,
-        &sinex_source_core::capture::CaptureStop::new(seconds),
+        &sinex_source_core::capture::CaptureStop::new(clock, seconds),
     )
 }
 
@@ -181,7 +186,7 @@ fn capture_until(
     let result = (|| {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-        let mut writer = SpoolWriter::open_unwatched(spool, Rotation::default())?;
+        let mut writer = SpoolWriter::open_unwatched(stop.clock(), spool, Rotation::default())?;
         writer.watching()?;
         let writer = Arc::new(Mutex::new(writer));
         // Consume reports queued before the host configured persistent state.
@@ -340,7 +345,8 @@ fn capture_connection(stream: UnixStream, writer: &Mutex<SpoolWriter>) -> std::i
             let mut writer = writer
                 .lock()
                 .map_err(|e| std::io::Error::other(format!("spool lock poisoned: {e}")))?;
-            writer.append(Timestamp::now(), &line)?;
+            let at = writer.now();
+            writer.append(at, &line)?;
             count += 1;
         }
         line.clear();
@@ -738,7 +744,8 @@ fn drain_reports(pending: &Path, writer: &Arc<Mutex<SpoolWriter>>) -> std::io::R
         .lock()
         .map_err(|e| std::io::Error::other(format!("spool lock poisoned: {e}")))?;
     for path in &reports {
-        writer.append(Timestamp::now(), &std::fs::read(path)?)?;
+        let at = writer.now();
+        writer.append(at, &std::fs::read(path)?)?;
     }
     writer.sync()?;
     for path in &reports {

@@ -1,7 +1,6 @@
 //! A connection used for monitoring must send nothing after conversion.
 use super::{bootstrap, writer::Writer};
 use futures::StreamExt;
-use sinex_model::Timestamp;
 use sinex_source_core::Binding;
 use sinex_source_core::capture::CaptureStop;
 use sinex_source_core::discovery::DiscoveryContext;
@@ -104,7 +103,8 @@ async fn run(spool: &Path, address: &str, stop: &CaptureStop) -> io::Result<u64>
                     .inventory
                     .unique_name()
                     .ok_or_else(|| io::Error::other("missing bus connection name"))?;
-                let mut writer = Writer::open(spool, &bus.id, unique.as_str(), false)?;
+                let mut writer =
+                    Writer::open(stop.clock(), spool, &bus.id, unique.as_str(), false)?;
                 let end = receive(&mut bus, &mut writer, stop).await;
                 drop(bus);
                 let count = writer.close()?;
@@ -120,7 +120,7 @@ async fn run(spool: &Path, address: &str, stop: &CaptureStop) -> io::Result<u64>
             ),
         };
         eprintln!("D-Bus capture: {reason}");
-        live_stream::mark_unable(spool, Timestamp::now(), Outage::Disconnected, &reason)?;
+        live_stream::mark_unable(spool, stop.now(), Outage::Disconnected, &reason)?;
         if stop.wait(Duration::from_secs(delay)) {
             break;
         }

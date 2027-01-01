@@ -151,7 +151,7 @@ pub(super) async fn read_shared(
                 };
                 let blob = prepare_material.store_validated_reader(input, || {
                     prepare_check()?;
-                    let after = inputs.facts(&path)?;
+                    let after = inputs.revision(&path)?;
                     if !drivers::same_file(&prepare_facts, &after) {
                         return Err(Error::conflict(
                             "file changed during capture; retry from an unchanged revision",

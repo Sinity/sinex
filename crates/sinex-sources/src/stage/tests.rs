@@ -91,6 +91,7 @@ fn stage_inventory_total() {
     let dir = tempfile::tempdir().unwrap();
     let parts = multipart_takeout(dir.path());
     let plan = plan(
+        sinex_model::Timestamp::now,
         sources::formats(),
         &[item(dir.path())],
         &settings(),
@@ -171,6 +172,7 @@ fn a_failed_binding_marks_exactly_its_members_failed() {
     let dir = tempfile::tempdir().unwrap();
     let parts = multipart_takeout(dir.path());
     let mut plan = plan(
+        sinex_model::Timestamp::now,
         sources::formats(),
         &[item(&parts[0])],
         &settings(),
@@ -242,6 +244,7 @@ fn stage_strict_detection() {
 
     let formats = sources::formats();
     let staged = plan(
+        sinex_model::Timestamp::now,
         formats,
         &[
             item(&extended),
@@ -288,7 +291,14 @@ fn stage_strict_detection() {
         declared(&zsh::FORMAT, "first-synthetic", &LINE),
         declared(&bash::FORMAT, "second-synthetic", &LINE),
     ];
-    let staged = plan(&both, &[item(&extended)], &settings(), &InputAccess::Local).unwrap();
+    let staged = plan(
+        sinex_model::Timestamp::now,
+        &both,
+        &[item(&extended)],
+        &settings(),
+        &InputAccess::Local,
+    )
+    .unwrap();
     assert_eq!(
         staged.files[0].reading,
         FileReading::Unparsed {
@@ -326,6 +336,7 @@ fn a_member_two_sources_would_read_is_read_by_neither() {
         declared(&messenger::FORMAT, "messenger", &ANY),
     ];
     let staged = plan(
+        sinex_model::Timestamp::now,
         &formats,
         &[item(&archive)],
         &settings(),
@@ -371,6 +382,7 @@ fn a_named_parser_reads_without_detection() {
     let plain = dir.path().join("history");
     std::fs::write(&plain, "synthetic command\n").unwrap();
     let staged = plan(
+        sinex_model::Timestamp::now,
         sources::formats(),
         &[Item {
             path: plain.clone(),
@@ -391,6 +403,7 @@ fn a_named_parser_reads_without_detection() {
         &read_by(bash::SPEC.name)
     );
     let error = plan(
+        sinex_model::Timestamp::now,
         sources::formats(),
         &[Item {
             path: plain,
@@ -410,6 +423,7 @@ fn a_named_parser_reads_without_detection() {
 fn a_missing_path_is_refused_before_anything_is_planned() {
     let dir = tempfile::tempdir().unwrap();
     let error = plan(
+        sinex_model::Timestamp::now,
         sources::formats(),
         &[item(&dir.path().join("absent"))],
         &settings(),
@@ -479,6 +493,7 @@ fn a_tgz_is_inventoried_without_writing_its_members_out() {
 
     let before = bytes_written();
     let plan = plan(
+        sinex_model::Timestamp::now,
         sources::formats(),
         &[item(&path)],
         &settings(),

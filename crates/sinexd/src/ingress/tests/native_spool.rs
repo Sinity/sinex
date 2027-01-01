@@ -66,6 +66,7 @@ async fn roundtrip(
     write_access::validate(&grants).unwrap();
     let h = Harness::start_with_grants(db, grants).await;
     let connection = live::Connection {
+        clock: sinex_model::Timestamp::now,
         url: h.nats.url().into(),
         password_file: None,
         subjects: h.subjects.clone(),
@@ -75,6 +76,7 @@ async fn roundtrip(
         retry: live::Backoff::PUBLISHING,
     };
     let mut capture = SpoolWriter::open(
+        sinex_model::Timestamp::now,
         &spool,
         Rotation {
             max_bytes: 1,
@@ -201,6 +203,7 @@ async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
     let mut reports = h.observer.subscribe(subject.clone()).await.unwrap();
     h.observer.flush().await.unwrap();
     let connection = live::Connection {
+        clock: sinex_model::Timestamp::now,
         url: h.nats.url().into(),
         password_file: None,
         subjects: h.subjects.clone(),
@@ -349,7 +352,8 @@ async fn held_spool_counts_expire_without_claiming_unseen_work(db: devkit::pg::T
     let root = tempfile::tempdir().unwrap();
     let spool = root.path().join("private-spool");
     let (_, binding) = live::binding("hyprland", &spool, "test-host", Value::Null).unwrap();
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default()).unwrap();
     writer
         .append(sinex_model::Timestamp::now(), b"workspacev2>>1,private\n")
         .unwrap();
@@ -380,6 +384,7 @@ async fn held_spool_counts_expire_without_claiming_unseen_work(db: devkit::pg::T
     let positions = root.path().join("positions");
     let producer = live::run(
         live::Connection {
+            clock: sinex_model::Timestamp::now,
             url: h.nats.url().into(),
             password_file: None,
             subjects: h.subjects.clone(),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::NOW;
 
 /// Bounds small enough for a test to reach.
 pub(crate) const SMALL: TailBounds = TailBounds {
@@ -30,15 +31,17 @@ fn a_cursor_between_two_batches_reads_on_though_the_file_is_unchanged() {
         host: "h".into(),
         framer: crate::Framer::incremental(lines),
     };
-    let first = d.poll(&Value::Null, &mut AppendState::default()).unwrap();
+    let first = d
+        .poll(NOW, &Value::Null, &mut AppendState::default())
+        .unwrap();
     let m = first.material.unwrap();
     // The first batch (one record) committed; the process died before the next.
     let between = (m.cursor_at)(2).unwrap();
     let after = (m.cursor_at)(crate::test_support::body(&m).len()).unwrap();
-    let again = d.poll(&between, &mut AppendState::default()).unwrap();
+    let again = d.poll(NOW, &between, &mut AppendState::default()).unwrap();
     assert_eq!(records(&again), vec!["b\n", "c\n"]);
     assert!(
-        d.poll(&after, &mut AppendState::default())
+        d.poll(NOW, &after, &mut AppendState::default())
             .unwrap()
             .material
             .is_none(),
@@ -56,14 +59,14 @@ fn appends_read_only_new_complete_records() {
         framer: crate::Framer::incremental(lines),
     };
     let mut state = AppendState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     assert_eq!(records(&first), vec!["a\n", "b\n"]);
     let m = first.material.as_ref().unwrap();
     let cursor = (m.cursor_at)(crate::test_support::body(m).len()).unwrap();
     assert_eq!(cursor["offset"], json!(4));
 
     // Unchanged stat: nothing read.
-    let same = d.poll(&cursor, &mut state).unwrap();
+    let same = d.poll(NOW, &cursor, &mut state).unwrap();
     assert!(same.material.is_none() && !same.observation.changed);
 
     std::fs::OpenOptions::new()
@@ -72,7 +75,7 @@ fn appends_read_only_new_complete_records() {
         .unwrap()
         .write_all(b"ial\nc\n")
         .unwrap();
-    let next = d.poll(&cursor, &mut state).unwrap();
+    let next = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(next.revision, RevisionChange::Appended);
     assert_eq!(records(&next), vec!["partial\n", "c\n"]);
     let n = next.material.as_ref().unwrap();
@@ -92,7 +95,7 @@ fn a_rewrite_reads_only_records_the_previous_revision_did_not_hold() {
         framer: crate::Framer::incremental(lines),
     };
     let mut state = AppendState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.unwrap();
     let cursor = (m.cursor_at)(crate::test_support::body(&m).len()).unwrap();
 
@@ -104,7 +107,7 @@ fn a_rewrite_reads_only_records_the_previous_revision_did_not_hold() {
         crate::Framer::incremental(lines),
     );
     assert_eq!(rebuilt, state);
-    let again = d.poll(&cursor, &mut rebuilt).unwrap();
+    let again = d.poll(NOW, &cursor, &mut rebuilt).unwrap();
     assert_eq!(again.revision, RevisionChange::Rewritten);
     assert_eq!(records(&again), vec!["dd\n"]);
     let n = again.material.as_ref().unwrap();
@@ -136,7 +139,12 @@ fn a_rewrite_reads_only_records_the_previous_revision_did_not_hold() {
     // The cursor covers the whole rewritten file, skipped records included.
     let after = (n.cursor_at)(crate::test_support::body(n).len()).unwrap();
     assert_eq!(after["offset"], json!(7));
-    assert!(d.poll(&after, &mut rebuilt).unwrap().material.is_none());
+    assert!(
+        d.poll(NOW, &after, &mut rebuilt)
+            .unwrap()
+            .material
+            .is_none()
+    );
 }
 
 #[devkit::test]
@@ -149,7 +157,11 @@ fn a_record_a_rewrite_kept_is_later_removed_where_its_reading_is() {
         framer: crate::Framer::incremental(lines),
     };
     let mut state = AppendState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap().material.unwrap();
+    let first = d
+        .poll(NOW, &Value::Null, &mut state)
+        .unwrap()
+        .material
+        .unwrap();
     let cursor = (first.cursor_at)(crate::test_support::body(&first).len()).unwrap();
     let at = |material: MaterialId, record_offset: u64| RecordLocation {
         material,
@@ -159,7 +171,7 @@ fn a_record_a_rewrite_kept_is_later_removed_where_its_reading_is() {
     // The middle record changes: its reading goes, the others stay where
     // they are, and the rewrite's manifest says where that is.
     std::fs::write(&path, b"a\nBB\nc\n").unwrap();
-    let second = d.poll(&cursor, &mut state).unwrap().material.unwrap();
+    let second = d.poll(NOW, &cursor, &mut state).unwrap().material.unwrap();
     assert_eq!(second.removed, vec![at(first.id, 2)]);
     assert_eq!(second.records, vec![(2, 5)]);
     assert_eq!(
@@ -171,7 +183,7 @@ fn a_record_a_rewrite_kept_is_later_removed_where_its_reading_is() {
     // A later rewrite drops a record the first one kept, and the one it
     // read: each is removed where its reading is.
     std::fs::write(&path, b"c\n").unwrap();
-    let third = d.poll(&cursor, &mut state).unwrap().material.unwrap();
+    let third = d.poll(NOW, &cursor, &mut state).unwrap().material.unwrap();
     assert_eq!(third.removed, vec![at(first.id, 0), at(second.id, 2)]);
     assert!(third.records.is_empty());
     assert_eq!(
@@ -446,11 +458,11 @@ fn rewritten_prefix_is_read_again_as_a_new_revision() {
         framer: crate::Framer::incremental(lines),
     };
     let mut state = AppendState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.unwrap();
     let cursor = (m.cursor_at)(crate::test_support::body(&m).len()).unwrap();
     std::fs::write(&path, b"x\ny\nz\n").unwrap();
-    let again = d.poll(&cursor, &mut state).unwrap();
+    let again = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(again.revision, RevisionChange::Rewritten);
     assert_eq!(records(&again), vec!["x\n", "y\n", "z\n"]);
     let n = again.material.unwrap();
@@ -465,7 +477,9 @@ fn missing_file_is_unavailable_not_empty() {
         host: "h".into(),
         framer: crate::Framer::incremental(lines),
     };
-    let a = d.poll(&Value::Null, &mut AppendState::default()).unwrap();
+    let a = d
+        .poll(NOW, &Value::Null, &mut AppendState::default())
+        .unwrap();
     assert!(a.observation.unavailable.is_some());
     assert!(a.material.is_none());
 }
@@ -493,7 +507,9 @@ fn a_file_larger_than_a_part_is_read_in_bounded_parts_covering_every_record() {
     let mut read = Vec::new();
     let mut polls = 0;
     loop {
-        let a = d.poll_in_parts(&cursor, &mut state, PART_SIZE).unwrap();
+        let a = d
+            .poll_in_parts(NOW, &cursor, &mut state, PART_SIZE)
+            .unwrap();
         let Some(m) = &a.material else { break };
         polls += 1;
         assert!(
@@ -519,7 +535,9 @@ fn a_part_is_held_once() {
         host: "h".into(),
         framer: crate::Framer::incremental(lines),
     };
-    let a = d.poll(&Value::Null, &mut AppendState::default()).unwrap();
+    let a = d
+        .poll(NOW, &Value::Null, &mut AppendState::default())
+        .unwrap();
     let m = a.material.unwrap();
     assert!(m.bytes.is_empty());
     let Some(crate::drivers::StoredBytes::FramedMemory(bytes)) = &m.stored else {
@@ -604,7 +622,7 @@ fn rewrite_replace_and_truncate_keep_the_previous_parser_chain_and_reset_byte_of
             framer: Framer::incremental(lines),
         };
         let mut state = AppendState::default();
-        let first = driver.poll(&Value::Null, &mut state).unwrap();
+        let first = driver.poll(NOW, &Value::Null, &mut state).unwrap();
         let m = first.material.unwrap();
         let cursor = (m.cursor_at)(crate::test_support::body(&m).len()).unwrap();
         match change {
@@ -619,7 +637,7 @@ fn rewrite_replace_and_truncate_keep_the_previous_parser_chain_and_reset_byte_of
             RevisionChange::Truncated => std::fs::write(&path, b"short\n").unwrap(),
             _ => unreachable!(),
         }
-        let next = driver.poll(&cursor, &mut state).unwrap();
+        let next = driver.poll(NOW, &cursor, &mut state).unwrap();
         assert_eq!(next.revision, change);
         let next = next.material.unwrap();
         assert_eq!(next.previous_part, Some(m.id));
@@ -637,11 +655,11 @@ fn incomplete_rewrite_keeps_the_old_parser_cut_and_its_unrecorded_rewrite_kind()
         framer: Framer::incremental(lines),
     };
     let mut state = AppendState::default();
-    let first = driver.poll(&Value::Null, &mut state).unwrap();
+    let first = driver.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.unwrap();
     let cursor = (m.cursor_at)(crate::test_support::body(&m).len()).unwrap();
     std::fs::write(&path, b"part").unwrap();
-    let pending = driver.poll(&cursor, &mut state).unwrap();
+    let pending = driver.poll(NOW, &cursor, &mut state).unwrap();
     assert!(pending.material.is_none());
     let checkpoint: Cursor =
         serde_json::from_value(pending.cursor_without_material.clone()).unwrap();
@@ -653,7 +671,7 @@ fn incomplete_rewrite_keeps_the_old_parser_cut_and_its_unrecorded_rewrite_kind()
     );
     std::fs::write(&path, b"part-completed\n").unwrap();
     let next = driver
-        .poll(&pending.cursor_without_material, &mut state)
+        .poll(NOW, &pending.cursor_without_material, &mut state)
         .unwrap();
     assert_eq!(next.revision, RevisionChange::Truncated);
     let next = next.material.unwrap();
@@ -673,7 +691,7 @@ fn fresh_incomplete_files_emit_reusable_empty_prefix_cursors() {
             framer: Framer::incremental(lines),
         };
         let first = driver
-            .poll(&Value::Null, &mut AppendState::default())
+            .poll(NOW, &Value::Null, &mut AppendState::default())
             .unwrap();
         assert!(first.material.is_none());
         let saved: Value =
@@ -681,7 +699,9 @@ fn fresh_incomplete_files_emit_reusable_empty_prefix_cursors() {
                 .unwrap();
         assert_eq!(saved["offset"], 0);
         assert_eq!(saved["window"], blake3::hash(b"").to_hex().as_str());
-        let unchanged = driver.poll(&saved, &mut AppendState::default()).unwrap();
+        let unchanged = driver
+            .poll(NOW, &saved, &mut AppendState::default())
+            .unwrap();
         assert!(unchanged.material.is_none());
         std::fs::OpenOptions::new()
             .append(true)
@@ -689,7 +709,9 @@ fn fresh_incomplete_files_emit_reusable_empty_prefix_cursors() {
             .unwrap()
             .write_all(b"-complete\n")
             .unwrap();
-        let next = driver.poll(&saved, &mut AppendState::default()).unwrap();
+        let next = driver
+            .poll(NOW, &saved, &mut AppendState::default())
+            .unwrap();
         let mut expected = initial.to_vec();
         expected.extend_from_slice(b"-complete\n");
         assert_eq!(
@@ -703,7 +725,7 @@ fn fresh_incomplete_files_emit_reusable_empty_prefix_cursors() {
         let saved = (material.cursor_at)(crate::test_support::body(&material).len()).unwrap();
         assert!(
             driver
-                .poll(&saved, &mut AppendState::default())
+                .poll(NOW, &saved, &mut AppendState::default())
                 .unwrap()
                 .material
                 .is_none()
@@ -722,7 +744,7 @@ fn saved_unknown_prefixes_refuse_even_when_the_offset_is_zero() {
         framer: Framer::incremental(lines),
     };
     let first = driver
-        .poll(&Value::Null, &mut AppendState::default())
+        .poll(NOW, &Value::Null, &mut AppendState::default())
         .unwrap();
     let material = first.material.unwrap();
     let saved = (material.cursor_at)(crate::test_support::body(&material).len()).unwrap();
@@ -736,7 +758,7 @@ fn saved_unknown_prefixes_refuse_even_when_the_offset_is_zero() {
                 unknown["window"] = Value::Null;
             }
             let error = driver
-                .poll(&unknown, &mut AppendState::default())
+                .poll(NOW, &unknown, &mut AppendState::default())
                 .err()
                 .unwrap();
             assert!(matches!(error, DriverError::Cursor(_)));
@@ -793,7 +815,7 @@ fn generated_write_histories_are_classified_and_nothing_is_missed() {
                     state: &mut AppendState,
                     read: &mut std::collections::HashSet<String>|
          -> RevisionChange {
-            let a = d.poll(cursor, state).unwrap();
+            let a = d.poll(NOW, cursor, state).unwrap();
             match &a.material {
                 Some(m) => {
                     read.extend(records(&a));
@@ -938,12 +960,12 @@ fn a_rewrite_during_the_read_advances_nothing_and_is_read_on_the_next_poll() {
         framer: Framer::incremental(rewrite_while_framing),
     };
     let mut state = AppendState::default();
-    let busy = driver.poll(&Value::Null, &mut state).unwrap();
+    let busy = driver.poll(NOW, &Value::Null, &mut state).unwrap();
     assert!(busy.material.is_none());
     assert!(busy.observation.unavailable.unwrap().contains("changed"));
     assert_eq!(busy.cursor_without_material, Value::Null);
     assert!(state.is_empty());
-    let next = driver.poll(&Value::Null, &mut state).unwrap();
+    let next = driver.poll(NOW, &Value::Null, &mut state).unwrap();
     assert_eq!(records(&next), ["new\n"]);
 }
 
@@ -1004,7 +1026,7 @@ fn measure_live_append_prefix() {
             })
         );
     }
-    let facts = crate::drivers::file_facts(std::path::Path::new(&path)).unwrap();
+    let facts = crate::drivers::file_revision(std::path::Path::new(&path)).unwrap();
     let cursor = Cursor {
         offset: size,
         size,
@@ -1025,6 +1047,7 @@ fn measure_live_append_prefix() {
     // measures the real metadata-only poll, with no appended records.
     let acquired = driver
         .poll(
+            NOW,
             &serde_json::to_value(cursor).unwrap(),
             &mut AppendState::default(),
         )
@@ -1064,7 +1087,7 @@ fn following_from_the_existing_end_reads_only_later_records_and_a_rewrite_moves_
         host: "h".into(),
         framer: crate::Framer::incremental(lines),
     };
-    let boundary = d.follow_from().unwrap();
+    let boundary = d.follow_from(NOW).unwrap();
     let parsed: Cursor = serde_json::from_value(boundary.clone()).unwrap();
     assert_eq!(
         parsed.offset, 12,
@@ -1072,7 +1095,7 @@ fn following_from_the_existing_end_reads_only_later_records_and_a_rewrite_moves_
     );
     assert!(parsed.history_waits && parsed.material.is_none());
     let mut state = AppendState::default();
-    let unchanged = d.poll(&boundary, &mut state).unwrap();
+    let unchanged = d.poll(NOW, &boundary, &mut state).unwrap();
     assert!(unchanged.material.is_none());
     std::fs::OpenOptions::new()
         .append(true)
@@ -1081,7 +1104,7 @@ fn following_from_the_existing_end_reads_only_later_records_and_a_rewrite_moves_
         .write_all(b"ial\nnew 1\n")
         .unwrap();
     let read = d
-        .poll(&unchanged.cursor_without_material, &mut state)
+        .poll(NOW, &unchanged.cursor_without_material, &mut state)
         .unwrap();
     assert_eq!(records(&read), vec!["partial\n", "new 1\n"]);
     let m = read.material.as_ref().unwrap();
@@ -1093,7 +1116,7 @@ fn following_from_the_existing_end_reads_only_later_records_and_a_rewrite_moves_
     // the binding follows the new revision from its end.
     std::fs::write(&path, b"old 2\nnew 1\nnew 2\n").unwrap();
     let rewritten = d
-        .poll(&serde_json::to_value(&after).unwrap(), &mut state)
+        .poll(NOW, &serde_json::to_value(&after).unwrap(), &mut state)
         .unwrap();
     assert!(rewritten.material.is_none());
     let moved: Cursor = serde_json::from_value(rewritten.cursor_without_material).unwrap();
@@ -1110,14 +1133,14 @@ fn a_whole_file_rewrite_that_keeps_the_waiting_history_reads_the_records_added_a
         host: "h".into(),
         framer: crate::Framer::incremental(lines),
     };
-    let boundary = d.follow_from().unwrap();
+    let boundary = d.follow_from(NOW).unwrap();
     let mut state = AppendState::default();
     // The writer replaces the file with its whole history plus new records,
     // as a shell without `histappend` does on exit.
     let replacement = path.with_extension("new");
     std::fs::write(&replacement, b"old 1\nold 2\nnew 1\nnew 2\n").unwrap();
     std::fs::rename(&replacement, &path).unwrap();
-    let read = d.poll(&boundary, &mut state).unwrap();
+    let read = d.poll(NOW, &boundary, &mut state).unwrap();
     assert_eq!(records(&read), vec!["new 1\n", "new 2\n"]);
     let m = read.material.as_ref().unwrap();
     assert_eq!(m.manifest.file_offset, Some(12));
@@ -1143,8 +1166,8 @@ fn a_staged_reader_uses_the_granted_input_at_poll_time() {
         .unwrap();
     std::fs::rename(&path, root.join("renamed")).unwrap();
     std::os::unix::fs::symlink(root.join("renamed"), &path).unwrap();
-    assert!(reader.follow_from().is_err());
-    let observation = reader.poll(&Value::Null).unwrap();
+    assert!(reader.follow_from(NOW).is_err());
+    let observation = reader.poll(NOW, &Value::Null).unwrap();
     assert!(observation.material.is_none());
     assert!(observation.observation.unavailable.is_some());
 }
@@ -1172,7 +1195,7 @@ fn a_file_cut_and_grown_back_to_its_old_length_is_read_again() {
     let before = std::fs::metadata(&path).unwrap();
     let d = follow(&path);
     let mut state = AppendState::default();
-    let cursor = stored(&d.poll(&Value::Null, &mut state).unwrap());
+    let cursor = stored(&d.poll(NOW, &Value::Null, &mut state).unwrap());
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .truncate(true)
@@ -1185,7 +1208,7 @@ fn a_file_cut_and_grown_back_to_its_old_length_is_read_again() {
         (after.ino(), after.len()),
         "the case under test"
     );
-    let read = d.poll(&cursor, &mut state).unwrap();
+    let read = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(read.revision, RevisionChange::Rewritten);
     assert_eq!(records(&read), ["new 1\n", "new 2\n"]);
 }
@@ -1205,12 +1228,12 @@ fn a_rotated_file_is_read_from_its_start_and_continues_the_chain() {
         std::fs::write(&path, b"header\nold 1\nold 2\n").unwrap();
         let d = follow(&path);
         let mut state = AppendState::default();
-        let first = d.poll(&Value::Null, &mut state).unwrap();
+        let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
         let old = first.material.as_ref().unwrap();
         let cursor = stored(&first);
         if by_rename {
             std::fs::rename(&path, &rotated).unwrap();
-            let between = d.poll(&cursor, &mut state).unwrap();
+            let between = d.poll(NOW, &cursor, &mut state).unwrap();
             assert!(
                 between.observation.unavailable.is_some(),
                 "a missing file is not an empty one"
@@ -1220,7 +1243,7 @@ fn a_rotated_file_is_read_from_its_start_and_continues_the_chain() {
             std::fs::copy(&path, &rotated).unwrap();
         }
         std::fs::write(&path, b"header\nnew 1\n").unwrap();
-        let read = d.poll(&cursor, &mut state).unwrap();
+        let read = d.poll(NOW, &cursor, &mut state).unwrap();
         assert_eq!(read.revision, expected);
         assert_eq!(records(&read), ["new 1\n"]);
         let new = read.material.as_ref().unwrap();
@@ -1261,7 +1284,7 @@ fn a_half_line_is_completed_after_a_restart() {
     let path = temp("log");
     std::fs::write(&path, b"one\ntw").unwrap();
     let first = follow(&path)
-        .poll(&Value::Null, &mut AppendState::default())
+        .poll(NOW, &Value::Null, &mut AppendState::default())
         .unwrap();
     assert_eq!(records(&first), ["one\n"]);
     let m = first.material.as_ref().unwrap();
@@ -1275,7 +1298,7 @@ fn a_half_line_is_completed_after_a_restart() {
     let framer = crate::Framer::incremental(lines);
     let mut state = AppendState::rebuild([(m.id, crate::test_support::body(m))], framer);
     let cursor = serde_json::from_str(&saved).unwrap();
-    let next = follow(&path).poll(&cursor, &mut state).unwrap();
+    let next = follow(&path).poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(next.revision, RevisionChange::Appended);
     assert_eq!(records(&next), ["two\n", "three\n"]);
 }
@@ -1288,13 +1311,15 @@ fn a_file_replaced_by_a_half_line_keeps_its_gap_until_a_record_is_read() {
     std::fs::write(&path, b"old\n").unwrap();
     let d = follow(&path);
     let mut state = AppendState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     std::fs::rename(&path, path.with_extension("1")).unwrap();
     std::fs::write(&path, b"ne").unwrap();
-    let half = d.poll(&stored(&first), &mut state).unwrap();
+    let half = d.poll(NOW, &stored(&first), &mut state).unwrap();
     assert!(half.material.is_none());
     std::fs::write(&path, b"new\n").unwrap();
-    let read = d.poll(&half.cursor_without_material, &mut state).unwrap();
+    let read = d
+        .poll(NOW, &half.cursor_without_material, &mut state)
+        .unwrap();
     let (_, gap) = left_gap(&read.material.as_ref().unwrap().manifest, "example.log")
         .unwrap()
         .unwrap();
@@ -1306,7 +1331,7 @@ fn a_file_replaced_by_a_half_line_keeps_its_gap_until_a_record_is_read() {
         .unwrap()
         .write_all(b"next\n")
         .unwrap();
-    let next = d.poll(&stored(&read), &mut state).unwrap();
+    let next = d.poll(NOW, &stored(&read), &mut state).unwrap();
     assert!(left_gap(&next.material.unwrap().manifest, "example.log").is_none());
 }
 
@@ -1317,11 +1342,11 @@ fn a_replacement_that_carries_the_newest_record_over_is_no_gap() {
     std::fs::write(&path, b"one\ntwo\n").unwrap();
     let d = follow(&path);
     let mut state = AppendState::default();
-    let cursor = stored(&d.poll(&Value::Null, &mut state).unwrap());
+    let cursor = stored(&d.poll(NOW, &Value::Null, &mut state).unwrap());
     let replacement = path.with_extension("new");
     std::fs::write(&replacement, b"two\nthree\n").unwrap();
     std::fs::rename(&replacement, &path).unwrap();
-    let read = d.poll(&cursor, &mut state).unwrap();
+    let read = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(read.revision, RevisionChange::Replaced);
     assert_eq!(records(&read), ["three\n"]);
     assert!(left_gap(&read.material.unwrap().manifest, "example.log").is_none());

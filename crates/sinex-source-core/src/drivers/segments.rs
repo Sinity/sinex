@@ -227,6 +227,7 @@ impl SegmentWriter {
     /// statistics block carrying it is durable.
     pub fn resume_gap(
         &mut self,
+        clock: crate::Clock,
         at: Timestamp,
         encode: impl FnOnce(Gap) -> io::Result<Vec<u8>>,
         stream: &str,
@@ -242,7 +243,7 @@ impl SegmentWriter {
             self.record(&block)?;
             self.sync()?;
         }
-        self.watch = Some(live_stream::Watch::begin(&self.dir, at)?);
+        self.watch = Some(live_stream::Watch::begin(clock, &self.dir, at)?);
         Ok(())
     }
 
@@ -343,6 +344,7 @@ impl Reader for Segments {
 
     fn poll_live(
         &mut self,
+        clock: crate::Clock,
         cursor: &Value,
         now: Instant,
     ) -> Result<ControlFlow<Instant, Acquired>, DriverError> {
@@ -356,12 +358,12 @@ impl Reader for Segments {
         {
             return Ok(ControlFlow::Break(deadline));
         }
-        let acquired = self.poll(cursor)?;
+        let acquired = self.poll(clock, cursor)?;
         self.next_offer = live_stream::next_offer(now, &acquired, self.more);
         Ok(ControlFlow::Continue(acquired))
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
+    fn poll(&mut self, clock: crate::Clock, cursor: &Value) -> Result<Acquired, DriverError> {
         self.more = false;
         let previous: Cursor = super::decode_cursor(cursor)?;
         let access = self.staged.as_ref().unwrap_or(&InputAccess::Local);
@@ -399,7 +401,8 @@ impl Reader for Segments {
             } else {
                 file.framer
             };
-            let mut acquired = file.acquire_spooled(&inner, &mut self.read, access, eof, closed)?;
+            let mut acquired =
+                file.acquire_spooled(clock, &inner, &mut self.read, access, eof, closed)?;
             acquired.input = self.input.clone();
             let Some(material) = acquired.material.as_mut() else {
                 if acquired.observation.unavailable.is_none() && later {
@@ -460,7 +463,7 @@ impl Reader for Segments {
         Ok(Acquired::without_material(
             self.input.clone(),
             sinex_model::ObservationFacts {
-                observed_at: Some(Timestamp::now()),
+                observed_at: Some(clock()),
                 changed: false,
                 ..Default::default()
             },

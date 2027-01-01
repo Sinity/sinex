@@ -59,7 +59,7 @@ pub(crate) struct CaptureReport {
 }
 
 impl CaptureReport {
-    pub fn fresh(&self) -> bool {
+    pub(crate) fn fresh(&self) -> bool {
         // Discovery runs every minute. Allow a missed refresh and some jitter.
         self.received.elapsed() < std::time::Duration::from_secs(150)
     }
@@ -154,6 +154,9 @@ impl Config {
     }
     pub(crate) fn context(&self, host: &str) -> sinex_sources::discovery::DiscoveryContext {
         let mut context = self.discovery.clone();
+        context
+            .local_zone
+            .get_or_insert_with(jiff::tz::TimeZone::system);
         context.host = host.into();
         context.sources.clone_from(&self.sources);
         context.exclude.clone_from(&self.exclude);
@@ -236,7 +239,7 @@ pub(crate) async fn backup_bindings(
         let reader = format
             .reader
             .ok_or_else(|| Error::internal(format!("{}: no spool reader", format.name)))?;
-        let reader = reader(binding)
+        let reader = reader(sinex_model::Timestamp::now, binding)
             .and_then(sinex_source_core::Reading::into_polled)
             .map_err(Error::internal)?;
         reader

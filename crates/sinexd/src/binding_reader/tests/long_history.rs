@@ -108,7 +108,9 @@ async fn a_restarted_row_reader_remembers_every_stored_row(db: devkit::pg::TestD
         .await
         .unwrap()
         .unwrap();
-    let acquired = polled(&mut restarted).poll(&cursor).unwrap();
+    let acquired = polled(&mut restarted)
+        .poll(sinex_model::Timestamp::now, &cursor)
+        .unwrap();
     assert!(
         acquired.material.is_none(),
         "a restart stored rows it had already stored"
@@ -206,7 +208,9 @@ async fn a_row_deleted_at_the_provider_is_removed_at_source_by_the_next_full_pas
         .unwrap()
         .unwrap();
     assert_eq!(cursor["open"], serde_json::Value::Null);
-    let acquired = polled(&mut again).poll(&cursor).unwrap();
+    let acquired = polled(&mut again)
+        .poll(sinex_model::Timestamp::now, &cursor)
+        .unwrap();
     assert!(
         acquired.material.is_none(),
         "the row was reported gone again"
@@ -279,7 +283,9 @@ async fn a_restarted_directory_reader_stores_nothing_unchanged_and_sees_old_remo
         .await
         .unwrap()
         .unwrap();
-    let unchanged = polled(&mut restarted).poll(&cursor).unwrap();
+    let unchanged = polled(&mut restarted)
+        .poll(sinex_model::Timestamp::now, &cursor)
+        .unwrap();
     assert!(
         unchanged.material.is_none(),
         "a restart stored files it had already stored"
@@ -287,7 +293,9 @@ async fn a_restarted_directory_reader_stores_nothing_unchanged_and_sees_old_remo
 
     // Only the first part names this file.
     std::fs::remove_file(root.join("000000.md")).unwrap();
-    let acquired = polled(&mut restarted).poll(&cursor).unwrap();
+    let acquired = polled(&mut restarted)
+        .poll(sinex_model::Timestamp::now, &cursor)
+        .unwrap();
     let material = acquired.material.expect("the removal is recorded");
     let members = &material.manifest.members;
     let removed: Vec<&str> = members

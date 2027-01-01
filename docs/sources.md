@@ -86,6 +86,7 @@ Each source has one declaration in Rust, with its parser and event kinds beside 
 - **A bad source never takes the daemon down.** A binding that fails its start-up check is disabled with its reason shown in status, and the rest of `sinexd` starts.
 - **Event kinds are data.** Rust kinds generate their declarations; outside producers register versioned kinds over the ingress ([producers](producers.md)); a kind without a schema is admitted and marked unvalidated, never refused.
 - **Per-field use is declared, never elided.** Each kind's declaration records which fields are copied into the payload and which are read on demand from the raw bytes ([materials](materials.md)). A field read by reference is still captured.
+- **Acquisition time comes from the caller.** The binary passes a clock to readers and capture. A spool keeps each receive time even when a later poll reads its bytes. Retrying a held material keeps its original observation. The planner records the configured or host IANA zone for sources that read local times. Replay uses that recorded zone and retains the UTC fallback for old bindings with no zone.
 - **Parsers are pure.** A driver gets bytes from an input; a parser reads framed records and opens no files, sockets or clocks. Anything specific to one provider lives with its source, never in admission, storage or the daemon.
 
 ### Authored requests

@@ -67,8 +67,12 @@ fn read(bindings: &[(Binding, Counter)]) -> Value {
     serde_json::json!({"spools": spools, "unable_to_run": unable_to_run})
 }
 
-fn write(positions: &Path, mut report: Value) -> Result<(), String> {
-    report["observed_at"] = serde_json::json!(sinex_model::Timestamp::now());
+fn write(
+    clock: sinex_source_core::Clock,
+    positions: &Path,
+    mut report: Value,
+) -> Result<(), String> {
+    report["observed_at"] = serde_json::json!(clock());
     let root = positions
         .parent()
         .ok_or("positions need a state directory")?;
@@ -84,6 +88,7 @@ fn write(positions: &Path, mut report: Value) -> Result<(), String> {
 }
 
 pub(super) async fn report(
+    clock: sinex_source_core::Clock,
     positions: &Path,
     bindings: tokio::sync::watch::Receiver<Vec<(Binding, Counter)>>,
 ) -> Result<(), String> {
@@ -101,7 +106,7 @@ pub(super) async fn report(
             .is_none_or(|(at, before)| at.elapsed() >= REFRESH || *before != state)
         {
             let positions = positions.to_owned();
-            tokio::task::spawn_blocking(move || write(&positions, report))
+            tokio::task::spawn_blocking(move || write(clock, &positions, report))
                 .await
                 .map_err(|e| e.to_string())??;
             written = Some((Instant::now(), state));

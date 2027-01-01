@@ -46,7 +46,10 @@ fn overflow_is_ordered_and_counted_even_when_stop_is_next() {
         queue.push(received(3, b"b"), 3, 4);
         queue.stopped = true;
     }
-    assert_eq!(shared.drain(writer).unwrap(), 1);
+    assert_eq!(
+        shared.drain(sinex_model::Timestamp::now, writer).unwrap(),
+        1
+    );
     let bytes = std::fs::read(dir.path().join("000000000000.pcapng")).unwrap();
     let records = blocks(&bytes);
     assert_eq!(records.len(), 5);
@@ -104,7 +107,14 @@ fn reconnect_persists_a_single_disconnected_gap_before_new_packets() {
     let spool = dir.path();
     let at = Timestamp::from_unix_secs(100).unwrap();
     mark_unable(spool, at, Outage::Disconnected, "offline").unwrap();
-    let mut writer = Writer::open(spool, "synthetic", ":1.7", false).unwrap();
+    let mut writer = Writer::open(
+        sinex_model::Timestamp::now,
+        spool,
+        "synthetic",
+        ":1.7",
+        false,
+    )
+    .unwrap();
     writer.push(vec![0, 1, 255], 2).unwrap();
     assert_eq!(writer.close().unwrap(), 1);
     let bytes = std::fs::read(spool.join("000000000000.pcapng")).unwrap();
@@ -126,7 +136,14 @@ fn reconnect_persists_a_single_disconnected_gap_before_new_packets() {
     assert_eq!(*data, [0, 1, 255]);
     let packet: Packet = serde_json::from_str(metadata).unwrap();
     assert_eq!(packet.received_fds, 2);
-    let writer = Writer::open(spool, "synthetic", ":1.8", false).unwrap();
+    let writer = Writer::open(
+        sinex_model::Timestamp::now,
+        spool,
+        "synthetic",
+        ":1.8",
+        false,
+    )
+    .unwrap();
     assert_eq!(writer.close().unwrap(), 0);
     let bytes = std::fs::read(spool.join("000000000001.pcapng")).unwrap();
     let records = blocks(&bytes);

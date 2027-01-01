@@ -160,7 +160,7 @@ super::input_format! {
     parser: |_b| Stateless(mail::MailParser::default()),
     discovery: DiscoverySpec::system(&[Location::new("input", "outlook")]),
     plan: |i, s, walk| staging::plan_with(walk, i, s, std::path::Path::new("readpst")),
-    reader: |b| staging::reader(b),
+    reader: |b, clock| staging::reader(clock, b),
 } }
 
 super::input_format! {

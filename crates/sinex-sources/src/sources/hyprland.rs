@@ -387,7 +387,8 @@ fn capture(
     let io = |error: std::io::Error| error.to_string();
     let stream = connect(sockets)?;
     let _woken_by_stop = stop.shutdown_on_stop(&stream).map_err(io)?;
-    let mut writer = SpoolWriter::open_unwatched(spool, Rotation::default()).map_err(io)?;
+    let mut writer =
+        SpoolWriter::open_unwatched(stop.clock(), spool, Rotation::default()).map_err(io)?;
     writer.watching().map_err(io)?;
     live_stream::capture_lines(BufReader::new(stream), &mut writer, Duration::from_secs(1))
         .map_err(io)

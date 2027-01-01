@@ -44,7 +44,7 @@ async fn submit(
     reader: &mut GmailReader<Provider>,
     previous: &Value,
 ) {
-    let acquired = reader.poll(previous).unwrap();
+    let acquired = reader.poll(sinex_model::Timestamp::now, previous).unwrap();
     request(
         &mut ctx.read_conn,
         &ctx.writer,
@@ -98,7 +98,7 @@ async fn gmail_restart_failure_gap_and_replay_use_stored_bytes(db: devkit::pg::T
     let listed = cursor(&mut ctx).await;
     submit(&mut ctx, &mut first, &listed).await;
     let previous = cursor(&mut ctx).await;
-    assert!(first.poll(&previous).is_err());
+    assert!(first.poll(sinex_model::Timestamp::now, &previous).is_err());
     assert_eq!(cursor(&mut ctx).await, previous);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events")
         .fetch_one(&mut ctx.read_conn)
@@ -274,6 +274,7 @@ async fn a_reader_that_changes_only_its_cursor_stops_after_one_poll(db: devkit::
     impl Reader for Progress {
         fn poll(
             &mut self,
+            _clock: sinex_source_core::Clock,
             _: &Value,
         ) -> Result<sinex_source_core::drivers::Acquired, sinex_source_core::drivers::DriverError>
         {

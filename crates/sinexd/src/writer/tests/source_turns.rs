@@ -24,6 +24,7 @@ async fn live_binding_precedes_derived_manual_stage_is_bulk(db: devkit::pg::Test
         let dir = tempfile::tempdir().unwrap();
         let spool = dir.path().join("spool");
         let mut capture = SpoolWriter::open(
+            sinex_model::Timestamp::now,
             &spool,
             Rotation {
                 max_bytes: 1,

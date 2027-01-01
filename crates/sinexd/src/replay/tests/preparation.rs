@@ -175,7 +175,11 @@ async fn admit_live(context: &mut ReaderContext, directory: &Path, command: &str
     let acquired = zsh::SPEC
         .framer
         .append_driver(path, "h".into())
-        .poll(&Value::Null, &mut AppendState::default())
+        .poll(
+            sinex_model::Timestamp::now,
+            &Value::Null,
+            &mut AppendState::default(),
+        )
         .unwrap();
     let sink = Sink(context.blobs.clone());
     for batch in drivers::batches(
@@ -291,7 +295,11 @@ async fn a_masked_key_moving_earlier_is_replaced_with_its_old_location(
     let acquired = zsh::SPEC
         .framer
         .append_driver(path, "h".into())
-        .poll(&Value::Null, &mut AppendState::default())
+        .poll(
+            sinex_model::Timestamp::now,
+            &Value::Null,
+            &mut AppendState::default(),
+        )
         .unwrap();
     let mut batches = drivers::batches(
         &zsh::source("h".into()),
@@ -602,7 +610,9 @@ async fn sqlite_removal_appended_between_ranges_does_not_change_the_accepted_rep
     let (sqlite, driver) = sqlite_history(&f.dir);
     let mut state = RowState::default();
     ingest_as(&mut f.ctx, &atuin::source(), |cursor| {
-        driver.poll(cursor, &mut state).unwrap()
+        driver
+            .poll(sinex_model::Timestamp::now, cursor, &mut state)
+            .unwrap()
     })
     .await;
     let (operation, _, _, _) = start_replay(&mut f.ctx, whole_binding()).await;
@@ -610,7 +620,9 @@ async fn sqlite_removal_appended_between_ranges_does_not_change_the_accepted_rep
         .execute_batch("DELETE FROM history WHERE id='a'")
         .unwrap();
     ingest_as(&mut f.ctx, &atuin::source(), |cursor| {
-        driver.poll(cursor, &mut state).unwrap()
+        driver
+            .poll(sinex_model::Timestamp::now, cursor, &mut state)
+            .unwrap()
     })
     .await;
     let before = live_states(&mut f.ctx.read_conn).await;
@@ -633,13 +645,17 @@ async fn repeated_sqlite_offers_are_withdrawn_at_the_surviving_head(db: devkit::
     // Two full snapshots with the same database identity and identical rows.
     let mut initial = RowState::default();
     ingest_as(&mut f.ctx, &atuin::source(), |cursor| {
-        driver.poll(cursor, &mut initial).unwrap()
+        driver
+            .poll(sinex_model::Timestamp::now, cursor, &mut initial)
+            .unwrap()
     })
     .await;
     let first = live_ids(&mut f.ctx.read_conn).await;
     let mut state = RowState::default();
     ingest_as(&mut f.ctx, &atuin::source(), |cursor| {
-        driver.poll(cursor, &mut state).unwrap()
+        driver
+            .poll(sinex_model::Timestamp::now, cursor, &mut state)
+            .unwrap()
     })
     .await;
     assert_eq!(live_ids(&mut f.ctx.read_conn).await, first);
@@ -647,7 +663,9 @@ async fn repeated_sqlite_offers_are_withdrawn_at_the_surviving_head(db: devkit::
         .execute_batch("DELETE FROM history WHERE id='a'")
         .unwrap();
     ingest_as(&mut f.ctx, &atuin::source(), |cursor| {
-        driver.poll(cursor, &mut state).unwrap()
+        driver
+            .poll(sinex_model::Timestamp::now, cursor, &mut state)
+            .unwrap()
     })
     .await;
     let report = run(
@@ -1549,7 +1567,11 @@ async fn offer_command(context: &mut ReaderContext, directory: &Path, binding: &
     let acquired = zsh::SPEC
         .framer
         .append_driver(path, "isolated".into())
-        .poll(&Value::Null, &mut AppendState::default())
+        .poll(
+            sinex_model::Timestamp::now,
+            &Value::Null,
+            &mut AppendState::default(),
+        )
         .unwrap();
     let run = RunId::new();
     for batch in drivers::batches(
@@ -1817,7 +1839,11 @@ async fn sealed_replay_preparation_preserves_ciphertext_and_requires_its_unlock(
     let acquired = zsh::SPEC
         .framer
         .append_driver(path, "h".into())
-        .poll(&Value::Null, &mut AppendState::default())
+        .poll(
+            sinex_model::Timestamp::now,
+            &Value::Null,
+            &mut AppendState::default(),
+        )
         .unwrap();
     let prepared = drivers::prepare(
         &source,

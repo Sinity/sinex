@@ -19,7 +19,8 @@ async fn a_spool_is_produced_once_material_first() {
 
     let dir = std::env::temp_dir().join(format!("sinex-prod-{}", uuid::Uuid::now_v7()));
     let spool = dir.join("spool");
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default()).unwrap();
     capture_lines(
         &b"activewindow>>kitty,t\nactivewindowv2>>55aa\nclosewindow>>55aa\n"[..],
         &mut writer,
@@ -49,7 +50,9 @@ async fn a_spool_is_produced_once_material_first() {
         .await
         .unwrap();
     assert!(!recovered);
-    let acquired = driver.poll(&first.cursor).unwrap();
+    let acquired = driver
+        .poll(sinex_model::Timestamp::now, &first.cursor)
+        .unwrap();
     let mut committed = producer
         .produce(&source, &binding, first, acquired, &store, &positions)
         .await
@@ -72,7 +75,9 @@ async fn a_spool_is_produced_once_material_first() {
                 2 * sinex_source_core::drivers::append_file::RACY_NS as u64,
             ));
         }
-        let acquired = driver.poll(&committed.cursor).unwrap();
+        let acquired = driver
+            .poll(sinex_model::Timestamp::now, &committed.cursor)
+            .unwrap();
         assert!(acquired.material.is_none());
         committed = producer
             .produce(&source, &binding, committed, acquired, &store, &positions)
@@ -134,7 +139,8 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("state");
     let spool = state.join("spool/hyprland");
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default()).unwrap();
     let first = b"activewindow>>kitty,synthetic\n";
     let second = b"activewindowv2>>55aa\n";
     let times = [1_700_000_000_000_000_001_i64, 1_700_000_000_000_000_002];
@@ -165,6 +171,7 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     let store = Store::open(&root.path().join("store")).unwrap();
     let positions = state.join("positions");
     let connection = live::Connection {
+        clock: sinex_model::Timestamp::now,
         url: nats.url().to_owned(),
         password_file: None,
         subjects,
@@ -189,7 +196,9 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     assert!(!recovered);
     let mut driver = sinex_sources::sources::hyprland::driver(spool.clone(), "h".into());
     let first_started = Timestamp::now().unix_ns();
-    let acquired = driver.poll(&position.cursor).unwrap();
+    let acquired = driver
+        .poll(sinex_model::Timestamp::now, &position.cursor)
+        .unwrap();
     let source = sinex_sources::sources::hyprland::source();
     producer
         .produce(&source, binding, position, acquired, &store, &positions)
@@ -425,7 +434,8 @@ async fn drain_retries_pending_frames_then_requires_the_missing_spool() {
     let root = tempfile::tempdir().unwrap();
     let spool_root = root.path().join("spool");
     let spool = spool_root.join("hyprland");
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default()).unwrap();
     for line in [
         &b"activewindow>>kitty,synthetic retry\n"[..],
         &b"activewindowv2>>55aa\n"[..],
@@ -442,6 +452,7 @@ async fn drain_retries_pending_frames_then_requires_the_missing_spool() {
     let store = Store::open(&root.path().join("store")).unwrap();
     let positions = root.path().join("positions");
     let connection = live::Connection {
+        clock: sinex_model::Timestamp::now,
         url: nats.url().to_owned(),
         password_file: None,
         subjects: subjects.clone(),
@@ -552,6 +563,7 @@ async fn session_drain_declares_the_profile_and_retains_a_refused_mixed_spool() 
     )
     .await;
     let connection = live::Connection {
+        clock: sinex_model::Timestamp::now,
         url: nats.url().to_owned(),
         password_file: None,
         subjects,
@@ -563,7 +575,8 @@ async fn session_drain_declares_the_profile_and_retains_a_refused_mixed_spool() 
     let root = tempfile::tempdir().unwrap();
     let spool = root.path().join("integrations");
     let segment = spool.join("000000000000.stream");
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default()).unwrap();
     for line in [
         &br#"{"source":"neovim","event":"BufWritePost","path":"/fixture.rs"}"#[..],
         &br#"{"source":"kitty","event":"cmd_end","cmdline":"true","exit_status":0}"#[..],

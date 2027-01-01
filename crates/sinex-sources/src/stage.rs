@@ -77,6 +77,7 @@ pub fn mark_failed(members: &mut [InventoryMember], source: &str, reason: &str) 
 /// are recorded with every planned binding. The input access is runtime only.
 /// An agent stage cannot follow links while identifying a file.
 pub fn plan(
+    clock: sinex_source_core::Clock,
     formats: &[&'static InputFormat],
     items: &[Item],
     settings: &Settings,
@@ -97,14 +98,14 @@ pub fn plan(
                 _ => format!("{}: {error}", item.path.display()),
             })?;
         match &item.parser {
-            Some(name) => files.extend(named(formats, name, &item.path, settings, access)?),
+            Some(name) => files.extend(named(clock, formats, name, &item.path, settings, access)?),
             None => {
                 let mut walk = sinex_source_core::binding::Walk::default();
                 let paths =
                     walk.files(&item.path, true, sinex_source_core::binding::any, access)?;
                 walk.complete()?;
                 for path in paths {
-                    files.extend(detect(formats, &path, settings, access)?);
+                    files.extend(detect(clock, formats, &path, settings, access)?);
                 }
             }
         }
@@ -124,6 +125,7 @@ pub fn planned_format_names(formats: &[&'static InputFormat]) -> Vec<&'static st
 /// `path` planned by the format named `name`, one staged file per input its
 /// bindings read.
 fn named(
+    clock: sinex_source_core::Clock,
     formats: &[&'static InputFormat],
     name: &str,
     path: &Path,
@@ -168,7 +170,7 @@ fn named(
             .iter()
             .map(|(format, binding)| {
                 let selection = if archive {
-                    selection(format, binding)?
+                    selection(clock, format, binding)?
                 } else {
                     None
                 };
@@ -208,6 +210,7 @@ fn named(
 /// recognises the file plans it, and its plan may add inputs the file names
 /// (a ledger's includes).
 fn detect(
+    clock: sinex_source_core::Clock,
     formats: &[&'static InputFormat],
     path: &Path,
     settings: &Settings,
@@ -260,8 +263,9 @@ fn detect(
         bindings: vec![],
     };
     match (whole_file.as_slice(), archive_formats.is_empty()) {
-        ([format], true) => named(formats, format.name, path, settings, access),
+        ([format], true) => named(clock, formats, format.name, path, settings, access),
         ([], false) => Ok(vec![by_member(
+            clock,
             &archive_formats,
             size,
             path,
@@ -283,6 +287,7 @@ type MemberFilter = Option<fn(&str) -> bool>;
 
 /// An archive some formats' layouts recognised, decided member by member.
 fn by_member(
+    clock: sinex_source_core::Clock,
     archive_formats: &[&'static InputFormat],
     size: Option<u64>,
     path: &Path,
@@ -293,7 +298,7 @@ fn by_member(
     let mut bindings = Vec::new();
     for format in archive_formats.iter().copied() {
         for binding in format.plan(path, settings)? {
-            let selection = selection(format, &binding)?;
+            let selection = selection(clock, format, &binding)?;
             bindings.push((format, binding, selection));
         }
     }
@@ -380,11 +385,15 @@ fn by_member(
 
 /// The members a binding reads: `Some` for an archive binding's selection,
 /// `None` when it reads its whole input.
-fn selection(format: &InputFormat, binding: &Binding) -> Result<MemberFilter, String> {
+fn selection(
+    clock: sinex_source_core::Clock,
+    format: &InputFormat,
+    binding: &Binding,
+) -> Result<MemberFilter, String> {
     let reader = format
         .reader
         .ok_or_else(|| format!("{} is not read by a driver", format.name))?;
-    Ok(match reader(binding)? {
+    Ok(match reader(clock, binding)? {
         Reading::Shared(pass) => pass.member_selection(),
         Reading::Polled(_) => None,
     })

@@ -122,6 +122,7 @@ const RENEW_EVERY: Duration = Duration::from_secs(10);
 /// A capture that watches now. Dropping it says that watching ended, for
 /// whatever reason; [`mark_unable`] and [`mark_stopped`] then say why.
 pub struct Watch {
+    clock: crate::Clock,
     spool: PathBuf,
     done: Option<std::sync::mpsc::Sender<()>>,
     renewing: Option<std::thread::JoinHandle<()>>,
@@ -129,11 +130,16 @@ pub struct Watch {
 
 impl Watch {
     /// Replace whatever mark `spool` holds: its time is already a gap.
-    pub(super) fn begin(spool: &Path, at: Timestamp) -> std::io::Result<Self> {
-        Self::renewed_every(RENEW_EVERY, spool, at)
+    pub(super) fn begin(clock: crate::Clock, spool: &Path, at: Timestamp) -> std::io::Result<Self> {
+        Self::renewed_every(clock, RENEW_EVERY, spool, at)
     }
 
-    fn renewed_every(every: Duration, spool: &Path, at: Timestamp) -> std::io::Result<Self> {
+    fn renewed_every(
+        clock: crate::Clock,
+        every: Duration,
+        spool: &Path,
+        at: Timestamp,
+    ) -> std::io::Result<Self> {
         let mut streams = unable_streams().lock().unwrap_or_else(|e| e.into_inner());
         let mut watched = Unable {
             since: at,
@@ -154,13 +160,14 @@ impl Watch {
                 while ended.recv_timeout(every) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
                     // In the content, not only in the file's time: a restored
                     // spool has the bytes of its backup and new times.
-                    watched.since = Timestamp::now().max(watched.since);
+                    watched.since = clock().max(watched.since);
                     if let Err(error) = mark.write_all_at(&mark_bytes(&watched), 0) {
                         eprintln!("{}: cannot renew the watch mark: {error}", shown.display());
                     }
                 }
             })?;
         Ok(Self {
+            clock,
             spool: spool.to_owned(),
             done: Some(done),
             renewing: Some(renewing),
@@ -177,7 +184,7 @@ impl Drop for Watch {
             eprintln!("{}: renewing the watch mark panicked", self.spool.display());
         }
         let ended = Unable {
-            since: Timestamp::now(),
+            since: (self.clock)(),
             outage: Outage::NotRunning,
             reason: "capture ended".into(),
         };
@@ -299,6 +306,7 @@ impl Default for Rotation {
 
 /// The capture side: appends received lines to the current segment.
 pub struct SpoolWriter {
+    clock: crate::Clock,
     health: Option<super::spool_health::Counter>,
     dir: PathBuf,
     rotation: Rotation,
@@ -559,10 +567,17 @@ pub fn spooled_gap(raw: &[u8], stream: &str) -> Option<Result<Gap, String>> {
 }
 
 impl SpoolWriter {
+    pub fn now(&self) -> Timestamp {
+        (self.clock)()
+    }
     /// Open the spool, continuing after its last segment. A capture restart
     /// never appends to a segment an earlier capture may have left with a
     /// partial line.
-    pub fn open(dir: impl Into<PathBuf>, rotation: Rotation) -> std::io::Result<Self> {
+    pub fn open(
+        clock: crate::Clock,
+        dir: impl Into<PathBuf>,
+        rotation: Rotation,
+    ) -> std::io::Result<Self> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)?;
         let lock = lock_spool(&dir)?;
@@ -588,7 +603,8 @@ impl SpoolWriter {
             unsynced: 0,
             syncs: 0,
             torn: false,
-            began: Timestamp::now(),
+            clock,
+            began: clock(),
             lines_prove: true,
             watch: None,
         })
@@ -596,10 +612,14 @@ impl SpoolWriter {
 
     /// Open the spool of a capture whose past is gone: only
     /// [`Self::watching`] ends the time nothing was watched.
-    pub fn open_unwatched(dir: impl Into<PathBuf>, rotation: Rotation) -> std::io::Result<Self> {
+    pub fn open_unwatched(
+        clock: crate::Clock,
+        dir: impl Into<PathBuf>,
+        rotation: Rotation,
+    ) -> std::io::Result<Self> {
         Ok(Self {
             lines_prove: false,
-            ..Self::open(dir, rotation)?
+            ..Self::open(clock, dir, rotation)?
         })
     }
 
@@ -609,10 +629,10 @@ impl SpoolWriter {
         if self.watch.is_some() {
             return Ok(());
         }
-        let now = Timestamp::now();
+        let now = self.now();
         self.close_gap(now, now)?;
         // Replaces the closed mark in one rename, after its gap is synced.
-        self.watch = Some(Watch::begin(&self.dir, now)?);
+        self.watch = Some(Watch::begin(self.clock, &self.dir, now)?);
         Ok(())
     }
 
@@ -857,7 +877,7 @@ pub fn capture_records(
                 if input.last.is_empty() {
                     input.since = Instant::now();
                 }
-                if let Err(error) = input.writer.append(Timestamp::now(), &record) {
+                if let Err(error) = input.writer.append(input.writer.now(), &record) {
                     // The preceding complete record still needs its sync.
                     input.sync()?;
                     return Err(error);
@@ -952,6 +972,7 @@ impl Reader for LiveStream {
 
     fn poll_live(
         &mut self,
+        clock: crate::Clock,
         cursor: &Value,
         now: Instant,
     ) -> Result<ControlFlow<Instant, Acquired>, DriverError> {
@@ -965,12 +986,12 @@ impl Reader for LiveStream {
         {
             return Ok(ControlFlow::Break(deadline));
         }
-        let acquired = self.poll(cursor)?;
+        let acquired = self.poll(clock, cursor)?;
         self.next_offer = next_offer(now, &acquired, self.more);
         Ok(ControlFlow::Continue(acquired))
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
+    fn poll(&mut self, clock: crate::Clock, cursor: &Value) -> Result<Acquired, DriverError> {
         self.more = false;
         let mut state: Cursor = super::decode_cursor(cursor)?;
         let access = self.staged.as_ref().unwrap_or(&InputAccess::Local);
@@ -992,7 +1013,7 @@ impl Reader for LiveStream {
             return Ok(Acquired::without_material(
                 self.input.clone(),
                 sinex_model::ObservationFacts {
-                    observed_at: Some(Timestamp::now()),
+                    observed_at: Some(clock()),
                     changed: false,
                     ..Default::default()
                 },
@@ -1037,7 +1058,7 @@ impl Reader for LiveStream {
                 file.framer
             };
             let mut acquired =
-                file.acquire_spooled(&state.inner, &mut self.read, access, eof, closed)?;
+                file.acquire_spooled(clock, &state.inner, &mut self.read, access, eof, closed)?;
             acquired.input = self.input.clone();
             if let Some(material) = &mut acquired.material {
                 let physical = material.records.last().map_or(0, |r| r.1 as u64);

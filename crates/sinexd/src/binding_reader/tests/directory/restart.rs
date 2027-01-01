@@ -44,7 +44,9 @@ async fn prefix(
         .await
         .unwrap()
         .unwrap_or((Value::Null, Value::Null));
-    let acquired = polled(b).poll(&cursor).unwrap();
+    let acquired = polled(b)
+        .poll(sinex_model::Timestamp::now, &cursor)
+        .unwrap();
     let prepared = drivers::prepare(
         b.source.as_ref(),
         &b.binding.name,
@@ -558,7 +560,9 @@ async fn bundle_checkpoint_roundtrip(db: devkit::pg::TestDatabase, removed_at_so
     )
     .await
     .unwrap();
-    let acquired = polled(&mut b).poll(&before.0).unwrap();
+    let acquired = polled(&mut b)
+        .poll(sinex_model::Timestamp::now, &before.0)
+        .unwrap();
     assert!(acquired.material.is_none());
     let checkpoint = acquired.memory.as_ref().unwrap().clone();
     assert_eq!(checkpoint.material, last_id);
@@ -588,7 +592,13 @@ async fn bundle_checkpoint_roundtrip(db: devkit::pg::TestDatabase, removed_at_so
     }
     drop(prepared);
     // The database committed; simulate losing that ACK before notifying the reader.
-    assert!(polled(&mut b).poll(&before.0).unwrap().memory.is_some());
+    assert!(
+        polled(&mut b)
+            .poll(sinex_model::Timestamp::now, &before.0)
+            .unwrap()
+            .memory
+            .is_some()
+    );
     drop(b);
     let saved = positions::reader_memory(&mut ctx.read_conn, &binding.name)
         .await

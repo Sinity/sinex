@@ -64,11 +64,11 @@ macro_rules! input_format {
     };
     (@reading [$($attr:meta),*] $vis:vis $name:ident = $format:literal; ($specs:expr); ($source:expr);
         $discovery:expr; [$($accept:expr),*]; [$($discover:expr)?]; $plan:expr;
-        reader: |$b:ident| $body:expr, $(capture: $capture:expr,)? $(catches_up: $catches_up:expr,)?
+        reader: |$b:ident $(, $clock:ident)?| $body:expr, $(capture: $capture:expr,)? $(catches_up: $catches_up:expr,)?
     ) => {
         input_format!(@build [$($attr),*] $vis $name = $format; ($specs); ($source);
             $discovery; [$($accept),*]; [$($discover)?]; $plan;
-            Some(|$b| $body); [$($capture)?]; [$($catches_up)?]
+            Some(|_clock, $b| { $(let $clock = _clock;)? $body }); [$($capture)?]; [$($catches_up)?]
         );
     };
     (@build [$($attr:meta),*] $vis:vis $name:ident = $format:literal; ($specs:expr); ($source:expr);
@@ -92,7 +92,7 @@ macro_rules! input_format {
     (@capture) => { None };
     (@capture $capture:expr) => { Some($capture) };
     (@reader none) => { None };
-    (@reader $kind:ident($driver:path)) => { Some(|b| Ok(::sinex_source_core::binding::$kind($driver(b.input.clone(), b.settings.host.clone())))) };
+    (@reader $kind:ident($driver:path)) => { Some(|_, b| Ok(::sinex_source_core::binding::$kind($driver(b.input.clone(), b.settings.host.clone())))) };
     (@plan ($specs:expr) single) => { Some(|i, s, _| Ok(::sinex_source_core::binding::single(($specs)()[0], i, s))) };
     (@plan ($specs:expr) per_file) => { Some(|i, s, walk| walk.per_file(($specs)()[0], i, s, false, ::sinex_source_core::binding::any)) };
     (@plan ($specs:expr) none) => { None };

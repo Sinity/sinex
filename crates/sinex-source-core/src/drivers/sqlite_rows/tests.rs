@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::NOW;
 
 fn db() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sinex-sqlite-{}", uuid::Uuid::now_v7()));
@@ -60,7 +61,7 @@ fn reads_rows_then_only_new_and_changed_ones() {
     let path = db();
     let d = driver(path.clone());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let rows = lines(&first);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["b"], json!({"blob_hex": "00ff"}));
@@ -71,7 +72,7 @@ fn reads_rows_then_only_new_and_changed_ones() {
     let c = Connection::open(&path).unwrap();
     c.execute_batch("UPDATE t SET n = 0 WHERE id = 'b'; INSERT INTO t VALUES ('c', 5, NULL);")
         .unwrap();
-    let next = d.poll(&cursor, &mut state).unwrap();
+    let next = d.poll(NOW, &cursor, &mut state).unwrap();
     let rows = lines(&next);
     assert_eq!(
         rows.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(),
@@ -85,7 +86,7 @@ fn a_restart_with_rebuilt_memory_stores_nothing_new() {
     let path = db();
     let d = driver(path.clone());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let cursor = (m.cursor_at)(material_bytes(m).len()).unwrap();
     assert_eq!(
@@ -99,7 +100,7 @@ fn a_restart_with_rebuilt_memory_stores_nothing_new() {
     let mut rebuilt = RowState::default();
     rebuilt.remember_rows(m.id, &material_bytes(m));
     assert!(state.hashes.is_empty(), "unconfirmed hashes stay held");
-    let again = d.poll(&cursor, &mut rebuilt).unwrap();
+    let again = d.poll(NOW, &cursor, &mut rebuilt).unwrap();
     assert!(
         again.material.is_none(),
         "the start-up full pass finds every row already stored: no new part"
@@ -111,7 +112,7 @@ fn a_restart_with_rebuilt_memory_stores_nothing_new() {
         .execute_batch("UPDATE t SET n = 7 WHERE id = 'b'")
         .unwrap();
     let closed = d
-        .poll(&again.cursor_without_material, &mut rebuilt)
+        .poll(NOW, &again.cursor_without_material, &mut rebuilt)
         .unwrap();
     assert_eq!(lines(&closed)[0]["n"], json!(7));
     let s = closed.material.as_ref().unwrap();
@@ -129,7 +130,7 @@ fn a_row_changed_while_down_is_read_after_the_restart() {
     let path = db();
     let d = driver(path.clone());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let cursor = (m.cursor_at)(material_bytes(m).len()).unwrap();
     Connection::open(&path)
@@ -138,7 +139,7 @@ fn a_row_changed_while_down_is_read_after_the_restart() {
         .unwrap();
     let mut rebuilt = RowState::default();
     rebuilt.remember_rows(m.id, &material_bytes(m));
-    let after = d.poll(&cursor, &mut rebuilt).unwrap();
+    let after = d.poll(NOW, &cursor, &mut rebuilt).unwrap();
     let rows = lines(&after);
     assert_eq!(rows.len(), 1, "only the changed row");
     assert_eq!(
@@ -147,6 +148,7 @@ fn a_row_changed_while_down_is_read_after_the_restart() {
     );
     let quiet = d
         .poll(
+            NOW,
             &after
                 .material
                 .as_ref()
@@ -164,7 +166,7 @@ fn reading_orders_only_grow() {
     let path = db();
     let d = driver(path.clone());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let (a, b) = (
         (m.reading_order)(m.records[0].0),
@@ -176,7 +178,7 @@ fn reading_orders_only_grow() {
     c.execute_batch("UPDATE t SET n = 7 WHERE id = 'a';")
         .unwrap();
     // A full pass reads every row again; force one by forgetting.
-    let next = d.poll(&cursor, &mut RowState::default()).unwrap();
+    let next = d.poll(NOW, &cursor, &mut RowState::default()).unwrap();
     let n = next.material.as_ref().unwrap();
     assert!(
         (n.reading_order)(0) > b,
@@ -198,7 +200,7 @@ fn locked_rollback_spill_is_unavailable_until_rollback() {
         .unwrap();
     let d = driver(path);
     let mut state = RowState::default();
-    let a = d.poll(&Value::Null, &mut state).unwrap();
+    let a = d.poll(NOW, &Value::Null, &mut state).unwrap();
     assert!(
         a.observation.unavailable.is_some(),
         "locked source must not expose spilled uncommitted pages"
@@ -207,7 +209,7 @@ fn locked_rollback_spill_is_unavailable_until_rollback() {
     assert_eq!(a.cursor_without_material, Value::Null);
     assert!(state.is_empty());
     holder.execute_batch("ROLLBACK").unwrap();
-    let after = d.poll(&Value::Null, &mut state).unwrap();
+    let after = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let rows = lines(&after);
     assert_eq!(rows.len(), 200);
     assert!(rows.iter().all(|r| r["id"] == "committed"));
@@ -222,10 +224,10 @@ fn failed_poll_retries_same_material_before_reading_source_changes() {
         full_pass_secs: 0,
     };
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let first_material = first.material.as_ref().unwrap();
     let original = lines(&first);
-    let unchanged_retry = d.poll(&Value::Null, &mut state).unwrap();
+    let unchanged_retry = d.poll(NOW, &Value::Null, &mut state).unwrap();
     assert_eq!(
         unchanged_retry.material.as_ref().unwrap().id,
         first_material.id
@@ -235,12 +237,12 @@ fn failed_poll_retries_same_material_before_reading_source_changes() {
         .unwrap()
         .execute_batch("UPDATE t SET n=99;")
         .unwrap();
-    let retry = d.poll(&Value::Null, &mut state).unwrap();
+    let retry = d.poll(NOW, &Value::Null, &mut state).unwrap();
     assert_eq!(retry.material.as_ref().unwrap().id, first_material.id);
     assert_eq!(lines(&retry), original);
     let end = first_material.records.last().unwrap().1;
     let committed = (first_material.cursor_at)(end).unwrap();
-    let changed = d.poll(&committed, &mut state).unwrap();
+    let changed = d.poll(NOW, &committed, &mut state).unwrap();
     assert!(lines(&changed).iter().all(|r| r["n"] == 99));
 }
 
@@ -248,7 +250,7 @@ fn failed_poll_retries_same_material_before_reading_source_changes() {
 fn missing_column_is_named() {
     let mut d = driver(db());
     d.required = &["id", "nope"];
-    let a = d.poll(&Value::Null, &mut RowState::default()).unwrap();
+    let a = d.poll(NOW, &Value::Null, &mut RowState::default()).unwrap();
     assert_eq!(
         a.observation.unavailable.as_deref(),
         Some("table t has no column nope")
@@ -261,7 +263,7 @@ fn wal_reads_committed_rows_while_writer_has_uncommitted_changes() {
     let writer = Connection::open(&path).unwrap();
     writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO t VALUES ('wal-committed',3,NULL); BEGIN IMMEDIATE; UPDATE t SET id='uncommitted';").unwrap();
     let d = driver(path);
-    let a = d.poll(&Value::Null, &mut RowState::default()).unwrap();
+    let a = d.poll(NOW, &Value::Null, &mut RowState::default()).unwrap();
     assert!(a.observation.unavailable.is_none());
     let rows = lines(&a);
     assert_eq!(rows.len(), 3);
@@ -276,7 +278,7 @@ fn wal_reads_committed_rows_while_writer_has_uncommitted_changes() {
 fn missing_database_stays_unavailable_without_creating_a_file() {
     let path = db().with_file_name("absent.db");
     let a = driver(path.clone())
-        .poll(&Value::Null, &mut RowState::default())
+        .poll(NOW, &Value::Null, &mut RowState::default())
         .unwrap();
     assert!(a.observation.unavailable.is_some());
     assert!(a.material.is_none());
@@ -338,20 +340,20 @@ fn an_appended_table_is_read_a_page_at_a_time() {
     insert(&path, ROWS_PER_PART + 1);
     let d = appended(path.clone());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     assert_eq!(
         first.material.as_ref().unwrap().records.len(),
         ROWS_PER_PART
     );
     let cursor = end_cursor(&first);
     assert_eq!(cursor["max_rowid"], json!(ROWS_PER_PART));
-    let second = d.poll(&cursor, &mut state).unwrap();
+    let second = d.poll(NOW, &cursor, &mut state).unwrap();
     let rows = lines(&second);
     assert_eq!(rows.len(), 3, "the next page continues after the first");
     assert_eq!(rows[0]["_rowid"], json!(ROWS_PER_PART + 1));
     let cursor = end_cursor(&second);
     assert_eq!(cursor["max_rowid"], json!(ROWS_PER_PART + 3));
-    let quiet = d.poll(&cursor, &mut state).unwrap();
+    let quiet = d.poll(NOW, &cursor, &mut state).unwrap();
     assert!(quiet.material.is_none());
     assert_eq!(
         quiet.cursor_without_material["max_rowid"],
@@ -364,12 +366,12 @@ fn an_appended_table_remembers_nothing_but_its_cursor() {
     let path = db();
     let d = appended(path.clone());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     assert!(first.memory.is_none(), "no row memory is saved");
     assert_eq!(lines(&first).len(), 2);
     let cursor = end_cursor(&first);
     assert_eq!(cursor["open"], Value::Null, "no row is open");
-    let quiet = d.poll(&cursor, &mut state).unwrap();
+    let quiet = d.poll(NOW, &cursor, &mut state).unwrap();
     assert!(quiet.material.is_none());
     assert!(state.is_empty(), "no row hashes are kept");
 
@@ -381,7 +383,7 @@ fn an_appended_table_remembers_nothing_but_its_cursor() {
         .unwrap();
     insert(&path, 1);
     let mut rebuilt = RowState::default();
-    let after = d.poll(&cursor, &mut rebuilt).unwrap();
+    let after = d.poll(NOW, &cursor, &mut rebuilt).unwrap();
     let rows = lines(&after);
     assert_eq!(rows.len(), 1, "only the appended row");
     assert_eq!(rows[0]["_rowid"], json!(3));
@@ -394,10 +396,10 @@ fn an_appended_table_reads_no_history_on_a_restart() {
     let mut reader = crate::binding::rows(appended(path.clone()))
         .into_polled()
         .unwrap();
-    let first = reader.poll(&Value::Null).unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap();
     assert!(reader.history_from(&end_cursor(&first)).is_none());
     let mut changing = crate::binding::rows(driver(path)).into_polled().unwrap();
-    let first = changing.poll(&Value::Null).unwrap();
+    let first = changing.poll(NOW, &Value::Null).unwrap();
     assert!(changing.history_from(&end_cursor(&first)).is_some());
 }
 
@@ -406,12 +408,12 @@ fn a_partly_admitted_page_resumes_after_its_last_admitted_row() {
     let path = db();
     let d = appended(path);
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let after_first = (m.cursor_at)(m.records[0].1).unwrap();
     assert_eq!(after_first["max_rowid"], json!(1));
     // The held material is offered again until its end is admitted.
-    let retry = d.poll(&after_first, &mut state).unwrap();
+    let retry = d.poll(NOW, &after_first, &mut state).unwrap();
     assert_eq!(retry.material.as_ref().unwrap().id, m.id);
 }
 
@@ -461,7 +463,7 @@ fn polls_read_a_continuously_committing_writer_one_commit_at_a_time() {
     let mut cursor = Value::Null;
     let mut polls: Vec<Vec<Value>> = Vec::new();
     let mut poll = |cursor: &mut Value, state: &mut RowState| {
-        let a = d.poll(cursor, state).unwrap();
+        let a = d.poll(NOW, cursor, state).unwrap();
         match &a.material {
             Some(m) => {
                 polls.push(lines(&a));
@@ -521,13 +523,13 @@ fn a_replaced_database_restarts_the_row_namespace_and_material_chain() {
     let path = db();
     let d = driver(path.clone());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let cursor = (m.cursor_at)(material_bytes(m).len()).unwrap();
     let old_generation = m.manifest.detail("database_generation").clone();
     let replacement = db();
     std::fs::rename(&replacement, &path).unwrap();
-    let next = d.poll(&cursor, &mut state).unwrap();
+    let next = d.poll(NOW, &cursor, &mut state).unwrap();
     let material = next
         .material
         .as_ref()
@@ -543,7 +545,7 @@ fn a_replaced_database_restarts_the_row_namespace_and_material_chain() {
     let mut restored = RowState::default();
     restored.remember_rows(material.id, &material_bytes(material));
     assert!(
-        d.poll(&next_cursor, &mut restored)
+        d.poll(NOW, &next_cursor, &mut restored)
             .unwrap()
             .material
             .is_none()
@@ -555,14 +557,14 @@ fn vacuum_keeps_the_observed_database_generation() {
     let path = db();
     let d = driver(path.clone());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let cursor = (m.cursor_at)(material_bytes(m).len()).unwrap();
     Connection::open(&path)
         .unwrap()
         .execute_batch("VACUUM")
         .unwrap();
-    let next = d.poll(&cursor, &mut state).unwrap();
+    let next = d.poll(NOW, &cursor, &mut state).unwrap();
     assert!(next.material.is_none());
     assert_eq!(
         next.cursor_without_material["database_generation"],
@@ -579,7 +581,7 @@ fn infinite_reals_keep_their_value() {
         .unwrap();
     let mut d = driver(path);
     d.table = "r";
-    let rows = lines(&d.poll(&Value::Null, &mut RowState::default()).unwrap());
+    let rows = lines(&d.poll(NOW, &Value::Null, &mut RowState::default()).unwrap());
     assert_eq!(rows[0]["x"], json!({"real": "inf"}));
     assert_eq!(rows[1]["x"], json!({"real": "-inf"}));
     assert_eq!(rows[2]["x"], json!(1.5));
@@ -611,7 +613,7 @@ fn a_deleted_row_is_removed_by_a_full_pass_and_only_once() {
     let incremental = driver(path.clone());
     let full = full_passes(path.clone());
     let mut state = RowState::default();
-    let first = incremental.poll(&Value::Null, &mut state).unwrap();
+    let first = incremental.poll(NOW, &Value::Null, &mut state).unwrap();
     let stored = first.material.as_ref().unwrap();
     let first_bytes = material_bytes(stored);
     let cursor = admitted(&first);
@@ -623,14 +625,14 @@ fn a_deleted_row_is_removed_by_a_full_pass_and_only_once() {
         .unwrap()
         .execute_batch("DELETE FROM t WHERE id = 'b'")
         .unwrap();
-    let sparse = incremental.poll(&cursor, &mut state).unwrap();
+    let sparse = incremental.poll(NOW, &cursor, &mut state).unwrap();
     assert!(
         sparse.material.is_none(),
         "a read of new and open rows says nothing about a missing row"
     );
     let cursor = sparse.cursor_without_material;
 
-    let pass = full.poll(&cursor, &mut state).unwrap();
+    let pass = full.poll(NOW, &cursor, &mut state).unwrap();
     let m = pass.material.as_ref().unwrap();
     assert!(m.records.is_empty(), "no row changed");
     assert_eq!(m.manifest.records, Some(vec![]));
@@ -668,11 +670,14 @@ fn a_deleted_row_is_removed_by_a_full_pass_and_only_once() {
     let pass_id = m.id;
 
     // Not admitted yet: the same material is offered again, not a second one.
-    let retried = full.poll(&cursor, &mut state).unwrap();
+    let retried = full.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(retried.material.as_ref().unwrap().id, pass_id);
     state.release_admitted(&after);
     assert!(
-        full.poll(&after, &mut state).unwrap().material.is_none(),
+        full.poll(NOW, &after, &mut state)
+            .unwrap()
+            .material
+            .is_none(),
         "the next full pass has nothing to report"
     );
 
@@ -682,7 +687,7 @@ fn a_deleted_row_is_removed_by_a_full_pass_and_only_once() {
     restarted.remember_rows(stored.id, &first_bytes);
     restarted.restored();
     assert!(
-        full.poll(&after, &mut restarted)
+        full.poll(NOW, &after, &mut restarted)
             .unwrap()
             .material
             .is_none(),
@@ -696,15 +701,20 @@ fn an_unavailable_database_removes_nothing() {
     let path = db();
     let full = full_passes(path.clone());
     let mut state = RowState::default();
-    let first = full.poll(&Value::Null, &mut state).unwrap();
+    let first = full.poll(NOW, &Value::Null, &mut state).unwrap();
     let cursor = admitted(&first);
     state.release_admitted(&cursor);
     std::fs::rename(&path, path.with_extension("moved")).unwrap();
-    let missing = full.poll(&cursor, &mut state).unwrap();
+    let missing = full.poll(NOW, &cursor, &mut state).unwrap();
     assert!(missing.material.is_none());
     assert!(missing.observation.unavailable.is_some());
     std::fs::rename(path.with_extension("moved"), &path).unwrap();
-    assert!(full.poll(&cursor, &mut state).unwrap().material.is_none());
+    assert!(
+        full.poll(NOW, &cursor, &mut state)
+            .unwrap()
+            .material
+            .is_none()
+    );
 }
 
 /// The saved memory keeps each row's location, and a memory saved before
@@ -714,7 +724,7 @@ fn saved_memory_restores_rows_with_and_without_locations() {
     let path = db();
     let full = full_passes(path.clone());
     let mut state = RowState::default();
-    let first = full.poll(&Value::Null, &mut state).unwrap();
+    let first = full.poll(NOW, &Value::Null, &mut state).unwrap();
     let memory = first.memory.as_ref().expect("the first part saves memory");
     let cursor = admitted(&first);
     let stored = first.material.as_ref().unwrap();
@@ -726,7 +736,7 @@ fn saved_memory_restores_rows_with_and_without_locations() {
         .unwrap()
         .execute_batch("DELETE FROM t WHERE id = 'a'")
         .unwrap();
-    let pass = full.poll(&cursor, &mut restored).unwrap();
+    let pass = full.poll(NOW, &cursor, &mut restored).unwrap();
     assert_eq!(
         pass.material.as_ref().unwrap().removed,
         vec![RecordLocation {
@@ -761,14 +771,14 @@ fn a_row_the_provider_expired_is_not_reported_removed() {
         ..driver(path.clone())
     };
     let mut state = RowState::default();
-    let first = expiring.poll(&Value::Null, &mut state).unwrap();
+    let first = expiring.poll(NOW, &Value::Null, &mut state).unwrap();
     let cursor = admitted(&first);
     state.release_admitted(&cursor);
     Connection::open(&path)
         .unwrap()
         .execute_batch("DELETE FROM t WHERE id = 'a'")
         .unwrap();
-    let pass = expiring.poll(&cursor, &mut state).unwrap();
+    let pass = expiring.poll(NOW, &cursor, &mut state).unwrap();
     assert!(pass.material.is_none(), "expiry stores nothing");
     assert_eq!(state.hashes.len(), 1, "the expired row is forgotten");
 }
@@ -780,7 +790,7 @@ fn a_new_device_number_for_the_same_file_keeps_the_generation() {
     let path = db();
     let d = driver(path.clone());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let mut cursor = (m.cursor_at)(material_bytes(m).len()).unwrap();
     state.release_admitted(&cursor);
@@ -789,7 +799,7 @@ fn a_new_device_number_for_the_same_file_keeps_the_generation() {
     let earlier_boot = format!("fixture-host:35:{inode}");
     cursor["database_generation"] = json!(earlier_boot);
     cursor.as_object_mut().unwrap().remove("database_file");
-    let next = d.poll(&cursor, &mut state).unwrap();
+    let next = d.poll(NOW, &cursor, &mut state).unwrap();
     assert!(next.material.is_none(), "the same file is not read again");
     assert_eq!(
         next.cursor_without_material["database_generation"],
@@ -799,7 +809,9 @@ fn a_new_device_number_for_the_same_file_keeps_the_generation() {
 
     // Once the file is recorded, the generation follows it, whatever its
     // device number was.
-    let again = d.poll(&next.cursor_without_material, &mut state).unwrap();
+    let again = d
+        .poll(NOW, &next.cursor_without_material, &mut state)
+        .unwrap();
     assert!(again.material.is_none());
     assert_eq!(
         again.cursor_without_material["database_generation"],
@@ -811,7 +823,7 @@ fn a_new_device_number_for_the_same_file_keeps_the_generation() {
 fn a_generation_is_minted_not_derived_from_the_file() {
     let path = db();
     let d = driver(path.clone());
-    let first = d.poll(&Value::Null, &mut RowState::default()).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut RowState::default()).unwrap();
     let generation = first
         .material
         .as_ref()
@@ -824,7 +836,7 @@ fn a_generation_is_minted_not_derived_from_the_file() {
     let generation = generation.as_str().unwrap();
     assert!(!generation.contains(&metadata.ino().to_string()));
     // A fresh reader of the same file, with no cursor, starts its own.
-    let other = d.poll(&Value::Null, &mut RowState::default()).unwrap();
+    let other = d.poll(NOW, &Value::Null, &mut RowState::default()).unwrap();
     assert_ne!(
         other
             .material
@@ -936,7 +948,7 @@ fn a_stopped_providers_wal_is_read_with_a_private_index_without_writing() {
     assert!(open_shared(&path).is_err());
 
     let a = driver(path.clone())
-        .poll(&Value::Null, &mut RowState::default())
+        .poll(NOW, &Value::Null, &mut RowState::default())
         .unwrap();
     assert!(a.observation.unavailable.is_none(), "{:?}", a.observation);
     let ids: Vec<Value> = lines(&a).iter().map(|r| r["id"].clone()).collect();
@@ -954,12 +966,12 @@ fn a_stopped_providers_wal_resumes_once_from_the_saved_position() {
     let path = stopped_wal_database();
     let d = appended(path.clone());
     let guard = ReadOnly::new(&path);
-    let first = d.poll(&Value::Null, &mut RowState::default()).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut RowState::default()).unwrap();
     assert_eq!(lines(&first).len(), 3);
     let saved = end_cursor(&first);
 
     // A restart: no reader state, only the saved cursor.
-    let again = d.poll(&saved, &mut RowState::default()).unwrap();
+    let again = d.poll(NOW, &saved, &mut RowState::default()).unwrap();
     assert!(again.observation.unavailable.is_none());
     assert!(again.material.is_none(), "nothing is read twice");
     drop(guard);
@@ -979,7 +991,7 @@ fn a_stopped_providers_wal_resumes_once_from_the_saved_position() {
     drop(writer);
     std::fs::remove_file(LogFacts::sibling(&path, "-shm")).unwrap();
     let guard = ReadOnly::new(&path);
-    let next = d.poll(&saved, &mut RowState::default()).unwrap();
+    let next = d.poll(NOW, &saved, &mut RowState::default()).unwrap();
     let rows = lines(&next);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], "later");
@@ -1012,7 +1024,9 @@ fn staged_wal_preserves_committed_rows_and_leaves_the_writer_untouched() {
         access,
         ..Default::default()
     };
-    let acquired = driver(path.clone()).poll(&Value::Null, &mut state).unwrap();
+    let acquired = driver(path.clone())
+        .poll(NOW, &Value::Null, &mut state)
+        .unwrap();
     let rows = lines(&acquired);
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[2]["id"], "committed");
@@ -1048,8 +1062,8 @@ fn confined_exclusive_reader_skips_unchanged_files_and_refuses_spills() {
         access: crate::input::InputAccess::within(vec![path.parent().unwrap().to_owned()]),
         ..Default::default()
     };
-    let cursor = admitted(&d.poll(&Value::Null, &mut state).unwrap());
-    let unchanged = d.poll(&cursor, &mut state).unwrap();
+    let cursor = admitted(&d.poll(NOW, &Value::Null, &mut state).unwrap());
+    let unchanged = d.poll(NOW, &cursor, &mut state).unwrap();
     assert!(unchanged.material.is_none());
     let cursor = unchanged.cursor_without_material;
     let (_, files) = state.unchanged.as_ref().unwrap();
@@ -1061,7 +1075,7 @@ fn confined_exclusive_reader_skips_unchanged_files_and_refuses_spills() {
     writer
         .execute_batch("BEGIN EXCLUSIVE; UPDATE t SET id='pending';")
         .unwrap();
-    let blocked = d.poll(&cursor, &mut state).unwrap();
+    let blocked = d.poll(NOW, &cursor, &mut state).unwrap();
     assert!(
         blocked
             .observation
@@ -1074,7 +1088,7 @@ fn confined_exclusive_reader_skips_unchanged_files_and_refuses_spills() {
     writer
         .execute_batch("ROLLBACK; INSERT INTO t VALUES ('later',3,NULL)")
         .unwrap();
-    let later = d.poll(&cursor, &mut state).unwrap();
+    let later = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(lines(&later).len(), 1);
     assert_eq!(lines(&later)[0]["id"], "later");
     assert_eq!(
@@ -1108,7 +1122,7 @@ fn a_checkpoint_between_two_reads_neither_loses_nor_repeats_rows() {
     };
     let d = driver(path.clone());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     assert_eq!(
         lines(&first)
             .iter()
@@ -1120,14 +1134,16 @@ fn a_checkpoint_between_two_reads_neither_loses_nor_repeats_rows() {
     state.release_admitted(&cursor);
 
     checkpoint();
-    let quiet = d.poll(&cursor, &mut state).unwrap();
+    let quiet = d.poll(NOW, &cursor, &mut state).unwrap();
     assert!(quiet.material.is_none(), "the rows were read from the log");
 
     writer
         .execute_batch("INSERT INTO t VALUES ('later', 4, NULL)")
         .unwrap();
     checkpoint();
-    let next = d.poll(&quiet.cursor_without_material, &mut state).unwrap();
+    let next = d
+        .poll(NOW, &quiet.cursor_without_material, &mut state)
+        .unwrap();
     let rows = lines(&next);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], json!("later"));
@@ -1144,7 +1160,7 @@ fn a_row_that_takes_a_deleted_rows_id_is_read_by_the_next_full_pass() {
         .unwrap();
     let incremental = driver(path.clone());
     let mut state = RowState::default();
-    let first = incremental.poll(&Value::Null, &mut state).unwrap();
+    let first = incremental.poll(NOW, &Value::Null, &mut state).unwrap();
     let cursor = admitted(&first);
     state.release_admitted(&cursor);
     writer
@@ -1155,10 +1171,10 @@ fn a_row_that_takes_a_deleted_rows_id_is_read_by_the_next_full_pass() {
         .unwrap();
     assert_eq!(id, 2, "the case under test");
 
-    let between = incremental.poll(&cursor, &mut state).unwrap();
+    let between = incremental.poll(NOW, &cursor, &mut state).unwrap();
     assert!(between.material.is_none());
     let pass = full_passes(path)
-        .poll(&between.cursor_without_material, &mut state)
+        .poll(NOW, &between.cursor_without_material, &mut state)
         .unwrap();
     let rows = lines(&pass);
     assert_eq!(rows.len(), 1);
@@ -1176,7 +1192,7 @@ fn a_changed_table_is_read_with_its_new_columns_or_reported() {
     let writer = Connection::open(&path).unwrap();
     let d = driver(path);
     let mut state = RowState::default();
-    let cursor = admitted(&d.poll(&Value::Null, &mut state).unwrap());
+    let cursor = admitted(&d.poll(NOW, &Value::Null, &mut state).unwrap());
     state.release_admitted(&cursor);
 
     writer
@@ -1185,7 +1201,7 @@ fn a_changed_table_is_read_with_its_new_columns_or_reported() {
              INSERT INTO t VALUES ('c', 5, NULL, 'y');",
         )
         .unwrap();
-    let wider = d.poll(&cursor, &mut state).unwrap();
+    let wider = d.poll(NOW, &cursor, &mut state).unwrap();
     let rows = lines(&wider);
     let c = rows.iter().find(|r| r["id"] == "c").expect("the new row");
     assert_eq!(c["added"], json!("y"));
@@ -1197,7 +1213,7 @@ fn a_changed_table_is_read_with_its_new_columns_or_reported() {
             "ALTER TABLE t RENAME COLUMN n TO m; INSERT INTO t VALUES ('d', 6, NULL, 'z');",
         )
         .unwrap();
-    let refused = d.poll(&cursor, &mut state).unwrap();
+    let refused = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(
         refused.observation.unavailable.as_deref(),
         Some("table t has no column n")
@@ -1208,7 +1224,7 @@ fn a_changed_table_is_read_with_its_new_columns_or_reported() {
     writer
         .execute_batch("ALTER TABLE t RENAME COLUMN m TO n")
         .unwrap();
-    let back = d.poll(&cursor, &mut state).unwrap();
+    let back = d.poll(NOW, &cursor, &mut state).unwrap();
     assert!(lines(&back).iter().any(|r| r["id"] == "d"));
 }
 
@@ -1225,7 +1241,7 @@ fn an_appended_table_follows_only_rows_committed_after_first_sight() {
     assert_eq!(start["max_rowid"], 3);
     c.execute_batch("COMMIT").unwrap();
     drop(c);
-    let next = d.poll(&start, &mut state).unwrap();
+    let next = d.poll(NOW, &start, &mut state).unwrap();
     let rows = lines(&next);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], "d");
@@ -1236,13 +1252,13 @@ fn an_appended_table_follows_only_rows_committed_after_first_sight() {
         start["database_generation"]
     );
     assert!(
-        d.poll(&admitted, &mut RowState::default())
+        d.poll(NOW, &admitted, &mut RowState::default())
             .unwrap()
             .material
             .is_none()
     );
     d.path = db();
-    let replaced = d.poll(&admitted, &mut RowState::default()).unwrap();
+    let replaced = d.poll(NOW, &admitted, &mut RowState::default()).unwrap();
     assert!(replaced.material.is_none());
     assert_eq!(replaced.cursor_without_material, admitted);
 }

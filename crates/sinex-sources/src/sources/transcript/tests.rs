@@ -207,7 +207,7 @@ fn every_import_format_reads_stored_bytes_with_its_registered_parser() {
             .remove(0);
         let source = (format.source)(&binding).unwrap();
         let sinex_source_core::Reading::Shared(reader) =
-            (format.reader.unwrap())(&binding).unwrap()
+            (format.reader.unwrap())(sinex_model::Timestamp::now, &binding).unwrap()
         else {
             panic!()
         };

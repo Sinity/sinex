@@ -693,7 +693,7 @@ pub fn capture(
         return Ok(0);
     };
     let stdout = child.stdout().expect("piped stdout");
-    let mut writer = SpoolWriter::open(spool, Rotation::default())?;
+    let mut writer = SpoolWriter::open(stop.clock(), spool, Rotation::default())?;
     let count = spool_entries(
         BufReader::with_capacity(1 << 20, stdout),
         &mut writer,

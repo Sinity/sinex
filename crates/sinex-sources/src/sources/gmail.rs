@@ -278,12 +278,16 @@ impl<T: api::Transport + 'static> Reader for GmailReader<T> {
         Ok(0)
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
+    fn poll(
+        &mut self,
+        clock: sinex_source_core::Clock,
+        cursor: &Value,
+    ) -> Result<Acquired, DriverError> {
         self.committed(cursor)?;
         if let Some(held) = &self.held {
             return held.acquired(cursor);
         }
-        let mut acquired = self.driver.poll(cursor)?;
+        let mut acquired = self.driver.poll(clock, cursor)?;
         let Some(material) = acquired.material.as_mut() else {
             if let Some(through) = cursor.get("through") {
                 acquired
@@ -326,7 +330,7 @@ input_format! { pub FORMAT = "gmail" {
         settings.options = json!({"account": config.account, "include_spam_trash": true});
         Ok(binding::single(&SPEC, input, &settings))
     },
-    reader: |binding| {
+    reader: |binding, clock| {
         binding.settings.inputs.require_local()?;
         let config = Config::load(&binding.input)?;
         if binding.settings.option("account") != Some(&config.account) {
@@ -335,7 +339,7 @@ input_format! { pub FORMAT = "gmail" {
         let tokens = oauth::TokenProvider::new(
             config.credentials,
             oauth::GoogleExchange::default(),
-            oauth::SystemClock,
+            clock,
         );
         Ok(binding::polled(GmailReader::new(
             api::Http::new(tokens, &config.account),

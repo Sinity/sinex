@@ -43,9 +43,7 @@ use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sinex_model::json::JsonExt;
-use sinex_model::{
-    InputRef, MaterialId, ObservationFacts, RecordLocation, RevisionChange, Timestamp,
-};
+use sinex_model::{InputRef, MaterialId, ObservationFacts, RecordLocation, RevisionChange};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Write;
@@ -599,7 +597,7 @@ impl SqliteRows {
                 return Err("provider changed the log during a private-index read".into());
             }
         }
-        match access.facts(&self.path) {
+        match access.revision(&self.path) {
             Ok(after) if after.device == facts.device && after.inode == facts.inode => Ok(()),
             _ => Err("database generation changed during the read".into()),
         }
@@ -614,7 +612,7 @@ impl SqliteRows {
         if !matches!(self.changes, Changes::Appended) {
             return Ok(None);
         }
-        let facts = access.facts(&self.path)?;
+        let facts = access.revision(&self.path)?;
         let input = DatabaseInput::open(&self.path, access)?;
         let (connection, private_index) = open_for_read(&input.path).map_err(DriverError::Read)?;
         if let Some(reason) = self.invalid_schema(&connection)? {
@@ -641,16 +639,22 @@ impl SqliteRows {
         ))
     }
 
-    pub fn poll(&self, cursor: &Value, state: &mut RowState) -> Result<Acquired, DriverError> {
+    pub fn poll(
+        &self,
+        clock: crate::Clock,
+        cursor: &Value,
+        state: &mut RowState,
+    ) -> Result<Acquired, DriverError> {
         let mut previous: Cursor = super::decode_cursor(cursor)?;
         state.release_admitted(cursor);
         if let Some(held) = &state.held {
             return held.material.acquired(cursor);
         }
-        let unavailable = |reason: String| Acquired::unavailable(self.input(), cursor, reason);
+        let unavailable =
+            |reason: String| Acquired::unavailable(clock, self.input(), cursor, reason);
         let facts = match &state.export {
             Some(export) => export.observation.clone(),
-            None => match state.access.facts(&self.path) {
+            None => match state.access.facts(clock, &self.path) {
                 Ok(f) => f,
                 Err(e) => return Ok(unavailable(format!("{}: {e}", self.path.display()))),
             },
@@ -675,7 +679,7 @@ impl SqliteRows {
             .database_generation
             .clone()
             .expect("a continued cursor has a generation");
-        let now = Timestamp::now();
+        let now = clock();
         let now_ns = i64::try_from(now.unix_ns()).unwrap_or(i64::MAX);
         let (mutable, full) = match self.changes {
             Changes::InPlace {

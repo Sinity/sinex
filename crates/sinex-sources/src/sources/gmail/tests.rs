@@ -1,4 +1,5 @@
 use super::*;
+use sinex_source_core::test_support::NOW;
 use sinex_source_core::{DrainInput, Limits, Source};
 
 fn response() -> Value {
@@ -99,7 +100,7 @@ fn an_incoming_gmail_error_is_reported_without_the_values_it_quotes() {
             "owner@example.test".into(),
             "test-host".into(),
         );
-        let error = reader.poll(&Value::Null).err().unwrap();
+        let error = reader.poll(NOW, &Value::Null).err().unwrap();
         assert_eq!(error.to_string(), reported);
         let mut chain = format!("{error:?}");
         let mut source = std::error::Error::source(&error);
@@ -226,18 +227,18 @@ fn partial_admission_retries_held_bytes_and_restart_refetches_the_same_page() {
     })
     .unwrap();
     let mut reader = GmailReader::new(Pages, "owner@example.test".into(), "test-host".into());
-    let acquired = reader.poll(&cursor).unwrap();
+    let acquired = reader.poll(NOW, &cursor).unwrap();
     let material = acquired.material.unwrap();
     assert_eq!(material.records.len(), 2);
     let partial = (material.cursor_at)(material.records[0].1).unwrap();
     let final_cursor = (material.cursor_at)(material.records[1].1).unwrap();
     assert_eq!(partial["api"], cursor["api"]);
     assert_eq!(final_cursor["api"]["completed_history_id"], "next");
-    let retry = reader.poll(&partial).unwrap().material.unwrap();
+    let retry = reader.poll(NOW, &partial).unwrap().material.unwrap();
     assert_eq!(retry.id, material.id);
     assert_eq!(retry.records, material.records[1..]);
     let mut restarted = GmailReader::new(Pages, "owner@example.test".into(), "test-host".into());
-    let refetched = restarted.poll(&partial).unwrap().material.unwrap();
+    let refetched = restarted.poll(NOW, &partial).unwrap().material.unwrap();
     assert_eq!(refetched.records.len(), 2);
     assert_ne!(refetched.id, material.id);
 }
@@ -253,7 +254,7 @@ fn automatic_reconciliation_preserves_the_admitted_byte_position() {
     }
     let cursor = json!({"api":{"account":"owner@example.test","mode":"baseline","page_token":null,"start_history_id":"old","completed_history_id":"old","initial_history_id":"old","page_index":1,"pending":null},"material":sinex_model::MaterialId::new(),"part_index":4,"last_order":123,"through":456});
     let mut reader = GmailReader::new(Profile, "owner@example.test".into(), "test-host".into());
-    let acquired = reader.poll(&cursor).unwrap();
+    let acquired = reader.poll(NOW, &cursor).unwrap();
     assert!(acquired.observation.unavailable.is_none());
     let material = acquired.material.unwrap();
     assert_eq!(

@@ -78,7 +78,7 @@ impl Reader for Media {
         Some(super::spool_health::Spool::Segments)
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
+    fn poll(&mut self, clock: crate::Clock, cursor: &Value) -> Result<Acquired, DriverError> {
         let previous: Cursor = super::decode_cursor(cursor)?;
         let io = |e: std::io::Error| DriverError::file(&self.spool, e);
         let inputs = self.staged.as_ref().unwrap_or(&InputAccess::Local);
@@ -109,7 +109,7 @@ impl Reader for Media {
                         .as_ref()
                         .is_none_or(|end| !numbered(stem) || stem <= end)
             });
-        let now = Timestamp::now();
+        let now = clock();
         let Some((stem, path)) = next else {
             return Ok(Acquired::without_material(
                 self.input.clone(),
@@ -232,14 +232,15 @@ impl Reader for Media {
 /// since it last did, if any, goes to `publish_gap` first, as start, end and
 /// reason.
 pub fn watching(
+    clock: crate::Clock,
     dir: &Path,
     publish_gap: impl FnOnce(Timestamp, Timestamp, &str) -> std::io::Result<()>,
 ) -> std::io::Result<super::live_stream::Watch> {
-    let now = Timestamp::now();
+    let now = clock();
     if let Some(unable) = super::live_stream::stored_unable(dir)? {
         publish_gap(unable.since, now.max(unable.since), unable.outage.as_str())?;
     }
-    super::live_stream::Watch::begin(dir, now)
+    super::live_stream::Watch::begin(clock, dir, now)
 }
 
 /// The latest reservation survives removal of every acknowledged pair.

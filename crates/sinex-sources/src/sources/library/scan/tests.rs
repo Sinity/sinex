@@ -1,6 +1,7 @@
 use super::*;
 use crate::sources::library::tests::{png, read, scan, stored, tmp};
 use sinex_model::{Class, RecordOutcome};
+use sinex_source_core::test_support::NOW;
 use sinex_source_core::{DrainInput, Limits, drain};
 
 #[devkit::test]
@@ -12,12 +13,12 @@ fn an_unreadable_directory_reports_partial_coverage_and_other_files_continue() {
     std::fs::write(nested.join("image.png"), png(10, 10)).unwrap();
     let scanner = scan(dir.path());
     let mut state = ScanState::default();
-    let acquired = scanner.poll(&Value::Null, &mut state).unwrap();
+    let acquired = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let (_, cursor) = stored(&acquired);
     let known = state.files["nested/image.png"].clone();
     std::fs::write(dir.path().join("new.png"), png(20, 20)).unwrap();
     std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let partial = scanner.poll(&cursor, &mut state);
+    let partial = scanner.poll(NOW, &cursor, &mut state);
     std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o700)).unwrap();
     let partial = partial.unwrap();
     let material = partial.material.as_ref().unwrap();
@@ -69,7 +70,7 @@ fn an_unreadable_directory_reports_partial_coverage_and_other_files_continue() {
     // The successful retry discovers changes under the unreadable directory.
     std::fs::write(nested.join("second.png"), png(30, 30)).unwrap();
     let retry = read(
-        &scanner.poll(&next, &mut state).unwrap(),
+        &scanner.poll(NOW, &next, &mut state).unwrap(),
         &sinex_source_core::Stateless(ScanParser),
     );
     assert_eq!(retry.len(), 1);
@@ -90,7 +91,7 @@ fn a_scan_records_completion_once_after_all_parts() {
     let mut copies = 0;
     let mut completions = 0;
     for expected_complete in [false, true] {
-        let acquired = scanner.poll(&cursor, &mut state).unwrap();
+        let acquired = scanner.poll(NOW, &cursor, &mut state).unwrap();
         let material = acquired.material.as_ref().unwrap();
         assert_eq!(
             material.manifest.details["walk_complete"],
@@ -111,7 +112,7 @@ fn a_scan_records_completion_once_after_all_parts() {
     for _ in 0..3 {
         assert!(
             scanner
-                .poll(&cursor, &mut state)
+                .poll(NOW, &cursor, &mut state)
                 .unwrap()
                 .material
                 .is_none()
@@ -126,14 +127,14 @@ fn a_reused_path_gets_a_separate_key_while_the_moved_item_is_present() {
     std::fs::write(dir.path().join("a.png"), png(10, 10)).unwrap();
     let scanner = scan(dir.path());
     let mut state = ScanState::default();
-    let first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let first = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let old = read(&first, &sinex_source_core::Stateless(ScanParser)).remove(0);
     let (_, cursor) = stored(&first);
     std::fs::rename(dir.path().join("a.png"), dir.path().join("b.png")).unwrap();
-    let moved = scanner.poll(&cursor, &mut state).unwrap();
+    let moved = scanner.poll(NOW, &cursor, &mut state).unwrap();
     let (_, cursor) = stored(&moved);
     std::fs::write(dir.path().join("a.png"), png(20, 20)).unwrap();
-    let acquired = scanner.poll(&cursor, &mut state).unwrap();
+    let acquired = scanner.poll(NOW, &cursor, &mut state).unwrap();
     let new = read(&acquired, &sinex_source_core::Stateless(ScanParser)).remove(0);
     assert_ne!(new.item, old.item);
     assert_eq!(state.files["b.png"].item_key, old.item_key);
@@ -155,7 +156,7 @@ fn a_reused_path_gets_a_separate_key_while_the_moved_item_is_present() {
     assert_eq!(restarted.files["b.png"].item_key, old.item_key);
     assert!(
         scanner
-            .poll(&cursor, &mut restarted)
+            .poll(NOW, &cursor, &mut restarted)
             .unwrap()
             .material
             .is_none()
@@ -190,7 +191,7 @@ fn ollama_metadata_does_not_read_weights_and_other_model_files_stay_full() {
     let mut scanner = scan(root.path());
     scanner.ollama_blobs_metadata = vec!["model/ollama/blobs".into()];
     let mut state = ScanState::default();
-    let acquired = scanner.poll(&Value::Null, &mut state).unwrap();
+    let acquired = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let material = acquired.material.as_ref().unwrap();
     let events = crate::sources::library::tests::read_events(
         &acquired,
@@ -238,7 +239,7 @@ fn ollama_metadata_does_not_read_weights_and_other_model_files_stay_full() {
     }
     assert!(
         scanner
-            .poll(&cursor, &mut restarted)
+            .poll(NOW, &cursor, &mut restarted)
             .unwrap()
             .material
             .is_none()
@@ -256,7 +257,7 @@ fn ollama_metadata_does_not_read_weights_and_other_model_files_stay_full() {
         .unwrap();
     assert_eq!(replayed.files[&blob], state.files[&blob]);
     std::fs::remove_file(&weight).unwrap();
-    let removed = scanner.poll(&cursor, &mut restarted).unwrap();
+    let removed = scanner.poll(NOW, &cursor, &mut restarted).unwrap();
     let events = crate::sources::library::tests::read_events(
         &removed,
         &sinex_source_core::Stateless(ScanParser),
@@ -286,7 +287,7 @@ fn selecting_metadata_keeps_existing_full_copy_facts_and_never_prepares_a_move()
     .unwrap();
     let mut scanner = scan(root.path());
     let mut state = ScanState::default();
-    let previous = scanner.poll(&Value::Null, &mut state).unwrap();
+    let previous = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let copies = read(&previous, &sinex_source_core::Stateless(ScanParser));
     assert!(
         copies
@@ -307,7 +308,7 @@ fn selecting_metadata_keeps_existing_full_copy_facts_and_never_prepares_a_move()
     std::fs::write(&new_weight, b"previously captured weight").unwrap();
     std::fs::set_permissions(&weight, std::fs::Permissions::from_mode(0o0)).unwrap();
     std::fs::set_permissions(&new_weight, std::fs::Permissions::from_mode(0o0)).unwrap();
-    let next = scanner.poll(&cursor, &mut state).unwrap();
+    let next = scanner.poll(NOW, &cursor, &mut state).unwrap();
     assert!(
         !next
             .material
@@ -349,7 +350,7 @@ fn explicit_hidden_file_survives_automatic_discovery_and_missing_selection() {
     let mut scanner = scan(dir.path());
     scanner.only = Some(".selected.png".into());
     let mut state = ScanState::default();
-    let first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let first = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let (_, cursor) = stored(&first);
     let known = state.files[".selected.png"].clone();
     assert_eq!(state.files.len(), 1);
@@ -357,10 +358,10 @@ fn explicit_hidden_file_survives_automatic_discovery_and_missing_selection() {
     assert_eq!(owned.len(), 1);
     assert_eq!(owned[0].path, hidden);
     std::fs::remove_file(&hidden).unwrap();
-    let missing = scanner.poll(&cursor, &mut state).unwrap();
+    let missing = scanner.poll(NOW, &cursor, &mut state).unwrap();
     assert!(missing.observation.unavailable.is_some());
     assert_eq!(missing.cursor_without_material, cursor);
-    let automatic = scan(dir.path()).poll(&cursor, &mut state).unwrap();
+    let automatic = scan(dir.path()).poll(NOW, &cursor, &mut state).unwrap();
     assert!(automatic.material.is_none());
     assert_eq!(state.files[".selected.png"], known);
     assert_eq!(state.files.len(), 1);
@@ -376,7 +377,7 @@ fn non_utf8_names_never_read_a_lookalike_or_withdraw_a_prior_copy() {
     std::fs::write(&old, b"before").unwrap();
     let scanner = scan(dir.path());
     let mut state = ScanState::default();
-    let first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let first = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let (_, cursor) = stored(&first);
     let known = state.files["nested/before"].clone();
     let raw = nested.join(std::ffi::OsStr::from_bytes(b"file-\xff"));
@@ -390,7 +391,7 @@ fn non_utf8_names_never_read_a_lookalike_or_withdraw_a_prior_copy() {
             .plan(&raw, &sinex_source_core::Settings::new("h"))
             .is_err()
     );
-    let next = scanner.poll(&cursor, &mut state).unwrap();
+    let next = scanner.poll(NOW, &cursor, &mut state).unwrap();
     let (_, next_cursor) = stored(&next);
     let material = next.material.as_ref().unwrap();
     assert_eq!(material.owned_files.len(), 1);
@@ -418,13 +419,13 @@ fn disappearance_after_metadata_walk_does_not_confirm_a_complete_scan() {
     let mut scanner = scan(dir.path());
     scanner.metadata_only_roots = vec!["facts".into()];
     let mut state = ScanState::default();
-    let first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let first = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let (_, cursor) = stored(&first);
     let known = state.files["facts"].clone();
     std::fs::write(&path, b"changed").unwrap();
-    scanner.walk(&mut state);
+    scanner.walk(NOW, &mut state);
     std::fs::remove_file(&path).unwrap();
-    let partial = scanner.poll(&cursor, &mut state).unwrap();
+    let partial = scanner.poll(NOW, &cursor, &mut state).unwrap();
     let (_, next) = stored(&partial);
     assert_eq!(
         next["last_complete_walk_ns"],
@@ -455,7 +456,7 @@ fn shared_walk_keeps_library_selection_and_prior_copy_on_a_blocked_branch() {
     .unwrap();
     let documents = crate::sources::documents::driver(dir.path().into(), "h".into());
     let bundle = documents
-        .poll(&Value::Null, &mut DirState::default())
+        .poll(NOW, &Value::Null, &mut DirState::default())
         .unwrap()
         .material
         .unwrap();
@@ -472,7 +473,7 @@ fn shared_walk_keeps_library_selection_and_prior_copy_on_a_blocked_branch() {
 
     let scanner = scan(dir.path());
     let mut state = ScanState::default();
-    let first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let first = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let copies = read(&first, &sinex_source_core::Stateless(ScanParser));
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].path, picture.to_str().unwrap());
@@ -489,7 +490,7 @@ fn shared_walk_keeps_library_selection_and_prior_copy_on_a_blocked_branch() {
     std::fs::rename(&branch, dir.path().join(".saved")).unwrap();
     std::os::unix::fs::symlink(".saved", &branch).unwrap();
     std::fs::write(dir.path().join("other.png"), bytes).unwrap();
-    let partial = scanner.poll(&cursor, &mut state).unwrap();
+    let partial = scanner.poll(NOW, &cursor, &mut state).unwrap();
     let (_, next) = stored(&partial);
     assert_eq!(partial.material.unwrap().owned_files.len(), 1);
     assert_eq!(

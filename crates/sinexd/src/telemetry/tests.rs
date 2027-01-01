@@ -13,7 +13,8 @@ async fn spooled_publisher_position_belongs_to_the_current_confirmed_stream(
 ) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let mut writer = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, dir.path(), Rotation::default()).unwrap();
     let nats = devkit::nats::test_nats().unwrap();
     let subjects = Subjects::new(nats.prefix());
     let js = publisher::context(async_nats::connect(nats.url()).await.unwrap());
@@ -136,7 +137,8 @@ async fn sampling_reconnects_after_its_database_connection_dies(db: devkit::pg::
     assert!(terminated);
     assert!(conn.ping().await.is_err());
     let dir = tempfile::tempdir().unwrap();
-    let mut writer = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
+    let mut writer =
+        SpoolWriter::open(sinex_model::Timestamp::now, dir.path(), Rotation::default()).unwrap();
     assert_eq!(
         sample_reconnecting(
             &mut conn,

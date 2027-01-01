@@ -19,7 +19,7 @@ use crate::binding::Reader;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sinex_model::cursor_delta;
-use sinex_model::{InputRef, MaterialId, ObservationFacts, RevisionChange, Timestamp};
+use sinex_model::{InputRef, MaterialId, ObservationFacts, RevisionChange};
 
 /// One answer: its records, and the cursor to ask from next time.
 pub struct Page {
@@ -35,7 +35,7 @@ pub trait Api {
 
     fn input(&self) -> InputRef;
     /// Everything new since `cursor` (`Null` the first time).
-    fn fetch(&self, cursor: &Value) -> Result<Page, DriverError>;
+    fn fetch(&self, clock: crate::Clock, cursor: &Value) -> Result<Page, DriverError>;
     /// Whether `fetch` waits for a service on the network ([`Reader::remote`]).
     /// Many of these read a local file or repository, so each says.
     fn remote(&self) -> bool;
@@ -75,10 +75,10 @@ impl<A: Api + Send> Reader for ApiCursor<A> {
         self.api.remote()
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
+    fn poll(&mut self, clock: crate::Clock, cursor: &Value) -> Result<Acquired, DriverError> {
         let previous: Cursor = super::decode_cursor(cursor)?;
-        let asked_at = Timestamp::now();
-        let page = self.api.fetch(&previous.api)?;
+        let asked_at = clock();
+        let page = self.api.fetch(clock, &previous.api)?;
         let observation = ObservationFacts {
             observed_at: Some(asked_at),
             changed: !page.records.is_empty(),

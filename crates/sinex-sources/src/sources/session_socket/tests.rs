@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
 use sinex_source_core::Reader;
+use sinex_source_core::test_support::NOW;
 use std::io::{Read, Write};
 
 fn rec(line: &str) -> live_stream::Captured {
@@ -212,7 +213,7 @@ fn scoped_execution_capture_ignores_the_general_socket_and_pending_directory() {
         (format.capture.unwrap())(
             &binding,
             &context,
-            &sinex_source_core::capture::CaptureStop::new(Some(Duration::ZERO)),
+            &sinex_source_core::capture::CaptureStop::new(NOW, Some(Duration::ZERO)),
         )
         .unwrap(),
         1
@@ -259,7 +260,7 @@ fn start_capture_with_writer() -> (
     let spool = dir.join("spool");
     let listener = UnixListener::bind(&socket).unwrap();
     let writer = Arc::new(Mutex::new(
-        SpoolWriter::open(&spool, Rotation::default()).unwrap(),
+        SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap(),
     ));
     let (stop, stopped) = std::sync::mpsc::channel();
     let shared = writer.clone();
@@ -291,7 +292,7 @@ fn a_burst_of_lines_is_synced_once() {
         "200 lines cost {syncs} syncs; one group (plus at most one timer tick) is expected"
     );
     let material = driver(spool, "h".into())
-        .poll(&Value::Null)
+        .poll(NOW, &Value::Null)
         .unwrap()
         .material
         .unwrap();
@@ -312,7 +313,7 @@ fn the_socket_skips_empty_lines_and_keeps_each_report_with_its_terminator() {
     stop.send(()).unwrap();
     assert_eq!(handle.join().unwrap().unwrap(), 2);
     let material = driver(spool, "h".into())
-        .poll(&Value::Null)
+        .poll(NOW, &Value::Null)
         .unwrap()
         .material
         .unwrap();
@@ -335,7 +336,7 @@ fn shutdown_drains_sent_records_and_a_partial_line_with_idle_clients_open() {
     stop.send(()).unwrap();
     assert_eq!(handle.join().unwrap().unwrap(), 3);
     let material = driver(spool, "h".into())
-        .poll(&Value::Null)
+        .poll(NOW, &Value::Null)
         .unwrap()
         .material
         .unwrap();
@@ -374,7 +375,7 @@ fn spool_errors_are_returned_after_readers_finish() {
     let dir = crate::test_sockets::socket_dir().keep();
     let listener = UnixListener::bind(dir.join("s.sock")).unwrap();
     let writer = Arc::new(Mutex::new(
-        SpoolWriter::open(dir.join("spool"), Rotation::default()).unwrap(),
+        SpoolWriter::open(NOW, dir.join("spool"), Rotation::default()).unwrap(),
     ));
     let poison = writer.clone();
     assert!(
@@ -435,7 +436,7 @@ fn continuously_writing_peer_cannot_extend_shutdown() {
     assert_eq!(handle.join().unwrap().unwrap(), 1);
     let sent = producer.join().unwrap();
     let material = driver(spool, "h".into())
-        .poll(&Value::Null)
+        .poll(NOW, &Value::Null)
         .unwrap()
         .material
         .unwrap();
@@ -457,13 +458,13 @@ fn public_capture_removes_its_socket_on_stop_and_setup_error() {
     let dir = crate::test_sockets::socket_dir().keep();
     let socket = dir.join("s.sock");
     assert_eq!(
-        capture(&socket, &dir.join("spool"), Some(Duration::ZERO)).unwrap(),
+        capture(NOW, &socket, &dir.join("spool"), Some(Duration::ZERO)).unwrap(),
         0
     );
     assert!(!socket.exists());
     let invalid_spool = dir.join("file");
     std::fs::write(&invalid_spool, b"not a directory").unwrap();
-    assert!(capture(&socket, &invalid_spool, Some(Duration::ZERO)).is_err());
+    assert!(capture(NOW, &socket, &invalid_spool, Some(Duration::ZERO)).is_err());
     assert!(!socket.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -474,7 +475,7 @@ fn stop_is_checked_between_accept_batches_with_more_clients_pending() {
     let socket = dir.join("s.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let writer = Arc::new(Mutex::new(
-        SpoolWriter::open(dir.join("spool"), Rotation::default()).unwrap(),
+        SpoolWriter::open(NOW, dir.join("spool"), Rotation::default()).unwrap(),
     ));
     // More arrivals than one batch, without a timing race: all have queued
     // input before capture starts, and stop is already requested.
@@ -490,7 +491,7 @@ fn stop_is_checked_between_accept_batches_with_more_clients_pending() {
         ACCEPT_BATCH as u64
     );
     let material = driver(dir.join("spool"), "h".into())
-        .poll(&Value::Null)
+        .poll(NOW, &Value::Null)
         .unwrap()
         .material
         .unwrap();
@@ -633,7 +634,7 @@ fn session_state_keeps_pending_reports_when_runtime_directory_is_lost() {
     queue_report(&pending, &line).unwrap();
     std::fs::remove_dir_all(&runtime).unwrap();
     queue_report(&socket.with_extension("pending"), &line).unwrap();
-    let stop = sinex_source_core::capture::CaptureStop::new(Some(Duration::ZERO));
+    let stop = sinex_source_core::capture::CaptureStop::new(NOW, Some(Duration::ZERO));
     let (format, binding) = crate::live::binding(
         FORMAT.name,
         &dir.path().join("spool"),
@@ -674,9 +675,12 @@ fn command_reported_while_listener_down_arrives_after_start() {
     let line = json!({"source":"shell", "event":"command", "execution":"command-1",
         "shell":"bash", "host":"fixture", "command":"echo recorded", "started_at":"2026-01-01T00:00:00Z"});
     queue_report(&socket.with_extension("pending"), &line).unwrap();
-    assert_eq!(capture(&socket, &spool, Some(Duration::ZERO)).unwrap(), 1);
+    assert_eq!(
+        capture(NOW, &socket, &spool, Some(Duration::ZERO)).unwrap(),
+        1
+    );
     let material = driver(spool.clone(), "fixture".into())
-        .poll(&Value::Null)
+        .poll(NOW, &Value::Null)
         .unwrap()
         .material
         .unwrap();
@@ -694,7 +698,10 @@ fn command_reported_while_listener_down_arrives_after_start() {
     };
     assert_eq!(report.command, "echo recorded");
     assert_eq!(report.execution, "command-1");
-    assert_eq!(capture(&socket, &spool, Some(Duration::ZERO)).unwrap(), 0);
+    assert_eq!(
+        capture(NOW, &socket, &spool, Some(Duration::ZERO)).unwrap(),
+        0
+    );
 }
 
 #[devkit::test]
@@ -709,11 +716,11 @@ fn queue_keeps_a_complete_large_output_report() {
     queue_output(&pending, &line).unwrap();
     let spool = dir.path().join("spool");
     let writer = Arc::new(Mutex::new(
-        SpoolWriter::open(&spool, Rotation::default()).unwrap(),
+        SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap(),
     ));
     assert_eq!(drain_reports(&pending, &writer).unwrap(), 1);
     let material = driver(spool, "fixture".into())
-        .poll(&Value::Null)
+        .poll(NOW, &Value::Null)
         .unwrap()
         .material
         .unwrap();

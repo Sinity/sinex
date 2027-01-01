@@ -114,6 +114,9 @@ pub struct Exclusion {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct DiscoveryContext {
+    /// Runtime default only for planners that interpret local times.
+    #[serde(skip)]
+    pub local_zone: Option<jiff::tz::TimeZone>,
     pub host: String,
     pub home: Option<PathBuf>,
     pub data_home: Option<PathBuf>,

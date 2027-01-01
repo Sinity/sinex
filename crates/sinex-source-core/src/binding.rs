@@ -18,15 +18,6 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// The zone named `name` (an IANA name such as `Europe/Warsaw`), or this
-/// system's zone.
-pub fn zone(name: Option<&str>) -> Result<jiff::tz::TimeZone, String> {
-    match name {
-        Some(name) => jiff::tz::TimeZone::get(name).map_err(|e| format!("zone {name}: {e}")),
-        None => Ok(jiff::tz::TimeZone::system()),
-    }
-}
-
 /// What a binding was read with. Stored with the binding, so a replay reads
 /// its materials exactly as the capture did (no guessed zones).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,10 +70,13 @@ impl Settings {
         }
     }
 
-    /// The zone to read local times in: the configured one, or the system's,
+    /// The zone to read local times in: the configured one, or the planner's,
     /// resolved to its IANA name so it can be stored.
-    pub fn with_zone(mut self) -> Result<Self, String> {
-        let zone = zone(self.zone.as_deref())?;
+    pub fn with_zone(mut self, local: Option<&jiff::tz::TimeZone>) -> Result<Self, String> {
+        let zone = match (&self.zone, local) {
+            (None, Some(local)) => local.clone(),
+            _ => self.zone()?,
+        };
         self.zone = Some(
             zone.iana_name()
                 .ok_or("the system time zone has no IANA name; pass --zone")?
@@ -100,7 +94,7 @@ impl Settings {
     /// The resolved zone; UTC only when none was ever recorded.
     pub fn zone(&self) -> Result<jiff::tz::TimeZone, String> {
         match &self.zone {
-            Some(name) => zone(Some(name)),
+            Some(name) => jiff::tz::TimeZone::get(name).map_err(|e| format!("zone {name}: {e}")),
             None => Ok(jiff::tz::TimeZone::UTC),
         }
     }
@@ -313,20 +307,21 @@ pub trait Reader: Send {
     /// bytes. `None` when the format cannot cut existing records from new
     /// ones reliably: the binding then reads nothing until its history is
     /// accepted.
-    fn follow_from(&mut self) -> Result<Option<Value>, DriverError> {
+    fn follow_from(&mut self, _clock: crate::Clock) -> Result<Option<Value>, DriverError> {
         Ok(None)
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError>;
+    fn poll(&mut self, clock: crate::Clock, cursor: &Value) -> Result<Acquired, DriverError>;
 
     /// One live turn. A stream may leave a small tail in its durable spool
     /// until the given deadline. Explicit reads and drains always use poll.
     fn poll_live(
         &mut self,
+        clock: crate::Clock,
         cursor: &Value,
         _now: Instant,
     ) -> Result<ControlFlow<Instant, Acquired>, DriverError> {
-        self.poll(cursor).map(ControlFlow::Continue)
+        self.poll(clock, cursor).map(ControlFlow::Continue)
     }
 
     /// Whether the last poll looked at its input. A reader that held off (a
@@ -383,7 +378,7 @@ impl Reading {
 }
 
 /// The driver of one binding.
-type ReaderFor = fn(&Binding) -> Result<Reading, String>;
+type ReaderFor = fn(crate::Clock, &Binding) -> Result<Reading, String>;
 /// Live capture of one binding into its spool, until stopped or until the
 /// source ends; the number of captured lines or segments.
 pub use crate::discovery::Capture;
@@ -450,6 +445,7 @@ pub fn any(_: &Path) -> bool {
 /// fails. Explicit staging must instead reject an incomplete selection.
 #[derive(Default)]
 pub struct Walk {
+    pub local_zone: Option<jiff::tz::TimeZone>,
     pub failures: std::collections::BTreeMap<PathBuf, std::io::Error>,
 }
 
@@ -611,7 +607,7 @@ impl Reader for Appended {
     }
     fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
         // Failed lookups invalidate the skip hint. The poll reports the reason.
-        match self.access.facts(&self.driver.path) {
+        match self.access.revision(&self.driver.path) {
             Ok(facts) => Some(facts),
             Err(error) => {
                 eprintln!(
@@ -663,16 +659,18 @@ impl Reader for Appended {
         Ok(0)
     }
 
-    fn follow_from(&mut self) -> Result<Option<Value>, DriverError> {
-        self.driver.follow(&self.access).map(Some)
+    fn follow_from(&mut self, clock: crate::Clock) -> Result<Option<Value>, DriverError> {
+        self.driver.follow(clock, &self.access).map(Some)
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
+    fn poll(&mut self, clock: crate::Clock, cursor: &Value) -> Result<Acquired, DriverError> {
         self.committed(cursor)?;
         if let Some(held) = &self.held {
             return held.acquired(cursor);
         }
-        let acquired = self.driver.acquire(cursor, &mut self.state, &self.access)?;
+        let acquired = self
+            .driver
+            .acquire(clock, cursor, &mut self.state, &self.access)?;
         if acquired.material.is_none() {
             return Ok(acquired);
         }
@@ -714,7 +712,7 @@ impl Reader for Rows {
         Ok(())
     }
 
-    fn follow_from(&mut self) -> Result<Option<Value>, DriverError> {
+    fn follow_from(&mut self, _clock: crate::Clock) -> Result<Option<Value>, DriverError> {
         self.driver.follow_from(&self.state.access)
     }
 
@@ -764,8 +762,8 @@ impl Reader for Rows {
         Ok(0)
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
-        self.driver.poll(cursor, &mut self.state)
+    fn poll(&mut self, clock: crate::Clock, cursor: &Value) -> Result<Acquired, DriverError> {
+        self.driver.poll(clock, cursor, &mut self.state)
     }
 }
 
@@ -830,9 +828,9 @@ impl Reader for Walked {
         Ok(0)
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
+    fn poll(&mut self, clock: crate::Clock, cursor: &Value) -> Result<Acquired, DriverError> {
         self.driver
-            .poll_excluding(cursor, &mut self.state, &self.excluded)
+            .poll_excluding(clock, cursor, &mut self.state, &self.excluded)
     }
 }
 

@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sinex_model::event_types::machine::FileChanged;
 use sinex_model::json::JsonExt;
-use sinex_model::{Class, InputRef, Timestamp};
+use sinex_model::{Class, InputRef};
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
@@ -250,7 +250,7 @@ fn change_of(kind: &EventKind) -> Option<(&'static str, Option<bool>)> {
 }
 
 fn spool_line(spool: &mut SpoolWriter, line: &Value) -> std::io::Result<()> {
-    spool.append_json(Timestamp::now(), line)
+    spool.append_json(spool.now(), line)
 }
 
 /// SQLite's transient WAL index has two native-endian version fields and
@@ -282,11 +282,16 @@ fn sqlite_shared_memory(path: &Path) -> bool {
 
 /// Watch `roots` and spool file changes until `duration` elapses (forever when
 /// `None`). Returns the number of records spooled.
-pub fn capture(roots: &Roots, spool: &Path, duration: Option<Duration>) -> std::io::Result<u64> {
+pub fn capture(
+    clock: sinex_source_core::Clock,
+    roots: &Roots,
+    spool: &Path,
+    duration: Option<Duration>,
+) -> std::io::Result<u64> {
     capture_until(
         roots,
         spool,
-        &sinex_source_core::capture::CaptureStop::new(duration),
+        &sinex_source_core::capture::CaptureStop::new(clock, duration),
     )
 }
 
@@ -297,7 +302,7 @@ fn capture_until(
 ) -> std::io::Result<u64> {
     roots.validate().map_err(std::io::Error::other)?;
     let mut roots = roots.clone();
-    let mut writer = SpoolWriter::open_unwatched(spool, Rotation::default())?;
+    let mut writer = SpoolWriter::open_unwatched(stop.clock(), spool, Rotation::default())?;
     // Capturing the output of capture creates an unbounded feedback loop.
     roots.excluded_roots.push(std::path::absolute(spool)?);
     roots.excluded_roots.push(std::fs::canonicalize(spool)?);

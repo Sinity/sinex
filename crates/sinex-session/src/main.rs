@@ -314,9 +314,10 @@ async fn capture(
     environment: std::collections::BTreeMap<String, String>,
 ) -> Result<u64, String> {
     let shutdown = sinex_source_core::capture::shutdown_signal().map_err(|e| e.to_string())?;
-    let stop = std::sync::Arc::new(sinex_source_core::capture::CaptureStop::new(secs(
-        live.seconds,
-    )));
+    let stop = std::sync::Arc::new(sinex_source_core::capture::CaptureStop::new(
+        sinex_model::Timestamp::now,
+        secs(live.seconds),
+    ));
     let task_stop = stop.clone();
     let context = resolved(
         live.sources.as_deref(),
@@ -444,6 +445,7 @@ async fn produce(
     }
     let store = Store::open(&run.store).map_err(|e| format!("content store: {e}"))?;
     let connection = live::Connection {
+        clock: sinex_model::Timestamp::now,
         url: run.nats.clone(),
         password_file: run.nats_password_file.clone(),
         subjects: sinex_protocol::Subjects::new(run.subject_root.clone()),

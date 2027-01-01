@@ -29,7 +29,7 @@ fn material_bytes(m: &NewMaterial) -> Vec<u8> {
 /// Polls `d` once, taking its material's rows (if any) and moving the cursor
 /// past them.
 fn poll_rows(d: &SqliteRows, cursor: &mut Value, state: &mut RowState) -> Vec<Value> {
-    let a = d.poll(cursor, state).unwrap();
+    let a = d.poll(sinex_model::Timestamp::now, cursor, state).unwrap();
     match &a.material {
         Some(m) => {
             let rows = lines(&a);

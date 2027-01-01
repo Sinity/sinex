@@ -454,12 +454,16 @@ impl sinex_source_core::binding::Reader for LibraryReader {
         Ok(0)
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
+    fn poll(
+        &mut self,
+        clock: sinex_source_core::Clock,
+        cursor: &Value,
+    ) -> Result<Acquired, DriverError> {
         self.committed(cursor)?;
         if let Some(held) = &self.held {
             return held.acquired(cursor);
         }
-        let acquired = self.scan.poll(cursor, &mut self.state)?;
+        let acquired = self.scan.poll(clock, cursor, &mut self.state)?;
         if acquired.material.is_none() {
             return Ok(acquired);
         }
@@ -669,7 +673,7 @@ impl LibraryScan {
     }
 
     /// Walk the root and queue what changed; note what is missing.
-    fn walk(&self, state: &mut ScanState) {
+    fn walk(&self, clock: sinex_source_core::Clock, state: &mut ScanState) {
         let mut unreadable = BTreeMap::new();
         let mut found = self.inventory(&state.inputs, &mut unreadable);
         // Sidecars (`a.jpg.json`, `a.jpg.txt`, `a.json`) describe the file
@@ -711,7 +715,7 @@ impl LibraryScan {
         }
         for (path, (size, mtime, dev, ino)) in found {
             if self.metadata_only(&path) {
-                match state.inputs.facts(&self.root.join(&path)) {
+                match state.inputs.facts(clock, &self.root.join(&path)) {
                     Ok(mut facts) => {
                         let changed = state
                             .files
@@ -845,7 +849,12 @@ impl LibraryScan {
     }
 
     /// One poll: continue the current walk's queue, or start a new walk.
-    pub fn poll(&self, cursor: &Value, state: &mut ScanState) -> Result<Acquired, DriverError> {
+    pub fn poll(
+        &self,
+        clock: sinex_source_core::Clock,
+        cursor: &Value,
+        state: &mut ScanState,
+    ) -> Result<Acquired, DriverError> {
         let previous: ScanCursor = if cursor.is_null() {
             ScanCursor::default()
         } else {
@@ -856,7 +865,7 @@ impl LibraryScan {
         let selected = self.only.as_ref().map(|only| self.root.join(only));
         let mut facts = match state
             .inputs
-            .facts(selected.as_deref().unwrap_or(&self.root))
+            .facts(clock, selected.as_deref().unwrap_or(&self.root))
         {
             Ok(f) => f,
             Err(e) => {
@@ -869,7 +878,7 @@ impl LibraryScan {
                             "{}: {e}",
                             selected.as_deref().unwrap_or(&self.root).display()
                         )),
-                        observed_at: Some(Timestamp::now()),
+                        observed_at: Some(clock()),
                         ..Default::default()
                     },
                     revision: RevisionChange::Same,
@@ -879,9 +888,9 @@ impl LibraryScan {
             }
         };
         if !state.walk_pending {
-            self.walk(state);
+            self.walk(clock, state);
         }
-        let now = Timestamp::now();
+        let now = clock();
         let id = MaterialId::new();
         let root = self.root.display().to_string();
         let mut lines: Vec<u8> = Vec::new();
@@ -919,7 +928,7 @@ impl LibraryScan {
             }
             let before = state.files.get(&relative).cloned();
             if self.metadata_only(&relative) {
-                match state.inputs.facts(&full) {
+                match state.inputs.facts(clock, &full) {
                     Ok(facts) => {
                         let item_key =
                             before
@@ -1320,7 +1329,7 @@ impl FileSystems {
         let st_dev = metadata.dev();
         let system = match self.0.get(&st_dev) {
             Some(system) => Some(*system),
-            None => match inputs.facts(&root.join(relative)) {
+            None => match inputs.revision(&root.join(relative)) {
                 Ok(facts) => facts.device,
                 Err(error) => {
                     eprintln!(

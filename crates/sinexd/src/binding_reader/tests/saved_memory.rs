@@ -54,7 +54,11 @@ impl Reader for Restoring {
         Ok(())
     }
 
-    fn poll(&mut self, _: &Value) -> std::result::Result<drivers::Acquired, DriverError> {
+    fn poll(
+        &mut self,
+        _clock: sinex_source_core::Clock,
+        _: &Value,
+    ) -> std::result::Result<drivers::Acquired, DriverError> {
         unreachable!()
     }
 }

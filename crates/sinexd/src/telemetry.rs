@@ -250,8 +250,9 @@ pub(crate) async fn run(
         // Without them the estimate waits for enough new samples.
         Err(error) => eprintln!("sinexd: stored free-space samples: {error}"),
     }
-    let mut writer = SpoolWriter::open_unwatched(&spool, Rotation::default())
-        .map_err(|e| crate::Error::file(&spool, e))?;
+    let mut writer =
+        SpoolWriter::open_unwatched(sinex_model::Timestamp::now, &spool, Rotation::default())
+            .map_err(|e| crate::Error::file(&spool, e))?;
     // Nothing samples while the daemon is down. Returning ends the watch.
     writer
         .watching()

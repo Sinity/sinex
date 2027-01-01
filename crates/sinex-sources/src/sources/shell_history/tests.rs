@@ -85,7 +85,12 @@ impl History {
         loop {
             let read = self
                 .driver
-                .poll_in_parts(&self.cursor, &mut self.state, window)
+                .poll_in_parts(
+                    sinex_model::Timestamp::now,
+                    &self.cursor,
+                    &mut self.state,
+                    window,
+                )
                 .unwrap();
             let Some(material) = read.material else {
                 self.cursor = read.cursor_without_material;

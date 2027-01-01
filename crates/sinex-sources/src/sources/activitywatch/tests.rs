@@ -160,7 +160,9 @@ fn the_driver_reads_the_join_and_sees_heartbeat_growth() {
     .unwrap();
     let d = driver(path.clone(), "h".into());
     let mut state = RowState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d
+        .poll(sinex_model::Timestamp::now, &Value::Null, &mut state)
+        .unwrap();
     let m = first.material.as_ref().unwrap();
     let read_row = |material: &sinex_source_core::drivers::NewMaterial| -> Map<String, Value> {
         use std::os::unix::fs::FileExt;
@@ -181,7 +183,9 @@ fn the_driver_reads_the_join_and_sees_heartbeat_growth() {
         now + 5_000_000_000
     ))
     .unwrap();
-    let next = d.poll(&cursor, &mut state).unwrap();
+    let next = d
+        .poll(sinex_model::Timestamp::now, &cursor, &mut state)
+        .unwrap();
     let grown = next.material.unwrap();
     assert_ne!(grown.id, m.id, "the completed snapshot was confirmed");
     assert_eq!(grown.records.len(), 1, "the grown row is read again");

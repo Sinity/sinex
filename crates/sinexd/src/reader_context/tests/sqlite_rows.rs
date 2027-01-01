@@ -38,7 +38,9 @@ async fn sqlite_rows_keep_failed_and_partial_snapshots_until_writer_commits(
     let mut reader = binding::rows(atuin::driver(path, "synthetic".into()))
         .into_polled()
         .unwrap();
-    let acquired = reader.poll(&Value::Null).unwrap();
+    let acquired = reader
+        .poll(sinex_model::Timestamp::now, &Value::Null)
+        .unwrap();
     let id = acquired.material.as_ref().unwrap().id;
     assert!(
         drivers::prepare(
@@ -61,7 +63,9 @@ async fn sqlite_rows_keep_failed_and_partial_snapshots_until_writer_commits(
     sqlite
         .execute_batch("UPDATE history SET command='changed' WHERE id='b'")
         .unwrap();
-    let acquired = reader.poll(&Value::Null).unwrap();
+    let acquired = reader
+        .poll(sinex_model::Timestamp::now, &Value::Null)
+        .unwrap();
     assert_eq!(acquired.material.as_ref().unwrap().id, id);
     let prepared = drivers::prepare(
         &source,
@@ -107,7 +111,7 @@ async fn sqlite_rows_keep_failed_and_partial_snapshots_until_writer_commits(
         .unwrap()
         .unwrap();
     assert_ne!(cursor, final_cursor);
-    let acquired = reader.poll(&cursor).unwrap();
+    let acquired = reader.poll(sinex_model::Timestamp::now, &cursor).unwrap();
     assert_eq!(acquired.material.as_ref().unwrap().id, id);
     assert_eq!(acquired.material.as_ref().unwrap().records.len(), 1);
     let prepared = drivers::prepare(
@@ -141,7 +145,7 @@ async fn sqlite_rows_keep_failed_and_partial_snapshots_until_writer_commits(
         .unwrap()
         .unwrap();
     assert_eq!(cursor, final_cursor);
-    let next = reader.poll(&cursor).unwrap();
+    let next = reader.poll(sinex_model::Timestamp::now, &cursor).unwrap();
     assert_ne!(next.material.as_ref().unwrap().id, id);
     let prepared = drivers::prepare(
         &source,

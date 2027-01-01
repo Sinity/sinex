@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn files() -> (tempfile::TempDir, CredentialFiles) {
     let dir = tempfile::tempdir().unwrap();
@@ -18,12 +18,6 @@ fn files() -> (tempfile::TempDir, CredentialFiles) {
     (dir, files)
 }
 
-struct FakeClock(AtomicU64);
-impl Clock for FakeClock {
-    fn now(&self) -> SystemTime {
-        SystemTime::UNIX_EPOCH + Duration::from_secs(self.0.load(Ordering::SeqCst))
-    }
-}
 struct FakeExchange(AtomicUsize);
 impl Exchange for FakeExchange {
     fn exchange(&self, _: &Credentials) -> Result<Token, Error> {
@@ -40,14 +34,12 @@ impl Exchange for FakeExchange {
 #[test]
 fn fresh_reuse_stale_refresh_and_invalidation() {
     let (_dir, files) = files();
-    let provider = TokenProvider::new(
-        files,
-        FakeExchange(AtomicUsize::new(0)),
-        FakeClock(AtomicU64::new(0)),
-    );
+    let mut provider = TokenProvider::new(files, FakeExchange(AtomicUsize::new(0)), || {
+        sinex_model::Timestamp::from_unix_secs(0).unwrap()
+    });
     assert_eq!(provider.bearer().unwrap(), "access-secret-0");
     assert_eq!(provider.bearer().unwrap(), "access-secret-0");
-    provider.clock.0.store(31, Ordering::SeqCst);
+    provider.clock = || sinex_model::Timestamp::from_unix_secs(31).unwrap();
     assert_eq!(provider.bearer().unwrap(), "access-secret-1");
     provider.invalidate();
     assert_eq!(provider.bearer().unwrap(), "access-secret-2");
@@ -171,7 +163,7 @@ impl Exchange for NarrowExchange {
 #[test]
 fn narrow_scope_is_refused_and_authorization_requests_full_scope() {
     let (_dir, files) = files();
-    let provider = TokenProvider::new(files, NarrowExchange, SystemClock);
+    let provider = TokenProvider::new(files, NarrowExchange, sinex_model::Timestamp::now);
     assert_eq!(provider.bearer().unwrap_err(), Error::InvalidResponse(None));
     let url = authorization_url("client &id", "http://localhost/callback", "state+value");
     assert!(url.contains("client_id=client%20%26id"));

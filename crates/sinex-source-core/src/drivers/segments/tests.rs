@@ -1,5 +1,6 @@
 use super::*;
 use crate::drivers::NewMaterial;
+use crate::test_support::NOW;
 use std::time::Duration;
 
 fn header(capture: &str) -> Vec<u8> {
@@ -45,17 +46,17 @@ fn closing_a_binary_stream_releases_a_short_pending_tail() {
     writer.append(1, &packet(1)).unwrap();
     writer.sync().unwrap();
     let first = reader
-        .poll_live(&Value::Null, at)
+        .poll_live(NOW, &Value::Null, at)
         .unwrap()
         .continue_value()
         .unwrap();
     let cursor = admitted(first.material.as_ref().unwrap());
     writer.append(2, &packet(2)).unwrap();
     writer.sync().unwrap();
-    assert!(reader.poll_live(&cursor, at).unwrap().is_break());
+    assert!(reader.poll_live(NOW, &cursor, at).unwrap().is_break());
     writer.close().unwrap();
     let last = reader
-        .poll_live(&cursor, at)
+        .poll_live(NOW, &cursor, at)
         .unwrap()
         .continue_value()
         .unwrap();
@@ -83,12 +84,12 @@ fn rotation_preserves_capture_and_acknowledgment_releases_only_unpinned_predeces
     assert_eq!(segments(root).unwrap(), [0, 1]);
     assert!(root.join(marker(1)).exists());
     let mut reader = reader(root);
-    let first = reader.poll(&Value::Null).unwrap().material.unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap().material.unwrap();
     assert!(reader.has_more());
     assert_eq!(body(&first), [header("a"), a].concat());
     let cursor = admitted(&first);
     assert_eq!(reader.committed(&cursor).unwrap(), 0);
-    let second = reader.poll(&cursor).unwrap().material.unwrap();
+    let second = reader.poll(NOW, &cursor).unwrap().material.unwrap();
     assert_eq!(second.previous_part, Some(first.id));
     assert_eq!(second.part_index, 1);
     assert_eq!(body(&second), [header("a"), b].concat());
@@ -119,14 +120,18 @@ fn deployed_state_samples_continue_a_binary_capture() {
     ]
     .concat();
     std::fs::write(dir.path().join("000000000005.pcapng"), &bytes).unwrap();
-    let material = reader(dir.path()).poll(&cursor).unwrap().material.unwrap();
+    let material = reader(dir.path())
+        .poll(NOW, &cursor)
+        .unwrap()
+        .material
+        .unwrap();
     assert_eq!(material.part_index, 9);
     assert_eq!(json!(material.previous_part), cursor["material"]);
     assert_eq!(material.manifest.previous_through, Some(112));
     assert_eq!(body(&material), bytes);
     assert!(
         reader(dir.path())
-            .poll(&admitted(&material))
+            .poll(NOW, &admitted(&material))
             .unwrap()
             .material
             .is_none()
@@ -144,11 +149,15 @@ fn a_restored_segment_is_read_on_from_the_cursor() {
     let packet = |n: u8| pcapng::packet(0, n.into(), n.into(), &[n; 20], "{}").unwrap();
     writer.append(1, &packet(1)).unwrap();
     writer.sync().unwrap();
-    let first = reader(&spool).poll(&Value::Null).unwrap().material.unwrap();
+    let first = reader(&spool)
+        .poll(NOW, &Value::Null)
+        .unwrap()
+        .material
+        .unwrap();
     writer.append(2, &packet(2)).unwrap();
     writer.sync().unwrap();
     std::fs::copy(spool.join(name(0)), restored.join(name(0))).unwrap();
-    let next = reader(&restored).poll(&admitted(&first)).unwrap();
+    let next = reader(&restored).poll(NOW, &admitted(&first)).unwrap();
     let next = next.material.unwrap();
     assert_eq!(body(&next), packet(2));
     assert_eq!(next.previous_part, Some(first.id));
@@ -164,10 +173,10 @@ fn active_tail_waits_and_interruption_preserves_every_byte_before_reconnect() {
     let tail = &packet[..11];
     writer.file.write_all(tail).unwrap();
     let mut reader = reader(root);
-    let first = reader.poll(&Value::Null).unwrap().material.unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap().material.unwrap();
     assert_eq!(body(&first), [header("a"), packet.clone()].concat());
     let cursor = admitted(&first);
-    assert!(reader.poll(&cursor).unwrap().material.is_none());
+    assert!(reader.poll(NOW, &cursor).unwrap().material.is_none());
     assert_eq!(
         spool_health::Spool::Pcapng
             .backlog(root, &cursor)
@@ -177,11 +186,15 @@ fn active_tail_waits_and_interruption_preserves_every_byte_before_reconnect() {
     );
     drop(writer);
     let next = SegmentWriter::open(root, Rotation::default(), header("b"), false).unwrap();
-    let partial = reader.poll(&cursor).unwrap().material.unwrap();
+    let partial = reader.poll(NOW, &cursor).unwrap().material.unwrap();
     assert_eq!(body(&partial), tail);
     assert!(pcapng::decode(&body(&partial), true).is_err());
     assert_eq!(partial.previous_part, Some(first.id));
-    let restarted = reader.poll(&admitted(&partial)).unwrap().material.unwrap();
+    let restarted = reader
+        .poll(NOW, &admitted(&partial))
+        .unwrap()
+        .material
+        .unwrap();
     assert_eq!(restarted.previous_part, None);
     assert_eq!(restarted.part_index, 0);
     assert_eq!(restarted.manifest.detail("section")["capture_uuid"], "b");
@@ -195,9 +208,13 @@ fn partial_acknowledgment_resumes_at_exact_range_before_later_appends() {
     let mut writer = SegmentWriter::open(root, Rotation::default(), header("a"), false).unwrap();
     let packet = pcapng::packet(0, 1, 1, b"payload", "{}").unwrap();
     writer.append(1, &packet).unwrap();
-    let first = reader(root).poll(&Value::Null).unwrap().material.unwrap();
+    let first = reader(root)
+        .poll(NOW, &Value::Null)
+        .unwrap()
+        .material
+        .unwrap();
     let cursor = (first.cursor_at)(header("a").len()).unwrap();
-    let resumed = reader(root).poll(&cursor).unwrap().material.unwrap();
+    let resumed = reader(root).poll(NOW, &cursor).unwrap().material.unwrap();
     assert_eq!(resumed.previous_part, Some(first.id));
     assert_eq!(
         resumed.manifest.previous_through,
@@ -209,7 +226,7 @@ fn partial_acknowledgment_resumes_at_exact_range_before_later_appends() {
     writer.append(2, &second).unwrap();
     writer.close().unwrap();
     let newest = reader(root)
-        .poll(&admitted(&resumed))
+        .poll(NOW, &admitted(&resumed))
         .unwrap()
         .material
         .unwrap();
@@ -226,12 +243,13 @@ fn recovery_clears_the_outage_only_after_its_statistics_record() {
     live_stream::mark_unable(root, at, live_stream::Outage::Disconnected, "offline").unwrap();
     assert!(
         writer
-            .resume_gap(at, |_| Err(io::Error::other("encode")), "stream")
+            .resume_gap(NOW, at, |_| Err(io::Error::other("encode")), "stream")
             .is_err()
     );
     assert!(live_stream::stored_unable(root).unwrap().is_some());
     writer
         .resume_gap(
+            NOW,
             at,
             |gap| {
                 assert_eq!(gap.reason, "disconnected");
@@ -247,7 +265,11 @@ fn recovery_clears_the_outage_only_after_its_statistics_record() {
     let running = live_stream::stored_unable(root).unwrap().unwrap();
     assert_eq!(running.outage, live_stream::Outage::Interrupted);
     assert_eq!(running.since, at);
-    let material = reader(root).poll(&Value::Null).unwrap().material.unwrap();
+    let material = reader(root)
+        .poll(NOW, &Value::Null)
+        .unwrap()
+        .material
+        .unwrap();
     let (start, end) = *material.records.last().unwrap();
     assert!(matches!(
         pcapng::decode(&body(&material)[start..end], true).unwrap(),
@@ -294,22 +316,26 @@ fn staged_pcapng_checks_each_read_and_never_owns_the_spool() {
     let mut staged = reader(&spool);
     let grant = InputAccess::within(vec![spool.clone()]);
     staged.stage_from(grant.clone()).unwrap();
-    let unavailable = staged.poll(&Value::Null).unwrap();
+    let unavailable = staged.poll(NOW, &Value::Null).unwrap();
     assert!(unavailable.observation.unavailable.is_some());
     assert!(unavailable.material.is_none());
     assert_eq!(unavailable.cursor_without_material, Value::Null);
     std::fs::remove_file(spool.join(name(0))).unwrap();
     std::fs::write(spool.join(name(0)), header("a")).unwrap();
-    let first = staged.poll(&Value::Null).unwrap().material.unwrap();
+    let first = staged.poll(NOW, &Value::Null).unwrap().material.unwrap();
     std::os::unix::fs::symlink(&outside, spool.join(marker(1))).unwrap();
-    assert!(staged.poll(&admitted(&first)).is_err());
+    assert!(staged.poll(NOW, &admitted(&first)).is_err());
     std::fs::remove_file(spool.join(marker(1))).unwrap();
-    let second = staged.poll(&admitted(&first)).unwrap().material.unwrap();
+    let second = staged
+        .poll(NOW, &admitted(&first))
+        .unwrap()
+        .material
+        .unwrap();
     let cursor = admitted(&second);
     assert_eq!(staged.committed(&cursor).unwrap(), 0);
     staged.stage_from(InputAccess::Local).unwrap();
     assert_eq!(staged.committed(&cursor).unwrap(), 0);
     assert_eq!(segments(&spool).unwrap(), [0, 1]);
     staged.stage_from(InputAccess::within(Vec::new())).unwrap();
-    assert!(staged.poll(&cursor).is_err());
+    assert!(staged.poll(NOW, &cursor).is_err());
 }

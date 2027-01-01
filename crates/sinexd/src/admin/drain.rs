@@ -90,7 +90,7 @@ impl Args {
             return Err(not_lines());
         }
         let read = format.reader.ok_or_else(not_lines)?;
-        let driver = read(&binding)
+        let driver = read(sinex_model::Timestamp::now, &binding)
             .and_then(Reading::into_polled)
             .map_err(Error::bad_value)?;
         if driver.spool() != Some(Spool::Lines) {

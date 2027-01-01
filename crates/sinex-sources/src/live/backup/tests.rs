@@ -167,7 +167,12 @@ fn backup_keeps_closed_torn_bytes_and_the_complete_prefix_of_an_open_stream() {
     let at = sinex_model::Timestamp::from_unix_secs(123).unwrap();
     let mut expected = Vec::new();
     for i in 0..2 {
-        let mut writer = SpoolWriter::open_unwatched(spool.path(), Default::default()).unwrap();
+        let mut writer = SpoolWriter::open_unwatched(
+            sinex_model::Timestamp::now,
+            spool.path(),
+            Default::default(),
+        )
+        .unwrap();
         writer.append(at, b"record\n").unwrap();
         writer.sync().unwrap();
         let path = spool.path().join(format!("{i:012}.stream"));

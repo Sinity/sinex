@@ -843,7 +843,9 @@ fn clipboard_spool(dir: &Dir, name: &str, texts: &[&str]) -> PathBuf {
     use sinex_source_core::drivers::live_stream;
     use sinex_sources::sources::clipboard;
     let spool = dir.path().join(name);
-    let mut writer = live_stream::SpoolWriter::open(&spool, Default::default()).unwrap();
+    let mut writer =
+        live_stream::SpoolWriter::open(sinex_model::Timestamp::now, &spool, Default::default())
+            .unwrap();
     for (i, text) in texts.iter().enumerate() {
         let line = clipboard::frame("clipboard", &["text/plain".into()], text.as_bytes());
         let received = sinex_model::Timestamp::from_unix_secs(1_600_000_000 + i as i64).unwrap();
@@ -1369,7 +1371,9 @@ async fn telemetry_samples_use_admission_replay_and_the_event_queries() {
     let zsh = dir.file("zsh", small_zsh().as_bytes());
     t.stage(Some(&zsh), None);
     let spool = dir.path().join("telemetry");
-    let mut writer = live_stream::SpoolWriter::open(&spool, Default::default()).unwrap();
+    let mut writer =
+        live_stream::SpoolWriter::open(sinex_model::Timestamp::now, &spool, Default::default())
+            .unwrap();
     let mut samples = Vec::new();
     let sampled_start = sinex_model::Timestamp::now().unix_ns() - 3_000_000_000;
     for (i, component) in ["writer", "publisher", "search index"].iter().enumerate() {

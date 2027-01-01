@@ -3,6 +3,7 @@ use serde_json::Value;
 use sinex_model::{ReadingOrder, RecordOutcome};
 use sinex_source_core::DeclaredSource;
 use sinex_source_core::drivers::dir_snapshot::DirState;
+use sinex_source_core::test_support::NOW;
 use sinex_source_core::{DrainInput, Limits, drain};
 use std::path::Path;
 pub(super) fn parse(acquired: &sinex_source_core::Acquired) -> Vec<sinex_model::Event> {
@@ -41,7 +42,9 @@ fn binary_empty_and_large_documents_replay_after_originals_are_gone() {
     std::fs::write(root.join("note.md"), b"# Notes").unwrap();
     std::fs::write(root.join("z.whitespace"), b" \n\t").unwrap();
     let driver = driver(root.to_path_buf(), "example-host".into());
-    let acquired = driver.poll(&Value::Null, &mut DirState::default()).unwrap();
+    let acquired = driver
+        .poll(NOW, &Value::Null, &mut DirState::default())
+        .unwrap();
     let first = parse(&acquired);
     assert_eq!(first.len(), 5);
     assert_eq!(first[0].payload["media_type"], "application/octet-stream");
@@ -61,7 +64,7 @@ fn binary_empty_and_large_documents_replay_after_originals_are_gone() {
     );
     assert!(
         driver
-            .poll(&Value::Null, &mut DirState::default())
+            .poll(NOW, &Value::Null, &mut DirState::default())
             .unwrap()
             .observation
             .unavailable
@@ -75,25 +78,31 @@ fn unchanged_changed_removed_and_missing_roots_are_distinct() {
     let mut state = DirState::default();
     assert!(
         driver
-            .poll(&Value::Null, &mut state)
+            .poll(NOW, &Value::Null, &mut state)
             .unwrap()
             .material
             .is_none()
     );
     std::fs::write(temp.path().join("a.txt"), b"one").unwrap();
-    let first = driver.poll(&Value::Null, &mut state).unwrap();
+    let first = driver.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
     let cursor = (m.cursor_at)(m.records.last().unwrap().1).unwrap();
-    assert!(driver.poll(&cursor, &mut state).unwrap().material.is_none());
+    assert!(
+        driver
+            .poll(NOW, &cursor, &mut state)
+            .unwrap()
+            .material
+            .is_none()
+    );
     std::fs::write(temp.path().join("a.txt"), b"changed").unwrap();
-    let second = driver.poll(&cursor, &mut state).unwrap();
+    let second = driver.poll(NOW, &cursor, &mut state).unwrap();
     assert_ne!(parse(&first)[0].origin, parse(&second)[0].origin);
     assert!(parse(&first)[0].equivalence_key.is_none());
     assert!(parse(&second)[0].equivalence_key.is_none());
     let m = second.material.as_ref().unwrap();
     let cursor = (m.cursor_at)(m.records.last().unwrap().1).unwrap();
     std::fs::remove_file(temp.path().join("a.txt")).unwrap();
-    let removed = parse(&driver.poll(&cursor, &mut state).unwrap());
+    let removed = parse(&driver.poll(NOW, &cursor, &mut state).unwrap());
     assert_eq!(removed[0].record_state, sinex_model::RecordState::Removed);
     assert!(removed[0].payload["content"].is_null());
     assert!(removed[0].payload["media_type"].is_null());
@@ -110,10 +119,10 @@ fn reader_restart_rebuilds_file_facts_and_keeps_held_bytes() {
     else {
         panic!()
     };
-    let acquired = reader.poll(&Value::Null).unwrap();
+    let acquired = reader.poll(NOW, &Value::Null).unwrap();
     let id = acquired.material.as_ref().unwrap().id;
     std::fs::write(temp.path().join("a.txt"), b"changed since reading").unwrap();
-    let retry = reader.poll(&Value::Null).unwrap();
+    let retry = reader.poll(NOW, &Value::Null).unwrap();
     assert_eq!(retry.material.as_ref().unwrap().id, id);
     let first = parse(&retry);
     assert_eq!(first[0].payload["size"], 8);
@@ -157,7 +166,7 @@ fn reader_restart_rebuilds_file_facts_and_keeps_held_bytes() {
         )
         .unwrap();
     restarted.restored().unwrap();
-    let changed = restarted.poll(&progress.cursor).unwrap();
+    let changed = restarted.poll(NOW, &progress.cursor).unwrap();
     assert_eq!(parse(&changed)[0].payload["size"], 21);
 }
 
@@ -232,11 +241,11 @@ fn document_discovery_excludes_owned_subtrees_and_reports_symlink_roots() {
     let input = found.iter().find(|i| !i.bindings.is_empty()).unwrap();
     assert!(input.reason.as_ref().unwrap().contains("symbolic-link"));
     let sinex_source_core::Reading::Polled(mut reader) =
-        (FORMAT.reader.unwrap())(&input.bindings[0]).unwrap()
+        (FORMAT.reader.unwrap())(NOW, &input.bindings[0]).unwrap()
     else {
         panic!()
     };
-    let events = parse(&reader.poll(&Value::Null).unwrap());
+    let events = parse(&reader.poll(NOW, &Value::Null).unwrap());
     assert_eq!(events.len(), 2);
     assert!(events.iter().any(|e| e.payload["path"] == ".hidden.md"));
 }
@@ -253,7 +262,7 @@ fn raw_byte_document_names_stay_distinct_from_utf8() {
     std::fs::write(temp.path().join("file-%FF.bin"), b"utf8").unwrap();
     let events = parse(
         &driver(temp.path().into(), "example".into())
-            .poll(&Value::Null, &mut DirState::default())
+            .poll(NOW, &Value::Null, &mut DirState::default())
             .unwrap(),
     );
     assert_eq!(events.len(), 2);
@@ -277,7 +286,7 @@ fn typed_document_options_preserve_excluded_roots_and_refuse_json_strings() {
     let mut settings = sinex_source_core::Settings::new("host");
     settings.options = serde_json::json!({"excluded_roots": [root.path().join("notes")]});
     let binding = FORMAT.plan(root.path(), &settings).unwrap().remove(0);
-    assert!((FORMAT.reader.unwrap())(&binding).is_ok());
+    assert!((FORMAT.reader.unwrap())(NOW, &binding).is_ok());
     for options in [
         serde_json::json!("{}"),
         serde_json::json!({"excluded_roots": "notes"}),
@@ -314,7 +323,7 @@ fn located_media_is_recorded_without_bytes_and_other_files_keep_their_bytes() {
     std::fs::write(root.path().join("note.txt"), b"retained note").unwrap();
     let driver = located_driver(root.path().into());
     let mut state = DirState::default();
-    let first = driver.poll(&Value::Null, &mut state).unwrap();
+    let first = driver.poll(NOW, &Value::Null, &mut state).unwrap();
     let material = first.material.as_ref().unwrap();
     let listed = material
         .manifest
@@ -378,7 +387,7 @@ fn located_media_is_recorded_without_bytes_and_other_files_keep_their_bytes() {
     );
     assert!(
         driver
-            .poll(&accepted_cursor(&first), &mut state)
+            .poll(NOW, &accepted_cursor(&first), &mut state)
             .unwrap()
             .material
             .is_none()
@@ -402,7 +411,7 @@ fn located_sparse_media_hashes_the_logical_file_without_tar_extents() {
     expected[1 << 20..(1 << 20) + 4].copy_from_slice(b"tail");
 
     let acquired = located_driver(root.path().into())
-        .poll(&Value::Null, &mut DirState::default())
+        .poll(NOW, &Value::Null, &mut DirState::default())
         .unwrap();
     let listed = &acquired.material.as_ref().unwrap().manifest.members[0];
     assert_eq!(listed.length, 0);
@@ -418,14 +427,16 @@ fn a_moved_located_file_keeps_its_hash_and_records_the_old_path_removed() {
     std::fs::write(root.path().join("before.mp4"), media_fixture()).unwrap();
     let driver = located_driver(root.path().into());
     let mut state = DirState::default();
-    let first = driver.poll(&Value::Null, &mut state).unwrap();
+    let first = driver.poll(NOW, &Value::Null, &mut state).unwrap();
     let original = parse(&first).remove(0);
     std::fs::rename(
         root.path().join("before.mp4"),
         root.path().join("after.mp4"),
     )
     .unwrap();
-    let moved = driver.poll(&accepted_cursor(&first), &mut state).unwrap();
+    let moved = driver
+        .poll(NOW, &accepted_cursor(&first), &mut state)
+        .unwrap();
     let events = parse(&moved);
     let present = events
         .iter()
@@ -452,10 +463,12 @@ fn located_record_hash_follows_content_even_at_the_same_path_and_size() {
     std::fs::write(&path, &bytes).unwrap();
     let driver = located_driver(root.path().into());
     let mut state = DirState::default();
-    let first = driver.poll(&Value::Null, &mut state).unwrap();
+    let first = driver.poll(NOW, &Value::Null, &mut state).unwrap();
     bytes[8192] ^= 0xff;
     std::fs::write(&path, &bytes).unwrap();
-    let changed = driver.poll(&accepted_cursor(&first), &mut state).unwrap();
+    let changed = driver
+        .poll(NOW, &accepted_cursor(&first), &mut state)
+        .unwrap();
     let old = parse(&first).remove(0);
     let new = parse(&changed).remove(0);
     assert_eq!(old.payload["size"], new.payload["size"]);
@@ -503,11 +516,11 @@ fn nested_downloads_keep_exact_members_out_of_the_parent_bundle() {
             .first()
             .unwrap();
         let sinex_source_core::Reading::Polled(mut reader) =
-            (FORMAT.reader.unwrap())(binding).unwrap()
+            (FORMAT.reader.unwrap())(NOW, binding).unwrap()
         else {
             panic!()
         };
-        reader.poll(&Value::Null).unwrap()
+        reader.poll(NOW, &Value::Null).unwrap()
     };
     let outer = capture(&parent);
     let events = parse(&outer);
@@ -652,7 +665,7 @@ fn sparse_document_reads_bounded_packed_ranges_and_hashes_logical_bytes() {
         .unwrap()
         .finalize();
     let capture = driver(root.path().into(), "fixture".into())
-        .poll(&Value::Null, &mut DirState::default())
+        .poll(NOW, &Value::Null, &mut DirState::default())
         .unwrap();
     std::fs::remove_file(path).unwrap();
     let material = capture.material.as_ref().unwrap();

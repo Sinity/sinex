@@ -1,4 +1,5 @@
 use super::*;
+use sinex_model::Timestamp;
 use sinex_source_core::RecordContext;
 
 fn parse(path: &str, body: &[u8], boot_ns: i64) -> ResourceCounter {
@@ -69,7 +70,8 @@ fn restart_keeps_raw_records_and_reports_a_known_interruption() {
     let collector = || Collector {
         root: root.path(),
         boot_id: "boot".into(),
-        writer: SpoolWriter::open(&spool, Rotation::default()).unwrap(),
+        writer: SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default())
+            .unwrap(),
         count: 0,
     };
     for dir in [
@@ -99,7 +101,7 @@ fn restart_keeps_raw_records_and_reports_a_known_interruption() {
         |_, _, _| Err("fixture read failure".into()),
         &binding,
         &sinex_source_core::discovery::DiscoveryContext::default(),
-        &sinex_source_core::capture::CaptureStop::new(None),
+        &sinex_source_core::capture::CaptureStop::new(sinex_model::Timestamp::now, None),
     )
     .unwrap_err();
     assert_eq!(failure, "fixture read failure");
@@ -156,7 +158,8 @@ fn unavailable_subtrees_and_non_unicode_group_names_leave_other_scopes_readable(
     let mut collector = Collector {
         root: root.path(),
         boot_id: "b".into(),
-        writer: SpoolWriter::open(&spool, Rotation::default()).unwrap(),
+        writer: SpoolWriter::open(sinex_model::Timestamp::now, &spool, Rotation::default())
+            .unwrap(),
         count: 0,
     };
     collector.collect().unwrap();

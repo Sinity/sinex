@@ -14,6 +14,7 @@ pub struct CaptureStop {
 }
 
 struct CaptureStatus {
+    clock: crate::Clock,
     inner: Mutex<Inner>,
     changed: Condvar,
 }
@@ -51,8 +52,9 @@ impl Drop for WokenReader {
 }
 
 impl CaptureStop {
-    pub fn new(duration: Option<Duration>) -> Self {
+    pub fn new(clock: crate::Clock, duration: Option<Duration>) -> Self {
         let state = Arc::new(CaptureStatus {
+            clock,
             inner: Mutex::new(Inner::default()),
             changed: Condvar::new(),
         });
@@ -65,6 +67,15 @@ impl CaptureStop {
             })
         });
         Self { state, deadline }
+    }
+
+    /// The same clock records received bytes and the end of their coverage.
+    pub fn clock(&self) -> crate::Clock {
+        self.state.clock
+    }
+
+    pub fn now(&self) -> sinex_model::Timestamp {
+        (self.state.clock)()
     }
 
     pub fn stopped(&self) -> bool {
@@ -192,7 +203,7 @@ impl CaptureStatus {
                 return;
             }
             inner.stopped = true;
-            inner.stopped_at = Some(sinex_model::Timestamp::now());
+            inner.stopped_at = Some((self.clock)());
             self.changed.notify_all();
             (
                 inner

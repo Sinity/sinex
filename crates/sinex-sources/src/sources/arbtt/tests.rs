@@ -146,7 +146,7 @@ fn poll(
     let read = SPEC
         .framer
         .append_driver(path.to_owned(), "h".into())
-        .poll(cursor, state)
+        .poll(sinex_model::Timestamp::now, cursor, state)
         .unwrap();
     let Some(material) = read.material else {
         *cursor = read.cursor_without_material;

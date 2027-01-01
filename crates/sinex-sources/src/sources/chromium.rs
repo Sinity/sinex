@@ -329,15 +329,16 @@ impl WaitingVisits {
 /// Use the same confined, committed SQLite view, URL join and visit
 /// interpretation as the first full read.
 pub fn waiting_visits(
+    clock: sinex_source_core::Clock,
     history: PathBuf,
     settings: binding::Settings,
 ) -> Result<WaitingVisits, sinex_source_core::DriverError> {
     use sinex_source_core::DriverError;
     let input = binding::Binding::of(&VISITS, &history, settings);
-    let mut reader = (FORMAT.reader.expect("Chromium reads from a file"))(&input)
+    let mut reader = (FORMAT.reader.expect("Chromium reads from a file"))(clock, &input)
         .and_then(binding::Reading::into_polled)
         .map_err(DriverError::Read)?;
-    let acquired = reader.poll(&Value::Null)?;
+    let acquired = reader.poll(clock, &Value::Null)?;
     if let Some(reason) = acquired.observation.unavailable {
         return Err(DriverError::Read(reason));
     }

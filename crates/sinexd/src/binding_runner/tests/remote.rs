@@ -235,13 +235,17 @@ impl Host {
             .unwrap()
             .execute_batch("INSERT INTO visits VALUES (1,1,13370000000000000,0,1,0);")
             .unwrap();
-        SpoolWriter::open(self.path("telemetry"), Rotation::default())
-            .unwrap()
-            .append(
-                sinex_model::Timestamp::now(),
-                br#"{"component":"synthetic","measures":{"value":1.0}}"#,
-            )
-            .unwrap();
+        SpoolWriter::open(
+            sinex_model::Timestamp::now,
+            self.path("telemetry"),
+            Rotation::default(),
+        )
+        .unwrap()
+        .append(
+            sinex_model::Timestamp::now(),
+            br#"{"component":"synthetic","measures":{"value":1.0}}"#,
+        )
+        .unwrap();
     }
 
     fn start(
@@ -455,7 +459,11 @@ impl Reader for Scripted {
         None
     }
 
-    fn poll(&mut self, _: &Value) -> Result<Acquired, DriverError> {
+    fn poll(
+        &mut self,
+        _clock: sinex_source_core::Clock,
+        _: &Value,
+    ) -> Result<Acquired, DriverError> {
         self.polls.fetch_add(1, Ordering::SeqCst);
         self.gate.wait();
         Err(DriverError::Read("synthetic poll finished".into()))
@@ -721,7 +729,11 @@ async fn current_local_readers_get_another_turn_during_a_long_history_walk(
                 ..Default::default()
             })
         }
-        fn poll(&mut self, _: &Value) -> Result<Acquired, DriverError> {
+        fn poll(
+            &mut self,
+            _clock: sinex_source_core::Clock,
+            _: &Value,
+        ) -> Result<Acquired, DriverError> {
             let mut seen = self.seen.lock().unwrap();
             seen.push(self.number);
             if seen.len() == 6 {

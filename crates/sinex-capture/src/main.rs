@@ -84,6 +84,7 @@ async fn run(
     let positions = cli.state.join("positions");
     let store = Store::open(&cli.store).map_err(|e| format!("content store: {e}"))?;
     let connection = live::Connection {
+        clock: sinex_model::Timestamp::now,
         url: cli.nats.clone(),
         password_file: cli.nats_password_file.clone(),
         subjects: sinex_protocol::Subjects::new(cli.subject_root.clone()),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::NOW;
 use std::io::{BufRead, BufReader};
 use std::process::Stdio;
 
@@ -27,7 +28,7 @@ fn absent(pid: u32) -> bool {
 #[devkit::test]
 fn deadline_interrupts_and_reaps_an_owned_child() {
     // Long enough that a loaded host still spawns the child before it.
-    let stop = CaptureStop::new(Some(Duration::from_secs(2)));
+    let stop = CaptureStop::new(NOW, Some(Duration::from_secs(2)));
     let mut child = shell(&stop, "echo $$; exec sleep 30");
     let pid = pid(&mut child);
     child.wait().unwrap();
@@ -38,7 +39,7 @@ fn deadline_interrupts_and_reaps_an_owned_child() {
 
 #[devkit::test]
 fn child_drop_reaps_after_error_or_panic_without_waiting_for_a_deadline() {
-    let stop = CaptureStop::new(None);
+    let stop = CaptureStop::new(NOW, None);
     let mut pid_seen = 0;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut child = shell(&stop, "echo $$; exec sleep 30");
@@ -51,7 +52,7 @@ fn child_drop_reaps_after_error_or_panic_without_waiting_for_a_deadline() {
 
 #[devkit::test]
 fn stop_escalates_when_the_capture_ignores_interrupts() {
-    let stop = CaptureStop::new(None);
+    let stop = CaptureStop::new(NOW, None);
     let mut child = shell(&stop, "trap '' INT; echo $$; exec sleep 30");
     let pid = pid(&mut child);
     let start = Instant::now();
@@ -63,7 +64,7 @@ fn stop_escalates_when_the_capture_ignores_interrupts() {
 
 #[devkit::test]
 fn dropping_control_stops_a_still_owned_process_and_drops_the_timer() {
-    let stop = CaptureStop::new(Some(Duration::from_secs(30)));
+    let stop = CaptureStop::new(NOW, Some(Duration::from_secs(30)));
     let mut child = shell(&stop, "echo $$; exec sleep 30");
     let pid = pid(&mut child);
     let start = Instant::now();
@@ -77,7 +78,7 @@ fn dropping_control_stops_a_still_owned_process_and_drops_the_timer() {
 fn a_blocked_socket_is_woken_and_keeps_queued_bytes() {
     use std::io::{Read, Write};
     let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
-    let stop = CaptureStop::new(None);
+    let stop = CaptureStop::new(NOW, None);
     let _woken_by_stop = stop.shutdown_on_stop(&reader).unwrap();
     writer.write_all(b"queued exact bytes").unwrap();
     stop.stop();
@@ -90,7 +91,7 @@ fn a_blocked_socket_is_woken_and_keeps_queued_bytes() {
 fn a_leader_exit_reaps_descendants_and_stops_later_output_before_returning() {
     let dir = tempfile::tempdir().unwrap();
     let heartbeat = dir.path().join("heartbeat");
-    let stop = CaptureStop::new(None);
+    let stop = CaptureStop::new(NOW, None);
     let mut command = Command::new("sh");
     command
         .args([
@@ -114,7 +115,7 @@ fn a_leader_exit_reaps_descendants_and_stops_later_output_before_returning() {
 
 #[devkit::test]
 fn a_finished_socket_attempt_leaves_no_registration() {
-    let stop = CaptureStop::new(None);
+    let stop = CaptureStop::new(NOW, None);
     for _ in 0..3 {
         let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
         let attempt = stop.shutdown_on_stop(&reader).unwrap();

@@ -116,7 +116,7 @@ super::input_format! {
     discovery: DiscoverySpec::system(&[Location::new("input", "takeout")]),
     accepts: [Structure::ArchiveLayout(takeout_member)],
     plan: |input, settings, walk| {
-        let zoned = settings.clone().with_zone()?;
+        let zoned = settings.clone().with_zone(walk.local_zone.as_ref())?;
         let mut out = Vec::new();
         for file in walk.files(input, false, binding::any, &settings.inputs)? {
             out.push(Binding::of(&super::calendar::SPEC, &file, zoned.clone()));
@@ -128,9 +128,9 @@ super::input_format! {
         }
         Ok(out)
     },
-    reader: |b| {
+    reader: |b, clock| {
         if b.source == super::calendar::SPEC.name {
-            return (super::calendar::FORMAT.reader.expect("calendar reads"))(b);
+            return (super::calendar::FORMAT.reader.expect("calendar reads"))(clock, b);
         }
         driver(b).map(shared)
     },

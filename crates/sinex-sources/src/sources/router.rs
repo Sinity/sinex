@@ -458,7 +458,7 @@ input_format! {
         Location::new("input", "router"),
     ]),
     plan: |input, settings, walk| {
-        let settings = settings.clone().with_zone()?;
+        let settings = settings.clone().with_zone(walk.local_zone.as_ref())?;
         Ok(walk.files(input, true, |p| lane_of(p).is_some(),&settings.inputs)?
             .into_iter()
             .filter_map(|file| {

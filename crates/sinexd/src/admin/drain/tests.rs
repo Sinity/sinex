@@ -13,7 +13,8 @@ async fn drain_resumes_the_saved_binding_and_commits_the_empty_segment(
     let root = tempfile::tempdir().unwrap();
     let store = root.path().join("store");
     let spool = crate::telemetry::spool(&store);
-    let mut capture = SpoolWriter::open(&spool, Default::default()).unwrap();
+    let mut capture =
+        SpoolWriter::open(sinex_model::Timestamp::now, &spool, Default::default()).unwrap();
     let append = |capture: &mut SpoolWriter, component: &str| {
         let sample = serde_json::json!({"component":component, "measures":{"count":1}});
         capture

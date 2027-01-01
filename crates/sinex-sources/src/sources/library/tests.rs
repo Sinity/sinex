@@ -8,6 +8,7 @@ use sinex_model::event_types::library::{
 };
 use sinex_model::{RecordOutcome, RecordState};
 use sinex_source_core::drivers::Acquired;
+use sinex_source_core::test_support::NOW;
 use sinex_source_core::{DrainInput, Limits, drain};
 use sinex_source_core::{RecordShape, StatelessParser};
 use std::path::{Path, PathBuf};
@@ -86,7 +87,7 @@ fn sidecars_named_by_stem_are_not_items() {
     std::fs::write(root.join("pic.png.txt"), b"tag").unwrap();
     std::fs::write(root.join("notes.json"), b"{}").unwrap();
     let mut mem = ScanState::default();
-    let first = scan(&root).poll(&Value::Null, &mut mem).unwrap();
+    let first = scan(&root).poll(NOW, &Value::Null, &mut mem).unwrap();
     let mut paths: Vec<String> = read(&first, &sinex_source_core::Stateless(ScanParser))
         .into_iter()
         .map(|a| a.path.rsplit('/').next().unwrap().to_owned())
@@ -102,14 +103,14 @@ fn a_single_file_scan_reads_and_misses_nothing_else() {
     std::fs::write(root.join("one.png"), png(10, 10)).unwrap();
     std::fs::write(root.join("two.png"), png(20, 20)).unwrap();
     let mut mem = ScanState::default();
-    let all = scan(&root).poll(&Value::Null, &mut mem).unwrap();
+    let all = scan(&root).poll(NOW, &Value::Null, &mut mem).unwrap();
     assert_eq!(
         read(&all, &sinex_source_core::Stateless(ScanParser)).len(),
         2
     );
     assert!(
         scan(&root)
-            .poll(&Value::Null, &mut mem)
+            .poll(NOW, &Value::Null, &mut mem)
             .unwrap()
             .material
             .is_none()
@@ -122,7 +123,7 @@ fn a_single_file_scan_reads_and_misses_nothing_else() {
         ..scan(&root)
     };
     let seen = read(
-        &only.poll(&Value::Null, &mut mem).unwrap(),
+        &only.poll(NOW, &Value::Null, &mut mem).unwrap(),
         &sinex_source_core::Stateless(ScanParser),
     );
     assert_eq!(seen.len(), 1, "only the named file: {seen:?}");
@@ -141,7 +142,7 @@ fn scan_describes_stores_and_follows_renames_edits_and_removals() {
     let mut mem = ScanState::default();
     let parser = sinex_source_core::Stateless(ScanParser);
 
-    let first = s.poll(&Value::Null, &mut mem).unwrap();
+    let first = s.poll(NOW, &Value::Null, &mut mem).unwrap();
     let seen = read(&first, &parser);
     assert_eq!(seen.len(), 2);
     let one = seen.iter().find(|a| a.path.ends_with("one.png")).unwrap();
@@ -160,13 +161,13 @@ fn scan_describes_stores_and_follows_renames_edits_and_removals() {
     assert_eq!(other.media_type, "application/octet-stream");
 
     // Nothing changed: no material.
-    let again = s.poll(&Value::Null, &mut mem).unwrap();
+    let again = s.poll(NOW, &Value::Null, &mut mem).unwrap();
     assert!(again.material.is_none());
 
     // Rename one.png, edit two.bin in place, delete nothing else.
     std::fs::rename(root.join("a/one.png"), root.join("renamed.png")).unwrap();
     std::fs::write(root.join("two.bin"), b"\0\x01\x02 edited").unwrap();
-    let third = s.poll(&Value::Null, &mut mem).unwrap();
+    let third = s.poll(NOW, &Value::Null, &mut mem).unwrap();
     let seen = read(&third, &parser);
     let moved = seen
         .iter()
@@ -189,9 +190,14 @@ fn scan_describes_stores_and_follows_renames_edits_and_removals() {
     let gone_at = seen.iter().position(|a| a.vanished_at.is_some()).unwrap();
     assert!(moved_at < gone_at);
 
-    assert!(s.poll(&Value::Null, &mut mem).unwrap().material.is_none());
+    assert!(
+        s.poll(NOW, &Value::Null, &mut mem)
+            .unwrap()
+            .material
+            .is_none()
+    );
     std::fs::remove_file(root.join("renamed.png")).unwrap();
-    let fourth = s.poll(&Value::Null, &mut mem).unwrap();
+    let fourth = s.poll(NOW, &Value::Null, &mut mem).unwrap();
     let seen = read(&fourth, &parser);
     assert_eq!(seen.len(), 1);
     assert!(seen[0].vanished_at.is_some());
@@ -241,14 +247,14 @@ fn a_restarted_scan_keeps_item_keys_and_reads_only_changes() {
     std::fs::write(root.join("one.png"), png(10, 10)).unwrap();
     std::fs::write(root.join("two.png"), png(20, 20)).unwrap();
     let mut first = LibraryReader::new(scan(&root));
-    let a = first.poll(&Value::Null).unwrap();
+    let a = first.poll(NOW, &Value::Null).unwrap();
     let (part_a, cursor_a) = stored(&a);
     let memory = a.memory.as_ref().map(|memory| memory.bytes.clone());
     assert!(memory.is_some(), "the first part saves what the scan knows");
-    assert!(first.poll(&cursor_a).unwrap().material.is_none());
+    assert!(first.poll(NOW, &cursor_a).unwrap().material.is_none());
 
     std::fs::rename(root.join("one.png"), root.join("moved.png")).unwrap();
-    let b = first.poll(&cursor_a).unwrap();
+    let b = first.poll(NOW, &cursor_a).unwrap();
     let (part_b, cursor_b) = stored(&b);
 
     // A restart from both parts knows every file: nothing to read.
@@ -257,7 +263,7 @@ fn a_restarted_scan_keeps_item_keys_and_reads_only_changes() {
     assert!(again.restore(&cursor_b, part_b).unwrap());
     assert!(again.restore(&cursor_b, part_a).unwrap());
     again.restored().unwrap();
-    assert!(again.poll(&cursor_b).unwrap().material.is_none());
+    assert!(again.poll(NOW, &cursor_b).unwrap().material.is_none());
 
     // From the newest part and the memory saved at the first one.
     let (part_b, _) = stored(&b);
@@ -266,7 +272,7 @@ fn a_restarted_scan_keeps_item_keys_and_reads_only_changes() {
     saved.restore_memory(&memory.unwrap(), None, None).unwrap();
     saved.restored().unwrap();
     std::fs::write(root.join("two.png"), png(30, 30)).unwrap();
-    let c = saved.poll(&cursor_b).unwrap();
+    let c = saved.poll(NOW, &cursor_b).unwrap();
     let seen = read(&c, &sinex_source_core::Stateless(ScanParser));
     assert_eq!(
         seen.len(),
@@ -483,11 +489,11 @@ fn library_format_plans_one_file_without_reading_its_neighbours() {
     assert_eq!(bindings.len(), 1);
     let binding = &bindings[0];
     assert_eq!(binding.source, SCAN.name);
-    let mut reader = (FORMAT.reader.unwrap())(binding)
+    let mut reader = (FORMAT.reader.unwrap())(NOW, binding)
         .unwrap()
         .into_polled()
         .unwrap();
-    let acquired = reader.poll(&serde_json::Value::Null);
+    let acquired = reader.poll(NOW, &serde_json::Value::Null);
     std::fs::set_permissions(&unrelated, std::fs::Permissions::from_mode(0o700)).unwrap();
     let acquired = acquired.unwrap();
     let material = acquired.material.unwrap();
@@ -512,7 +518,7 @@ fn equal_content_moves_prefer_each_files_device_and_inode() {
     let scanner = scan(&root);
     let mut state = ScanState::default();
     let first = read(
-        &scanner.poll(&Value::Null, &mut state).unwrap(),
+        &scanner.poll(NOW, &Value::Null, &mut state).unwrap(),
         &sinex_source_core::Stateless(ScanParser),
     );
     let one = first
@@ -526,7 +532,7 @@ fn equal_content_moves_prefer_each_files_device_and_inode() {
     assert_ne!(one.item, two.item);
     assert!(
         scanner
-            .poll(&Value::Null, &mut state)
+            .poll(NOW, &Value::Null, &mut state)
             .unwrap()
             .material
             .is_none()
@@ -534,7 +540,7 @@ fn equal_content_moves_prefer_each_files_device_and_inode() {
     std::fs::rename(root.join("one.png"), root.join("z.png")).unwrap();
     std::fs::rename(root.join("two.png"), root.join("a.png")).unwrap();
     let moved = read(
-        &scanner.poll(&Value::Null, &mut state).unwrap(),
+        &scanner.poll(NOW, &Value::Null, &mut state).unwrap(),
         &sinex_source_core::Stateless(ScanParser),
     );
     assert_eq!(
@@ -563,12 +569,12 @@ fn a_copy_then_removal_keeps_identity_without_the_same_inode() {
     let scanner = scan(&root);
     let mut state = ScanState::default();
     let first = read(
-        &scanner.poll(&Value::Null, &mut state).unwrap(),
+        &scanner.poll(NOW, &Value::Null, &mut state).unwrap(),
         &sinex_source_core::Stateless(ScanParser),
     );
     assert!(
         scanner
-            .poll(&Value::Null, &mut state)
+            .poll(NOW, &Value::Null, &mut state)
             .unwrap()
             .material
             .is_none()
@@ -576,7 +582,7 @@ fn a_copy_then_removal_keeps_identity_without_the_same_inode() {
     std::fs::copy(root.join("one.png"), root.join("two.png")).unwrap();
     std::fs::remove_file(root.join("one.png")).unwrap();
     let moved = read(
-        &scanner.poll(&Value::Null, &mut state).unwrap(),
+        &scanner.poll(NOW, &Value::Null, &mut state).unwrap(),
         &sinex_source_core::Stateless(ScanParser),
     );
     let present = moved
@@ -597,7 +603,7 @@ fn three_unchanged_polls_write_zero_copy_events_and_reuse_hashes_after_restart()
     std::fs::write(root.join("one.png"), png(10, 10)).unwrap();
     std::fs::write(root.join("two.png"), png(20, 20)).unwrap();
     let mut reader = LibraryReader::new(scan(&root));
-    let first = reader.poll(&Value::Null).unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap();
     let (_, cursor) = stored(&first);
     let memory = first.memory.as_ref().unwrap().bytes.clone();
     assert_eq!(
@@ -609,7 +615,7 @@ fn three_unchanged_polls_write_zero_copy_events_and_reuse_hashes_after_restart()
         std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o0)).unwrap();
     }
     for _ in 0..3 {
-        let unchanged = reader.poll(&cursor).unwrap();
+        let unchanged = reader.poll(NOW, &cursor).unwrap();
         assert!(
             unchanged.material.is_none(),
             "an unchanged poll writes zero copies"
@@ -619,14 +625,14 @@ fn three_unchanged_polls_write_zero_copy_events_and_reuse_hashes_after_restart()
     let mut restarted = LibraryReader::new(scan(&root));
     restarted.restore_memory(&memory, None, None).unwrap();
     restarted.restored().unwrap();
-    assert!(restarted.poll(&cursor).unwrap().material.is_none());
+    assert!(restarted.poll(NOW, &cursor).unwrap().material.is_none());
     std::fs::set_permissions(root.join("two.png"), std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut changed = png(30, 30);
     changed.push(0);
     std::fs::write(root.join("two.png"), changed).unwrap();
     assert_eq!(
         read(
-            &restarted.poll(&cursor).unwrap(),
+            &restarted.poll(NOW, &cursor).unwrap(),
             &sinex_source_core::Stateless(ScanParser)
         )
         .len(),
@@ -644,7 +650,7 @@ fn ambiguous_equal_content_moves_create_new_items() {
     let scanner = scan(&root);
     let mut state = ScanState::default();
     let first = read(
-        &scanner.poll(&Value::Null, &mut state).unwrap(),
+        &scanner.poll(NOW, &Value::Null, &mut state).unwrap(),
         &sinex_source_core::Stateless(ScanParser),
     );
     for path in ["one.png", "two.png"] {
@@ -653,7 +659,7 @@ fn ambiguous_equal_content_moves_create_new_items() {
     std::fs::rename(root.join("one.png"), root.join("a.png")).unwrap();
     std::fs::rename(root.join("two.png"), root.join("b.png")).unwrap();
     let moved = read(
-        &scanner.poll(&Value::Null, &mut state).unwrap(),
+        &scanner.poll(NOW, &Value::Null, &mut state).unwrap(),
         &sinex_source_core::Stateless(ScanParser),
     );
     let present: Vec<_> = moved
@@ -681,17 +687,17 @@ fn scans_with_equal_timestamps_are_independent() {
     std::fs::write(root.join("one.txt"), "one").unwrap();
     let scanner = scan(&root);
     let mut state = ScanState::default();
-    let mut first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let mut first = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let (_, cursor) = stored(&first);
     assert!(
         scanner
-            .poll(&cursor, &mut state)
+            .poll(NOW, &cursor, &mut state)
             .unwrap()
             .material
             .is_none()
     );
     std::fs::write(root.join("one.txt"), "changed").unwrap();
-    let mut second = scanner.poll(&cursor, &mut state).unwrap();
+    let mut second = scanner.poll(NOW, &cursor, &mut state).unwrap();
     for acquired in [&mut first, &mut second] {
         acquired.material.as_mut().unwrap().manifest.read_at_ns = Some(1_000_000_000);
     }
@@ -718,7 +724,7 @@ fn completion_records_do_not_advance_the_file_memory_checkpoint() {
         std::fs::write(root.join(format!("{index}.bin")), "before").unwrap();
     }
     let mut reader = LibraryReader::new(scan(&root));
-    let first = reader.poll(&Value::Null).unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap();
     assert!(first.memory.is_some());
     let (_, mut cursor) = stored(&first);
     for index in 0..3 {
@@ -727,7 +733,7 @@ fn completion_records_do_not_advance_the_file_memory_checkpoint() {
             format!("after edit {index}"),
         )
         .unwrap();
-        let acquired = reader.poll(&cursor).unwrap();
+        let acquired = reader.poll(NOW, &cursor).unwrap();
         assert_eq!(
             read(&acquired, &sinex_source_core::Stateless(ScanParser)).len(),
             1
@@ -750,7 +756,7 @@ fn one_missing_path_and_several_new_equal_copies_report_ambiguity_across_parts()
     std::fs::write(dir.path().join("old.png"), &bytes).unwrap();
     let mut scanner = scan(dir.path());
     let mut state = ScanState::default();
-    let first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let first = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let old = read(&first, &sinex_source_core::Stateless(ScanParser)).remove(0);
     let (_, mut cursor) = stored(&first);
     // Remove the inode, as when a file is moved between file systems.
@@ -762,7 +768,7 @@ fn one_missing_path_and_several_new_equal_copies_report_ambiguity_across_parts()
     scanner.bytes_per_poll = bytes.len() as u64;
     let mut copies = Vec::new();
     for _ in 0..2 {
-        let part = scanner.poll(&cursor, &mut state).unwrap();
+        let part = scanner.poll(NOW, &cursor, &mut state).unwrap();
         copies.extend(read(&part, &sinex_source_core::Stateless(ScanParser)));
         cursor = stored(&part).1;
         // The first part compared both new copies with the missing path; the
@@ -799,11 +805,11 @@ fn tiny_owned_files_continue_in_a_second_poll() {
     }
     let scanner = scan(root.path());
     let mut state = ScanState::default();
-    let first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let first = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let first_files = &first.material.as_ref().unwrap().owned_files;
     assert_eq!(first_files.len(), limit);
     let (_, cursor) = stored(&first);
-    let second = scanner.poll(&cursor, &mut state).unwrap();
+    let second = scanner.poll(NOW, &cursor, &mut state).unwrap();
     let second_files = &second.material.as_ref().unwrap().owned_files;
     assert_eq!(second_files.len(), 1);
     assert!(
@@ -827,7 +833,7 @@ fn selection_and_metadata_options_reject_paths_outside_the_library_root() {
         settings.options = json!({"only": value});
         let binding =
             sinex_source_core::Binding::of(&SCAN, Path::new("/synthetic/library"), settings);
-        assert!((FORMAT.reader.unwrap())(&binding).is_err(), "{value}");
+        assert!((FORMAT.reader.unwrap())(NOW, &binding).is_err(), "{value}");
     }
     for option in ["ollama_blobs_metadata", "metadata_only_roots"] {
         for path in ["", "/absolute/blobs", "../blobs", "model/../blobs"] {
@@ -836,7 +842,7 @@ fn selection_and_metadata_options_reject_paths_outside_the_library_root() {
             let binding =
                 sinex_source_core::Binding::of(&SCAN, Path::new("/synthetic/library"), settings);
             assert!(
-                (FORMAT.reader.unwrap())(&binding).is_err(),
+                (FORMAT.reader.unwrap())(NOW, &binding).is_err(),
                 "{option}: {path}"
             );
         }
@@ -844,7 +850,7 @@ fn selection_and_metadata_options_reject_paths_outside_the_library_root() {
     let mut settings = sinex_source_core::Settings::new("example-host");
     settings.options = json!({"ollama_blobs_metadata": ["model/ollama/blobs"]});
     let binding = sinex_source_core::Binding::of(&SCAN, Path::new("/synthetic/library"), settings);
-    assert!((FORMAT.reader.unwrap())(&binding).is_ok());
+    assert!((FORMAT.reader.unwrap())(NOW, &binding).is_ok());
 }
 
 #[devkit::test]
@@ -870,7 +876,7 @@ fn selected_downloads_keep_locations_and_neighboring_files_keep_bytes() {
     let mut scanner = scan(root.path());
     scanner.metadata_only_roots = vec!["steamapps/common".into()];
     let mut state = ScanState::default();
-    let acquired = scanner.poll(&Value::Null, &mut state).unwrap();
+    let acquired = scanner.poll(NOW, &Value::Null, &mut state).unwrap();
     let material = acquired.material.as_ref().unwrap();
     let owned: std::collections::BTreeSet<_> = material
         .owned_files
@@ -905,12 +911,12 @@ fn staged_library_reads_only_the_selected_file_and_rechecks_it_at_poll() {
     assert!(FORMAT.plan(&other, &settings).is_err());
     let binding = &FORMAT.plan(&selected, &settings).unwrap()[0];
     let poll = || {
-        let mut reader = (FORMAT.reader.unwrap())(binding)
+        let mut reader = (FORMAT.reader.unwrap())(NOW, binding)
             .unwrap()
             .into_polled()
             .unwrap();
         reader.stage_from(settings.inputs.clone()).unwrap();
-        reader.poll(&Value::Null).unwrap()
+        reader.poll(NOW, &Value::Null).unwrap()
     };
     let material = poll().material.unwrap();
     assert_eq!(material.owned_files.len(), 1);

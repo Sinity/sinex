@@ -12,6 +12,7 @@ fn journal_entry(n: usize) -> Vec<u8> {
 }
 fn capture(path: &std::path::Path, count: usize) -> SpoolWriter {
     let mut writer = SpoolWriter::open(
+        sinex_model::Timestamp::now,
         path,
         Rotation {
             max_bytes: 1,
@@ -59,14 +60,18 @@ struct Growing {
     acked: Arc<AtomicUsize>,
 }
 impl Reader for Growing {
-    fn poll(&mut self, cursor: &Value) -> Result<drivers::Acquired, DriverError> {
+    fn poll(
+        &mut self,
+        clock: sinex_source_core::Clock,
+        cursor: &Value,
+    ) -> Result<drivers::Acquired, DriverError> {
         let poll = self.polls.fetch_add(1, Ordering::SeqCst) + 1;
         if poll > self.allowed.load(Ordering::SeqCst) {
             return Err(DriverError::Read(
                 "polled again before the next binding's turn".into(),
             ));
         }
-        let acquired = self.inner.poll(cursor)?;
+        let acquired = self.inner.poll(clock, cursor)?;
         assert!(acquired.material.is_some());
         self.capture
             .append(sinex_model::Timestamp::now(), &journal_entry(poll))
@@ -88,14 +93,18 @@ struct AfterAck {
     first_acked: Arc<AtomicUsize>,
 }
 impl Reader for AfterAck {
-    fn poll(&mut self, cursor: &Value) -> Result<drivers::Acquired, DriverError> {
+    fn poll(
+        &mut self,
+        clock: sinex_source_core::Clock,
+        cursor: &Value,
+    ) -> Result<drivers::Acquired, DriverError> {
         assert_eq!(
             self.first_polls.load(Ordering::SeqCst),
             self.first_acked.load(Ordering::SeqCst),
             "the next binding cannot precede the first poll's committed acknowledgment"
         );
         self.polls.fetch_add(1, Ordering::SeqCst);
-        self.inner.poll(cursor)
+        self.inner.poll(clock, cursor)
     }
     fn committed(&mut self, cursor: &Value) -> Result<usize, DriverError> {
         self.inner.committed(cursor)
@@ -299,13 +308,17 @@ struct Parts {
 }
 impl Reader for Parts {
     fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
-        drivers::file_facts(&self.driver.path).ok()
+        drivers::file_revision(&self.driver.path).ok()
     }
 
-    fn poll(&mut self, cursor: &Value) -> Result<drivers::Acquired, DriverError> {
+    fn poll(
+        &mut self,
+        clock: sinex_source_core::Clock,
+        cursor: &Value,
+    ) -> Result<drivers::Acquired, DriverError> {
         self.polls.fetch_add(1, Ordering::SeqCst);
         self.driver
-            .poll_in_parts(cursor, &mut self.state, self.bytes)
+            .poll_in_parts(clock, cursor, &mut self.state, self.bytes)
     }
 }
 #[devkit::test]
@@ -390,14 +403,18 @@ struct CountedStream {
     cancel: Option<watch::Sender<bool>>,
 }
 impl Reader for CountedStream {
-    fn poll(&mut self, cursor: &Value) -> Result<drivers::Acquired, DriverError> {
+    fn poll(
+        &mut self,
+        clock: sinex_source_core::Clock,
+        cursor: &Value,
+    ) -> Result<drivers::Acquired, DriverError> {
         let poll = self.polls.fetch_add(1, Ordering::SeqCst) + 1;
         if poll == 2
             && let Some(stop) = &self.cancel
         {
             stop.send(true).unwrap();
         }
-        self.inner.poll(cursor)
+        self.inner.poll(clock, cursor)
     }
     fn has_more(&self) -> bool {
         self.inner.has_more()

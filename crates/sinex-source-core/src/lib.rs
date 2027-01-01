@@ -23,6 +23,9 @@ pub mod sampling;
 pub mod shared_pass;
 pub mod stage;
 
+/// Sampled at each observation. Monotonic scheduling stays independent.
+pub type Clock = fn() -> sinex_model::Timestamp;
+
 pub use binding::{Binding, BindingKey, InputFormat, Reader, Reading, Settings, StoredMaterial};
 pub use drain::{DrainInput, DrainOutput, Drainer, Limits, RecordContext, drain};
 pub use drivers::{Acquired, DriverError, MaterialSink};

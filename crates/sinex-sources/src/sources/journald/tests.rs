@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use sinex_source_core::test_support::NOW;
 
 fn rec(entry: Value) -> live_stream::Captured {
     live_stream::Captured {
@@ -86,7 +87,7 @@ fn an_entry_without_a_cursor_is_a_failure_not_a_guess() {
 #[devkit::test]
 fn capture_resumes_after_the_last_spooled_cursor() {
     let spool = tempfile::tempdir().unwrap();
-    let mut w = SpoolWriter::open(spool.path(), Rotation::default()).unwrap();
+    let mut w = SpoolWriter::open(NOW, spool.path(), Rotation::default()).unwrap();
     for i in 0..3 {
         let record = format!("__CURSOR=c{i}\nMESSAGE={}\n\n", "x".repeat(70_000));
         w.append(Timestamp::now(), record.as_bytes()).unwrap();
@@ -150,7 +151,7 @@ fn journal_export_entries_keep_binary_and_repeated_fields() {
     let first = b"__CURSOR=first\nMESSAGE=first line\nMESSAGE\n\x04\0\0\0\0\0\0\0\n\n\xff\0\nMESSAGE=last line\nPRIORITY=6\nPRIORITY=2\nCUSTOM\n\x02\0\0\0\0\0\0\0\0\x01\n\n";
     let second = b"__CURSOR=second\nMESSAGE=next\n\n";
     let data = [first.as_slice(), second.as_slice()].concat();
-    let mut writer = SpoolWriter::open(spool, Rotation::default()).unwrap();
+    let mut writer = SpoolWriter::open(NOW, spool, Rotation::default()).unwrap();
     let (mut send, receive) = std::os::unix::net::UnixStream::pair().unwrap();
     std::io::Write::write_all(&mut send, &data).unwrap();
     drop(send);
@@ -175,7 +176,7 @@ fn journal_export_entries_keep_binary_and_repeated_fields() {
     let (format, binding) = crate::live::binding("journald", spool, "host", Value::Null).unwrap();
     let source = (format.source)(&binding).unwrap();
     let material = driver(spool.to_owned(), "host".into(), None)
-        .poll(&Value::Null)
+        .poll(NOW, &Value::Null)
         .unwrap()
         .material
         .unwrap();
@@ -521,7 +522,7 @@ fn capture_resumes_from_the_resume_file_once_the_segments_are_gone() {
     let lines: Vec<u8> = (0..3)
         .flat_map(|i| format!("__CURSOR=c{i}\n\n").into_bytes())
         .collect();
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer = SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap();
     let count = spool_entries(&lines[..], &mut writer, &spool, Duration::from_secs(3600)).unwrap();
     assert_eq!(count, 3);
     assert_eq!(
@@ -533,10 +534,10 @@ fn capture_resumes_from_the_resume_file_once_the_segments_are_gone() {
     for index in live_stream::segments(&spool).unwrap() {
         std::fs::remove_file(spool.join(format!("{index:012}.stream"))).unwrap();
     }
-    SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap();
     assert_eq!(resume_cursor(&spool).unwrap().as_deref(), Some("c2"));
     // A segment holding a newer entry wins over the resume file.
-    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut writer = SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap();
     writer.append(Timestamp::now(), b"__CURSOR=c3\n\n").unwrap();
     writer.sync().unwrap();
     assert_eq!(resume_cursor(&spool).unwrap().as_deref(), Some("c3"));
@@ -547,7 +548,7 @@ fn capture_resumes_from_the_resume_file_once_the_segments_are_gone() {
 fn a_spool_with_nothing_resumes_from_the_start() {
     let spool = temporary_spool();
     assert_eq!(resume_cursor(&spool).unwrap(), None);
-    SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap();
     assert_eq!(resume_cursor(&spool).unwrap(), None);
     std::fs::remove_dir_all(&spool).unwrap();
 }
@@ -619,7 +620,7 @@ fn registered_journal_export_reads_exact_bytes_and_final_unterminated_record() {
     assert_eq!(bindings[0].input, path);
     let source = (format.source)(&bindings[0]).unwrap();
     let sinex_source_core::Reading::Shared(reader) =
-        (format.reader.unwrap())(&bindings[0]).unwrap()
+        (format.reader.unwrap())(NOW, &bindings[0]).unwrap()
     else {
         panic!("journal export is a shared file reader")
     };

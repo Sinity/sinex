@@ -3,6 +3,7 @@ use serde_json::Value;
 use sinex_model::Class;
 use sinex_model::{ReadingOrder, RecordOutcome};
 use sinex_source_core::drivers::dir_snapshot::DirState;
+use sinex_source_core::test_support::NOW;
 use sinex_source_core::{DrainInput, Limits, drain};
 
 #[devkit::test]
@@ -43,7 +44,7 @@ fn notes_and_their_removal() {
             })
             .collect::<Vec<_>>()
     };
-    let acquired = d.poll(&Value::Null, &mut state).unwrap();
+    let acquired = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = acquired.material.as_ref().unwrap();
     let cursor = (m.cursor_at)(m.records.last().unwrap().1).unwrap();
     let first = run(&acquired);
@@ -52,7 +53,7 @@ fn notes_and_their_removal() {
     assert_eq!(first[0]["text"], "# A\n");
     assert!(first[0]["modified_at"].is_string());
     std::fs::remove_file(root.join("a.md")).unwrap();
-    let removed = d.poll(&cursor, &mut state).unwrap();
+    let removed = d.poll(NOW, &cursor, &mut state).unwrap();
     assert!(
         run(&removed).is_empty(),
         "removal markers carry no invented note text"
@@ -352,7 +353,7 @@ fn raw_byte_note_paths_stay_distinct_after_memory_and_removal() {
     std::fs::write(directory.path().join("a%FF.md"), "same text").unwrap();
     let driver = driver(directory.path().to_owned(), "host".into());
     let mut state = DirState::default();
-    let acquired = driver.poll(&Value::Null, &mut state).unwrap();
+    let acquired = driver.poll(NOW, &Value::Null, &mut state).unwrap();
     let memory = acquired.memory.as_ref().unwrap().bytes.clone();
     let material = acquired.material.unwrap();
     let cursor = (material.cursor_at)(material.records.last().unwrap().1).unwrap();
@@ -400,7 +401,7 @@ fn raw_byte_note_paths_stay_distinct_after_memory_and_removal() {
     restarted.finish_remembering();
     std::fs::remove_file(directory.path().join(raw_name)).unwrap();
     let removed = driver
-        .poll(&cursor, &mut restarted)
+        .poll(NOW, &cursor, &mut restarted)
         .unwrap()
         .material
         .unwrap();
@@ -409,7 +410,7 @@ fn raw_byte_note_paths_stay_distinct_after_memory_and_removal() {
     let admitted = (removed.cursor_at)(removed.records.last().unwrap().1).unwrap();
     assert!(
         driver
-            .poll(&admitted, &mut restarted)
+            .poll(NOW, &admitted, &mut restarted)
             .unwrap()
             .material
             .is_none()
@@ -432,7 +433,7 @@ fn raw_byte_vault_roots_stay_distinct_from_equal_display_names() {
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("note.md"), "---\nid: fixed\n---\nsame text").unwrap();
         let material = driver(root, "host".into())
-            .poll(&Value::Null, &mut DirState::default())
+            .poll(NOW, &Value::Null, &mut DirState::default())
             .unwrap()
             .material
             .unwrap();

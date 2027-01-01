@@ -154,7 +154,7 @@ impl Shared {
         }
     }
 
-    fn drain(&self, mut writer: SegmentWriter) -> io::Result<u64> {
+    fn drain(&self, clock: sinex_source_core::Clock, mut writer: SegmentWriter) -> io::Result<u64> {
         let mut written = 0;
         let mut deadline = Instant::now() + SYNC;
         loop {
@@ -164,7 +164,7 @@ impl Shared {
                     deadline = Instant::now() + SYNC;
                 }
                 Work::Close(peaks) => {
-                    close(writer, peaks)?;
+                    close(clock, writer, peaks)?;
                     return Ok(written);
                 }
                 Work::Write(Item::Message(received)) => {
@@ -200,7 +200,11 @@ impl Shared {
     }
 }
 
-fn close(mut writer: SegmentWriter, peaks: Peaks) -> io::Result<()> {
+fn close(
+    clock: sinex_source_core::Clock,
+    mut writer: SegmentWriter,
+    peaks: Peaks,
+) -> io::Result<()> {
     #[derive(Serialize)]
     struct Closed {
         #[serde(flatten)]
@@ -217,13 +221,13 @@ fn close(mut writer: SegmentWriter, peaks: Peaks) -> io::Result<()> {
         synced_sequence: writer.synced_sequence(),
         closed: true,
     })?;
-    let block =
-        pcapng::statistics(0, nanos(Timestamp::now())?, &metadata).map_err(io::Error::other)?;
+    let block = pcapng::statistics(0, nanos(clock())?, &metadata).map_err(io::Error::other)?;
     writer.record(&block)?;
     writer.close()
 }
 
 pub(super) struct Writer {
+    clock: sinex_source_core::Clock,
     shared: Arc<Shared>,
     worker: Option<JoinHandle<io::Result<u64>>>,
     sequence: u64,
@@ -231,12 +235,13 @@ pub(super) struct Writer {
 
 impl Writer {
     pub(super) fn open(
+        clock: sinex_source_core::Clock,
         spool: &Path,
         bus_id: &str,
         bootstrap: &str,
         daemon_read: bool,
     ) -> io::Result<Self> {
-        let at = Timestamp::now();
+        let at = clock();
         let section = Section {
             capture_uuid: uuid::Uuid::now_v7().to_string(),
             bootstrap: Some(bootstrap.to_owned()),
@@ -256,19 +261,20 @@ impl Writer {
                 .map_err(io::Error::other)?,
         );
         let mut writer = SegmentWriter::open(spool, Rotation::default(), header, daemon_read)?;
-        writer.resume_gap(at, |gap| gap_block(at, gap), STREAM)?;
+        writer.resume_gap(clock, at, |gap| gap_block(at, gap), STREAM)?;
         let shared = Arc::new(Shared::default());
         let consumer = shared.clone();
         let worker = thread::Builder::new()
             .name("bus-spool".into())
             .spawn(move || {
-                let result = consumer.drain(writer);
+                let result = consumer.drain(clock, writer);
                 if let Err(error) = &result {
                     consumer.queue.lock().unwrap().failure = Some(error.to_string());
                 }
                 result
             })?;
         Ok(Self {
+            clock,
             shared,
             worker: Some(worker),
             sequence: 0,
@@ -297,7 +303,7 @@ impl Writer {
     }
 
     pub(super) fn push(&mut self, data: Vec<u8>, received_fds: u32) -> io::Result<()> {
-        let at = Timestamp::now();
+        let at = (self.clock)();
         let clock = clock_gettime(ClockId::Monotonic);
         let monotonic_ns =
             u64::try_from(i128::from(clock.tv_sec) * 1_000_000_000 + i128::from(clock.tv_nsec))

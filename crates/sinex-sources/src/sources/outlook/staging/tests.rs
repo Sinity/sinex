@@ -1,4 +1,5 @@
 use super::*;
+use sinex_source_core::test_support::NOW;
 use std::os::unix::fs::PermissionsExt;
 
 fn converter(root: &Path, fail: bool) -> PathBuf {
@@ -55,12 +56,14 @@ fn same_named_exports_have_stable_bindings_and_independent_reader_owned_staging(
     assert_ne!(bindings[0].name, bindings[1].name);
     assert_eq!(bindings[0].input, first);
     assert_eq!(bindings[1].input, second);
-    let Reading::Shared(mut a) = reader_with(&bindings[0], &converter).unwrap() else {
+    let clock = || sinex_model::Timestamp::from_unix_secs(1_730_000_123).unwrap();
+    let Reading::Shared(mut a) = reader_with(clock, &bindings[0], &converter).unwrap() else {
         panic!("shared mbox reader");
     };
+    assert_eq!(a.acquisition().unwrap().facts.observed_at, Some(clock()));
     let a_root = a.path().parent().unwrap().to_owned();
     assert_eq!(a_root.parent().unwrap(), std::env::temp_dir());
-    let Reading::Shared(b) = reader_with(&bindings[1], &converter).unwrap() else {
+    let Reading::Shared(b) = reader_with(NOW, &bindings[1], &converter).unwrap() else {
         panic!("shared mbox reader");
     };
     let b_root = b.path().parent().unwrap().to_owned();
@@ -72,6 +75,7 @@ fn same_named_exports_have_stable_bindings_and_independent_reader_owned_staging(
     let changed = message("first revised");
     std::fs::write(&first, &changed).unwrap();
     a.refresh().unwrap();
+    assert_eq!(a.acquisition().unwrap().facts.observed_at, Some(clock()));
     assert!(
         !a_root.exists(),
         "refresh releases the previous private conversion"
@@ -133,10 +137,10 @@ fn folders_of_one_revision_share_conversion_until_the_last_reader_closes() {
     )
     .unwrap();
     assert_eq!(bindings.len(), 2);
-    let Reading::Shared(a) = reader_with(&bindings[0], &converter).unwrap() else {
+    let Reading::Shared(a) = reader_with(NOW, &bindings[0], &converter).unwrap() else {
         panic!("shared reader");
     };
-    let Reading::Shared(b) = reader_with(&bindings[1], &converter).unwrap() else {
+    let Reading::Shared(b) = reader_with(NOW, &bindings[1], &converter).unwrap() else {
         panic!("shared reader");
     };
     let stage = a.path().parent().unwrap().to_owned();
@@ -184,7 +188,7 @@ fn empty_conversion_still_binds_and_keeps_its_original_pst() {
         1,
         "empty exports are still recorded acquisitions"
     );
-    let Reading::Shared(reader) = reader_with(&bindings[0], &converter).unwrap() else {
+    let Reading::Shared(reader) = reader_with(NOW, &bindings[0], &converter).unwrap() else {
         panic!("shared reader");
     };
     let stage = reader.path().parent().unwrap().to_owned();
@@ -229,7 +233,7 @@ fn folders_named_alike_up_to_a_dot_keep_their_own_identity_and_messages() {
         ["Invoices.2025.mbox", "Invoices.2026.mbox", "Invoices.mbox"].map(PathBuf::from)
     );
     let read = |binding: &Binding| {
-        let Reading::Shared(reader) = reader_with(binding, &converter).unwrap() else {
+        let Reading::Shared(reader) = reader_with(NOW, binding, &converter).unwrap() else {
             panic!("shared reader");
         };
         let acquisition = reader.acquisition().unwrap();
@@ -284,7 +288,7 @@ fn confined_conversion_reads_the_open_store_and_refuses_a_replaced_input() {
     };
     assert!(plan_with(&mut Default::default(), &other, &settings, &converter).is_err());
     let bindings = plan_with(&mut Default::default(), &input, &settings, &converter).unwrap();
-    let Reading::Shared(mut reader) = reader_with(&bindings[0], &converter).unwrap() else {
+    let Reading::Shared(mut reader) = reader_with(NOW, &bindings[0], &converter).unwrap() else {
         panic!("shared reader");
     };
     assert_eq!(std::fs::read(reader.path()).unwrap(), original);
@@ -292,7 +296,7 @@ fn confined_conversion_reads_the_open_store_and_refuses_a_replaced_input() {
     std::fs::remove_file(&input).unwrap();
     std::os::unix::fs::symlink(&other, &input).unwrap();
     assert!(reader.refresh().is_err());
-    assert!(reader_with(&bindings[0], &converter).is_err());
+    assert!(reader_with(NOW, &bindings[0], &converter).is_err());
     assert_eq!(std::fs::read(reader.path()).unwrap(), original);
 }
 

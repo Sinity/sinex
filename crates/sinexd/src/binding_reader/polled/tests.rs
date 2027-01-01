@@ -7,7 +7,11 @@ struct SlowReader {
 }
 
 impl Reader for SlowReader {
-    fn poll(&mut self, _: &Value) -> Result<drivers::Acquired, drivers::DriverError> {
+    fn poll(
+        &mut self,
+        _clock: sinex_source_core::Clock,
+        _: &Value,
+    ) -> Result<drivers::Acquired, drivers::DriverError> {
         self.entered.take().unwrap().send(()).unwrap();
         self.release
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -48,7 +52,11 @@ async fn synchronous_poll_does_not_stop_other_runtime_tasks() {
 struct PanickingReader;
 
 impl Reader for PanickingReader {
-    fn poll(&mut self, _: &Value) -> Result<drivers::Acquired, drivers::DriverError> {
+    fn poll(
+        &mut self,
+        _clock: sinex_source_core::Clock,
+        _: &Value,
+    ) -> Result<drivers::Acquired, drivers::DriverError> {
         panic!("synthetic reader panic");
     }
 }
@@ -70,7 +78,10 @@ async fn a_panic_in_poll_fails_this_binding_on_later_rounds_without_panicking() 
         assert!(reader.spool().is_none());
         assert!(!reader.looked());
         assert!(!reader.has_more());
-        let Err(error) = reader.as_mut().poll(&Value::Null) else {
+        let Err(error) = reader
+            .as_mut()
+            .poll(sinex_model::Timestamp::now, &Value::Null)
+        else {
             panic!("a poisoned reader polled");
         };
         assert!(error.to_string().contains(STOPPED), "{error}");

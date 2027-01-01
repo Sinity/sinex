@@ -56,8 +56,11 @@ fn settings_round_trip_and_keep_a_resolved_zone() {
     let back: Settings = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
     assert_eq!(back, s);
     assert_eq!(back.zone().unwrap().iana_name(), Some("Europe/Warsaw"));
-    let resolved = Settings::new("h").with_zone().unwrap();
-    assert!(resolved.zone.is_some());
+    let local = jiff::tz::TimeZone::get("Pacific/Auckland").unwrap();
+    let resolved = Settings::new("h").with_zone(Some(&local)).unwrap();
+    assert_eq!(resolved.zone.as_deref(), Some("Pacific/Auckland"));
+    assert_eq!(back.with_zone(Some(&local)).unwrap(), s);
+    assert_eq!(Settings::new("h").zone().unwrap(), jiff::tz::TimeZone::UTC);
 }
 
 #[devkit::test]
@@ -74,7 +77,11 @@ fn removal_readers_require_original_locations_before_finishing_restore() {
         removed_at_source,
     };
     let facts = driver(false)
-        .poll(&Value::Null, &mut DirState::default())
+        .poll(
+            sinex_model::Timestamp::now,
+            &Value::Null,
+            &mut DirState::default(),
+        )
         .unwrap()
         .memory
         .unwrap()
@@ -99,7 +106,11 @@ fn removal_readers_require_original_locations_before_finishing_restore() {
             .contains("removal locations")
     );
     let complete = driver(true)
-        .poll(&Value::Null, &mut DirState::default())
+        .poll(
+            sinex_model::Timestamp::now,
+            &Value::Null,
+            &mut DirState::default(),
+        )
         .unwrap()
         .memory
         .unwrap()

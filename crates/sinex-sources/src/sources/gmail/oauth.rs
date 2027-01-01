@@ -109,17 +109,6 @@ pub trait Exchange: Send + Sync {
     fn exchange(&self, credentials: &Credentials) -> Result<Token, Error>;
 }
 
-pub trait Clock: Send + Sync {
-    fn now(&self) -> SystemTime;
-}
-
-pub struct SystemClock;
-impl Clock for SystemClock {
-    fn now(&self) -> SystemTime {
-        SystemTime::now()
-    }
-}
-
 pub struct GoogleExchange {
     agent: ureq::Agent,
     endpoint: String,
@@ -176,15 +165,15 @@ struct CachedToken {
     until: SystemTime,
 }
 
-pub struct TokenProvider<E = GoogleExchange, C = SystemClock> {
+pub struct TokenProvider<E = GoogleExchange> {
     files: CredentialFiles,
     exchange: E,
-    clock: C,
+    clock: sinex_source_core::Clock,
     cached: Mutex<Option<CachedToken>>,
 }
 
-impl<E: Exchange, C: Clock> TokenProvider<E, C> {
-    pub fn new(files: CredentialFiles, exchange: E, clock: C) -> Self {
+impl<E: Exchange> TokenProvider<E> {
+    pub fn new(files: CredentialFiles, exchange: E, clock: sinex_source_core::Clock) -> Self {
         Self {
             files,
             exchange,
@@ -198,7 +187,7 @@ impl<E: Exchange, C: Clock> TokenProvider<E, C> {
             .cached
             .lock()
             .map_err(|e| Error::Unavailable(Cause::of(std::io::Error::other(e.to_string()))))?;
-        let now = self.clock.now();
+        let now = SystemTime::from((self.clock)().0);
         if let Some(token) = cache.as_ref()
             && token.until > now
         {

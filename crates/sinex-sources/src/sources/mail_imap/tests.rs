@@ -1,4 +1,5 @@
 use super::*;
+use sinex_source_core::test_support::NOW;
 use std::net::TcpListener;
 
 const M1: &str = "Message-ID: <1@x>\r\nFrom: a@x\r\nTo: b@x\r\nSubject: one\r\nDate: Mon, 5 Oct 2026 10:00:00 +0000\r\n\r\nhello\r\n";
@@ -11,7 +12,7 @@ trait PollFresh {
 
 impl PollFresh for ImapMail {
     fn poll_fresh(&self, cursor: &Value) -> Result<Acquired, DriverError> {
-        self.poll(cursor, &Known::new(), &Flags::new())
+        self.poll(NOW, cursor, &Known::new(), &Flags::new())
             .map(|p| p.acquired)
     }
 }
@@ -452,14 +453,14 @@ fn the_reader_retries_its_held_answer_without_asking_the_server_again() {
     use sinex_source_core::binding::Reader;
     let port = server(vec![(4, M1), (7, M2)], 99, false);
     let mut reader = ImapReader::new(mail(port, Some("secret"), None));
-    let first = reader.poll(&Value::Null).unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap();
     let material = first.material.unwrap();
     let partial = (material.cursor_at)(material.records[0].1).unwrap();
     // The server answered once; the retry comes from the held answer.
-    let again = reader.poll(&partial).unwrap().material.unwrap();
+    let again = reader.poll(NOW, &partial).unwrap().material.unwrap();
     assert_eq!(again.id, material.id);
     assert_eq!(again.records, material.records[1..]);
-    let retry = reader.poll(&Value::Null).unwrap().material.unwrap();
+    let retry = reader.poll(NOW, &Value::Null).unwrap().material.unwrap();
     assert_eq!(retry.id, material.id);
     assert_eq!(retry.records, material.records);
 }
@@ -469,12 +470,12 @@ fn an_expunged_message_is_removed_where_it_was_read() {
     use sinex_source_core::binding::Reader;
     let first_port = server(vec![(4, M1), (7, M2)], 99, false);
     let mut reader = ImapReader::new(mail(first_port, Some("secret"), None));
-    let first = reader.poll(&Value::Null).unwrap().material.unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap().material.unwrap();
     let admitted = (first.cursor_at)(first.records.last().unwrap().1).unwrap();
     assert!(first.removed.is_empty());
     // UID 4 is gone from the server; nothing is new.
     reader.mail = mail(server(vec![(7, M2)], 99, false), Some("secret"), None);
-    let second = reader.poll(&admitted).unwrap().material.unwrap();
+    let second = reader.poll(NOW, &admitted).unwrap().material.unwrap();
     assert!(second.records.is_empty());
     assert_eq!(second.manifest.detail("expunged"), &json!([4]));
     assert_eq!(
@@ -489,7 +490,9 @@ fn an_expunged_message_is_removed_where_it_was_read() {
     assert_eq!(after.uid_next, 8, "the next UID is unchanged");
     // Once admitted, the reader no longer remembers UID 4.
     reader.mail = mail(server(vec![(7, M2)], 99, false), Some("secret"), None);
-    let third = reader.poll(&serde_json::to_value(&after).unwrap()).unwrap();
+    let third = reader
+        .poll(NOW, &serde_json::to_value(&after).unwrap())
+        .unwrap();
     assert!(third.material.is_none());
     assert_eq!(reader.known.keys().copied().collect::<Vec<_>>(), [7]);
 }
@@ -507,6 +510,7 @@ fn a_renumbered_mailbox_removes_nothing() {
     let port = server(vec![(1, M2)], 100, false);
     let polled = mail(port, Some("secret"), None)
         .poll(
+            NOW,
             &json!({"uid_validity": 99, "uid_next": 8, "part_index": 0}),
             &known,
             &Flags::new(),
@@ -619,7 +623,7 @@ fn a_renumbering_with_nothing_new_records_one_gap_and_keeps_stored_mail() {
         Some("secret"),
         None,
     ));
-    let first = reader.poll(&Value::Null).unwrap().material.unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap().material.unwrap();
     let admitted = (first.cursor_at)(first.records[1].1).unwrap();
     // What the reader remembers under the old numbering, as it saves it.
     let mut old = Known::new();
@@ -635,7 +639,7 @@ fn a_renumbering_with_nothing_new_records_one_gap_and_keeps_stored_mail() {
     let memory_before = memory_of(&old, &Flags::new(), Some(99));
     // The server renumbers the mailbox and holds nothing.
     reader.mail = mail(server(vec![], 100, false), Some("secret"), None);
-    let reset = reader.poll(&admitted).unwrap().material.unwrap();
+    let reset = reader.poll(NOW, &admitted).unwrap().material.unwrap();
     assert!(reset.removed.is_empty());
     assert_eq!(
         reset.records.len(),
@@ -673,7 +677,7 @@ fn a_renumbering_with_nothing_new_records_one_gap_and_keeps_stored_mail() {
     // removes nothing: the reader forgot them with their numbering.
     for _ in 0..2 {
         reader.mail = mail(server(vec![], 100, false), Some("secret"), None);
-        let next = reader.poll(&after).unwrap();
+        let next = reader.poll(NOW, &after).unwrap();
         assert!(next.material.is_none(), "one gap, recorded once");
     }
     assert!(reader.known.is_empty());
@@ -690,7 +694,7 @@ fn a_renumbering_with_nothing_new_records_one_gap_and_keeps_stored_mail() {
         .unwrap();
     restarted.restored().unwrap();
     assert!(restarted.known.is_empty());
-    assert!(restarted.poll(&after).unwrap().material.is_none());
+    assert!(restarted.poll(NOW, &after).unwrap().material.is_none());
 }
 
 #[devkit::test]
@@ -713,7 +717,7 @@ fn a_saved_memory_is_used_only_for_the_numbering_it_was_made_under() {
             .restore_memory(&memory_of(&known, &Flags::new(), made_under), None, None)
             .unwrap();
         reader.restored().unwrap();
-        let polled = reader.poll(&cursor).unwrap();
+        let polled = reader.poll(NOW, &cursor).unwrap();
         // Only a memory of this numbering names a message the server no
         // longer holds.
         assert_eq!(
@@ -745,7 +749,7 @@ fn a_saved_memory_is_used_only_for_the_numbering_it_was_made_under() {
             )
             .unwrap();
         reader.restored().unwrap();
-        let polled = reader.poll(&cursor).unwrap();
+        let polled = reader.poll(NOW, &cursor).unwrap();
         assert_eq!(polled.material.is_some(), kept, "{validity}");
     }
 }
@@ -771,7 +775,7 @@ fn a_missing_or_malformed_search_answer_fails_the_poll_and_removes_nothing() {
             ("UID SEARCH UID 1:4", answer.into()),
         ]);
         let error = mail(port, Some("secret"), None)
-            .poll(&cursor, &known, &Flags::new())
+            .poll(NOW, &cursor, &known, &Flags::new())
             .err()
             .expect("no answer about the mailbox is not an empty mailbox");
         assert!(error.to_string().contains("search"), "{error}");
@@ -793,7 +797,7 @@ fn a_missing_or_malformed_search_answer_fails_the_poll_and_removes_nothing() {
         ("LOGOUT", "{tag} OK\r\n".into()),
     ]);
     let polled = mail(port, Some("secret"), None)
-        .poll(&cursor, &known, &Flags::new())
+        .poll(NOW, &cursor, &known, &Flags::new())
         .unwrap();
     assert_eq!(polled.acquired.material.unwrap().removed.len(), 1);
     server.join().unwrap();
@@ -811,7 +815,7 @@ fn a_flag_change_reads_the_message_again_and_an_unchanged_poll_reads_nothing() {
         )
     };
     let mut reader = ImapReader::new(serving(""));
-    let first = reader.poll(&Value::Null).unwrap().material.unwrap();
+    let first = reader.poll(NOW, &Value::Null).unwrap().material.unwrap();
     assert_eq!(first.manifest.detail("flags"), &json!([[], []]));
     let admitted = (first.cursor_at)(first.records[1].1).unwrap();
 
@@ -821,12 +825,12 @@ fn a_flag_change_reads_the_message_again_and_an_unchanged_poll_reads_nothing() {
         Some("secret"),
         None,
     );
-    assert!(reader.poll(&admitted).unwrap().material.is_none());
+    assert!(reader.poll(NOW, &admitted).unwrap().material.is_none());
 
     // One message is marked read at the provider. It is read again, alone,
     // as the same message with its flags.
     reader.mail = serving("\\Seen $Label");
-    let second = reader.poll(&admitted).unwrap().material.unwrap();
+    let second = reader.poll(NOW, &admitted).unwrap().material.unwrap();
     assert_eq!(second.manifest.detail("uids"), &json!([4]));
     assert_eq!(
         second.manifest.detail("flags"),
@@ -865,7 +869,7 @@ fn a_flag_change_reads_the_message_again_and_an_unchanged_poll_reads_nothing() {
     // Once admitted the message's reading is the new one, and a poll that
     // finds the same flags asks for no message.
     reader.mail = serving("\\Seen $Label");
-    assert!(reader.poll(&after).unwrap().material.is_none());
+    assert!(reader.poll(NOW, &after).unwrap().material.is_none());
     assert_eq!(reader.known[&4].material, second.id);
     assert_eq!(reader.known[&7].material, first.id);
 
@@ -889,9 +893,9 @@ fn a_flag_change_reads_the_message_again_and_an_unchanged_poll_reads_nothing() {
     };
     let mut same = restarted(serving("\\Seen $Label"));
     assert_eq!(same.known[&4].material, second.id);
-    assert!(same.poll(&after).unwrap().material.is_none());
+    assert!(same.poll(NOW, &after).unwrap().material.is_none());
     let mut later = restarted(serving("\\Seen"));
-    let third = later.poll(&after).unwrap().material.unwrap();
+    let third = later.poll(NOW, &after).unwrap().material.unwrap();
     assert_eq!(third.manifest.detail("flags"), &json!([["\\Seen"]]));
 
     // The saved memory carries the flags as well.
@@ -935,7 +939,7 @@ fn a_message_read_before_flags_were_kept_takes_them_without_being_read_again() {
         ("LOGOUT", "{tag} OK\r\n".into()),
     ]);
     let polled = mail(port, Some("secret"), None)
-        .poll(&cursor, &known, &Flags::new())
+        .poll(NOW, &cursor, &known, &Flags::new())
         .unwrap();
     assert!(polled.acquired.material.is_none());
     assert_eq!(polled.flags.get(&4), Some(&flags_digest(&["\\Seen"])));
@@ -1036,7 +1040,7 @@ fn first_sight_takes_only_the_mailbox_position_and_never_opens_earlier_messages(
             ("LOGOUT", "{tag} OK bye\r\n".into()),
         ]);
         let mut reader = ImapReader::new(mail(port, Some("secret"), None));
-        let result = reader.follow_from();
+        let result = reader.follow_from(NOW);
         handle.join().unwrap();
         if next != Some(5) {
             assert!(result.unwrap_err().to_string().contains("UIDNEXT"));

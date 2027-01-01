@@ -153,7 +153,12 @@ fn native_capture_preserves_the_golden_readings_at_their_new_byte_offsets() {
         for case in entries(&cases_root().join(parser)).unwrap() {
             let dir = case.path();
             let spool = tempfile::tempdir().unwrap();
-            let mut writer = SpoolWriter::open(spool.path(), Default::default()).unwrap();
+            let mut writer = SpoolWriter::open(
+                sinex_model::Timestamp::now,
+                spool.path(),
+                Default::default(),
+            )
+            .unwrap();
             let mut expected: Vec<Value> =
                 serde_json::from_slice(&std::fs::read(dir.join("expected.json")).unwrap()).unwrap();
             // The authored examples omit host metadata. Compare both encodings
@@ -207,7 +212,7 @@ fn native_capture_preserves_the_golden_readings_at_their_new_byte_offsets() {
                 host: HOST.into(),
             };
             let material = LiveStream::new(spool.path().to_owned(), input)
-                .poll(&Value::Null)
+                .poll(sinex_model::Timestamp::now, &Value::Null)
                 .unwrap()
                 .material
                 .unwrap();

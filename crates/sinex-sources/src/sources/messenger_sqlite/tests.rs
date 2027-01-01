@@ -45,7 +45,7 @@ fn the_driver_reads_messages_with_their_thread_names() {
     drop(db);
     let mut state = sinex_source_core::drivers::sqlite_rows::RowState::default();
     let acquired = driver(path, "h".into())
-        .poll(&Value::Null, &mut state)
+        .poll(sinex_model::Timestamp::now, &Value::Null, &mut state)
         .unwrap();
     let material = acquired.material.unwrap();
     assert_eq!(material.records.len(), 1);
@@ -72,7 +72,7 @@ impl Live {
         use sinex_model::{ReadingOrder, RecordOutcome};
         use std::os::unix::fs::FileExt;
         let read = driver(path.to_owned(), "h".into())
-            .poll(&self.cursor, &mut self.state)
+            .poll(sinex_model::Timestamp::now, &self.cursor, &mut self.state)
             .unwrap();
         let Some(material) = read.material else {
             self.cursor = read.cursor_without_material;

@@ -52,7 +52,10 @@ fn a_new_crawl_starts_its_url_list_again_and_keeps_the_material_sequence() {
         "synthetic".into(),
     );
     let acquired = reader
-        .poll(&serde_json::to_value(previous).unwrap())
+        .poll(
+            sinex_model::Timestamp::now,
+            &serde_json::to_value(previous).unwrap(),
+        )
         .unwrap();
     assert!(acquired.material.is_none());
     let next: Cursor = serde_json::from_value(acquired.cursor_without_material).unwrap();
@@ -164,7 +167,7 @@ fn attempts(reader: &mut Crawl) -> Vec<(PageFetched, usize)> {
     let mut cursor = Value::Null;
     let mut out = Vec::new();
     loop {
-        let acquired = reader.poll(&cursor).unwrap();
+        let acquired = reader.poll(sinex_model::Timestamp::now, &cursor).unwrap();
         let Some(material) = acquired.material else {
             return out;
         };

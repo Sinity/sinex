@@ -309,7 +309,11 @@ struct Attempt {
 
 impl sinex_source_core::Reader for Crawl {
     /// Fetch the next permitted URL after the cursor and store it.
-    fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
+    fn poll(
+        &mut self,
+        clock: sinex_source_core::Clock,
+        cursor: &Value,
+    ) -> Result<Acquired, DriverError> {
         let previous: Cursor = if cursor.is_null() {
             Cursor::default()
         } else {
@@ -330,7 +334,7 @@ impl sinex_source_core::Reader for Crawl {
             let fetched_at;
             let attempt = match self.robots(&scheme, &host) {
                 Ok(robots) if !robots.permits(&path) => {
-                    fetched_at = Timestamp::now();
+                    fetched_at = clock();
                     Attempt {
                         status: 0,
                         final_url: url.clone(),
@@ -342,11 +346,11 @@ impl sinex_source_core::Reader for Crawl {
                 }
                 Ok(_) => {
                     self.wait_turn(&host);
-                    fetched_at = Timestamp::now();
+                    fetched_at = clock();
                     self.fetch(&url, &host)
                 }
                 Err(error) => {
-                    fetched_at = Timestamp::now();
+                    fetched_at = clock();
                     Attempt {
                         status: 0,
                         final_url: url.clone(),
@@ -419,7 +423,7 @@ impl sinex_source_core::Reader for Crawl {
             memory: None,
             input: self.input(),
             observation: ObservationFacts {
-                observed_at: Some(Timestamp::now()),
+                observed_at: Some(clock()),
                 changed: false,
                 ..Default::default()
             },

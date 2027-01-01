@@ -11,6 +11,7 @@ name = "sinex-capture"
 test = false
 
 [dependencies]
+sinex-model.workspace = true
 sinex-source-core.workspace = true
 sinex-protocol.workspace = true
 sinex-sources = { workspace = true, default-features = false }

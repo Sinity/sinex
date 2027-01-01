@@ -781,7 +781,7 @@ super::input_format! {
         walk.per_file(
             &SPEC,
             input,
-            &settings.clone().with_zone()?,
+            &settings.clone().with_zone(walk.local_zone.as_ref())?,
             false,
             binding::any,
         )

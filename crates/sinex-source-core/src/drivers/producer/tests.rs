@@ -1180,7 +1180,12 @@ async fn missing_spool_needs_verified_stored_material_bytes() {
     use drivers::live_stream::SpoolWriter;
     use std::io::Write;
     let spool = tempfile::tempdir().unwrap();
-    let mut writer = SpoolWriter::open_unwatched(spool.path(), Default::default()).unwrap();
+    let mut writer = SpoolWriter::open_unwatched(
+        sinex_model::Timestamp::now,
+        spool.path(),
+        Default::default(),
+    )
+    .unwrap();
     let at = sinex_model::Timestamp::from_unix_secs(3).unwrap();
     let path = spool.path().join("000000000000.stream");
     writer.append(at, b"earlier").unwrap();

@@ -93,7 +93,13 @@ fn gnu_tar_restores_raw_names_sparse_data_attributes_and_access_acl() {
     let hole = std::fs::File::create(root.path().join("hole.md")).unwrap();
     hole.set_len(1 << 20).unwrap();
     let d = driver(root.path().to_owned(), 16 << 20);
-    let acquired = d.poll(&Value::Null, &mut DirState::default()).unwrap();
+    let acquired = d
+        .poll(
+            sinex_model::Timestamp::now,
+            &Value::Null,
+            &mut DirState::default(),
+        )
+        .unwrap();
     let material = acquired.material.as_ref().unwrap();
     let index = material
         .manifest
@@ -247,7 +253,11 @@ fn empty_files_and_long_raw_names_have_distinct_restorable_tar_members() {
         std::fs::write(root.path().join(path), "").unwrap();
     }
     let acquired = driver(root.path().to_owned(), 1 << 20)
-        .poll(&Value::Null, &mut DirState::default())
+        .poll(
+            sinex_model::Timestamp::now,
+            &Value::Null,
+            &mut DirState::default(),
+        )
         .unwrap();
     let material = acquired.material.unwrap();
     assert_eq!(material.records.len(), 4);
@@ -293,7 +303,9 @@ fn membership_markers_do_not_replace_a_source_directory_with_the_same_name() {
         ..driver(root.path().to_owned(), 1 << 20)
     };
     let mut state = DirState::default();
-    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let first = d
+        .poll(sinex_model::Timestamp::now, &Value::Null, &mut state)
+        .unwrap();
     let cursor = final_cursor(&first);
     std::fs::remove_file(root.path().join("gone.md")).unwrap();
     std::fs::write(root.path().join(&source), "changed source file").unwrap();
