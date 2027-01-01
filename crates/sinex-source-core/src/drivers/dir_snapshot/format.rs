@@ -65,11 +65,11 @@ pub(crate) fn validate(manifest: &Manifest, records: &[(usize, usize)]) -> Resul
 /// revision hash see logical bytes, including zeroes in every hole.
 pub(crate) struct Sparse<'a> {
     ranges: &'a [sinex_model::manifest::FileExtent],
-    pub size: u64,
+    pub(crate) size: u64,
 }
 
 impl<'a> Sparse<'a> {
-    pub fn at(
+    pub(crate) fn at(
         manifest: &'a Manifest,
         start: usize,
         packed: u64,
@@ -107,7 +107,7 @@ impl<'a> Sparse<'a> {
         }))
     }
 
-    pub fn reader<R: std::io::Read + 'a>(self, packed: R) -> impl std::io::Read + 'a {
+    pub(crate) fn reader<R: std::io::Read + 'a>(self, packed: R) -> impl std::io::Read + 'a {
         SparseReader {
             file: self,
             packed,
