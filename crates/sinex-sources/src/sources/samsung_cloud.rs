@@ -34,10 +34,10 @@ use sinex_model::event_types::communication::CallLogged;
 use sinex_model::event_types::health::HealthRecord;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "account.samsung",
@@ -367,16 +367,6 @@ fn is_table(path: &Path) -> bool {
     csv && !s.contains("Samsung Pass") && !s.contains("/SMS/")
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |m| m.to_ascii_lowercase().ends_with(".csv"),
-        framing: Framing::Csv,
-        part_bytes: PART_BYTES,
-    }
-}
-
 super::input_format! {
     /// `stage --parser samsung-account PATH`: each table of a Samsung account export under PATH.
     pub FORMAT = "samsung-account" {
@@ -384,7 +374,7 @@ super::input_format! {
     parser: |_b| SamsungCloudParser,
     discovery: DiscoverySpec::system(&[Location::new("input", "samsung-account")]),
     plan: |input, settings, walk| walk.per_file(&SPEC, input, settings, true, is_table),
-    reader: shared(driver),
+    reader: |b| SPEC.framer.archive_reader(b, |m| m.to_ascii_lowercase().ends_with(".csv")),
 } }
 
 #[cfg(test)]

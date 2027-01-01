@@ -12,8 +12,18 @@ pub(crate) fn optional_text(row: &Map<String, Value>, name: &str) -> Option<Stri
 
 /// The fields not in `known`, kept by name.
 pub(crate) fn extra(row: &Map<String, Value>, known: &[&str]) -> Map<String, Value> {
+    extra_columns(row, known, &[])
+}
+
+/// Preserve unrecognised columns, excluding the table's required columns
+/// and extra fields supplied by a join, the driver or optional extensions.
+pub(crate) fn extra_columns(
+    row: &Map<String, Value>,
+    required: &[&str],
+    other: &[&str],
+) -> Map<String, Value> {
     row.iter()
-        .filter(|(k, _)| !known.contains(&k.as_str()))
+        .filter(|(k, _)| !required.contains(&k.as_str()) && !other.contains(&k.as_str()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }

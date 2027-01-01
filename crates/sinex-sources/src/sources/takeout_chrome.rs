@@ -6,11 +6,10 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::browser::BrowserHistoryEntry;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::stage::Structure;
 use sinex_source_core::{Framer, RecordError, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "browser.takeout-chrome-history",
@@ -60,16 +59,6 @@ pub fn select(member: &str) -> bool {
     member.ends_with("Chrome/BrowserHistory.json") || member.ends_with("Chrome/History.json")
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select,
-        framing: Framing::JsonArray("/Browser History"),
-        part_bytes: PART_BYTES,
-    }
-}
-
 super::input_format! {
     /// `stage --parser takeout-chrome PATH`: each Takeout Chrome history in PATH.
     pub FORMAT = "takeout-chrome" {
@@ -78,7 +67,7 @@ super::input_format! {
     discovery: DiscoverySpec::system(&[Location::new("input", "takeout-chrome")]),
     accepts: [Structure::ArchiveLayout(select)],
     plan: per_file,
-    reader: shared(driver),
+    reader: |b| SPEC.framer.archive_reader(b, select),
 } }
 
 #[cfg(test)]

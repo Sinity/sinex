@@ -12,10 +12,9 @@ use sinex_model::Timestamp;
 use sinex_model::event_types::account::TaskRevised;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "tasks.taskwarrior",
@@ -105,16 +104,6 @@ impl StatelessParser for TaskwarriorParser {
     }
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |m| m.ends_with(".json"),
-        framing: Framing::JsonArray(""),
-        part_bytes: PART_BYTES,
-    }
-}
-
 input_format! {
     /// `stage --parser taskwarrior PATH`: each `task export` file in PATH.
     pub FORMAT = "taskwarrior" {
@@ -126,7 +115,7 @@ input_format! {
             path.extension().is_some_and(|e| e == "json")
         })
     },
-    reader: shared(driver),
+    reader: |b| SPEC.framer.archive_reader(b, |m| m.ends_with(".json")),
 } }
 
 #[cfg(test)]

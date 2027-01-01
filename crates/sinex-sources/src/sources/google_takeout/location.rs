@@ -9,10 +9,9 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::account::LocationSample;
 use sinex_model::json::JsonExt;
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "google.location-history",
@@ -91,17 +90,9 @@ pub fn source() -> DeclaredSource<Stateless<LocationParser>> {
     }
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |m| {
-            m.contains("Location History")
-                && (m.ends_with("/Records.json") || m.ends_with("/Location History.json"))
-        },
-        framing: Framing::JsonArray("/locations"),
-        part_bytes: PART_BYTES,
-    }
+pub fn select(m: &str) -> bool {
+    m.contains("Location History")
+        && (m.ends_with("/Records.json") || m.ends_with("/Location History.json"))
 }
 
 #[cfg(test)]

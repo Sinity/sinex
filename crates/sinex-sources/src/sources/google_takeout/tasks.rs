@@ -18,13 +18,10 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::account::TaskRevised;
 use sinex_model::json::JsonExt;
-use sinex_source_core::drivers::export_archive::{
-    DocumentIndex, ExportArchive, Framing, PART_BYTES,
-};
+use sinex_source_core::drivers::export_archive::{DocumentIndex, Framing};
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult};
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 const FRAMING: Framing = Framing::IndexedDocument {
     name: "google-task-lists",
@@ -232,16 +229,6 @@ pub fn source() -> DeclaredSource<TasksParser> {
 
 pub fn select(member: &str) -> bool {
     member.contains("/Tasks/") && (member.ends_with(".json") || member.ends_with(".Tasks"))
-}
-
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select,
-        framing: FRAMING,
-        part_bytes: PART_BYTES,
-    }
 }
 
 #[cfg(test)]

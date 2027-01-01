@@ -42,12 +42,7 @@ fn takeout_driver(
     binding: &Binding,
     part_bytes: usize,
 ) -> sinex_source_core::drivers::export_archive::ExportArchive {
-    let host = binding.settings.host.clone();
-    let mut driver = if binding.source == fit::SPEC.name {
-        fit::driver(binding.input.clone(), host)
-    } else {
-        tasks::driver(binding.input.clone(), host)
-    };
+    let mut driver = google_takeout::driver(binding).unwrap();
     driver.part_bytes = part_bytes;
     driver
 }

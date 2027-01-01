@@ -76,17 +76,13 @@ fn database_generation(context: &RecordContext<'_>) -> Result<String, RecordErro
         .record("Chromium database generation is unknown; keep this material and establish its original generation before replay")
 }
 
-const VISIT_KNOWN: &[&str] = &[
-    "_rowid",
-    "rowid",
+const VISIT_COLUMNS: &[&str] = &[
     "id",
     "url",
     "visit_time",
     "from_visit",
     "transition",
     "visit_duration",
-    "_url",
-    "_title",
 ];
 
 pub struct VisitParser;
@@ -123,14 +119,17 @@ impl StatelessParser for VisitParser {
             transition_qualifiers,
             redirect_hop,
             duration_us: (duration > 0).then_some(duration),
-            extra: fields::extra(row, VISIT_KNOWN),
+            extra: fields::extra_columns(
+                row,
+                VISIT_COLUMNS,
+                &["_rowid", "rowid", "_url", "_title"],
+            ),
         };
         Ok(vec![payload])
     }
 }
 
-const URL_KNOWN: &[&str] = &[
-    "_rowid",
+const URL_COLUMNS: &[&str] = &[
     "id",
     "url",
     "title",
@@ -166,7 +165,7 @@ impl StatelessParser for UrlParser {
                 Some(fields::from_webkit_us(last)?)
             },
             hidden: fields::int(row, "hidden")? != 0,
-            extra: fields::extra(row, URL_KNOWN),
+            extra: fields::extra_columns(row, URL_COLUMNS, &["_rowid"]),
         };
         Ok(vec![payload])
     }
@@ -185,14 +184,7 @@ pub fn visits_driver(history: PathBuf, host: String) -> SqliteRows {
         from: Some(
             "(SELECT visits.id AS rowid, visits.*, urls.url AS _url, urls.title AS _title FROM visits LEFT JOIN urls ON urls.id = visits.url)",
         ),
-        required: &[
-            "id",
-            "url",
-            "visit_time",
-            "from_visit",
-            "transition",
-            "visit_duration",
-        ],
+        required: VISIT_COLUMNS,
         // Chromium expires history itself (`expires_after`): a visit or URL
         // gone from the database was expired, not deleted.
         changes: Changes::InPlaceWithExpiry {
@@ -208,15 +200,7 @@ pub fn urls_driver(history: PathBuf, host: String) -> SqliteRows {
         host,
         table: "urls",
         from: None,
-        required: &[
-            "id",
-            "url",
-            "title",
-            "visit_count",
-            "typed_count",
-            "last_visit_time",
-            "hidden",
-        ],
+        required: URL_COLUMNS,
         // Chromium expires history itself (`expires_after`): a visit or URL
         // gone from the database was expired, not deleted.
         changes: Changes::InPlaceWithExpiry {

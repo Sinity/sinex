@@ -5,10 +5,9 @@ use serde::{Deserialize, Serialize};
 use sinex_model::Class;
 use sinex_model::event_types::account::{AccountDevice, ServiceAccessed};
 use sinex_model::json::JsonExt;
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "google.access-log",
@@ -137,24 +136,16 @@ pub fn source() -> DeclaredSource<AccessParser> {
     }
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |m| {
-            m.strip_prefix("Takeout/Access Log Activity/")
-                .and_then(|s| s.strip_suffix(".csv"))
-                .is_some_and(|s| {
-                    !s.contains('/')
-                        && (s == "Activities"
-                            || s == "Devices"
-                            || s.starts_with("Activities - ")
-                            || s.starts_with("Devices - "))
-                })
-        },
-        framing: Framing::Csv,
-        part_bytes: PART_BYTES,
-    }
+pub fn select(m: &str) -> bool {
+    m.strip_prefix("Takeout/Access Log Activity/")
+        .and_then(|s| s.strip_suffix(".csv"))
+        .is_some_and(|s| {
+            !s.contains('/')
+                && (s == "Activities"
+                    || s == "Devices"
+                    || s.starts_with("Activities - ")
+                    || s.starts_with("Devices - "))
+        })
 }
 
 #[cfg(test)]

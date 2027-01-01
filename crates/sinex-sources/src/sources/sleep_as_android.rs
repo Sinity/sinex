@@ -22,10 +22,9 @@ use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::health::HealthRecord;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordError, RecordResult};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "health.sleep-as-android",
@@ -267,16 +266,6 @@ fn event(raw: &str) -> Result<Value, RecordError> {
     Ok(json!({"kind": kind, "at": at, "value": value}))
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |m| m.ends_with(".csv"),
-        framing: Framing::Csv,
-        part_bytes: PART_BYTES,
-    }
-}
-
 super::input_format! {
     /// `stage --parser sleep-as-android PATH`: each Sleep as Android export in PATH.
     pub FORMAT = "sleep-as-android" {
@@ -284,7 +273,7 @@ super::input_format! {
     parser: |_b| SleepParser,
     discovery: DiscoverySpec::system(&[Location::new("input", "sleep-as-android")]),
     plan: per_file,
-    reader: shared(driver),
+    reader: |b| SPEC.framer.archive_reader(b, |m| m.ends_with(".csv")),
 } }
 
 #[cfg(test)]

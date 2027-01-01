@@ -15,10 +15,9 @@ use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "communication.messenger",
@@ -162,16 +161,6 @@ pub fn select(member: &str) -> bool {
     member.ends_with(".json") && !member.contains("/media/") && !member.starts_with("media/")
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select,
-        framing: Framing::Whole,
-        part_bytes: PART_BYTES,
-    }
-}
-
 super::input_format! {
     /// `stage --parser messenger PATH`: each Messenger export in PATH.
     pub FORMAT = "messenger" {
@@ -179,7 +168,7 @@ super::input_format! {
     parser: |_b| Stateless(MessengerParser),
     discovery: DiscoverySpec::system(&[Location::new("input", "messenger")]),
     plan: per_file,
-    reader: shared(driver),
+    reader: |b| SPEC.framer.archive_reader(b, select),
 } }
 
 #[cfg(test)]

@@ -80,6 +80,37 @@ impl Framer {
         Self::new(ReaderFraming::Export(framing))
     }
 
+    /// A fixed-format archive uses the same framing at acquisition and replay.
+    /// Detected formats choose the reader from the input instead.
+    #[cfg(feature = "archives")]
+    pub fn archive_reader(
+        self,
+        binding: &crate::binding::Binding,
+        select: fn(&str) -> bool,
+    ) -> Result<crate::binding::Reading, String> {
+        self.archive_driver(binding, select)
+            .map(crate::binding::shared)
+    }
+
+    #[cfg(feature = "archives")]
+    pub fn archive_driver(
+        self,
+        binding: &crate::binding::Binding,
+        select: fn(&str) -> bool,
+    ) -> Result<crate::drivers::export_archive::ExportArchive, String> {
+        use crate::drivers::export_archive::{ExportArchive, PART_BYTES};
+        let ReaderFraming::Export(framing) = self.reader else {
+            return Err(format!("{} needs fixed export framing", binding.source));
+        };
+        Ok(ExportArchive {
+            path: binding.input.clone(),
+            host: binding.settings.host.clone(),
+            select,
+            framing,
+            part_bytes: PART_BYTES,
+        })
+    }
+
     /// Choose the export framing from the first bytes of the stream.
     pub const fn detected(detect: fn(&[u8]) -> Framing) -> Self {
         Self::new(ReaderFraming::Detected(detect))

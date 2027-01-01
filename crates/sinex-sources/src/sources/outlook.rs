@@ -21,7 +21,7 @@ use crate::sources::{fields, mail};
 use sinex_model::Class;
 use sinex_model::event_types::communication::MailMessage;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::{ExportArchive, Framing};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordError, Stateless};
 use std::path::PathBuf;
@@ -152,16 +152,6 @@ impl Parser for CsvParser {
     }
 }
 
-pub fn csv_driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |m| m.to_ascii_lowercase().ends_with(".csv"),
-        framing: Framing::Csv,
-        part_bytes: PART_BYTES,
-    }
-}
-
 super::input_format! {
     /// `stage --parser outlook PATH`: each `.pst` under PATH, converted with `readpst`
     /// to one mbox per folder, each folder its own stable binding of the PST.
@@ -184,7 +174,7 @@ super::input_format! {
             p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv"))
         })
     },
-    reader: shared(csv_driver),
+    reader: |b| CSV.framer.archive_reader(b, |m| m.to_ascii_lowercase().ends_with(".csv")),
 } }
 
 #[cfg(test)]

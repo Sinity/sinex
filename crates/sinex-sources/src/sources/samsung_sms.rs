@@ -7,10 +7,9 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordError, RecordResult};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "phone.samsung-sms",
@@ -101,19 +100,6 @@ impl Parser for SmsParser {
     }
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |m| {
-            let name = m.rsplit('/').next().unwrap_or(m);
-            name.starts_with("SMS_") && name.ends_with(".csv")
-        },
-        framing: Framing::Csv,
-        part_bytes: PART_BYTES,
-    }
-}
-
 super::input_format! {
     /// `stage --parser samsung-sms PATH`: each Samsung SMS backup (`SMS_*.csv`) under PATH.
     pub FORMAT = "samsung-sms" {
@@ -127,7 +113,10 @@ super::input_format! {
                 .is_some_and(|n| n.starts_with("SMS_") && n.ends_with(".csv"))
         })
     },
-    reader: shared(driver),
+    reader: |b| SPEC.framer.archive_reader(b, |m| {
+        let name = m.rsplit('/').next().unwrap_or(m);
+        name.starts_with("SMS_") && name.ends_with(".csv")
+    }),
 } }
 
 #[cfg(test)]

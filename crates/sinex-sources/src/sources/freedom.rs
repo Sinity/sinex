@@ -5,10 +5,10 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::desktop::DomainUsage;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{
-    Framer, RecordContext, RecordError, RecordResult, Stateless, StatelessParser, binding,
+    Framer, RecordContext, RecordError, RecordResult, Stateless, StatelessParser,
 };
 
 pub const SPEC: SourceSpec = SourceSpec {
@@ -140,15 +140,7 @@ super::input_format! { pub FORMAT = "freedom" {
     parser: |_b| Stateless(FreedomParser),
     discovery: DiscoverySpec::system(&[Location::new("input", "freedom")]),
     plan: single,
-    reader: |binding| {
-        Ok(binding::shared(ExportArchive {
-            path: binding.input.clone(),
-            host: binding.settings.host.clone(),
-            select: |_| true,
-            framing: FRAMING,
-            part_bytes: PART_BYTES,
-        }))
-    },
+    reader: |b| SPEC.framer.archive_reader(b, |_| true),
 } }
 
 #[cfg(test)]

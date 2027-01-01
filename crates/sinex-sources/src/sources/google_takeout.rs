@@ -15,51 +15,50 @@ use sinex_source_core::drivers::export_archive::ExportArchive;
 use sinex_source_core::registry::SourceSpec;
 use sinex_source_core::stage::Structure;
 use sinex_source_core::{Source, binding};
-use std::path::PathBuf;
 
 /// Each product read from a Takeout archive: its spec, its parser and its
-/// driver.
+/// member selector.
 type Product = (
     &'static SourceSpec,
     fn() -> Box<dyn Source>,
-    fn(PathBuf, String) -> ExportArchive,
+    fn(&str) -> bool,
 );
 
 const PRODUCTS: &[Product] = &[
-    (&access::SPEC, || Box::new(access::source()), access::driver),
+    (&access::SPEC, || Box::new(access::source()), access::select),
     (
         &activity::MY_ACTIVITY,
         || Box::new(activity::my_activity()),
-        activity::my_activity_driver,
+        activity::select_my_activity,
     ),
     (
         &activity::YOUTUBE,
         || Box::new(activity::youtube()),
-        activity::youtube_driver,
+        activity::select_youtube,
     ),
-    (&keep::SPEC, || Box::new(keep::source()), keep::driver),
+    (&keep::SPEC, || Box::new(keep::source()), keep::select),
     (
         &assistant::SPEC,
         || Box::new(assistant::source()),
-        assistant::driver,
+        assistant::select,
     ),
-    (&tasks::SPEC, || Box::new(tasks::source()), tasks::driver),
+    (&tasks::SPEC, || Box::new(tasks::source()), tasks::select),
     (
         &purchases::PLAY_STORE,
         || Box::new(purchases::play_store()),
-        purchases::play_store_driver,
+        purchases::select_play_store,
     ),
     (
         &purchases::PURCHASES,
         || Box::new(purchases::purchases()),
-        purchases::purchases_driver,
+        purchases::select_purchases,
     ),
     (
         &location::SPEC,
         || Box::new(location::source()),
-        location::driver,
+        location::select,
     ),
-    (&fit::SPEC, || Box::new(fit::source()), fit::driver),
+    (&fit::SPEC, || Box::new(fit::source()), fit::select),
 ];
 
 fn product(b: &Binding) -> Result<&'static Product, String> {
@@ -67,6 +66,12 @@ fn product(b: &Binding) -> Result<&'static Product, String> {
         .iter()
         .find(|p| p.0.name == b.source)
         .ok_or_else(|| format!("{}: not a Takeout product", b.source))
+}
+
+/// The product reader shared by staging and resumed archive passes.
+pub fn driver(binding: &Binding) -> Result<ExportArchive, String> {
+    let (spec, _, select) = product(binding)?;
+    spec.framer.archive_driver(binding, *select)
 }
 
 /// Whether an archive member is laid out as Google Takeout writes it: every
@@ -80,18 +85,7 @@ super::input_format! {
     /// plus the calendars in it; each product its own binding, so each keeps its
     /// own cursor.
     pub FORMAT = "takeout" {
-    specs: [
-        access::SPEC,
-        activity::MY_ACTIVITY,
-        activity::YOUTUBE,
-        keep::SPEC,
-        assistant::SPEC,
-        tasks::SPEC,
-        purchases::PLAY_STORE,
-        purchases::PURCHASES,
-        location::SPEC,
-        fit::SPEC,
-    ],
+    specs: || PRODUCTS.iter().map(|p| p.0).collect(),
     source: |b| {
         if b.source == super::calendar::SPEC.name {
             return (super::calendar::FORMAT.source)(b);
@@ -117,9 +111,6 @@ super::input_format! {
         if b.source == super::calendar::SPEC.name {
             return (super::calendar::FORMAT.reader.expect("calendar reads"))(b);
         }
-        Ok(shared((product(b)?.2)(
-            b.input.clone(),
-            b.settings.host.clone(),
-        )))
+        driver(b).map(shared)
     },
 } }

@@ -8,10 +8,9 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::account::PurchaseObserved;
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const PLAY_STORE: SourceSpec = SourceSpec {
     name: "google.play-store",
@@ -173,26 +172,6 @@ pub fn select_play_store(member: &str) -> bool {
 
 pub fn select_purchases(member: &str) -> bool {
     member.contains("/Purchases _ Reservations/") && member.ends_with(".json")
-}
-
-pub fn play_store_driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: select_play_store,
-        framing: Framing::JsonArray(""),
-        part_bytes: PART_BYTES,
-    }
-}
-
-pub fn purchases_driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: select_purchases,
-        framing: Framing::Whole,
-        part_bytes: PART_BYTES,
-    }
 }
 
 #[cfg(test)]

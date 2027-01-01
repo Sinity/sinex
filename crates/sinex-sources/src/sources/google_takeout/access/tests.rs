@@ -44,7 +44,6 @@ fn multiline_device_and_archive_scope() {
         panic!("expected a device")
     };
     assert_eq!(d.last_location.as_deref(), Some("one\ntwo"));
-    let select = driver(PathBuf::new(), String::new()).select;
     assert!(select("Takeout/Access Log Activity/Devices - A list.csv"));
     assert!(select("Takeout/Access Log Activity/Activities.csv"));
     assert!(!select("Takeout/Other/Activities.csv"));

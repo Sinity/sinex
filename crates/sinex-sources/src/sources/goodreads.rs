@@ -7,10 +7,9 @@ use crate::sources::fields;
 use sinex_model::Class;
 use sinex_model::event_types::media::BookStatus;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordError, RecordResult};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "reading.goodreads",
@@ -112,16 +111,6 @@ fn unwrap_formula(cell: &str) -> String {
         .to_owned()
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |m| m.ends_with(".csv"),
-        framing: Framing::Csv,
-        part_bytes: PART_BYTES,
-    }
-}
-
 super::input_format! {
     /// `stage --parser goodreads PATH`: each Goodreads export in PATH.
     pub FORMAT = "goodreads" {
@@ -137,7 +126,7 @@ super::input_format! {
             sinex_source_core::binding::any,
         )
     },
-    reader: shared(driver),
+    reader: |b| SPEC.framer.archive_reader(b, |m| m.ends_with(".csv")),
 } }
 
 #[cfg(test)]

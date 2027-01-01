@@ -24,10 +24,9 @@ use sinex_model::event_types::social::{
 };
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "social.wykop",
@@ -466,16 +465,6 @@ fn is_own(path: &std::path::Path) -> bool {
     })
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |m| m.ends_with(".jsonl"),
-        framing: Framing::Lines,
-        part_bytes: PART_BYTES,
-    }
-}
-
 super::input_format! {
     /// `stage --parser wykop PATH`: each of the account's own Wykop export files in PATH.
     pub FORMAT = "wykop" {
@@ -483,7 +472,7 @@ super::input_format! {
     parser: |_b| Stateless(WykopParser),
     discovery: DiscoverySpec::system(&[Location::new("input", "wykop")]),
     plan: |input, settings, walk| walk.per_file(&SPEC, input, settings, false, is_own),
-    reader: shared(driver),
+    reader: |b| SPEC.framer.archive_reader(b, |m| m.ends_with(".jsonl")),
 } }
 
 #[cfg(test)]

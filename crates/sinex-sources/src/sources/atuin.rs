@@ -27,8 +27,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Guarded)
 };
 
-const KNOWN: &[&str] = &[
-    "_rowid",
+const REQUIRED: &[&str] = &[
     "id",
     "timestamp",
     "duration",
@@ -37,10 +36,6 @@ const KNOWN: &[&str] = &[
     "cwd",
     "session",
     "hostname",
-    "deleted_at",
-    "author",
-    "intent",
-    "shell",
 ];
 
 pub struct AtuinParser;
@@ -76,7 +71,11 @@ impl StatelessParser for AtuinParser {
             None | Some(Value::Null) => None,
             Some(v) => Some(time(v.as_i64().record("deleted_at is not an integer")?)?),
         };
-        let extra = super::fields::extra(row, KNOWN);
+        let extra = super::fields::extra_columns(
+            row,
+            REQUIRED,
+            &["_rowid", "deleted_at", "author", "intent", "shell"],
+        );
         let payload = CommandExecuted {
             native_id: text("id")?,
             command: text("command")?,
@@ -109,16 +108,7 @@ pub fn driver(path: PathBuf, host: String) -> SqliteRows {
         host,
         table: "history",
         from: None,
-        required: &[
-            "id",
-            "timestamp",
-            "duration",
-            "exit",
-            "command",
-            "cwd",
-            "session",
-            "hostname",
-        ],
+        required: REQUIRED,
         // Rows still running, or started in the last day, can still change.
         changes: Changes::InPlace {
             mutable: "duration = -1 OR timestamp > ?1",
@@ -135,7 +125,7 @@ super::input_format! {
     discovery: DiscoverySpec::system(&[Location::new("data", "atuin/history.db")]),
     accepts: [sinex_source_core::stage::Structure::SqliteTable {
         table: "history",
-        columns: &["id", "timestamp", "duration", "exit", "command", "cwd", "session", "hostname"],
+        columns: REQUIRED,
     }],
     plan: single,
     reader: rows(driver),

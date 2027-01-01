@@ -29,13 +29,12 @@ use sinex_model::Timestamp;
 use sinex_model::event_types::account::CalendarEvent;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{
     Framer, Parser, RecordContext, RecordError, RecordResult, RecordShape, binding,
 };
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "calendar.export",
@@ -764,16 +763,6 @@ pub fn select(member: &str) -> bool {
     member.ends_with(".ics")
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select,
-        framing: FRAMING,
-        part_bytes: PART_BYTES,
-    }
-}
-
 super::input_format! {
     /// `stage --parser calendar PATH`: each calendar export in PATH. Floating times are
     /// read in the binding's zone, recorded when it is planned.
@@ -797,7 +786,7 @@ super::input_format! {
             binding::any,
         )
     },
-    reader: shared(driver),
+    reader: |b| SPEC.framer.archive_reader(b, select),
 } }
 
 #[cfg(test)]

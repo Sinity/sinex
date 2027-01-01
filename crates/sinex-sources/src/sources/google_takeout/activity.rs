@@ -12,10 +12,9 @@
 use super::cells::{CELL, Cell};
 use sinex_model::Class;
 use sinex_model::event_types::account::{ActionRecorded, VideoSearched, VideoWatched};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const MY_ACTIVITY: SourceSpec = SourceSpec {
     name: "google.my-activity",
@@ -205,26 +204,6 @@ pub fn select_youtube(member: &str) -> bool {
     member.contains("/history/")
         && member.contains("YouTube")
         && (member.ends_with("watch-history.html") || member.ends_with("search-history.html"))
-}
-
-pub fn my_activity_driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: select_my_activity,
-        framing: Framing::Delimited(CELL),
-        part_bytes: PART_BYTES,
-    }
-}
-
-pub fn youtube_driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: select_youtube,
-        framing: Framing::Delimited(CELL),
-        part_bytes: PART_BYTES,
-    }
 }
 
 #[cfg(test)]

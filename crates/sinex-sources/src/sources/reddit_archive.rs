@@ -10,10 +10,9 @@ use sinex_model::Class;
 use sinex_model::event_types::social::PostPublished;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "social.reddit-archive",
@@ -98,16 +97,6 @@ impl StatelessParser for RedditArchiveParser {
     }
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |m| m.ends_with(".jsonl"),
-        framing: Framing::Lines,
-        part_bytes: PART_BYTES,
-    }
-}
-
 /// The archive's files: `comments.jsonl` and `submissions.jsonl`.
 fn archive_file(path: &std::path::Path) -> bool {
     path.file_name()
@@ -131,7 +120,7 @@ super::input_format! {
             archive_file,
         )
     },
-    reader: shared(driver),
+    reader: |b| SPEC.framer.archive_reader(b, |m| m.ends_with(".jsonl")),
 } }
 
 #[cfg(test)]
