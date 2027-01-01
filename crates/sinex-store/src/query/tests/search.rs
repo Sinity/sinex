@@ -395,11 +395,39 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
         .map(|r| r["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids.len(), 96);
+    // Each term occurs in 256 split events, saturating both probes.
+    // Only the original 128 events contain both, always in different
+    // pieces. First-word-only hits in either direction are unkeyed.
+    sqlx::query(
+        "INSERT INTO core.search_text(event_id,part,text)
+         SELECT id, 1, 'cobalt' FROM core.events WHERE record_offset <= 256
+         UNION ALL
+         SELECT id, 2, 'saffron' FROM core.events
+            WHERE record_offset <= 128 OR record_offset BETWEEN 257 AND 384",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let postings: (i64, i64) = sqlx::query_as(
+        "SELECT count(DISTINCT event_id) FILTER (WHERE tsv @@ plainto_tsquery('simple','cobalt')),
+                count(DISTINCT event_id) FILTER (WHERE tsv @@ plainto_tsquery('simple','saffron'))
+         FROM core.search_text WHERE part > 0",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(postings, (256, 256));
+    let split = [
+        "events where cobalt AND saffron | fields id",
+        "events where saffron AND cobalt | fields id",
+    ];
     // Compare the entire tied population, including the second page.
     for query in [
         "events where matchingreuse AND common | fields id",
         "events where \"matchingreuse common\" | fields id",
         "events where matchingreuse OR common | fields id",
+        split[0],
+        split[1],
     ] {
         let page = ask_page(
             &mut conn,
@@ -446,8 +474,21 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
     for grants in ["guarded", ""] {
         set_grants(&mut conn, grants).await.unwrap();
         let query = "events where matchingreuse AND common | fields id,snippet";
-        for text in [query, r#"events where "matchingreuse common" | fields id"#] {
+        for text in [
+            query,
+            r#"events where "matchingreuse common" | fields id"#,
+            split[0],
+            split[1],
+        ] {
             let plan = search_plan(&mut conn, text).await;
+            // The intersection precedes any read of a compressed event,
+            // regardless of the visibility grant or the first term.
+            assert!(
+                has_node(&plan[0]["Plan"], &|node| {
+                    node["CTE Name"] == "candidates" && node["Actual Rows"].as_f64() == Some(128.0)
+                }),
+                "{plan}"
+            );
             // Only the dense hidden IDs can be dropped before hydration.
             // Sparse and unkeyed hidden IDs must still fail final visibility.
             let survivors = if grants.is_empty() { 112 } else { 128 };

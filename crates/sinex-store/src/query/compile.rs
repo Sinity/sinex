@@ -1034,6 +1034,18 @@ impl<'c> Compiler<'c> {
             return;
         }
         let together = SqlFragment::join(together, " && ");
+        // A seed hit and a split event can both contain just the first
+        // word. Require the remaining exact terms by event before opening
+        // its compressed row. They need not occur in the ranking piece.
+        let require_peers = |from: &mut SqlFragment, id: &str| {
+            for term in &others {
+                from.push(" AND EXISTS (SELECT 1 FROM core.search_text peer WHERE peer.event_id=")
+                    .push(id)
+                    .push(" AND peer.tsv @@ plainto_tsquery('simple', ")
+                    .param((*term).clone())
+                    .push(") OFFSET 0)");
+            }
+        };
         from.push("(");
         if let Some((head, other)) = probe {
             from.push(
@@ -1053,13 +1065,7 @@ impl<'c> Compiler<'c> {
               WHERE event_id = ANY((SELECT ids FROM seed)::uuid[]) AND tsv @@ ",
             )
             .append(Self::word_query(first));
-            // Other words can be in separate pieces. Check them locally
-            // before hydrating events, retaining the original rank and part.
-            for term in &others {
-                from.push(" AND EXISTS (SELECT 1 FROM core.search_text peer
-                    WHERE peer.event_id=candidate.event_id AND peer.tsv @@ plainto_tsquery('simple', ")
-                    .param((*term).clone()).push(") OFFSET 0)");
-            }
+            require_peers(from, "candidate.event_id");
             from.push(" UNION ALL ");
         }
         // A single piece must satisfy all mandatory words together. For
@@ -1084,6 +1090,7 @@ impl<'c> Compiler<'c> {
         .push(")) OFFSET 0) p");
         if probe.is_some() {
             from.push(" WHERE NOT EXISTS (SELECT 1 FROM seed)");
+            require_peers(from, "split.event_id");
         }
         from.push(") matching_pieces");
     }
