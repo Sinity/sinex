@@ -65,7 +65,8 @@ fn registration_rehash(before: &Registrations, after: &Registrations) -> bool {
         return false;
     }
     let bytes = serde_json::to_vec(&(before, after)).expect("registration maps serialize");
-    blake3::hash(&bytes).to_hex().as_str() == "V95_PAIR"
+    blake3::hash(&bytes).to_hex().as_str()
+        == "003263c14113152e3c996195fd95ae0872788528c922595b8628eef4e89ef2d6"
 }
 
 /// The catalog of the commit this change starts from.
