@@ -39,7 +39,7 @@ pub const MBOX: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",
-    parser_version: 5,
+    parser_version: 6,
     event_types: &["mail.message"],
     framer: sinex_source_core::Framer::export(
         sinex_source_core::drivers::export_archive::Framing::Mbox,
@@ -61,7 +61,11 @@ pub const MAILDIR: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Guarded)
 };
 
-pub struct MailParser;
+#[derive(Default)]
+pub struct MailParser {
+    /// An export's declared account, when its own material does not name one.
+    account: Option<String>,
+}
 
 impl StatelessParser for MailParser {
     type Record<'a> = &'a [u8];
@@ -83,7 +87,12 @@ impl StatelessParser for MailParser {
         message.native_id = context
             .member
             .and_then(|member| member.details.str("native_id").map(str::to_owned));
-        message.account = context.manifest.details.str("account").map(str::to_owned);
+        message.account = context
+            .manifest
+            .details
+            .str("account")
+            .or(self.account.as_deref())
+            .map(str::to_owned);
         // What the mailbox said of the message beside its bytes.
         message.flags = context
             .member
@@ -282,7 +291,7 @@ impl StatelessParser for MaildirParser {
         record: &&[u8],
         context: &RecordContext<'_>,
     ) -> Result<Vec<MailMessage>, RecordError> {
-        let mut messages = MailParser.parse(record, context)?;
+        let mut messages = MailParser::default().parse(record, context)?;
         for message in &mut messages {
             if let (Some(member), Some(root), Some(host)) = (
                 context.member,
@@ -361,7 +370,9 @@ input_format! {
     /// `stage --parser mbox PATH`: each mbox file in PATH.
     pub MBOX_FORMAT = "mbox" {
     specs: [MBOX],
-    parser: |_b| Stateless(MailParser),
+    parser: |b| Stateless(MailParser {
+        account:b.settings.option("account").map(str::to_owned),
+    }),
     discovery: DiscoverySpec::system(&[Location::new("input", "mbox")]),
     plan: per_file,
     reader: shared(mbox_driver),

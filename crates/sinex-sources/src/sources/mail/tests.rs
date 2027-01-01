@@ -28,7 +28,7 @@ aGVsbG8=\n\
 
 #[devkit::test]
 fn reads_headers_labels_text_and_attachments() {
-    let m = MailParser
+    let m = MailParser::default()
         .parse(&MESSAGE, &sinex_source_core::RecordContext::none())
         .unwrap();
     let m = &m[0];
@@ -50,7 +50,7 @@ fn reads_headers_labels_text_and_attachments() {
 
 #[devkit::test]
 fn a_message_without_id_or_date_keeps_both_unknown() {
-    let m = MailParser
+    let m = MailParser::default()
         .parse(
             &&b"Subject: x\n\nbody\n"[..],
             &sinex_source_core::RecordContext::none(),
@@ -77,7 +77,7 @@ fn maildir_selects_message_files() {
 }
 
 fn parse(raw: &[u8]) -> MailMessage {
-    MailParser
+    MailParser::default()
         .parse(&raw, &sinex_source_core::RecordContext::none())
         .unwrap()
         .remove(0)
@@ -189,7 +189,7 @@ fn a_deleted_maildir_message_is_removed_where_it_was_read() {
     );
     // The renamed file is read again; the removal markers read as nothing.
     let chunks = sinex_source_core::drain(
-        &Stateless(MailParser),
+        &Stateless(MailParser::default()),
         sinex_source_core::DrainInput {
             source: "communication.maildir",
             class: Class::Open,

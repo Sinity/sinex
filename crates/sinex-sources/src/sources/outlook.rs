@@ -167,7 +167,7 @@ super::input_format! {
     /// to one mbox per folder, each folder its own stable binding of the PST.
     pub FORMAT = "outlook" {
     specs: [PST],
-    parser: |_b| Stateless(mail::MailParser),
+    parser: |_b| Stateless(mail::MailParser::default()),
     discovery: DiscoverySpec::system(&[Location::new("input", "outlook")]),
     plan: |i, s, walk| staging::plan_with(walk, i, s, std::path::Path::new("readpst")),
     reader: |b| staging::reader(b),

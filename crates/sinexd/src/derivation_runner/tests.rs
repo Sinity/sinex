@@ -1383,6 +1383,7 @@ mod selected_provenance;
 
 mod removed;
 
+mod mail;
 mod terminal;
 
 mod tokens;

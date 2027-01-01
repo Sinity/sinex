@@ -411,7 +411,7 @@ fn partial_admission_keeps_unfed_uids_available_for_retry() {
     let acquired = imap.poll_fresh(&Value::Null).unwrap();
     let source = sinex_source_core::DeclaredSource {
         spec: SPEC,
-        parser: Stateless(super::super::mail::MailParser),
+        parser: Stateless(super::super::mail::MailParser::default()),
     };
     let prepared = sinex_source_core::drivers::prepare(
         &source,
@@ -973,7 +973,7 @@ fn uid_coordinates_distinguish_equal_messages_and_survive_retries() {
                     manifest: &material.manifest,
                     member: material.manifest.member_at(*start),
                 };
-                super::super::mail::MailParser
+                super::super::mail::MailParser::default()
                     .parse(&&material.bytes[*start..*end], &context)
                     .unwrap()
                     .remove(0)

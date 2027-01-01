@@ -7,8 +7,8 @@
 //! exact bytes back to back, each one a record, listed in the manifest so a
 //! replay finds the same records. The cursor is the mailbox's UIDVALIDITY and
 //! the next UID; a changed UIDVALIDITY means the server renumbered the
-//! mailbox, so reading starts over (a message already read is then a repeat
-//! by its Message-ID).
+//! mailbox. Accepted mailboxes start over under the new numbering. A waiting
+//! history cannot be distinguished from new messages after a renumbering.
 //!
 //! The reader remembers where each message it read is stored, by UID. Each
 //! poll asks the server which of those UIDs it still holds (`UID SEARCH`);
@@ -66,7 +66,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::cadence_hours(1),
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",
-    parser_version: 5,
+    parser_version: 6,
     event_types: &["mail.message", "capture.gap"],
     framer: sinex_source_core::Framer::export(
         sinex_source_core::drivers::export_archive::Framing::Whole,
@@ -782,6 +782,28 @@ impl sinex_source_core::StatelessParser for ImapParser {
     type Record<'a> = &'a [u8];
     type Payload = ImapRecord;
 
+    /// IMAP flags describe this observation alongside the RFC message.
+    /// Their canonical order is saved in the material. Distinguish an
+    /// explicit empty set from older observations that recorded no flags.
+    fn contextualize_hash(
+        &self,
+        hash: blake3::Hash,
+        context: &sinex_source_core::RecordContext<'_>,
+    ) -> blake3::Hash {
+        let Some(flags) = context
+            .member
+            .and_then(|m| m.details.get("flags"))
+            .and_then(Value::as_array)
+        else {
+            return hash;
+        };
+        let mut revision = blake3::Hasher::new();
+        revision.update(b"imap flags\0");
+        revision.update(hash.as_bytes());
+        revision.update(&serde_json::to_vec(flags).expect("IMAP flags serialize"));
+        revision.finalize()
+    }
+
     fn parse(
         &self,
         record: &&[u8],
@@ -814,12 +836,14 @@ impl sinex_source_core::StatelessParser for ImapParser {
                 },
             )]);
         }
-        Ok(
-            sinex_source_core::StatelessParser::parse(&super::mail::MailParser, record, context)?
-                .into_iter()
-                .map(ImapRecord::Mail)
-                .collect(),
-        )
+        Ok(sinex_source_core::StatelessParser::parse(
+            &super::mail::MailParser::default(),
+            record,
+            context,
+        )?
+        .into_iter()
+        .map(ImapRecord::Mail)
+        .collect())
     }
 }
 

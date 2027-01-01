@@ -116,7 +116,7 @@ Outlook conversion keeps the PST as an original material with the acquisition to
 
 An Outlook CSV export's header is the first row of each file or archive member and nothing else. A later row whose first cell equals a header label is a message, and each member's rows are read with that member's own header, carried across the member's parts. A member whose first row has no subject column fails row by row.
 
-**IMAP** uses IDLE where supported, UIDVALIDITY and UID, flags and explicit EXPUNGE and VANISHED observations. A sparse or incomplete UID response never implies deletion.
+**IMAP** uses IDLE where supported, UIDVALIDITY and UID, flags and explicit EXPUNGE and VANISHED observations. A sparse or incomplete UID response never implies deletion. A flag change on an otherwise identical RFC message replaces its IMAP reading under the same account and native ID. Stage an mbox with the same account to join its own observation to the same fused message by account and Message-ID. Without an account, the export cannot establish that match.
 
 **Gmail** is read with the account's full permission, and every capture call is read-only.
 - A full paginated `messages.list(includeSpamTrash=true)` with RAW message acquisition and complete label and history collection, then `history.list` deltas.
