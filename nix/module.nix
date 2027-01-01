@@ -32,8 +32,8 @@ let
   postgres = cfg.database.package;
   backupUnits = import ./backup.nix { inherit cfg pkgs; };
   dbUrl = "postgresql:///sinex?host=/run/postgresql";
-  kindPrefixArgs = lib.escapeShellArgs (lib.concatLists (mapAttrsToList
-    (prefix: family: [ "--kind-prefix" "${prefix}=${family}" ]) cfg.kindPrefixes));
+  kindPrefixArgs = concatStringsSep "" (mapAttrsToList
+    (prefix: family: " --kind-prefix ${escapeShellArg "${prefix}=${family}"}") cfg.kindPrefixes);
   natsListen = "${cfg.nats.address}:${toString cfg.nats.port}";
   sessionHome = if cfg.session.user == "" then null else config.users.users.${cfg.session.user}.home;
   shellIntegration = cfg.session.shellIntegration && cfg.exclude."session.integrations" == null;
@@ -736,7 +736,7 @@ in
           TimeoutStartSec = "infinity";
         };
         script = ''
-          exec ${cfg.package}/bin/sinexd admin upgrade --database ${escapeShellArg dbUrl} ${kindPrefixArgs}
+          exec ${cfg.package}/bin/sinexd admin upgrade --database ${escapeShellArg dbUrl}${kindPrefixArgs}
         '';
       };
 
@@ -842,7 +842,7 @@ in
           done
           # An older schema (78) is left for `sinexd run` to report, since
           # RestartPreventExitStatus does not apply to ExecStartPre.
-          ${cfg.package}/bin/sinexd admin schema --database ${escapeShellArg dbUrl} ${kindPrefixArgs} \
+          ${cfg.package}/bin/sinexd admin schema --database ${escapeShellArg dbUrl}${kindPrefixArgs} \
             || { status=$?; [ "$status" -eq 78 ] || exit "$status"; }
         '';
         script = ''
