@@ -85,6 +85,15 @@ keys, days and durations with its own offset and domain key.
 Beads and Git cursor tests use each format's plan and registered reader,
 including after restart. Raindrop selects CSV or JSONL by the input suffix
 during acquisition and recognizes the retained bytes during replay.
+The scribe-tap cases distinguish kernel and logger time, equal pointer
+motions within a session, button direction and scroll steps. Sleep as
+Android carries a header into the session and accepts one noise row per
+session. The hledger journal keeps exact amounts, implicit postings, civil
+dates, repeated blocks and a year directive across a failed record.
+Samsung SMS distinguishes a phone row number from a message ID and a
+draft thread from a received message. The Outlook input is Windows-1250,
+including a line break inside the body and distinct blind-copy addresses.
+Goodreads uses UTC in the examples and a separate Berlin midnight test.
 The Wykop examples keep sibling columns out of posts and votes while
 preserving ambiguous local times and the first required field failure.
 The kitty sidecar case checks filename fallbacks, strict numeric fields
@@ -104,11 +113,16 @@ removes its store and spool, and checks replay from the daemon’s uploaded byte
 Keep tests requiring more than one file or a live provider beside their
 readers. Examples include IMAP numbering and flags, Gmail history pages,
 repository ref changes, calendar zones, task revisions, Beads deletions,
-Outlook and Goodreads member headers, terminal escape state across chunks,
+Outlook header changes between members, terminal escape state across chunks,
 and transcript or OCR sidecars. The unit tests for those formats exercise
 provider metadata, alternate encodings, restart and malformed input that
 a single row cannot establish. A directory walk, SQLite replacement or
 stream rotation also needs acquisition tests before its retained bytes exist.
+Cast tests compare citations at every split of the recording. Samsung Health
+and Reddit use the member name to identify the table. Takeout readers must
+select products within archives, and Messenger groups messages by thread.
+Their source tests exercise these boundaries alongside single-file examples.
+The binary arbtt log and native journal export have byte-level framing tests.
 
 ## The test database
 

@@ -1,0 +1,12 @@
+2030-01-05=2030-01-06 * Example|sample ; header
+  Assets:Example
+  Expenses:Example  -40.00000000000000000001 TEST ; posting
+
+unknown-directive value
+2030-01-05=2030-01-06 * Example|sample ; header
+  Assets:Example
+  Expenses:Example  -40.00000000000000000001 TEST ; posting
+
+Y 2030
+01/07 (R) Follow-up
+  Assets:Example

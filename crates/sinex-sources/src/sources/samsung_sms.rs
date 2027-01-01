@@ -123,6 +123,3 @@ pub const FORMAT: InputFormat = InputFormat {
         |_b| Ok(SPEC.boxed(SmsParser)),
     )
 };
-
-#[cfg(test)]
-mod tests;

@@ -16,7 +16,8 @@ fn a_partial_day_waits_for_its_complete_record() {
     let first_end = bytes.iter().position(|byte| *byte == b'}').unwrap() + 1;
     let (first, consumed) = day_records(&bytes[..first_end + 10], false);
     assert_eq!(first.len(), 1);
-    let (rest, _) = day_records(&bytes[consumed..], true);
+    let (rest, tail) = day_records(&bytes[consumed..], true);
+    assert_eq!(consumed + tail, bytes.len());
     assert_eq!(rest.len(), 1);
     let record = &bytes[consumed + rest[0].0..consumed + rest[0].1];
     assert_eq!(

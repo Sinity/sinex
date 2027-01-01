@@ -1,6 +1,6 @@
 use super::*;
 use crate::sources::tests::shared_read;
-use sinex_model::{EventPayload, Member};
+use sinex_model::Member;
 
 const TRANSACTION: &[u8] = b"2030-01-05=2030-01-06 * Example|sample ; header\n  Assets:Example\n  Expenses:Example  -40.00000000000000000001 TEST ; posting\n\n";
 
@@ -32,29 +32,6 @@ fn transaction(input: &[u8]) -> TransactionPosted {
         panic!("transaction")
     };
     record
-}
-
-#[devkit::test]
-fn civil_dates_status_comments_implicit_amounts_and_precision_survive() {
-    let event = transaction(TRANSACTION);
-    assert_eq!(event.date, "2030-01-05");
-    assert_eq!(event.effective_date.as_deref(), Some("2030-01-06"));
-    assert_eq!(event.resolved_date.as_deref(), Some("2030-01-05"));
-    assert_eq!(event.status.as_deref(), Some("*"));
-    assert_eq!(event.description, "Example");
-    assert_eq!(event.narration.as_deref(), Some("sample"));
-    assert_eq!(event.comment.as_deref(), Some("header"));
-    assert_eq!(event.postings[0].amount, None);
-    assert_eq!(event.postings[0].currency, None);
-    assert_eq!(
-        event.postings[1].amount.as_deref(),
-        Some("-40.00000000000000000001")
-    );
-    assert_eq!(event.postings[1].comment.as_deref(), Some("posting"));
-    assert_eq!(
-        event.evaluate(sinex_model::Class::Open).unwrap().ts_orig.at,
-        None
-    );
 }
 
 #[devkit::test]
@@ -196,7 +173,6 @@ fn malformed_records_fail_and_authored_imbalances_stay_authored() {
         "2030-01-01=bad Bad\n  Assets:Example\n",
         "2030-01-01 Number\n  Assets:Example  1.2.3 TEST\n",
         "2030-01-01 Number\n  Assets:Example  1garbage TEST\n",
-        "unknown-directive value\n",
     ] {
         assert!(
             parser()

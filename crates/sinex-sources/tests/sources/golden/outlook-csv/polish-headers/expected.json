@@ -1,0 +1,52 @@
+[
+  {
+    "record_offset": 0,
+    "failure": "the first row is not an Outlook header: it has no Temat column"
+  },
+  {
+    "record_offset": 138,
+    "events": []
+  },
+  {
+    "record_offset": 297,
+    "events": [
+      {
+        "type": "mail.message",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "account": null,
+          "message_id": null,
+          "native_id": null,
+          "date": null,
+          "to": [
+            "Anna <anna@example.org>"
+          ],
+          "cc": [
+            "cc@example.org"
+          ],
+          "bcc": [
+            "bcc@example.org"
+          ],
+          "subject": "Studia, umowa",
+          "in_reply_to": null,
+          "references": [],
+          "labels": [
+            "Praca"
+          ],
+          "thread_id": null,
+          "flags": [],
+          "text": "Zażółć\nlinia",
+          "html_only": false,
+          "attachments": [],
+          "size": 138,
+          "from": [
+            "Jan <jan@example.org>"
+          ]
+        }
+      }
+    ]
+  }
+]

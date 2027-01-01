@@ -1,0 +1,181 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "pointer.moved",
+        "ts": "2026-01-02T10:00:00.017Z",
+        "time": "Captured",
+        "key": "04e788b95a334b579f25e23653b8deb96646bc93c2666f8e331f9cc264ef7a36",
+        "state": "Present",
+        "payload": {
+          "session": "m",
+          "logged_at": "2026-01-02T10:00:00.017Z",
+          "axis": "REL_X",
+          "value": 1,
+          "absolute": false,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 95,
+    "events": [
+      {
+        "type": "pointer.moved",
+        "ts": "2026-01-02T10:00:00.017Z",
+        "time": "Captured",
+        "key": "e67eb1141a819766a3b3016e9ea7427177d4481c8fd61fd2f92791a37a4321c6",
+        "state": "Present",
+        "payload": {
+          "session": "m",
+          "logged_at": "2026-01-02T10:00:00.017Z",
+          "axis": "REL_Y",
+          "value": 1,
+          "absolute": false,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 190,
+    "events": [
+      {
+        "type": "pointer.moved",
+        "ts": "2026-01-02T10:00:00.017Z",
+        "time": "Captured",
+        "key": "9e1db89c5d7e69bc863754b37691a9ea3719ed03ff4957ad048c7bd90ed29bf7",
+        "state": "Present",
+        "payload": {
+          "session": "m",
+          "logged_at": "2026-01-02T10:00:00.017Z",
+          "axis": "REL_X",
+          "value": 1,
+          "absolute": false,
+          "n": 1
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 285,
+    "events": [
+      {
+        "type": "pointer.moved",
+        "ts": "2026-01-02T10:00:00.017Z",
+        "time": "Captured",
+        "key": "4944ca28c425af72c787b856bc054d0e911b4615023d108bfa94f1c1cadde1c4",
+        "state": "Present",
+        "payload": {
+          "session": "other",
+          "logged_at": "2026-01-02T10:00:00.017Z",
+          "axis": "REL_X",
+          "value": 1,
+          "absolute": false,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 384,
+    "events": [
+      {
+        "type": "pointer.moved",
+        "ts": "2026-01-02T10:00:00.018Z",
+        "time": "Captured",
+        "key": "213743f489c214aa66f85e37df437f917d3982f1c5f8f6be3ecb02f0162f9ea2",
+        "state": "Present",
+        "payload": {
+          "session": "m",
+          "logged_at": "2026-01-02T10:00:00.018Z",
+          "axis": "REL_X",
+          "value": 1,
+          "absolute": false,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 479,
+    "events": [
+      {
+        "type": "pointer.scrolled",
+        "ts": "2026-01-02T10:00:00.02Z",
+        "time": "Captured",
+        "key": "08f92e9bdd95fc502f75419efe665853175f2526d72836146225f5fd601e384b",
+        "state": "Present",
+        "payload": {
+          "session": "m",
+          "logged_at": "2026-01-02T10:00:00.02Z",
+          "axis": "REL_WHEEL_HI_RES",
+          "value": -120,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 588,
+    "events": [
+      {
+        "type": "pointer.button",
+        "ts": "2026-01-02T10:00:00.021Z",
+        "time": "Captured",
+        "key": "75186cfbabf31a4cca76405bc7ec43e79fcc8d71fa61219f221f93561baf9d1a",
+        "state": "Present",
+        "payload": {
+          "session": "m",
+          "logged_at": "2026-01-02T10:00:00.021Z",
+          "button": "BTN_LEFT",
+          "pressed": true,
+          "value": 1,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 695,
+    "events": [
+      {
+        "type": "pointer.button",
+        "ts": "2026-01-02T10:00:00.06Z",
+        "time": "Captured",
+        "key": "e797f333d1b34d97b4cf59825772c1cfbc18562cc6488716bf7e20e21effa170",
+        "state": "Present",
+        "payload": {
+          "session": "m",
+          "logged_at": "2026-01-02T10:00:00.06Z",
+          "button": "BTN_LEFT",
+          "pressed": false,
+          "value": 0,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 804,
+    "events": [
+      {
+        "type": "pointer.moved",
+        "ts": "2026-01-02T10:00:00.07Z",
+        "time": "Captured",
+        "key": "be470be77a671604c22a94cac4644b53d09eed690e016bd6796db23237b8ebb9",
+        "state": "Present",
+        "payload": {
+          "session": "t",
+          "logged_at": "2026-01-02T10:00:00.07Z",
+          "axis": "ABS_X",
+          "value": 5000,
+          "absolute": true,
+          "n": 0
+        }
+      }
+    ]
+  }
+]

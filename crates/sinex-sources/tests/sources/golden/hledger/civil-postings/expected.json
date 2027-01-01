@@ -1,0 +1,189 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "transaction.posted",
+        "ts": null,
+        "time": "Unknown",
+        "key": "d032e6df07e854f3725d707963fd62114e748fab1a9f72239a62e22f243c834c",
+        "state": "Present",
+        "payload": {
+          "host": "golden-host",
+          "journal": "",
+          "member": null,
+          "member_duplicate": 0,
+          "block_hash": "55d39703c709508e4f4b4e41a34ed36ba110aa9978e14ffa37fb8983700da3a4",
+          "duplicate": 0,
+          "included_from": null,
+          "date": "2030-01-05",
+          "effective_date": "2030-01-06",
+          "resolved_date": "2030-01-05",
+          "resolved_effective_date": "2030-01-06",
+          "default_year": null,
+          "code": null,
+          "status": "*",
+          "description": "Example",
+          "narration": "sample",
+          "comment": "header",
+          "postings": [
+            {
+              "account": "Assets:Example",
+              "amount": null,
+              "currency": null,
+              "comment": null,
+              "status": null,
+              "virtual_account": null,
+              "price": null,
+              "assertion": null,
+              "assertion_price": null,
+              "annotations": []
+            },
+            {
+              "account": "Expenses:Example",
+              "amount": "-40.00000000000000000001",
+              "currency": "TEST",
+              "comment": "posting",
+              "status": null,
+              "virtual_account": null,
+              "price": null,
+              "assertion": null,
+              "assertion_price": null,
+              "annotations": []
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 126,
+    "failure": "unknown journal directive"
+  },
+  {
+    "record_offset": 150,
+    "events": [
+      {
+        "type": "transaction.posted",
+        "ts": null,
+        "time": "Unknown",
+        "key": "648eb63ffa9742e37b13a7eb755c881c7c9c53f7b3e509f2f563539ce17ce2a1",
+        "state": "Present",
+        "payload": {
+          "host": "golden-host",
+          "journal": "",
+          "member": null,
+          "member_duplicate": 0,
+          "block_hash": "55d39703c709508e4f4b4e41a34ed36ba110aa9978e14ffa37fb8983700da3a4",
+          "duplicate": 1,
+          "included_from": null,
+          "date": "2030-01-05",
+          "effective_date": "2030-01-06",
+          "resolved_date": "2030-01-05",
+          "resolved_effective_date": "2030-01-06",
+          "default_year": null,
+          "code": null,
+          "status": "*",
+          "description": "Example",
+          "narration": "sample",
+          "comment": "header",
+          "postings": [
+            {
+              "account": "Assets:Example",
+              "amount": null,
+              "currency": null,
+              "comment": null,
+              "status": null,
+              "virtual_account": null,
+              "price": null,
+              "assertion": null,
+              "assertion_price": null,
+              "annotations": []
+            },
+            {
+              "account": "Expenses:Example",
+              "amount": "-40.00000000000000000001",
+              "currency": "TEST",
+              "comment": "posting",
+              "status": null,
+              "virtual_account": null,
+              "price": null,
+              "assertion": null,
+              "assertion_price": null,
+              "annotations": []
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 276,
+    "events": [
+      {
+        "type": "journal.directive",
+        "ts": null,
+        "time": "Unknown",
+        "key": "fc5107bd9911a3b896a2e80af3650269a71de6625fd87de68477bdaa49e2b93a",
+        "state": "Present",
+        "payload": {
+          "host": "golden-host",
+          "journal": "",
+          "member": null,
+          "member_duplicate": 0,
+          "block_hash": "a9dda765c01dfa7e9ab10696c220f42afcf076a352df1827633b82337648cad4",
+          "duplicate": 0,
+          "included_from": null,
+          "directive": "Y",
+          "text": "Y 2030\n",
+          "includes": []
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 283,
+    "events": [
+      {
+        "type": "transaction.posted",
+        "ts": null,
+        "time": "Unknown",
+        "key": "7f41a26286aac6561ce750ecc5f52b6692edc3e0060ad43fbb8384e9129b928f",
+        "state": "Present",
+        "payload": {
+          "host": "golden-host",
+          "journal": "",
+          "member": null,
+          "member_duplicate": 0,
+          "block_hash": "e6560f56b07b2057c0963f8f42af22d939abaf65cf6e6ae70c82b99984c6ffbb",
+          "duplicate": 0,
+          "included_from": null,
+          "date": "01/07",
+          "effective_date": null,
+          "resolved_date": "2030-01-07",
+          "resolved_effective_date": null,
+          "default_year": 2030,
+          "code": "R",
+          "status": null,
+          "description": "Follow-up",
+          "narration": null,
+          "comment": null,
+          "postings": [
+            {
+              "account": "Assets:Example",
+              "amount": null,
+              "currency": null,
+              "comment": null,
+              "status": null,
+              "virtual_account": null,
+              "price": null,
+              "assertion": null,
+              "assertion_price": null,
+              "annotations": []
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

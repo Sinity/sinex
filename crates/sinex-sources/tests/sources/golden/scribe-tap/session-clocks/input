@@ -1,0 +1,7 @@
+{"ts":"2026-01-02T10:00:00.120Z","event":"press","session":"kb","keycode":"KEY_C","code":46,"value":1,"input_sec":1767348000,"input_usec":101234,"changed":true}
+{"ts":"2026-01-02T10:00:00.230Z","event":"release","session":"kb","keycode":"KEY_C","code":46,"value":0,"input_sec":1767348000,"input_usec":204000,"changed":false}
+{"ts":"2026-01-02T10:00:01.000Z","event":"press","session":"kb","keycode":"KEY_V","code":47,"value":1,"input_sec":1767348001,"input_usec":0,"changed":true,"clipboard":"pasted text"}
+{"ts":"2025-10-06T08:17:39.318Z","event":"press","session":"s","window":"unknown","keycode":"KEY_106","changed":false}
+{"ts":"2026-01-15T10:00:00Z","event":"press","session":"kb"}
+{"ts":"2026-01-15T11:32:01.729Z","event":"start","session":"s","changed":false}
+{"ts":"2026-01-15T11:35:11.659Z","event":"focus","session":"s","window":"unknown","changed":false}

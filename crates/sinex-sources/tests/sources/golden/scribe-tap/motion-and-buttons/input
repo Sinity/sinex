@@ -1,0 +1,9 @@
+{"ts":"2026-01-02T10:00:00.017Z","event":"pointer_rel","session":"m","code":"REL_X","value":1}
+{"ts":"2026-01-02T10:00:00.017Z","event":"pointer_rel","session":"m","code":"REL_Y","value":1}
+{"ts":"2026-01-02T10:00:00.017Z","event":"pointer_rel","session":"m","code":"REL_X","value":1}
+{"ts":"2026-01-02T10:00:00.017Z","event":"pointer_rel","session":"other","code":"REL_X","value":1}
+{"ts":"2026-01-02T10:00:00.018Z","event":"pointer_rel","session":"m","code":"REL_X","value":1}
+{"ts":"2026-01-02T10:00:00.020Z","event":"pointer_rel","session":"m","code":"REL_WHEEL_HI_RES","value":-120}
+{"ts":"2026-01-02T10:00:00.021Z","event":"pointer_button_press","session":"m","code":"BTN_LEFT","value":1}
+{"ts":"2026-01-02T10:00:00.060Z","event":"pointer_button_release","session":"m","code":"BTN_LEFT","value":0}
+{"ts":"2026-01-02T10:00:00.070Z","event":"pointer_abs","session":"t","code":"ABS_X","value":5000}

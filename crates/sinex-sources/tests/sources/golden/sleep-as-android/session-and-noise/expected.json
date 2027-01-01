@@ -1,0 +1,86 @@
+[
+  {
+    "record_offset": 0,
+    "failure": "a session row before its header row"
+  },
+  {
+    "record_offset": 8,
+    "events": []
+  },
+  {
+    "record_offset": 118,
+    "events": [
+      {
+        "type": "health.record",
+        "ts": "2025-10-05T02:49:00Z",
+        "time": "Intrinsic",
+        "key": "96281241f56d1a21035db1c6e652fa54dad4c6f54dd1dc585ea2aed8cca3fe06",
+        "state": "Present",
+        "payload": {
+          "provider": "sleep-as-android",
+          "category": "sleep",
+          "native_id": "1759632540000",
+          "start": "2025-10-05T02:49:00Z",
+          "end": "2025-10-05T04:53:00Z",
+          "offset_minutes": 120,
+          "values": {
+            "tz_column": "GMT-02:00",
+            "scheduled": "05. 10. 2025 6:53",
+            "comment": "#cloud",
+            "hours": 2.07,
+            "rating": 0.0,
+            "framerate": 10008.0,
+            "snore": null,
+            "noise": null,
+            "cycles": 3.0,
+            "deep_sleep": 0.48,
+            "len_adjust": -40.0,
+            "geo": null
+          },
+          "events": [
+            {
+              "kind": "LIGHT_START",
+              "at": "2025-10-05T02:49:00Z",
+              "value": null
+            },
+            {
+              "kind": "HR",
+              "at": "2025-10-05T02:55:00Z",
+              "value": 88.0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 322,
+    "events": [
+      {
+        "type": "health.record",
+        "ts": "2025-10-05T02:49:00Z",
+        "time": "Intrinsic",
+        "key": "b3dbb270f158518d68f647ef186e232c921195ba2d29c1aa6679397544589479",
+        "state": "Present",
+        "payload": {
+          "provider": "sleep-as-android",
+          "category": "sleep-noise",
+          "native_id": "1759632540000:noise",
+          "start": "2025-10-05T02:49:00Z",
+          "end": "2025-10-05T04:53:00Z",
+          "offset_minutes": 120,
+          "values": {
+            "noise": [
+              20643.4,
+              287.5
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 353,
+    "failure": "a noise row without a session before it"
+  }
+]

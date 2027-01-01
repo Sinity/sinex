@@ -1,0 +1,143 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "key.pressed",
+        "ts": "2026-01-02T10:00:00.101234Z",
+        "time": "Captured",
+        "key": "accdd1f37e6a90ccbcfdd1ae12fcf101500b48370f1aec6e68458bb9dceeecdb",
+        "state": "Present",
+        "payload": {
+          "session": "kb",
+          "logged_at": "2026-01-02T10:00:00.12Z",
+          "kernel_at": "2026-01-02T10:00:00.101234Z",
+          "key": "KEY_C",
+          "code": 46,
+          "value": 1,
+          "changed": true,
+          "n": 0,
+          "clipboard": null,
+          "window": null
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 161,
+    "events": [
+      {
+        "type": "key.released",
+        "ts": "2026-01-02T10:00:00.204Z",
+        "time": "Captured",
+        "key": "17c2b09729879e5cd15d6708f8d6cfaeff471495703c7390b77f0adb3c2fe62a",
+        "state": "Present",
+        "payload": {
+          "session": "kb",
+          "logged_at": "2026-01-02T10:00:00.23Z",
+          "kernel_at": "2026-01-02T10:00:00.204Z",
+          "key": "KEY_C",
+          "code": 46,
+          "value": 0,
+          "changed": false,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 325,
+    "events": [
+      {
+        "type": "key.pressed",
+        "ts": "2026-01-02T10:00:01Z",
+        "time": "Captured",
+        "key": "de11fb69bfb0abe1fdd0296a2dfa22166dcf1e1598fd4391308544ef5f3112c2",
+        "state": "Present",
+        "payload": {
+          "session": "kb",
+          "logged_at": "2026-01-02T10:00:01Z",
+          "kernel_at": "2026-01-02T10:00:01Z",
+          "key": "KEY_V",
+          "code": 47,
+          "value": 1,
+          "changed": true,
+          "n": 0,
+          "clipboard": "pasted text",
+          "window": null
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 507,
+    "events": [
+      {
+        "type": "key.pressed",
+        "ts": "2025-10-06T08:17:39.318Z",
+        "time": "Captured",
+        "key": "20e045bff5705e35d0e1d60725c20e563b589ba1be8f4a38102dc812f16700c2",
+        "state": "Present",
+        "payload": {
+          "session": "s",
+          "logged_at": "2025-10-06T08:17:39.318Z",
+          "kernel_at": null,
+          "key": "KEY_106",
+          "code": null,
+          "value": null,
+          "changed": false,
+          "n": 0,
+          "clipboard": null,
+          "window": "unknown"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 626,
+    "failure": "a key record without `keycode`"
+  },
+  {
+    "record_offset": 687,
+    "events": [
+      {
+        "type": "input.logger",
+        "ts": "2026-01-15T11:32:01.729Z",
+        "time": "Captured",
+        "key": "ba3fda315ac7dfb1f8bfa59c363696c64179821785552bce5879ffc0be81b30f",
+        "state": "Present",
+        "payload": {
+          "session": "s",
+          "logged_at": "2026-01-15T11:32:01.729Z",
+          "event": "start",
+          "n": 0,
+          "fields": {
+            "changed": false
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 767,
+    "events": [
+      {
+        "type": "input.logger",
+        "ts": "2026-01-15T11:35:11.659Z",
+        "time": "Captured",
+        "key": "729933e274dc5b16a401d9a6067a7fef90c774b5cc3f1b18a8944af0e668dad9",
+        "state": "Present",
+        "payload": {
+          "session": "s",
+          "logged_at": "2026-01-15T11:35:11.659Z",
+          "event": "focus",
+          "n": 0,
+          "fields": {
+            "window": "unknown",
+            "changed": false
+          }
+        }
+      }
+    ]
+  }
+]

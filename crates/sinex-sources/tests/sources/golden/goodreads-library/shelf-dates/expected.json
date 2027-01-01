@@ -1,0 +1,121 @@
+[
+  {
+    "record_offset": 0,
+    "events": []
+  },
+  {
+    "record_offset": 107,
+    "events": [
+      {
+        "type": "book.status",
+        "ts": "2017-08-12T00:00:00Z",
+        "time": "Intrinsic",
+        "key": "3f4eb5b411025261d7449936e9a45de6e4064ecdef03245c490cd50319b4d866",
+        "state": "Present",
+        "payload": {
+          "service": "goodreads",
+          "book_id": "184",
+          "action": "shelved",
+          "at": "2017-08-12T00:00:00Z",
+          "title": "Example (Note, #2.9)",
+          "author": "A. B.",
+          "additional_authors": null,
+          "isbn": "1466855479",
+          "isbn13": null,
+          "my_rating": null,
+          "average_rating": 3.96,
+          "publisher": null,
+          "binding": null,
+          "pages": null,
+          "year_published": null,
+          "original_year": null,
+          "shelves": [
+            "to-read"
+          ],
+          "exclusive_shelf": "to-read",
+          "review": null,
+          "private_notes": null,
+          "read_count": null,
+          "owned_copies": null
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 201,
+    "failure": "row without a Title"
+  },
+  {
+    "record_offset": 206,
+    "events": [
+      {
+        "type": "book.status",
+        "ts": "2019-12-01T00:00:00Z",
+        "time": "Intrinsic",
+        "key": "f0d64da9e959f9a67154ca6c4cc4d7da978ab4d053c985fb5bf83b7a02bebdfe",
+        "state": "Present",
+        "payload": {
+          "service": "goodreads",
+          "book_id": "185",
+          "action": "shelved",
+          "at": "2019-12-01T00:00:00Z",
+          "title": "T",
+          "author": "A",
+          "additional_authors": null,
+          "isbn": null,
+          "isbn13": null,
+          "my_rating": 4,
+          "average_rating": 4.1,
+          "publisher": null,
+          "binding": null,
+          "pages": null,
+          "year_published": null,
+          "original_year": null,
+          "shelves": [
+            "x",
+            "y"
+          ],
+          "exclusive_shelf": "read",
+          "review": null,
+          "private_notes": null,
+          "read_count": null,
+          "owned_copies": null
+        }
+      },
+      {
+        "type": "book.status",
+        "ts": "2020-01-02T00:00:00Z",
+        "time": "Intrinsic",
+        "key": "6ef2ee1b01a8a74d8744ff7ffbf0b584e62e6768378e7dcf40823cdb7dbd3ecf",
+        "state": "Present",
+        "payload": {
+          "service": "goodreads",
+          "book_id": "185",
+          "action": "read",
+          "at": "2020-01-02T00:00:00Z",
+          "title": "T",
+          "author": "A",
+          "additional_authors": null,
+          "isbn": null,
+          "isbn13": null,
+          "my_rating": 4,
+          "average_rating": 4.1,
+          "publisher": null,
+          "binding": null,
+          "pages": null,
+          "year_published": null,
+          "original_year": null,
+          "shelves": [
+            "x",
+            "y"
+          ],
+          "exclusive_shelf": "read",
+          "review": null,
+          "private_notes": null,
+          "read_count": null,
+          "owned_copies": null
+        }
+      }
+    ]
+  }
+]

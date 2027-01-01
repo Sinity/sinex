@@ -1,0 +1,99 @@
+[
+  {
+    "record_offset": 0,
+    "events": []
+  },
+  {
+    "record_offset": 59,
+    "events": [
+      {
+        "type": "conversation.message",
+        "ts": "2022-08-03T11:22:20.863Z",
+        "time": "Intrinsic",
+        "key": "a91497c823d54594df2c79fc1831bae942f7bd04bed668902ec5b7bca3188464",
+        "state": "Present",
+        "payload": {
+          "service": "sms",
+          "thread": "sms:4860",
+          "thread_name": "thread 59",
+          "participants": [
+            "4860"
+          ],
+          "sender": "4860",
+          "sent_at": "2022-08-03T11:22:20.863Z",
+          "occurrence": 0,
+          "text": "Hi\n",
+          "kind": "received",
+          "media": [],
+          "reactions": [],
+          "message_id": null,
+          "unsent_at": null
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 234,
+    "events": [
+      {
+        "type": "conversation.message",
+        "ts": "2022-08-03T11:22:20.863Z",
+        "time": "Intrinsic",
+        "key": "1bdbb970fd3db8e8eaec32515c5e1d614a3211c6535a87319a2cbe7e4738c7b8",
+        "state": "Present",
+        "payload": {
+          "service": "sms",
+          "thread": "sms-thread:59",
+          "thread_name": "thread 59",
+          "participants": [],
+          "sender": "me",
+          "sent_at": "2022-08-03T11:22:20.863Z",
+          "occurrence": 0,
+          "text": "draft",
+          "kind": "draft",
+          "media": [],
+          "reactions": [],
+          "message_id": null,
+          "unsent_at": null
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 382,
+    "failure": "received message without an address"
+  },
+  {
+    "record_offset": 526,
+    "failure": "message with neither address nor thread"
+  },
+  {
+    "record_offset": 626,
+    "events": [
+      {
+        "type": "conversation.message",
+        "ts": "2022-08-03T11:22:21.863Z",
+        "time": "Intrinsic",
+        "key": "26b60b3157b86348de05e00f75975ae4e816993aee3f9c1a5133b2833884c78e",
+        "state": "Present",
+        "payload": {
+          "service": "sms",
+          "thread": "sms:4860",
+          "thread_name": "thread 59",
+          "participants": [
+            "4860"
+          ],
+          "sender": "4860",
+          "sent_at": "2022-08-03T11:22:21.863Z",
+          "occurrence": 0,
+          "text": null,
+          "kind": "received",
+          "media": [],
+          "reactions": [],
+          "message_id": null,
+          "unsent_at": null
+        }
+      }
+    ]
+  }
+]
