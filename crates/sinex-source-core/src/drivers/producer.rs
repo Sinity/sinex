@@ -119,6 +119,27 @@ pub struct Position {
 }
 
 impl Position {
+    /// Restart and live publication report the same durable failures.
+    pub fn report_failures(&self, health: &mut super::spool_health::Backlog) {
+        health.capture_failures = self.capture_failures.len();
+        health.last_capture_failure = self
+            .capture_failures
+            .last()
+            .map(|failure| failure.reason.clone());
+    }
+
+    /// Cleanup uses the same durable failures on a fresh acknowledgment and
+    /// after restart. Path equality here is byte-for-byte, including separators.
+    pub fn release_spool(&self, reader: &mut dyn crate::Reader) -> Result<usize, DriverError> {
+        let held = self
+            .capture_failures
+            .iter()
+            .flat_map(|failure| &failure.ranges)
+            .map(|range| range.path.as_os_str())
+            .collect();
+        reader.release_spool(&self.cursor, &held)
+    }
+
     fn path(dir: &Path, binding: &str) -> PathBuf {
         let safe: String = binding
             .chars()
@@ -537,12 +558,18 @@ impl Producer {
         Ok((Position::load(state, binding)?, false))
     }
 
+    fn acknowledged(&self, binding: &str, position: &Position) {
+        if let Some(counter) = self.health.get(binding) {
+            let mut health = counter.lock().unwrap();
+            health.acknowledged(&position.cursor);
+            position.report_failures(&mut health);
+        }
+    }
+
     fn commit_batch(&self, position: &Position, state: &Path, binding: &str) -> Result<(), Error> {
         position.save(state, binding)?;
         UnacknowledgedFrames::clear(state, binding)?;
-        if let Some(counter) = self.health.get(binding) {
-            counter.lock().unwrap().acknowledged(&position.cursor);
-        }
+        self.acknowledged(binding, position);
         Ok(())
     }
 
@@ -854,9 +881,7 @@ impl Producer {
         if changed {
             position.save(state, binding)?;
         }
-        if let Some(counter) = self.health.get(binding) {
-            counter.lock().unwrap().acknowledged(&position.cursor);
-        }
+        self.acknowledged(binding, position);
         Ok(())
     }
 

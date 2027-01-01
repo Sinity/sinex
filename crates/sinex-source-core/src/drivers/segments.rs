@@ -15,7 +15,6 @@ use sinex_model::{InputRef, MaterialId, RevisionChange, Timestamp};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -480,12 +479,16 @@ impl Reader for Segments {
         ))
     }
 
-    fn committed(&mut self, committed: &Value) -> Result<usize, DriverError> {
+    fn release_spool(
+        &mut self,
+        committed: &Value,
+        held: &std::collections::HashSet<&std::ffi::OsStr>,
+    ) -> Result<usize, DriverError> {
         // Even an operator-granted stage reads originals it does not own.
         if self.staged.is_some() {
             return Ok(0);
         }
-        let Ok(state) = serde_json::from_value::<Cursor>(committed.clone()) else {
+        let Ok(state) = Cursor::deserialize(committed) else {
             return Ok(0);
         };
         if state.material.is_none() || state.segment == 0 {
@@ -497,12 +500,7 @@ impl Reader for Segments {
             .take_while(|&s| s < state.segment)
         {
             let path = self.spool.join(name(segment));
-            if committed.array("keep_files").is_some_and(|paths| {
-                paths.iter().any(|p| {
-                    serde_json::from_value::<Vec<u8>>(p.clone())
-                        .is_ok_and(|keep| keep == path.as_os_str().as_bytes())
-                })
-            }) {
+            if held.contains(path.as_os_str()) {
                 continue;
             }
             let marker = self.spool.join(marker(segment));

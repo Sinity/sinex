@@ -36,7 +36,7 @@ use sinex_model::{InputRef, MaterialId, RevisionChange, Timestamp};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, Write};
 use std::ops::ControlFlow;
-use std::os::unix::{ffi::OsStrExt, fs::FileExt};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -466,7 +466,7 @@ pub fn verify_drained(dir: &Path, cursor: &Value) -> std::io::Result<()> {
     let metadata = stream_path(dir, last).symlink_metadata()?;
     if !metadata.is_file()
         || metadata.len() != 0
-        || !serde_json::from_value::<Cursor>(cursor.clone()).is_ok_and(|state| {
+        || !Cursor::deserialize(cursor).is_ok_and(|state| {
             state.segment == last
                 && state.at_empty_segment()
                 && state.last_material.is_some() == (state.part_base > 0)
@@ -970,19 +970,17 @@ impl Cursor {
     /// A closed segment has been fully consumed and the next empty segment
     /// actually observed. A missing inner cursor is not a seal.
     pub fn at_empty_segment(&self) -> bool {
-        serde_json::from_value::<super::append_file::Cursor>(self.inner.clone()).is_ok_and(
-            |inner| {
-                inner.material.is_none()
-                    && inner.offset == 0
-                    && inner.size == 0
-                    && inner.part_index == 0
-                    && inner.through == 0
-                    && inner.open_record.is_none()
-                    && inner.left.is_none()
-                    && inner.unrecorded_rewrite.is_none()
-                    && !inner.history_waits
-            },
-        )
+        super::append_file::Cursor::deserialize(&self.inner).is_ok_and(|inner| {
+            inner.material.is_none()
+                && inner.offset == 0
+                && inner.size == 0
+                && inner.part_index == 0
+                && inner.through == 0
+                && inner.open_record.is_none()
+                && inner.left.is_none()
+                && inner.unrecorded_rewrite.is_none()
+                && !inner.history_waits
+        })
     }
 }
 
@@ -1191,13 +1189,17 @@ impl Reader for LiveStream {
     /// Remove closed segments that every committed cursor has passed. Called
     /// after the batch carrying `committed` is stored; the bytes are in the
     /// content store by then, so the spool copy is no longer needed.
-    fn committed(&mut self, committed: &Value) -> Result<usize, DriverError> {
+    fn release_spool(
+        &mut self,
+        committed: &Value,
+        held: &std::collections::HashSet<&std::ffi::OsStr>,
+    ) -> Result<usize, DriverError> {
         // Staged files are source evidence, not owned capture buffers.
         if self.staged.is_some() {
             return Ok(0);
         }
         (|| -> std::io::Result<usize> {
-            let Ok(state) = serde_json::from_value::<Cursor>(committed.clone()) else {
+            let Ok(state) = Cursor::deserialize(committed) else {
                 return Ok(0);
             };
             let mut removed = 0;
@@ -1207,13 +1209,7 @@ impl Reader for LiveStream {
                 } else {
                     segment_path(&self.spool, index)
                 };
-                let keep = committed.array("keep_files").is_some_and(|paths| {
-                    paths.iter().any(|p| {
-                        serde_json::from_value::<Vec<u8>>(p.clone())
-                            .is_ok_and(|keep| path.as_os_str().as_bytes() == keep.as_slice())
-                    })
-                });
-                if index < state.segment && !keep {
+                if index < state.segment && !held.contains(path.as_os_str()) {
                     std::fs::remove_file(&path)?;
                     removed += 1;
                 }

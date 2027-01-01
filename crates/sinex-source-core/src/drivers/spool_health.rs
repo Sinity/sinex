@@ -1,4 +1,5 @@
 //! Capture writes and acknowledged batches update these counts without rereading a spool.
+use serde::Deserialize;
 use serde_json::Value;
 use sinex_model::json::JsonExt;
 use std::collections::{BTreeMap, HashMap};
@@ -20,24 +21,25 @@ impl Spool {
             return true;
         }
         match self {
-            Self::Pcapng => serde_json::from_value::<super::segments::Cursor>(cursor.clone())
+            Self::Pcapng => super::segments::Cursor::deserialize(cursor)
                 .is_ok_and(|c| c.material.is_none() && line_offset(cursor) == 0),
-            Self::Lines => serde_json::from_value::<super::live_stream::Cursor>(cursor.clone())
-                .is_ok_and(|cursor| {
-                    cursor.last_material.is_none()
-                        && cursor.part_base == 0
-                        && (cursor.inner.is_null() || cursor.at_empty_segment())
-                }),
-            Self::Segments => serde_json::from_value::<super::media::Cursor>(cursor.clone())
-                .is_ok_and(|cursor| {
-                    cursor.material.is_none() && cursor.last.is_none() && cursor.part_index == 0
-                }),
+            Self::Lines => super::live_stream::Cursor::deserialize(cursor).is_ok_and(|cursor| {
+                cursor.last_material.is_none()
+                    && cursor.part_base == 0
+                    && (cursor.inner.is_null() || cursor.at_empty_segment())
+            }),
+            Self::Segments => super::media::Cursor::deserialize(cursor).is_ok_and(|cursor| {
+                cursor.material.is_none() && cursor.last.is_none() && cursor.part_index == 0
+            }),
         }
     }
 
     /// Count bytes after the acknowledged cursor using only file metadata.
     pub fn backlog(self, spool: &Path, cursor: &Value) -> std::io::Result<Backlog> {
-        let mut backlog = Backlog::default();
+        let mut backlog = Backlog {
+            through: line_position(cursor),
+            ..Backlog::default()
+        };
         if self == Self::Segments {
             let last = cursor.str("last");
             for (stem, path) in super::media::complete(spool)? {
@@ -97,7 +99,8 @@ pub struct Backlog {
     pub publisher_error: Option<String>,
     pub capture_failures: usize,
     pub last_capture_failure: Option<String>,
-    pub cursor: Value,
+    // Physical bytes already subtracted on this segment, including at reopen.
+    through: Option<(u64, u64)>,
     pub media: BTreeMap<String, u64>,
     pub segments: BTreeMap<u64, u64>,
 }
@@ -114,7 +117,8 @@ impl Backlog {
     }
 
     pub fn acknowledged(&mut self, cursor: &Value) {
-        if let Some(segment) = cursor.u64("segment") {
+        let next = line_position(cursor);
+        if let Some((segment, offset)) = next {
             while self
                 .segments
                 .first_key_value()
@@ -123,12 +127,11 @@ impl Backlog {
                 self.bytes -= self.segments.pop_first().unwrap().1;
             }
             if let Some(bytes) = self.segments.get_mut(&segment) {
-                let prior_offset = if self.cursor.u64("segment") == Some(segment) {
-                    line_offset(&self.cursor)
-                } else {
-                    0
-                };
-                let consumed = line_offset(cursor).saturating_sub(prior_offset).min(*bytes);
+                let prior_offset = self
+                    .through
+                    .filter(|&(prior, _)| prior == segment)
+                    .map_or(0, |(_, offset)| offset);
+                let consumed = offset.saturating_sub(prior_offset).min(*bytes);
                 *bytes -= consumed;
                 self.bytes -= consumed;
             }
@@ -141,8 +144,12 @@ impl Backlog {
                 self.bytes -= self.media.pop_first().unwrap().1;
             }
         }
-        self.cursor = cursor.clone();
+        self.through = next;
     }
+}
+
+fn line_position(cursor: &Value) -> Option<(u64, u64)> {
+    Some((cursor.u64("segment")?, line_offset(cursor)))
 }
 
 pub fn line_offset(cursor: &Value) -> u64 {

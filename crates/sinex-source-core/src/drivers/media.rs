@@ -189,7 +189,11 @@ impl Reader for Media {
 
     /// Numbered recordings publish in reservation order. An earlier timestamp
     /// alone never proves that an old-format recording was admitted.
-    fn committed(&mut self, committed: &Value) -> Result<usize, DriverError> {
+    fn release_spool(
+        &mut self,
+        committed: &Value,
+        held: &std::collections::HashSet<&std::ffi::OsStr>,
+    ) -> Result<usize, DriverError> {
         // A staged read never owns the producer's spool.
         if self.staged.is_some() {
             return Ok(0);
@@ -199,19 +203,15 @@ impl Reader for Media {
                 last: Some(last),
                 material: Some(_),
                 ..
-            }) = serde_json::from_value::<Cursor>(committed.clone())
+            }) = Cursor::deserialize(committed)
             else {
                 return Ok(0);
             };
             let mut n = 0;
             for (stem, path) in complete(&self.spool)? {
-                let keep = committed.array("keep_files").is_some_and(|paths| {
-                    paths.iter().any(|p| {
-                        serde_json::from_value::<Vec<u8>>(p.clone())
-                            .is_ok_and(|keep| path.as_os_str().as_bytes() == keep.as_slice())
-                    })
-                });
-                if !keep && (stem == last || (numbered(&stem) && numbered(&last) && stem < last)) {
+                if !held.contains(path.as_os_str())
+                    && (stem == last || (numbered(&stem) && numbered(&last) && stem < last))
+                {
                     std::fs::remove_file(&path)?;
                     // A segment may have no sidecar. Other cleanup errors belong to the caller.
                     if let Err(e) = std::fs::remove_file(self.spool.join(format!("{stem}.json")))

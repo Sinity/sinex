@@ -144,6 +144,13 @@ impl Reader for PolledReader {
     fn committed(&mut self, cursor: &Value) -> Result<usize, drivers::DriverError> {
         self.state()?.committed(cursor)
     }
+    fn release_spool(
+        &mut self,
+        cursor: &Value,
+        held: &std::collections::HashSet<&std::ffi::OsStr>,
+    ) -> Result<usize, drivers::DriverError> {
+        self.state()?.release_spool(cursor, held)
+    }
 }
 
 #[cfg(test)]

@@ -645,8 +645,20 @@ frame: "dependent".into(), events: vec![event(1)], failures: vec![] }],
         reporting_failure: false,
         sources: vec![CapturedRange { path: path.clone(), offset: 0, length: bytes.len() as u64, blob }], mismatch: None,
     }.save(&state, "binding").unwrap();
+    let health = crate::drivers::spool_health::Counter::default();
+    health.lock().unwrap().captured_line(0, bytes.len() as u64);
+    producer.monitor("binding", health.clone());
     let (position, recovered) = producer.position("binding", &state, &store).await.unwrap();
     assert!(recovered);
+    {
+        let report = health.lock().unwrap();
+        assert_eq!(report.bytes, 0);
+        assert_eq!(report.capture_failures, 1);
+        assert_eq!(
+            report.last_capture_failure.as_ref(),
+            Some(&position.capture_failures[0].reason)
+        );
+    }
     assert_eq!(position.capture_failures.len(), 1);
     assert_eq!(position.capture_failures[0].ranges[0].path, path);
     assert_eq!(position.cursor["inner"]["offset"], bytes.len());
@@ -948,54 +960,64 @@ async fn a_stale_malformed_acknowledgment_does_not_refuse_another_frame() {
 
 #[devkit::test]
 fn failed_segments_survive_cleanup_and_raw_paths_survive_restart() {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::os::unix::ffi::OsStringExt;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir
+    let spool = dir
         .path()
-        .join(std::ffi::OsString::from_vec(b"failed-\xff.ndjson".to_vec()));
+        .join(std::ffi::OsString::from_vec(b"spool-\xff".to_vec()));
+    std::fs::create_dir(&spool).unwrap();
+    let segment = |n: u64| {
+        let suffix = if n.is_multiple_of(2) {
+            "stream"
+        } else {
+            "ndjson"
+        };
+        spool.join(format!("{n:012}.{suffix}"))
+    };
+    for n in 0..=64 {
+        std::fs::write(segment(n), n.to_le_bytes()).unwrap();
+    }
     let position = Position {
-        capture_failures: vec![CaptureFailure {
-            ranges: vec![CapturedRange {
-                path: path.clone(),
-                offset: 3,
-                length: 4,
-                blob: "synthetic".into(),
-            }],
-            reason: "three byte refusals".into(),
-        }],
+        cursor: serde_json::to_value(super::super::live_stream::Cursor {
+            segment: 64,
+            ..Default::default()
+        })
+        .unwrap(),
+        capture_failures: (0..32)
+            .map(|n| CaptureFailure {
+                ranges: vec![CapturedRange {
+                    path: segment(n),
+                    offset: 3,
+                    length: 4,
+                    blob: "synthetic".into(),
+                }],
+                reason: "three byte refusals".into(),
+            })
+            .collect(),
         ..Position::default()
     };
     position.save(dir.path(), "binding").unwrap();
-    assert_eq!(
-        Position::load(dir.path(), "binding")
-            .unwrap()
-            .capture_failures[0]
-            .ranges[0]
-            .path,
-        path
-    );
-    let failed = dir.path().join("000000000000.ndjson");
-    let accepted = dir.path().join("000000000001.ndjson");
-    std::fs::write(&failed, b"failed captured bytes\n").unwrap();
-    std::fs::write(&accepted, b"stored captured bytes\n").unwrap();
+    let restored = Position::load(dir.path(), "binding").unwrap();
+    assert_eq!(restored.capture_failures[0].ranges[0].path, segment(0));
     let mut driver = super::super::live_stream::LiveStream::new(
-        dir.path().to_owned(),
+        spool.clone(),
         sinex_model::InputRef {
             kind: "socket".into(),
             locator: "synthetic".into(),
             host: "test".into(),
         },
     );
-    let cursor = serde_json::to_value(super::super::live_stream::Cursor {
-        segment: 2,
-        ..Default::default()
-    })
-    .unwrap();
-    let mut protected = cursor;
-    protected["keep_files"] = json!([failed.as_os_str().as_bytes()]);
-    assert_eq!(driver.committed(&protected).unwrap(), 1);
-    assert!(failed.exists());
-    assert!(!accepted.exists());
+    assert_eq!(restored.release_spool(&mut driver).unwrap(), 32);
+    assert_eq!(restored.release_spool(&mut driver).unwrap(), 0);
+    for n in 0..=64 {
+        if n < 32 || n == 64 {
+            assert_eq!(std::fs::read(segment(n)).unwrap(), n.to_le_bytes());
+        } else {
+            assert!(!segment(n).exists());
+        }
+    }
+    assert_eq!(driver.committed(&restored.cursor).unwrap(), 32);
+    assert!(segment(64).exists());
 }
 
 #[devkit::test(multi_thread)]

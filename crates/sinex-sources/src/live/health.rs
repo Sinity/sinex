@@ -11,12 +11,7 @@ pub(super) fn initialize(
     let mut initial = spool
         .backlog(&binding.input, &position.cursor)
         .map_err(|error| format!("{}: {error}", binding.input.display()))?;
-    initial.cursor = position.cursor;
-    initial.capture_failures = position.capture_failures.len();
-    initial.last_capture_failure = position
-        .capture_failures
-        .last()
-        .map(|failure| failure.reason.clone());
+    position.report_failures(&mut initial);
     initial.frames =
         Producer::unacknowledged_frames(&binding.name, positions).map_err(|e| e.to_string())?;
     Ok(spool_health::register(&binding.input, initial))

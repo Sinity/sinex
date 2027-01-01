@@ -377,7 +377,17 @@ pub trait Reader: Send {
 
     /// Apply the admission acknowledgment to cached reader state and delete spool
     /// files the committed cursor has passed.
-    fn committed(&mut self, _committed: &Value) -> Result<usize, DriverError> {
+    fn committed(&mut self, cursor: &Value) -> Result<usize, DriverError> {
+        self.release_spool(cursor, &std::collections::HashSet::new())
+    }
+
+    /// Remove passed files from an owned spool, keeping exact original names
+    /// held by failed capture ranges. A staged reader never owns its input.
+    fn release_spool(
+        &mut self,
+        _cursor: &Value,
+        _held: &std::collections::HashSet<&std::ffi::OsStr>,
+    ) -> Result<usize, DriverError> {
         Ok(0)
     }
 }

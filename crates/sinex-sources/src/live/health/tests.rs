@@ -42,8 +42,15 @@ fn counters_follow_capture_and_acknowledgments_without_reading_the_spool() {
     assert_eq!(total_bytes, 2 * record_size);
     let cursor = json!({"segment":0,"inner":{"offset":first_bytes}});
     counter.lock().unwrap().acknowledged(&cursor);
-    let reopened = Spool::Lines.backlog(&spool, &cursor).unwrap();
+    let mut reopened = Spool::Lines.backlog(&spool, &cursor).unwrap();
     assert_eq!(reopened.bytes, counter.lock().unwrap().bytes);
+    // A restart can repeat the last acknowledgment. Its bytes were already
+    // subtracted when opening the spool, before another record arrived.
+    reopened.acknowledged(&cursor);
+    assert_eq!(reopened.bytes, record_size);
+    reopened.captured_line(0, record_size);
+    reopened.acknowledged(&json!({"segment":0,"inner":{"offset":total_bytes}}));
+    assert_eq!(reopened.bytes, record_size);
     // Health reads only counters, even if the spool cannot be opened.
     std::fs::rename(&spool, dir.path().join("moved-spool")).unwrap();
     snapshot(&positions, &[(binding, counter)]).unwrap();
@@ -207,10 +214,17 @@ fn binding_errors_are_reported_with_the_reason_and_capture_failure_count() {
     std::fs::create_dir(&spool).unwrap();
     let positions = dir.path().join("positions");
     let (_, binding) = super::super::binding("hyprland", &spool, "synthetic", Value::Null).unwrap();
+    Position {
+        capture_failures: vec![sinex_source_core::drivers::producer::CaptureFailure {
+            reason: "three identical byte refusals".into(),
+            ranges: vec![],
+        }],
+        ..Position::default()
+    }
+    .save(&positions, &binding.name)
+    .unwrap();
     let counter = initialize_binding(&positions, &binding).unwrap();
     counter.lock().unwrap().error = Some("large-frame bytes are not a frame".into());
-    counter.lock().unwrap().capture_failures = 1;
-    counter.lock().unwrap().last_capture_failure = Some("three identical byte refusals".into());
     snapshot(&positions, &[(binding, counter)]).unwrap();
     let report: Value =
         serde_json::from_slice(&std::fs::read(dir.path().join("health.json")).unwrap()).unwrap();

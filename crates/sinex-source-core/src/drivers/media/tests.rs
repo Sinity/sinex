@@ -70,12 +70,19 @@ fn a_timestamp_cursor_does_not_authorize_deleting_an_earlier_unread_file() {
     let data = recording.publish("wav", json!({"kind":"audio"})).unwrap();
     let next = media.poll(NOW, &cursor).unwrap().material.unwrap();
     assert_eq!(next.bytes, b"new");
-    let mut committed = (next.cursor_at)(3).unwrap();
-    committed["keep_files"] = json!([data.as_os_str().as_bytes()]);
-    assert_eq!(media.committed(&committed).unwrap(), 0);
+    let committed = (next.cursor_at)(3).unwrap();
+    let sidecar = data.with_extension("json");
+    assert_eq!(
+        media
+            .release_spool(&committed, &[data.as_os_str()].into())
+            .unwrap(),
+        0
+    );
     assert!(data.exists());
-    committed["keep_files"] = json!([]);
+    assert!(sidecar.exists());
     assert_eq!(media.committed(&committed).unwrap(), 1);
+    assert!(!data.exists());
+    assert!(!sidecar.exists());
     assert!(spool.join("000001-000002.audio.wav").exists());
 }
 

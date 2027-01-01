@@ -12,7 +12,6 @@ use sinex_source_core::capture::CaptureStop;
 use sinex_source_core::drivers::producer::{Error, Position, Producer, Store};
 use sinex_source_core::drivers::spool_health::Counter;
 use sinex_source_core::{Source, discovery::DiscoveryContext};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

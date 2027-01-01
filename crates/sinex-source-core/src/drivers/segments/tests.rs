@@ -93,10 +93,16 @@ fn rotation_preserves_capture_and_acknowledgment_releases_only_unpinned_predeces
     assert_eq!(second.previous_part, Some(first.id));
     assert_eq!(second.part_index, 1);
     assert_eq!(body(&second), [header("a"), b].concat());
-    let mut cursor = admitted(&second);
-    cursor["keep_files"] = json!([root.join(name(0)).as_os_str().as_bytes()]);
-    assert_eq!(reader.committed(&cursor).unwrap(), 0);
-    cursor["keep_files"] = json!([]);
+    let cursor = admitted(&second);
+    let held = root.join(name(0));
+    assert_eq!(
+        reader
+            .release_spool(&cursor, &[held.as_os_str()].into())
+            .unwrap(),
+        0
+    );
+    assert!(held.exists());
+    assert!(root.join(marker(0)).exists());
     assert_eq!(reader.committed(&cursor).unwrap(), 1);
     assert!(!root.join(marker(0)).exists());
     assert_eq!(segments(root).unwrap(), [1]);
