@@ -696,13 +696,15 @@ async fn handoff(
     drop(conn);
     let mut capture =
         SpoolWriter::open(sinex_model::Timestamp::now, spool, Rotation::default()).unwrap();
-    let later = LATER;
-    for i in 0..3 {
-        if i < 2 {
+    for (i, line) in [Some(LATER[0]), Some(LATER[1]), None]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(line) = line {
             capture
                 .append(
                     sinex_model::Timestamp::from_unix_secs(RECEIVED + 2 + i as i64).unwrap(),
-                    later[i],
+                    line,
                 )
                 .unwrap();
             capture.sync().unwrap();
@@ -710,7 +712,7 @@ async fn handoff(
         if i == 0 {
             {
                 let publication = h.writer.source_publication();
-                let _guard = publication.pause().await;
+                let _guard: tokio::sync::OwnedRwLockWriteGuard<()> = publication.pause().await;
                 let inventory = crate::binding_runner::backup_bindings(
                     &mut PgConnection::connect(&h.url).await.unwrap(),
                     vec![binding.clone()],
