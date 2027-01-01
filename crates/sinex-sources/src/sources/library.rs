@@ -104,6 +104,9 @@ super::input_format! {
             }.map_err(|e| format!("{}: {e}", path.display()))
         };
         let path = resolve(path)?;
+        if path.to_str().is_none() {
+            return Err(format!("library selection cannot be represented as UTF-8: {path:?}"));
+        }
         let mut settings = settings.clone();
         let root = if let Some(root) = settings.option("root") {
             resolve(Path::new(root))?
@@ -121,7 +124,7 @@ super::input_format! {
             if !settings.options.is_object() {
                 settings.options = json!({});
             }
-            settings.options["only"] = json!(selection.to_string_lossy());
+            settings.options["only"] = json!(selection.to_str().expect("checked library path"));
         }
         Ok(binding::single(&SCAN, &root, &settings))
     },

@@ -587,7 +587,9 @@ impl LibraryScan {
         if let Some(only) = &self.only {
             let path = self.root.join(only);
             match state.inputs.symlink_metadata(&path) {
-                Ok(metadata) if !skipped(only) && metadata.is_file() => {
+                // Exclusions govern discovery. An explicit file selection
+                // still names that one file even when its name is hidden.
+                Ok(metadata) if metadata.is_file() => {
                     found.insert(
                         only.clone(),
                         systems.identity(&state.inputs, &path, &metadata),
@@ -603,8 +605,12 @@ impl LibraryScan {
                     };
                     walk.dir(&path);
                 }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(_) => {
+                    unreadable.insert(
+                        only.clone(),
+                        "selection is not a regular file or directory".into(),
+                    );
+                }
                 Err(error) => {
                     unreadable.insert(only.clone(), error.to_string());
                 }
@@ -636,6 +642,11 @@ impl LibraryScan {
         }
         let mut missing = BTreeMap::new();
         for (path, known) in &state.files {
+            // A subsequent automatic walk has no evidence about files it
+            // deliberately skips, including a previously selected hidden file.
+            if skipped(path) && self.only.as_ref() != Some(path) {
+                continue;
+            }
             if self
                 .only
                 .as_ref()
@@ -795,10 +806,7 @@ impl LibraryScan {
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
         // A file selected on its own need not grant access to its parent.
-        let selected = match (&state.inputs, &self.only) {
-            (InputAccess::Within(_), Some(only)) => Some(self.root.join(only)),
-            _ => None,
-        };
+        let selected = self.only.as_ref().map(|only| self.root.join(only));
         let mut facts = match state
             .inputs
             .facts(selected.as_deref().unwrap_or(&self.root))
@@ -810,7 +818,10 @@ impl LibraryScan {
                     memory: None,
                     input: self.input(),
                     observation: ObservationFacts {
-                        unavailable: Some(format!("{}: {e}", self.root.display())),
+                        unavailable: Some(format!(
+                            "{}: {e}",
+                            selected.as_deref().unwrap_or(&self.root).display()
+                        )),
                         observed_at: Some(Timestamp::now()),
                         ..Default::default()
                     },
@@ -889,6 +900,7 @@ impl LibraryScan {
                         files_described += 1;
                     }
                     Err(error) => {
+                        state.unreadable.insert(relative, error.to_string());
                         push_line(
                             &mut lines,
                             &mut records,
@@ -1127,9 +1139,10 @@ impl LibraryScan {
             );
             state.walk_changed = false;
         }
-        state.completed |= walk_done;
+        let complete = walk_done && state.unreadable.is_empty();
+        state.completed |= complete;
         let scanned = ScanCursor {
-            last_complete_walk_ns: if walk_done && state.unreadable.is_empty() {
+            last_complete_walk_ns: if complete {
                 Some(now.unix_ns().to_string())
             } else {
                 previous.last_complete_walk_ns.clone()
@@ -1157,7 +1170,7 @@ impl LibraryScan {
             "path": root, "host": self.host,
             "media_type": "application/x-sinex-library-scan", "keep_bytes": self.keep_bytes,
             "ollama_blobs_metadata": self.ollama_blobs_metadata,
-            "walk_complete": walk_done, "only": self.only, "read_at_ns": read_at,
+            "walk_complete": complete, "only": self.only, "read_at_ns": read_at,
             "scan": id.to_string(), "part_index": part_index,
         }));
         if !self.metadata_only_roots.is_empty() {
@@ -1299,6 +1312,7 @@ impl Walk<'_> {
                 return;
             }
         };
+        let mut unrepresentable = Vec::new();
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
@@ -1311,6 +1325,13 @@ impl Walk<'_> {
             let path = dir.join(entry.file_name());
             let name = self.relative(&path);
             if skipped(&name) {
+                continue;
+            }
+            // A lossy path could read an unrelated file whose name contains
+            // the replacement character. Keep the affected directory partial
+            // and retain the exact names in the refusal.
+            if path.to_str().is_none() {
+                unrepresentable.push(entry.file_name());
                 continue;
             }
             // Symlinks may point outside the root and are not followed.
@@ -1326,7 +1347,22 @@ impl Walk<'_> {
             } else if metadata.is_file() {
                 let identity = self.systems.identity(self.inputs, &path, &metadata);
                 self.found.insert(name, identity);
+            } else if metadata.is_symlink() {
+                self.unreadable
+                    .insert(name, "library walk does not follow symbolic links".into());
             }
+        }
+        if !unrepresentable.is_empty() {
+            unrepresentable.sort();
+            let reason =
+                format!("library names cannot be represented as UTF-8: {unrepresentable:?}");
+            self.unreadable
+                .entry(self.relative(dir))
+                .and_modify(|prior| {
+                    prior.push_str(", ");
+                    prior.push_str(&reason);
+                })
+                .or_insert(reason);
         }
     }
 }

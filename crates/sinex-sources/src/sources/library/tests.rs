@@ -882,7 +882,7 @@ fn selected_downloads_keep_locations_and_neighboring_files_keep_bytes() {
 #[devkit::test]
 fn staged_library_reads_only_the_selected_file_and_rechecks_it_at_poll() {
     let root = tempfile::tempdir().unwrap();
-    let selected = root.path().join("selected.png");
+    let selected = root.path().join(".selected.png");
     let other = root.path().join("other.png");
     std::fs::write(&selected, png(10, 20)).unwrap();
     std::fs::write(&other, png(30, 40)).unwrap();

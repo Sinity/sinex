@@ -1121,6 +1121,24 @@ async fn a_new_file_at_a_moved_items_old_path_keeps_curation_separate(
 }
 
 #[devkit::test]
+async fn adding_a_hidden_file_keeps_its_item_and_leaves_other_hidden_files_alone(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut w = world(db).await;
+    let selected = w.root.join(".hidden.txt");
+    std::fs::write(&selected, "selected").unwrap();
+    std::fs::write(w.root.join(".other.txt"), "not selected").unwrap();
+    std::fs::write(w.root.join("visible.txt"), "ordinary").unwrap();
+    let added = w.add(&selected, false).await;
+    assert_eq!(added["files_described"], 1);
+    let id = w.item_at(&selected).await;
+    let full = w.scan().await;
+    assert_eq!(full["files_described"], 1);
+    assert_eq!(w.item_at(&selected).await, id);
+    assert_eq!(rows(&mut w.conn, "items").await, 2);
+}
+
+#[devkit::test]
 async fn selections_inside_a_configured_root_use_one_item_and_preserve_other_paths(
     db: devkit::pg::TestDatabase,
 ) {

@@ -339,3 +339,100 @@ fn selecting_metadata_keeps_existing_full_copy_facts_and_never_prepares_a_move()
     let known: Known = serde_json::from_value(saved).unwrap();
     assert!(known.content.is_some());
 }
+
+#[devkit::test]
+fn explicit_hidden_file_survives_automatic_discovery_and_missing_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let hidden = dir.path().join(".selected.png");
+    std::fs::write(&hidden, png(10, 20)).unwrap();
+    std::fs::write(dir.path().join(".other.png"), png(20, 30)).unwrap();
+    let mut scanner = scan(dir.path());
+    scanner.only = Some(".selected.png".into());
+    let mut state = ScanState::default();
+    let first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let (_, cursor) = stored(&first);
+    let known = state.files[".selected.png"].clone();
+    assert_eq!(state.files.len(), 1);
+    let owned = &first.material.as_ref().unwrap().owned_files;
+    assert_eq!(owned.len(), 1);
+    assert_eq!(owned[0].path, hidden);
+    std::fs::remove_file(&hidden).unwrap();
+    let missing = scanner.poll(&cursor, &mut state).unwrap();
+    assert!(missing.observation.unavailable.is_some());
+    assert_eq!(missing.cursor_without_material, cursor);
+    let automatic = scan(dir.path()).poll(&cursor, &mut state).unwrap();
+    assert!(automatic.material.is_none());
+    assert_eq!(state.files[".selected.png"], known);
+    assert_eq!(state.files.len(), 1);
+}
+
+#[devkit::test]
+fn non_utf8_names_never_read_a_lookalike_or_withdraw_a_prior_copy() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let old = nested.join("before");
+    std::fs::write(&old, b"before").unwrap();
+    let scanner = scan(dir.path());
+    let mut state = ScanState::default();
+    let first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let (_, cursor) = stored(&first);
+    let known = state.files["nested/before"].clone();
+    let raw = nested.join(std::ffi::OsStr::from_bytes(b"file-\xff"));
+    let other = nested.join(std::ffi::OsStr::from_bytes(b"file-\xfe"));
+    std::fs::rename(old, &raw).unwrap();
+    std::fs::write(&other, b"distinct").unwrap();
+    let valid = nested.join("file-�");
+    std::fs::write(&valid, b"valid").unwrap();
+    assert!(
+        crate::sources::library::FORMAT
+            .plan(&raw, &sinex_source_core::Settings::new("h"))
+            .is_err()
+    );
+    let next = scanner.poll(&cursor, &mut state).unwrap();
+    let (_, next_cursor) = stored(&next);
+    let material = next.material.as_ref().unwrap();
+    assert_eq!(material.owned_files.len(), 1);
+    assert_eq!(material.owned_files[0].path, valid);
+    assert_eq!(material.manifest.detail("walk_complete"), false);
+    assert_eq!(
+        next_cursor["last_complete_walk_ns"],
+        cursor["last_complete_walk_ns"]
+    );
+    assert_eq!(state.files["nested/before"], known);
+    let refusal = &state.unreadable["nested"];
+    for path in [raw, other] {
+        assert!(
+            refusal.contains(&format!("{:?}", path.file_name().unwrap())),
+            "{refusal}"
+        );
+    }
+}
+
+#[devkit::test]
+fn disappearance_after_metadata_walk_does_not_confirm_a_complete_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("facts");
+    std::fs::write(&path, b"one").unwrap();
+    let mut scanner = scan(dir.path());
+    scanner.metadata_only_roots = vec!["facts".into()];
+    let mut state = ScanState::default();
+    let first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let (_, cursor) = stored(&first);
+    let known = state.files["facts"].clone();
+    std::fs::write(&path, b"changed").unwrap();
+    scanner.walk(&mut state);
+    std::fs::remove_file(&path).unwrap();
+    let partial = scanner.poll(&cursor, &mut state).unwrap();
+    let (_, next) = stored(&partial);
+    assert_eq!(
+        next["last_complete_walk_ns"],
+        cursor["last_complete_walk_ns"]
+    );
+    let material = partial.material.as_ref().unwrap();
+    assert_eq!(material.manifest.detail("walk_complete"), false);
+    assert!(material.owned_files.is_empty());
+    assert!(state.unreadable.contains_key("facts"));
+    assert_eq!(state.files["facts"], known);
+}
