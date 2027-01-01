@@ -63,13 +63,14 @@ pub(crate) fn validate(manifest: &Manifest, records: &[(usize, usize)]) -> Resul
 
 /// A PAX member is addressed by packed offsets, but its parser and
 /// revision hash see logical bytes, including zeroes in every hole.
-pub(crate) struct Sparse<'a> {
+pub struct Sparse<'a> {
     ranges: &'a [sinex_model::manifest::FileExtent],
     pub(crate) size: u64,
 }
 
 impl<'a> Sparse<'a> {
-    pub(crate) fn at(
+    /// Validate sparse extents against both logical size and packed length.
+    pub fn at(
         manifest: &'a Manifest,
         start: usize,
         packed: u64,
@@ -107,7 +108,12 @@ impl<'a> Sparse<'a> {
         }))
     }
 
-    pub(crate) fn reader<R: std::io::Read + 'a>(self, packed: R) -> impl std::io::Read + 'a {
+    /// The length after reconstructing the holes.
+    pub fn logical_size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn reader<R: std::io::Read + 'a>(self, packed: R) -> impl std::io::Read + 'a {
         SparseReader {
             file: self,
             packed,

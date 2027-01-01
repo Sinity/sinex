@@ -1557,14 +1557,36 @@ impl EventBytes {
             self.member_material = Some(MemberMaterial { reference, located });
         }
         let held = self.member_material.as_ref().expect("loaded above");
+        let start = usize::try_from(location.record_offset).map_err(Error::bad_value)?;
         let member = held
             .reference
             .manifest
-            .member_at(usize::try_from(location.record_offset).unwrap_or(usize::MAX))
+            .member_at(start)
             .filter(|member| member.stream_offset == location.record_offset)
             .ok_or_else(|| Error::not_found("its record starts no member of its material"))?;
-        off_worker(|| blobs.read_range(&held.located, member.stream_offset, member.length))
-            .map_err(Error::from)
+        off_worker(|| {
+            use sinex_source_core::drivers::{
+                dir_snapshot::Sparse, export_archive::group::MAX_INDEXED_DOCUMENT_BYTES,
+            };
+            use std::io::Read;
+            let Some(sparse) = Sparse::at(&held.reference.manifest, start, member.length)
+                .map_err(Error::bad_value)?
+            else {
+                return Ok(blobs.read_range(&held.located, member.stream_offset, member.length)?);
+            };
+            // Apply the whole-document limit before expanding holes. Read
+            // packed extents directly into the one logical document buffer.
+            let size = sparse.logical_size();
+            if size > MAX_INDEXED_DOCUMENT_BYTES {
+                return Err(Error::bad_value(format!(
+                    "sparse document exceeds the {MAX_INDEXED_DOCUMENT_BYTES}-byte decoded limit"
+                )));
+            }
+            let reader = blobs.range_reader(&held.located, member.stream_offset, member.length)?;
+            let mut bytes = vec![0; usize::try_from(size).map_err(Error::bad_value)?];
+            sparse.reader(reader).read_exact(&mut bytes)?;
+            Ok(bytes)
+        })
     }
 }
 

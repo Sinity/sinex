@@ -166,7 +166,7 @@ fn document(event: &Event) -> Option<Document> {
 impl PerEvent for DocumentText {
     const NAME: &'static str = "document.text";
     /// Bump when the reading of a format changes.
-    const VERSION: u32 = 7;
+    const VERSION: u32 = 8;
     const INPUTS: &'static [&'static str] = &[FileCopy::EVENT_TYPE, DocumentCaptured::EVENT_TYPE];
     const OUTPUTS: &'static [&'static str] =
         &[DocumentTextPayload::EVENT_TYPE, DocumentNoText::EVENT_TYPE];

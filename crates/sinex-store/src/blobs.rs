@@ -578,15 +578,26 @@ impl Blobs {
     ) -> Result<hashed_blobs::BlobReader> {
         self.reader(located, expected_len, Some(key), Some(limits), check)
     }
-    pub fn read_range(&self, located: &Located, offset: u64, len: u64) -> Result<Vec<u8>> {
+    /// Read at most this range of the decoded stream. Callers consuming a
+    /// complete member must still check for a short read.
+    pub fn range_reader(
+        &self,
+        located: &Located,
+        offset: u64,
+        len: u64,
+    ) -> Result<std::io::Take<hashed_blobs::BlobReader>> {
         let end = offset
             .checked_add(len)
             .filter(|end| *end <= located.decoded_len())
             .ok_or_else(|| crate::Error::Invalid("range lies outside decoded stream".into()))?;
         let mut reader = self.read_plain(located, None, || Ok(()))?;
         reader.seek(SeekFrom::Start(offset))?;
+        Ok(reader.take(end - offset))
+    }
+    pub fn read_range(&self, located: &Located, offset: u64, len: u64) -> Result<Vec<u8>> {
+        let mut reader = self.range_reader(located, offset, len)?;
         let mut out = Vec::new();
-        let copied = std::io::copy(&mut reader.take(end - offset), &mut out)?;
+        let copied = std::io::copy(&mut reader, &mut out)?;
         if copied != len {
             return Err(crate::Error::Invalid(
                 "decoded stream ended inside range".into(),

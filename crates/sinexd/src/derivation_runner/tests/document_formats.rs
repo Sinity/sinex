@@ -203,11 +203,32 @@ async fn members_of_one_material_load_its_manifest_once(db: devkit::pg::TestData
     let directory = tempfile::tempdir().unwrap();
     let blobs = Blobs::open(directory.path()).unwrap();
     let w = World::with_store(db, vec![], Some(blobs.clone())).await;
-    let texts = ["first note", "second note", "third note", "fourth note"];
+    // A previous reader has already passed this input. Starting the new
+    // reader must leave that output and its original producer intact.
+    let old_text = b"old original";
+    let old_blob = blobs.put(old_text).unwrap();
+    w.admit(vec![copy("old.txt", &old_blob, old_text.len() as u64, 0)])
+        .await;
+    let mut old = w
+        .driver_with(vec![], vec![Box::new(PreviousDocumentText)])
+        .await;
+    old.catch_up().await.unwrap();
+    old.end_runs().await.unwrap();
+
+    let dense = format!("head{}tail", "\0".repeat(8192));
+    let texts = [
+        "first note",
+        "second note",
+        "third note",
+        "fourth note",
+        "headtail",
+        &dense,
+        "x",
+    ];
     let bytes: Vec<u8> = texts.concat().into_bytes();
     let blob = blobs.put(&bytes).unwrap();
     let mut offset = 0;
-    let members: Vec<_> = texts
+    let mut members: Vec<_> = texts
         .iter()
         .enumerate()
         .map(|(i, text)| {
@@ -216,6 +237,26 @@ async fn members_of_one_material_load_its_manifest_once(db: devkit::pg::TestData
             member
         })
         .collect();
+    // Identical logical bytes in a sparse and a dense member. The final
+    // one-byte member declares a hole beyond the decoded document limit.
+    let sparse = |size: u64, ranges: Value| {
+        json!({
+            "size": size, "sparse": ranges, "mode": 0, "uid": 0, "gid": 0,
+            "inode": 1, "device_id": 1, "links": 1,
+            "mtime_ns": "0", "atime_ns": "0", "ctime_ns": "0",
+            "content_hash": vec![0u8; 32], "extended_attributes": []
+        })
+    };
+    members[4]["node"] = sparse(
+        dense.len() as u64,
+        json!([
+            {"offset":0,"length":4}, {"offset":dense.len()-4,"length":4}
+        ]),
+    );
+    members[6]["node"] = sparse(
+        sinex_source_core::drivers::export_archive::group::MAX_INDEXED_DOCUMENT_BYTES + 1,
+        json!([{"offset":0,"length":1}]),
+    );
     let material = MaterialId::new();
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
     sqlx::query("INSERT INTO core.blobs (hash, size, status) VALUES ($1, $2, 'present') ON CONFLICT DO NOTHING")
@@ -228,7 +269,7 @@ async fn members_of_one_material_load_its_manifest_once(db: devkit::pg::TestData
         .bind(material.0)
         .bind(&blob)
         .bind(bytes.len() as i64)
-        .bind(json!({ "members": members }))
+        .bind(json!({ "members": members, "media_type":"application/x-tar", "scan_complete":true }))
         .execute(&mut conn)
         .await
         .unwrap();
@@ -242,7 +283,11 @@ async fn members_of_one_material_load_its_manifest_once(db: devkit::pg::TestData
                     root: "/documents".into(),
                     path: format!("notes/{i}.txt"),
                     native_path_bytes: None,
-                    size: Some(texts[i].len() as u64),
+                    size: Some(
+                        member["node"]["size"]
+                            .as_u64()
+                            .unwrap_or(texts[i].len() as u64),
+                    ),
                     modified_at: Some(at(0)),
                     media_type: Some("text/plain".into()),
                     content: Some(format!("blake3:{i:02}")),
@@ -264,6 +309,16 @@ async fn members_of_one_material_load_its_manifest_once(db: devkit::pg::TestData
             .unwrap()
         })
         .collect();
+    let mut source = EventBytes {
+        blobs: Some(blobs.clone()),
+        ..Default::default()
+    };
+    for event in &events[4..6] {
+        assert_eq!(
+            source.member_of(&mut conn, event).await.unwrap(),
+            dense.as_bytes()
+        );
+    }
     w.admit(events).await;
     let mut runner = w
         .driver_with(
@@ -282,11 +337,48 @@ async fn members_of_one_material_load_its_manifest_once(db: devkit::pg::TestData
         .map(|output| output.text)
         .collect();
     read.sort();
-    let mut expected: Vec<_> = texts.iter().map(|text| (*text).to_owned()).collect();
+    let mut expected: Vec<_> = texts[..6]
+        .iter()
+        .map(|text| text.replace('\0', ""))
+        .collect();
+    expected.push("previous generic text".into());
     expected.sort();
     assert_eq!(read, expected);
-    assert_eq!(runner.counts["document.text"].failed, 0);
+    assert_eq!(runner.counts["document.text"].failed, 1);
     assert_eq!(runner.bytes.material_loads, 1);
+    // The oversized input was refused once. A later commit is still
+    // processed without returning to the bad member or the old output.
+    w.admit(vec![copy("new.txt", &old_blob, old_text.len() as u64, 1)])
+        .await;
+    runner.catch_up().await.unwrap();
+    assert_eq!(runner.counts["document.text"].failed, 1);
+    assert_eq!(runner.bytes.material_loads, 1);
+    let outputs = w.live::<DocumentText>().await;
+    assert!(outputs.iter().any(|doc| doc.text.as_bytes() == old_text));
+    let ids = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT id FROM core.events WHERE event_type='document.text'",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(sinex_model::EventId)
+    .collect::<Vec<_>>();
+    let versions = derivations::producer_versions(&mut conn, &ids)
+        .await
+        .unwrap();
+    let readers = versions
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["manifest"] == "document.text")
+        .collect::<Vec<_>>();
+    assert_eq!(readers.len(), 2);
+    assert!(
+        readers
+            .iter()
+            .any(|row| row["version"] == "1" && row["events"] == 1)
+    );
 }
 
 /// Capture first, then remove the selected root. Extraction and the search
