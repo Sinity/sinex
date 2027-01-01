@@ -81,13 +81,15 @@ pub(crate) async fn item_view(conn: &mut PgConnection, item: &str) -> R<Value> {
         .iter()
         .map(|reading| {
             let a = &reading.copy;
+            let custody =
+                sinex_model::query_reply::FileCustody::new(a.stored, reading.release_operation);
             json!({
                 "event": reading.event,
                 "path": a.path,
                 "present": a.vanished_at.is_none(),
                 "same_bytes_as_item": a.content == it.content,
-                "stored": a.stored && reading.release_operation.is_none(),
-                "release_operation": reading.release_operation,
+                "stored": custody.stored,
+                "release_operation": custody.release_operation,
                 "move_candidates": a.move_candidates,
             })
         })

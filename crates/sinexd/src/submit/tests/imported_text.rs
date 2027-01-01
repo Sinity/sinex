@@ -400,6 +400,32 @@ async fn located_document_listing_is_admitted_and_replayed_without_external_medi
         format!("blake3:{}", blake3::hash(&media).to_hex())
     );
     assert_eq!(media_event["size"], media.len());
+    // The holding is per member. One tar holds a listing for the movie
+    // and the note itself. A withheld event reveals neither distinction.
+    use sinex_store::query::{read_events, set_grants};
+    let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM core.events WHERE event_type='document.captured' ORDER BY payload->>'path'",
+    )
+    .fetch_all(&mut ctx.read_conn)
+    .await
+    .unwrap();
+    set_grants(&mut ctx.read_conn, "").await.unwrap();
+    let hidden = read_events(&mut ctx.read_conn, &ids, None).await.unwrap();
+    assert_eq!(hidden.len(), 2);
+    for row in hidden {
+        assert_eq!(row["payload"]["withheld"], "guarded");
+        assert!(row.get("current_file").is_none());
+    }
+    set_grants(&mut ctx.read_conn, "guarded").await.unwrap();
+    let files = read_events(&mut ctx.read_conn, &ids, None).await.unwrap();
+    assert_eq!(files[0]["payload"], *media_event);
+    for (row, stored) in files.iter().zip([false, true]) {
+        assert_eq!(
+            row["current_file"],
+            json!({"stored":stored,"release_operation":null})
+        );
+    }
+    set_grants(&mut ctx.read_conn, "").await.unwrap();
     let rows: Vec<(String,i64,Value)> = sqlx::query_as("SELECT m.blob,m.length,m.manifest FROM raw.materials m JOIN raw.inputs i ON i.id=m.input_id WHERE i.binding=$1")
         .bind(&binding.name).fetch_all(&mut ctx.read_conn).await.unwrap();
     assert_eq!(rows.len(), 1);
@@ -440,5 +466,67 @@ async fn located_document_listing_is_admitted_and_replayed_without_external_medi
     std::fs::remove_dir_all(&root).unwrap();
     replay(&mut ctx, &binding).await;
     assert_eq!(live(&mut ctx, "document.captured").await, before);
+    ctx.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn metadata_only_file_stays_hashless_after_a_later_held_read(db: devkit::pg::TestDatabase) {
+    use sinex_sources::sources::library;
+    use sinex_store::query::{read_events, set_grants};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let subtree = root.join("facts");
+    std::fs::create_dir_all(&subtree).unwrap();
+    let path = subtree.join("note.txt");
+    let bytes = b"held only on the next scan";
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    let mut ctx = ReaderContext::open(
+        &db.url(None),
+        &dir.path().join("store"),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    )
+    .await
+    .unwrap();
+    ingest(
+        &mut ctx,
+        &library::FORMAT,
+        &root,
+        json!({"metadata_only_roots":["facts"]}),
+    )
+    .await;
+    let earlier: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM core.events WHERE event_type='document.captured'")
+            .fetch_one(&mut ctx.read_conn)
+            .await
+            .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    ingest(&mut ctx, &library::FORMAT, &root, json!({})).await;
+    let later: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM core.events WHERE event_type='library.copy'")
+            .fetch_one(&mut ctx.read_conn)
+            .await
+            .unwrap();
+    set_grants(&mut ctx.read_conn, "guarded").await.unwrap();
+    let files = read_events(&mut ctx.read_conn, &[earlier, later], None)
+        .await
+        .unwrap();
+    assert_eq!(files[0]["payload"]["path"], "facts/note.txt");
+    assert_eq!(files[0]["payload"]["size"], bytes.len());
+    assert!(files[0]["payload"]["content"].is_null());
+    assert_eq!(
+        files[0]["current_file"],
+        json!({"stored":false,"release_operation":null})
+    );
+    assert_eq!(
+        files[1]["current_file"],
+        json!({"stored":true,"release_operation":null})
+    );
+    let digest = format!("blake3:{}", blake3::hash(bytes).to_hex());
+    assert_eq!(files[1]["payload"]["content"], digest);
+    let held = ctx.blobs.locate(&mut ctx.read_conn, &digest).await.unwrap();
+    assert_eq!(ctx.blobs.read(&held).unwrap(), bytes);
     ctx.close().await.unwrap();
 }

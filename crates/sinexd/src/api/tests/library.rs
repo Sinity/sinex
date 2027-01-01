@@ -27,6 +27,11 @@ async fn library_open_finds_verified_reference_and_released_copies(db: devkit::p
     assert_eq!(copy["stored"], true, "{held}");
     assert!(copy["release_operation"].is_null());
     let event = &copy["event"];
+    let (_, original) = read_event(&w, READ, event.as_str().unwrap()).await;
+    assert_eq!(
+        super::event(&original)["current_file"],
+        json!({"stored":true,"release_operation":null})
+    );
     let release = json!({"event":event, "content":content});
     let (status, _) = domain(&w, Some(READ), "library_release_copy", release.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -57,6 +62,22 @@ async fn library_open_finds_verified_reference_and_released_copies(db: devkit::p
         released_copy["release_operation"],
         retired["value"]["operation"]
     );
+    for copy in [reference, released_copy] {
+        let (_, reply) = read_event(&w, READ, copy["event"].as_str().unwrap()).await;
+        let row = super::event(&reply);
+        assert_eq!(
+            row["current_file"],
+            json!({
+                "stored":copy["stored"], "release_operation":copy["release_operation"]
+            }),
+            "{reply}"
+        );
+        assert_eq!(row["payload"]["content"], content);
+        if copy["event"] == *event {
+            assert_eq!(row["payload"], super::event(&original)["payload"]);
+            assert_eq!(row["payload"]["stored"], true);
+        }
+    }
     let (status, _) = domain(&w, None, "library_open", request.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (_, opened) = domain(&w, Some(READ), "library_open", request.clone()).await;

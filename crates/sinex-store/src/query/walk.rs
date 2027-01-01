@@ -4,7 +4,7 @@ use crate::{Error, Result};
 use serde_json::{Value as Json, json};
 use sinex_model::{
     Event, EventId,
-    query_reply::{Trace, TraceDirection, TraceLink},
+    query_reply::{FileCustody, Trace, TraceDirection, TraceLink},
 };
 use sinex_query::{Reference, Stage, Walk};
 use sqlx::PgConnection;
@@ -181,12 +181,19 @@ pub async fn read_events(
     }
     // The primary key makes each selected ID unique. Give the planner that
     // row bound before it chooses how to fetch the event's material metadata.
-    let rows = sqlx::query_file_scalar!("src/query/read_events.sql", ids, position)
+    let rows = sqlx::query_file!("src/query/read_events.sql", ids, position)
         .fetch_all(&mut *conn)
         .await?;
     let mut by_id = rows
         .into_iter()
-        .map(|row| {
+        .map(|result| {
+            let mut row = result.row;
+            if let Some(stored) = result.stored {
+                row["current_file"] = json!(FileCustody::new(
+                    stored,
+                    result.release_operation.map(Into::into)
+                ));
+            }
             let id = row["id"]
                 .as_str()
                 .ok_or_else(|| Error::Invalid("read event has no identity".into()))?

@@ -720,6 +720,24 @@ async fn released_library_copy_keeps_its_reading_across_reopen_and_replay(
     assert_eq!(other_copy[0].event.0, other_event);
     assert!(other_copy[0].copy.stored);
     assert!(other_copy[0].release_operation.is_none());
+    let released_event =
+        serde_json::from_value(original_copy["copies"][0]["event"].clone()).unwrap();
+    let rows = sinex_store::query::read_events(
+        &mut reopened.read_conn,
+        &[released_event, other_event],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows[0]["current_file"],
+        json!({"stored":false,"release_operation":released["operation"]})
+    );
+    assert_eq!(
+        rows[1]["current_file"],
+        json!({"stored":true,"release_operation":null})
+    );
+    assert_eq!(rows[0]["payload"]["content"], rows[1]["payload"]["content"]);
     reopened.close().await.unwrap();
     std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }

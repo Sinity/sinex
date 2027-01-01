@@ -3,6 +3,23 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+/// Whether this observation still holds file bytes. A later acquisition
+/// of the same digest has its own custody and its own release, if any.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct FileCustody {
+    pub stored: bool,
+    pub release_operation: Option<crate::OperationId>,
+}
+
+impl FileCustody {
+    pub fn new(stored: bool, release_operation: Option<crate::OperationId>) -> Self {
+        Self {
+            stored: stored && release_operation.is_none(),
+            release_operation,
+        }
+    }
+}
+
 /// A bound question before any event access. A data-dependent selection
 /// states what must be resolved before SQL can be produced.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]

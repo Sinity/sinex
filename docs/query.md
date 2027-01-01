@@ -486,6 +486,13 @@ condition. What each identity means is in [events](events.md#citations); the for
     status, record accounting, and a continuation over its events;
   - a run: producer and version, lifetime, progress, failures, refusals, events;
   - an operation: author, via, scope, outcome and affected references.
+A visible `document.captured` or `library.copy` event also has `current_file`.
+Its `stored` flag describes custody of that revision now, even on a historical
+read. A released copy names the `release_operation`. A reference or located
+file has neither stored bytes nor a release. The original `payload` still
+describes the acquisition, including its content digest when known. A file
+with the same digest at another location has independent custody.
+
 - **`REF read --view trace [--direction up|down|both] [--depth N]`** follows
   parents by default. Down follows children. Both follows the two branches
   from the same root without crossing into siblings. The root has depth zero.

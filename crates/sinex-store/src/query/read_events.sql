@@ -14,7 +14,21 @@ SELECT jsonb_build_object(
   'citation', CASE WHEN e.material_id IS NOT NULL
     THEN 'sinex:record/' || e.material_id || '/' || e.record_offset || '/' || e.event_type || '/' || e.output_index
     ELSE 'sinex:ev/' || e.id END,
-  'payload', e.payload) AS "row!"
+  'payload', e.payload) AS "row!",
+  -- The visible payload supplies every file attribute. A withheld reading
+  -- must disclose neither custody nor the identity of a release.
+  CASE WHEN e.event_type = 'document.captured' AND core.class_visible(e.class) THEN
+    e.payload->>'removed_at' IS NULL AND e.payload->>'content' IS NOT NULL
+    AND NOT coalesce(e.payload->'located' = 'true'::jsonb, false)
+    AND EXISTS (SELECT 1 FROM core.blobs b WHERE b.hash = m.blob AND b.status = 'present')
+  WHEN e.event_type = 'library.copy' AND core.class_visible(e.class) THEN
+    e.payload->'stored' = 'true'::jsonb
+  END AS "stored?",
+  CASE WHEN e.event_type = 'library.copy' AND core.class_visible(e.class) THEN (
+    SELECT operation_id FROM raw.owned_blob_releases
+    WHERE (material_id, record_offset, output_index, event_type, blob)
+        = (e.material_id, e.record_offset, e.output_index, e.event_type, e.payload->>'content')
+  ) END AS "release_operation?"
 FROM selected f CROSS JOIN LATERAL (
   SELECT * FROM core.visible_events WHERE id=f.id
   AND ($2::bigint IS NULL OR commit_seq <= $2) LIMIT 1
