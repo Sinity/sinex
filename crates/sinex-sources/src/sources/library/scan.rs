@@ -9,6 +9,7 @@ use sinex_model::json::JsonExt;
 use sinex_model::{
     InputRef, MaterialId, ObservationFacts, ReadingOrder, RevisionChange, Timestamp,
 };
+use sinex_source_core::drivers::dir_snapshot::walk_files;
 use sinex_source_core::drivers::{Acquired, DriverError, NewMaterial};
 use sinex_source_core::registry::DeclaredSource;
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
@@ -488,10 +489,17 @@ struct ScanCursor {
 /// Paths a library walk skips: hidden files and folders, and files other
 /// programs keep beside media (thumbnails databases, partial downloads).
 pub fn skipped(relative: &str) -> bool {
-    relative.split('/').any(|part| part.starts_with('.'))
-        || relative.ends_with(".part")
-        || relative.ends_with(".crdownload")
-        || relative.ends_with("Thumbs.db")
+    skipped_path(Path::new(relative))
+}
+
+fn skipped_path(relative: &Path) -> bool {
+    let bytes = relative.as_os_str().as_encoded_bytes();
+    bytes
+        .split(|&byte| byte == b'/')
+        .any(|part| part.starts_with(b"."))
+        || bytes.ends_with(b".part")
+        || bytes.ends_with(b".crdownload")
+        || bytes.ends_with(b"Thumbs.db")
 }
 
 /// Whether `relative` is a metadata sidecar of another file `exists` knows:
@@ -579,52 +587,91 @@ impl LibraryScan {
         })
     }
 
-    /// Walk the root and queue what changed; note what is missing.
-    fn walk(&self, state: &mut ScanState) {
-        let mut found = BTreeMap::new();
-        let mut unreadable = BTreeMap::new();
+    fn inventory(&self, inputs: &InputAccess, unreadable: &mut BTreeMap<String, String>) -> Found {
+        let mut found = Found::new();
         let mut systems = FileSystems::default();
-        if let Some(only) = &self.only {
+        let directory = if let Some(only) = &self.only {
             let path = self.root.join(only);
-            match state.inputs.symlink_metadata(&path) {
-                // Exclusions govern discovery. An explicit file selection
-                // still names that one file even when its name is hidden.
+            match inputs.symlink_metadata(&path) {
+                // Explicit selections can name one hidden file.
                 Ok(metadata) if metadata.is_file() => {
                     found.insert(
                         only.clone(),
-                        systems.identity(&state.inputs, &path, &metadata),
+                        systems.identity(inputs, &self.root, Path::new(only), &metadata),
                     );
+                    return found;
                 }
-                Ok(metadata) if metadata.is_dir() => {
-                    let mut walk = Walk {
-                        inputs: &state.inputs,
-                        root: &self.root,
-                        found: &mut found,
-                        unreadable: &mut unreadable,
-                        systems: &mut systems,
-                    };
-                    walk.dir(&path);
-                }
+                Ok(metadata) if metadata.is_dir() => path,
                 Ok(_) => {
                     unreadable.insert(
                         only.clone(),
                         "selection is not a regular file or directory".into(),
                     );
+                    return found;
                 }
                 Err(error) => {
                     unreadable.insert(only.clone(), error.to_string());
+                    return found;
                 }
             }
         } else {
-            let mut walk = Walk {
-                inputs: &state.inputs,
-                root: &self.root,
-                found: &mut found,
-                unreadable: &mut unreadable,
-                systems: &mut systems,
-            };
-            walk.dir(&self.root);
+            self.root.clone()
+        };
+        // Library keys are text. Refuse unrepresentable names at the
+        // parent, retaining every raw name and prior copy in that branch.
+        let mut invalid = BTreeMap::<String, Vec<_>>::new();
+        walk_files(
+            inputs,
+            &self.root,
+            &directory,
+            &mut |path| {
+                if skipped_path(path) {
+                    return true;
+                }
+                if path.to_str().is_some() {
+                    return false;
+                }
+                let parent = path
+                    .parent()
+                    .and_then(Path::to_str)
+                    .expect("checked parent");
+                invalid
+                    .entry(parent.to_owned())
+                    .or_default()
+                    .push(path.file_name().unwrap().to_owned());
+                true
+            },
+            &|_| true,
+            &mut |path, result| {
+                let name = path.to_str().expect("checked path").to_owned();
+                match result {
+                    Ok(metadata) => {
+                        found.insert(name, systems.identity(inputs, &self.root, path, &metadata));
+                    }
+                    Err(error) => {
+                        unreadable.insert(name, error);
+                    }
+                }
+            },
+        );
+        for (parent, mut names) in invalid {
+            names.sort();
+            let reason = format!("library names cannot be represented as UTF-8: {names:?}");
+            unreadable
+                .entry(parent)
+                .and_modify(|prior| {
+                    prior.push_str(", ");
+                    prior.push_str(&reason);
+                })
+                .or_insert(reason);
         }
+        found
+    }
+
+    /// Walk the root and queue what changed; note what is missing.
+    fn walk(&self, state: &mut ScanState) {
+        let mut unreadable = BTreeMap::new();
+        let mut found = self.inventory(&state.inputs, &mut unreadable);
         // Sidecars (`a.jpg.json`, `a.jpg.txt`, `a.json`) describe the file
         // beside them; library import reads them. They are not items.
         let stems: std::collections::BTreeSet<String> = found
@@ -1263,7 +1310,8 @@ impl FileSystems {
     fn identity(
         &mut self,
         inputs: &InputAccess,
-        path: &Path,
+        root: &Path,
+        relative: &Path,
         metadata: &std::fs::Metadata,
     ) -> (u64, i128, Option<u64>, Option<u64>) {
         use std::os::unix::fs::MetadataExt;
@@ -1272,10 +1320,13 @@ impl FileSystems {
         let st_dev = metadata.dev();
         let system = match self.0.get(&st_dev) {
             Some(system) => Some(*system),
-            None => match inputs.facts(path) {
+            None => match inputs.facts(&root.join(relative)) {
                 Ok(facts) => facts.device,
                 Err(error) => {
-                    eprintln!("cannot identify filesystem for {}: {error}", path.display());
+                    eprintln!(
+                        "cannot identify filesystem for {}: {error}",
+                        root.join(relative).display()
+                    );
                     None
                 }
             }
@@ -1284,86 +1335,6 @@ impl FileSystems {
             }),
         };
         (metadata.len(), modified, system, Some(metadata.ino()))
-    }
-}
-
-struct Walk<'a> {
-    inputs: &'a InputAccess,
-    root: &'a Path,
-    found: &'a mut Found,
-    unreadable: &'a mut BTreeMap<String, String>,
-    systems: &'a mut FileSystems,
-}
-
-impl Walk<'_> {
-    fn relative(&self, path: &Path) -> String {
-        path.strip_prefix(self.root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned()
-    }
-
-    fn dir(&mut self, dir: &Path) {
-        let entries = match self.inputs.entries(dir) {
-            Ok(entries) => entries,
-            Err(error) => {
-                self.unreadable
-                    .insert(self.relative(dir), error.to_string());
-                return;
-            }
-        };
-        let mut unrepresentable = Vec::new();
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    self.unreadable
-                        .insert(self.relative(dir), error.to_string());
-                    continue;
-                }
-            };
-            let path = dir.join(entry.file_name());
-            let name = self.relative(&path);
-            if skipped(&name) {
-                continue;
-            }
-            // A lossy path could read an unrelated file whose name contains
-            // the replacement character. Keep the affected directory partial
-            // and retain the exact names in the refusal.
-            if path.to_str().is_none() {
-                unrepresentable.push(entry.file_name());
-                continue;
-            }
-            // Symlinks may point outside the root and are not followed.
-            let metadata = match self.inputs.symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    self.unreadable.insert(name, error.to_string());
-                    continue;
-                }
-            };
-            if metadata.is_dir() {
-                self.dir(&path);
-            } else if metadata.is_file() {
-                let identity = self.systems.identity(self.inputs, &path, &metadata);
-                self.found.insert(name, identity);
-            } else if metadata.is_symlink() {
-                self.unreadable
-                    .insert(name, "library walk does not follow symbolic links".into());
-            }
-        }
-        if !unrepresentable.is_empty() {
-            unrepresentable.sort();
-            let reason =
-                format!("library names cannot be represented as UTF-8: {unrepresentable:?}");
-            self.unreadable
-                .entry(self.relative(dir))
-                .and_modify(|prior| {
-                    prior.push_str(", ");
-                    prior.push_str(&reason);
-                })
-                .or_insert(reason);
-        }
     }
 }
 

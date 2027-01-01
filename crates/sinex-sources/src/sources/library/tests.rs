@@ -814,7 +814,21 @@ fn tiny_owned_files_continue_in_a_second_poll() {
 }
 
 #[test]
-fn metadata_options_reject_paths_outside_the_library_root() {
+fn selection_and_metadata_options_reject_paths_outside_the_library_root() {
+    for value in [
+        json!(""),
+        json!("/absolute"),
+        json!("../path"),
+        json!("sub/../path"),
+        json!(true),
+        Value::Null,
+    ] {
+        let mut settings = sinex_source_core::Settings::new("example-host");
+        settings.options = json!({"only": value});
+        let binding =
+            sinex_source_core::Binding::of(&SCAN, Path::new("/synthetic/library"), settings);
+        assert!((FORMAT.reader.unwrap())(&binding).is_err(), "{value}");
+    }
     for option in ["ollama_blobs_metadata", "metadata_only_roots"] {
         for path in ["", "/absolute/blobs", "../blobs", "model/../blobs"] {
             let mut settings = sinex_source_core::Settings::new("example-host");

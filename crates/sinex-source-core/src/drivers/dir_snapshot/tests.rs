@@ -1202,3 +1202,24 @@ fn a_link_replacing_a_known_subtree_cannot_withdraw_its_members() {
     let complete = d.poll(&cursor, &mut state).unwrap();
     assert_eq!(complete.material.unwrap().removed, [known]);
 }
+
+#[devkit::test]
+fn a_link_substituted_after_selection_has_no_file_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entry");
+    std::fs::write(&path, "original").unwrap();
+    let mut visited = Vec::new();
+    walk_files(
+        &crate::input::InputAccess::Local,
+        dir.path(),
+        dir.path(),
+        &mut |_| false,
+        &|_| {
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(".", &path).unwrap();
+            true
+        },
+        &mut |name, result| visited.push((name.to_owned(), result.is_err())),
+    );
+    assert_eq!(visited, [(PathBuf::from("entry"), true)]);
+}

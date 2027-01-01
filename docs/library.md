@@ -158,6 +158,7 @@ A file, directory, archive member or outside-producer acquisition goes through t
 - Any file can be stored and retrieved even when decoding it is unsupported. Type comes from content, with an explicit unknown state; a misleading extension does not decide it.
 - Recorded source bytes and request bytes are immutable.
 - Storing bytes and admitting the event agree on the same observed content: a later reopen of a changed source cannot supply different bytes under the earlier digest. A file mutated during acquisition ends as a complete matching acquisition or a visible retry or failure.
+- Library and document capture use the same directory walk. Each reader selects its own members. Automatic library discovery prunes hidden names before it inspects file metadata. An invalid single-path selection is refused before scanning.
 - Explicit selection never silently excludes a valid file because of its suffix or a hidden name. Partial scans, unreadable entries, symlinks, changing files and sidecar recognition report their coverage. A scan of one file neither reads its siblings nor reports them removed.
 - A library copy names its file with a UTF-8 path. If a directory contains names this format cannot represent, the scan reports their escaped bytes and leaves that directory partial. It still captures representable files. A missing selection, refused link or incomplete directory does not prove that earlier copies vanished.
 - Adding resumes from committed progress after an interruption between preparation and admission.

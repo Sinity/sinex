@@ -32,6 +32,13 @@ use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, binding};
 use std::path::{Component, Path, PathBuf};
 
+fn member_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
 fn metadata_paths(options: &Value, name: &str) -> Result<Vec<PathBuf>, String> {
     let paths: Vec<PathBuf> = options
         .get(name)
@@ -39,12 +46,7 @@ fn metadata_paths(options: &Value, name: &str) -> Result<Vec<PathBuf>, String> {
         .transpose()
         .map_err(|error| format!("{name}: {error}"))?
         .unwrap_or_default();
-    if paths.iter().any(|path| {
-        path.as_os_str().is_empty()
-            || path
-                .components()
-                .any(|part| !matches!(part, Component::Normal(_)))
-    }) {
+    if paths.iter().any(|path| !member_path(path)) {
         return Err(format!("{name} must contain nonempty root-relative paths"));
     }
     Ok(paths)
@@ -118,13 +120,18 @@ super::input_format! {
         if b.source != SCAN.name {
             return Err("library requests are supplied by the API".into());
         }
+        // A malformed selection must never turn into a whole-root walk.
+        let only = b.settings.options.get("only").map(|value| {
+            value.as_str().filter(|path| member_path(Path::new(path)))
+                .ok_or("only must be a nonempty root-relative library path")
+        }).transpose()?;
         Ok(binding::polled(LibraryReader::new(LibraryScan {
             root: b.input.clone(),
             host: b.settings.host.clone(),
             keep_bytes: !b.settings.boolean("reference")?.unwrap_or(false),
             probe: true,
             bytes_per_poll: 1 << 30,
-            only: b.settings.option("only").map(str::to_owned),
+            only: only.map(str::to_owned),
             ollama_blobs_metadata: metadata_paths(&b.settings.options, "ollama_blobs_metadata")?,
             metadata_only_roots: metadata_paths(&b.settings.options, "metadata_only_roots")?,
         })))

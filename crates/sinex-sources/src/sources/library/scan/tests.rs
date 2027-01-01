@@ -436,3 +436,67 @@ fn disappearance_after_metadata_walk_does_not_confirm_a_complete_scan() {
     assert!(state.unreadable.contains_key("facts"));
     assert_eq!(state.files["facts"], known);
 }
+
+#[devkit::test]
+fn shared_walk_keeps_library_selection_and_prior_copy_on_a_blocked_branch() {
+    use sinex_source_core::drivers::dir_snapshot::DirState;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let branch = dir.path().join("album");
+    std::fs::create_dir(&branch).unwrap();
+    let picture = branch.join("picture.png");
+    let bytes = png(12, 8);
+    std::fs::write(&picture, &bytes).unwrap();
+    std::fs::write(branch.join("picture.png.txt"), "tags").unwrap();
+    std::fs::write(
+        branch.join(std::ffi::OsStr::from_bytes(b".private-\xff")),
+        "hidden",
+    )
+    .unwrap();
+    let documents = crate::sources::documents::driver(dir.path().into(), "h".into());
+    let bundle = documents
+        .poll(&Value::Null, &mut DirState::default())
+        .unwrap()
+        .material
+        .unwrap();
+    let members = &bundle.manifest.members;
+    assert_eq!(members.len(), 3);
+    let digest = members
+        .iter()
+        .find(|m| m.path == "album/picture.png")
+        .unwrap()
+        .node
+        .as_ref()
+        .unwrap()
+        .content_hash;
+
+    let scanner = scan(dir.path());
+    let mut state = ScanState::default();
+    let first = scanner.poll(&Value::Null, &mut state).unwrap();
+    let copies = read(&first, &sinex_source_core::Stateless(ScanParser));
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].path, picture.to_str().unwrap());
+    assert_eq!(
+        copies[0].content,
+        format!("blake3:{}", blake3::Hash::from(digest))
+    );
+    assert!(state.unreadable.is_empty());
+    let prior = state.files["album/picture.png"].clone();
+    let (_, cursor) = stored(&first);
+
+    // A replacement link is neither a deletion nor permission to infer a
+    // move from the matching bytes at the sibling.
+    std::fs::rename(&branch, dir.path().join(".saved")).unwrap();
+    std::os::unix::fs::symlink(".saved", &branch).unwrap();
+    std::fs::write(dir.path().join("other.png"), bytes).unwrap();
+    let partial = scanner.poll(&cursor, &mut state).unwrap();
+    let (_, next) = stored(&partial);
+    assert_eq!(partial.material.unwrap().owned_files.len(), 1);
+    assert_eq!(
+        next["last_complete_walk_ns"],
+        cursor["last_complete_walk_ns"]
+    );
+    assert!(state.unreadable["album"].contains("symbolic link"));
+    assert_eq!(state.files["album/picture.png"], prior);
+    assert_ne!(state.files["other.png"].item_key, prior.item_key);
+}

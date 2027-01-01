@@ -276,13 +276,17 @@ impl DirSnapshot {
             .unwrap_or_else(|| {
                 let mut found = BTreeMap::new();
                 if !excluded.iter().any(|prefix| prefix.as_os_str().is_empty()) {
-                    walk(
+                    walk_files(
                         &state.access,
                         &self.root,
                         &self.root,
-                        self.select,
-                        &excluded,
-                        &mut found,
+                        &mut |path| excluded.iter().any(|prefix| path.starts_with(prefix)),
+                        &|path| (self.select)(&paths::display(path)),
+                        &mut |path, result| {
+                            let facts = result
+                                .map(|metadata| (metadata.len(), tar::change_time(&metadata)));
+                            found.insert(path.to_owned(), facts);
+                        },
                     );
                 }
                 Scan::new(found, excluded, &state.files)
@@ -681,21 +685,22 @@ fn same_file(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
         && before.ctime_nsec() == after.ctime_nsec()
 }
 
-fn walk(
+/// Enumerate native paths relative to `root`, starting at `dir`. Prune
+/// entries before inspecting them and select only among regular files.
+/// A failed branch or link never proves earlier members were removed.
+pub fn walk_files(
     access: &crate::input::InputAccess,
     root: &Path,
     dir: &Path,
-    select: fn(&str) -> bool,
-    excluded: &[PathBuf],
-    found: &mut BTreeMap<PathBuf, EntryFacts>,
+    prune: &mut impl FnMut(&Path) -> bool,
+    select: &impl Fn(&Path) -> bool,
+    visit: &mut impl FnMut(&Path, Result<std::fs::Metadata, String>),
 ) {
+    let branch = dir.strip_prefix(root).expect("within root");
     let entries = match access.entries(dir) {
         Ok(entries) => entries,
         Err(error) => {
-            found.insert(
-                dir.strip_prefix(root).expect("within root").to_owned(),
-                Err(error.to_string()),
-            );
+            visit(branch, Err(error.to_string()));
             return;
         }
     };
@@ -703,40 +708,42 @@ fn walk(
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                found.insert(
-                    dir.strip_prefix(root).expect("within root").to_owned(),
-                    Err(error.to_string()),
-                );
+                visit(branch, Err(error.to_string()));
                 continue;
             }
         };
         let path = dir.join(entry.file_name());
-        let relative = path.strip_prefix(root).expect("within root").to_owned();
-        if excluded.iter().any(|prefix| relative.starts_with(prefix)) {
+        let relative = path.strip_prefix(root).expect("within root");
+        if prune(relative) {
             continue;
         }
         let kind = match entry.file_type() {
             Ok(kind) => kind,
             Err(error) => {
-                found.insert(relative, Err(error.to_string()));
+                visit(relative, Err(error.to_string()));
                 continue;
             }
         };
         if kind.is_dir() {
-            walk(access, root, &path, select, excluded, found);
+            walk_files(access, root, &path, prune, select, visit);
         } else if kind.is_symlink() {
-            // A link may have replaced a file or a whole subtree. Not
-            // following it gives no evidence that earlier files vanished.
-            found.insert(
+            visit(
                 relative,
                 Err("directory scan does not follow symbolic links".into()),
             );
-        } else if kind.is_file() && select(&paths::display(&relative)) {
+        } else if kind.is_file() && select(relative) {
+            // The name can change between listing the parent and stat.
             let facts = access
-                .metadata(&path)
-                .map(|facts| (facts.len(), tar::change_time(&facts)))
-                .map_err(|error| error.to_string());
-            found.insert(relative, facts);
+                .symlink_metadata(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|metadata| {
+                    if metadata.is_file() {
+                        Ok(metadata)
+                    } else {
+                        Err("directory entry is no longer a regular file".into())
+                    }
+                });
+            visit(relative, facts);
         }
     }
 }
