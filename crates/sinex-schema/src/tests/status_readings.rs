@@ -176,7 +176,7 @@ async fn discovery_upgrade_only_seeks_live_readings_and_preserves_legacy_unknown
     conn.execute("UPDATE core.coverage_readings SET live=true, seen_at=NULL WHERE commit_seq=4")
         .await
         .unwrap();
-    conn.execute(include_str!("../../tests/fixtures/discovery-v93.sql"))
+    crate::test_support::before_discovery(&mut conn)
         .await
         .unwrap();
     let changed: i64 = sqlx::query_scalar(

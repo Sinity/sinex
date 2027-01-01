@@ -226,8 +226,10 @@ async fn contract_upgrade_keeps_versions_and_documents_through_rollback(
     }
     assert!(changed >= 2);
     // Inspect just the data step, before the schema ledger records it.
-    // These are this transaction's writes, independent of global counters.
-    let mut tx = conn.begin().await.unwrap();
+    // Use a fresh backend. The fixture connection can still have pending
+    // counters for setup and the preceding reverse transaction.
+    let mut probe = PgConnection::connect(&db.url(None)).await.unwrap();
+    let mut tx = probe.begin().await.unwrap();
     crate::upgrades::Step::KindContracts
         .run(&mut tx)
         .await

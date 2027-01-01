@@ -236,3 +236,12 @@ pub(crate) async fn before_kind_contracts(
     tx.commit().await?;
     Ok(())
 }
+
+/// Construct the v93 fixture through both predecessor layouts. The
+/// discovery reversal itself continues to require the exact v94 ledger.
+pub async fn before_discovery(conn: &mut PgConnection) -> Result<(), crate::Error> {
+    before_kind_contracts(conn, V94).await?;
+    conn.execute(include_str!("../tests/fixtures/discovery-v93.sql"))
+        .await?;
+    Ok(())
+}
