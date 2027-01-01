@@ -131,7 +131,7 @@ impl Requests {
                 Check::Configuration("header kind version is not registered".into())
             })?;
             let hash = kind.definition_hash();
-            if hash != header.kind_definition_hash
+            if !kind.accepts_hash(&header.kind_definition_hash)
                 || !registered.allows(&header.kind, &hash)
                 || (kind.declaring_producer != "sinex" && kind.declaring_producer != binding.family)
             {

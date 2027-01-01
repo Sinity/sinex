@@ -86,7 +86,7 @@ pub async fn kinds_registered(
     Ok(kinds.iter().all(|(kind, hash)| {
         registered
             .get(kind)
-            .is_some_and(|definition| definition.definition_hash() == *hash)
+            .is_some_and(|definition| definition.accepts_hash(hash))
     }))
 }
 

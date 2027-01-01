@@ -7,13 +7,26 @@ use sqlx::{Connection, PgConnection};
 #[cfg(test)]
 mod tests;
 
-// Equal typed definitions need no canonical serialization. For differing
-// representations the canonical hash still decides identity.
-fn conflicts(a: &KindDeclaration, b: &KindDeclaration) -> bool {
-    a != b && a.definition_hash() != b.definition_hash()
+pub async fn register(conn: &mut PgConnection, declarations: &[SourceDeclaration]) -> Result<()> {
+    install(conn, declarations).await.map(drop)
 }
 
-pub async fn register(conn: &mut PgConnection, declarations: &[SourceDeclaration]) -> Result<()> {
+/// Frame attestations must use the exact installed declarations even when
+/// today's configuration only updates their schema comments.
+pub async fn register_configured(
+    conn: &mut PgConnection,
+    declarations: &mut [SourceDeclaration],
+) -> Result<()> {
+    for (index, saved) in install(conn, declarations).await? {
+        declarations[index] = saved;
+    }
+    Ok(())
+}
+
+async fn install(
+    conn: &mut PgConnection,
+    declarations: &[SourceDeclaration],
+) -> Result<Vec<(usize, SourceDeclaration)>> {
     let mut tx = conn.begin().await?;
     sqlx::query("LOCK TABLE registry.source_declarations IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut *tx)
@@ -21,7 +34,7 @@ pub async fn register(conn: &mut PgConnection, declarations: &[SourceDeclaration
     let mut expected = std::collections::BTreeMap::new();
     for kind in declarations.iter().flat_map(|source| &source.kinds) {
         if let Some(known) = expected.insert(kind.kind.clone(), kind)
-            && conflicts(known, kind)
+            && !known.same_contract(kind)
         {
             return Err(Error::Invalid(
                 "installed source catalogs disagree on one kind version".into(),
@@ -33,7 +46,7 @@ pub async fn register(conn: &mut PgConnection, declarations: &[SourceDeclaration
     if registered.iter().any(|(kind, definition)| {
         expected
             .get(kind)
-            .is_none_or(|known| conflicts(known, definition))
+            .is_none_or(|known| !known.same_contract(definition))
     }) {
         return Err(Error::Invalid(
             "installed source catalog conflicts with a registered kind version".into(),
@@ -59,7 +72,7 @@ pub async fn register(conn: &mut PgConnection, declarations: &[SourceDeclaration
             })?;
             if expected
                 .get(&saved.kind)
-                .is_some_and(|known| conflicts(known, &saved))
+                .is_some_and(|known| !known.same_contract(&saved))
             {
                 return Err(Error::Invalid(
                     "installed source catalogs disagree on one kind version".into(),
@@ -74,37 +87,53 @@ pub async fn register(conn: &mut PgConnection, declarations: &[SourceDeclaration
         .map(SourceDeclaration::fingerprint)
         .collect();
     let definitions: Vec<_> = declarations.iter().map(sqlx::types::Json).collect();
-    let conflict: Option<(String, i64)> = sqlx::query_as(
+    let differences = sqlx::query_as::<_, (i64, String, String, sqlx::types::Json<SourceDeclaration>)>(
         r#"WITH proposed AS (
               SELECT definition->'source'->>'name' AS name,
                      (definition->'source'->>'version')::bigint AS version,
-                     definition->>'family' AS family, fingerprint, definition
-              FROM unnest($1::text[], $2::jsonb[]) AS d(fingerprint, definition)
+                     definition->>'family' AS family, fingerprint, definition, i
+              FROM unnest($1::text[], $2::jsonb[]) WITH ORDINALITY AS d(fingerprint, definition, i)
            ), inserted AS (
               INSERT INTO registry.source_declarations(name,version,family,fingerprint,definition)
               SELECT name,version,family,fingerprint,definition FROM proposed
               ON CONFLICT (name,version) DO NOTHING
-              RETURNING name,version,fingerprint,definition
+              RETURNING name,version,family,fingerprint,definition
            )
-           SELECT p.name,p.version FROM proposed p
+           SELECT p.i-1,saved.family,saved.fingerprint,saved.definition FROM proposed p
            LEFT JOIN (
-              SELECT name,version,fingerprint,definition FROM registry.source_declarations
-              UNION ALL SELECT name,version,fingerprint,definition FROM inserted
+              SELECT name,version,family,fingerprint,definition FROM registry.source_declarations
+              UNION ALL SELECT name,version,family,fingerprint,definition FROM inserted
            ) saved USING (name,version)
-           WHERE (p.fingerprint,p.definition) IS DISTINCT FROM (saved.fingerprint,saved.definition)
-           LIMIT 1"#,
+           WHERE (p.family,p.fingerprint,p.definition) IS DISTINCT FROM (saved.family,saved.fingerprint,saved.definition)"#,
     )
     .bind(fingerprints)
     .bind(definitions)
-    .fetch_optional(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    if let Some((name, version)) = conflict {
-        return Err(Error::Invalid(format!(
-            "source {name} version {version} has a conflicting immutable declaration"
-        )));
+    let mut originals = Vec::with_capacity(differences.len());
+    for (i, family, fingerprint, sqlx::types::Json(saved)) in differences {
+        let index = usize::try_from(i).expect("input ordinality fits usize");
+        let proposed = &declarations[index];
+        if saved.source != proposed.source
+            || family != saved.family
+            || saved.family != proposed.family
+            || saved.fingerprint() != fingerprint
+            || saved.kinds.len() != proposed.kinds.len()
+            || !saved
+                .kinds
+                .iter()
+                .zip(&proposed.kinds)
+                .all(|(a, b)| a.same_contract(b))
+        {
+            return Err(Error::Invalid(format!(
+                "source {} version {} has a conflicting immutable declaration",
+                proposed.source.name, proposed.source.version
+            )));
+        }
+        originals.push((index, saved));
     }
     tx.commit().await?;
-    Ok(())
+    Ok(originals)
 }
 
 pub async fn load(

@@ -266,7 +266,7 @@ pub(crate) async fn check_scope(
         }
         if !declarations
             .get(&supplied.kind)
-            .is_some_and(|d| d.definition_hash() == supplied.hash)
+            .is_some_and(|d| d.accepts_hash(&supplied.hash))
         {
             return Err(Check::Refused(
                 "replay_build_changed: target declaration differs".into(),

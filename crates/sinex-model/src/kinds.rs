@@ -404,6 +404,12 @@ impl KindDeclaration {
         self == other || self.definition_hash() == other.definition_hash()
     }
 
+    /// Old producers identify the exact stored document. Neither hash
+    /// authorizes a kind outside the installed source or producer grant.
+    pub fn accepts_hash(&self, hash: &str) -> bool {
+        self.definition_hash() == hash || self.document_hash() == hash
+    }
+
     /// The exact declaration attested by producers before schema 95.
     pub fn document_hash(&self) -> String {
         let canonical = canonical_json::canonical_json(self).expect("declarations serialize");

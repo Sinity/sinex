@@ -39,7 +39,7 @@ impl SourceDeclaration {
     pub fn allows(&self, kind: &crate::KindRef, hash: &str) -> bool {
         self.kinds
             .iter()
-            .any(|decl| &decl.kind == kind && decl.definition_hash() == hash)
+            .any(|decl| &decl.kind == kind && decl.accepts_hash(hash))
     }
 }
 
