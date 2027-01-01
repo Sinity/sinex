@@ -482,7 +482,7 @@ async fn metadata_only_file_stays_hashless_after_a_later_held_read(db: devkit::p
     let path = subtree.join("note.txt");
     let bytes = b"held only on the next scan";
     std::fs::write(&path, bytes).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     let mut ctx = ReaderContext::open(
         &db.url(None),
         &dir.path().join("store"),
