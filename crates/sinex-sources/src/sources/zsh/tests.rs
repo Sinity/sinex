@@ -259,12 +259,20 @@ fn observations(
 fn mixed_history_append_cuts_keep_carry_coordinates_and_failures() {
     let file = b"pwd\n: 10:0;pwd\npwd\n\n: invalid\n: 10:2;pwd\nprintf a\\\nb\n\\: literal\npwd\n: 10:0;pwd\n";
     let (whole, state) = observations(file, 0, serde_json::Value::Null);
-    // The shared drain accounts blank records without emitting an outcome.
-    assert_eq!(whole.len(), 9);
-    assert_eq!(whole[0][3], "unknown");
-    assert_eq!(whole[1][1]["n"], 0);
-    assert_eq!(whole[4][1]["n"], 1);
-    assert_eq!(whole[8][1]["n"], 2);
+    // The blank is a located header. Neither it nor the malformed record
+    // consumes a same-second occurrence of the extended command.
+    assert_eq!(whole.len(), 10);
+    assert_eq!(whole[3], serde_json::json!([19, "empty"]));
+    assert_eq!(
+        whole[4],
+        serde_json::json!([20, "invalid extended zsh header"])
+    );
+    let readings: Vec<_> = whole.iter().filter(|row| row[1].is_object()).collect();
+    assert_eq!(readings.len(), 8);
+    assert_eq!(readings[0][3], "unknown");
+    assert_eq!(readings[1][1]["n"], 0);
+    assert_eq!(readings[3][1]["n"], 1);
+    assert_eq!(readings[7][1]["n"], 2);
     for cut in 0..=file.len() {
         let (_, consumed) = frame(&file[..cut]);
         let (mut parts, carry) = observations(&file[..consumed], 0, serde_json::Value::Null);

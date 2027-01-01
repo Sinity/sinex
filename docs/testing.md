@@ -57,6 +57,10 @@ Put independently authored examples in
 record bytes in `input`, the path or member metadata in `manifest.json` when
 needed, and one expected result per framed record in `expected.json`. Include
 the byte offset even for a header with no readings or a failed record.
+A skipped blank range counts as a header at its original offset. In Zsh
+history, `mixed_history_append_cuts_keep_carry_coordinates_and_failures`
+checks that this header and the next malformed record keep their distinct
+offsets at every append cut without changing command numbering.
 Within a record, event order determines the output ordinal.
 
 `golden_cases` checks the source framer, a fragmented read, accounting,
