@@ -944,3 +944,78 @@ async fn coverage_evidence_obeys_the_cut_archives_and_current_grants(db: devkit:
         assert_eq!(rows[2].empty_hours, empty, "at {cut} with {grants}");
     }
 }
+
+#[devkit::test]
+async fn discovery_closes_a_failure_without_reporting_a_poll_or_coverage(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_model::event_types::coverage::DISCOVERY_ONLY;
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let name = "test.shell";
+    let mut spec = source(name, Expectation::cadence_hours(2));
+    spec.expires_after = Some(Duration::from_secs(86400));
+    write_sources(&mut conn, &[spec]).await.unwrap();
+    let at = |hour: i64| Timestamp::from_unix_secs(BASE + 3600 * hour).unwrap();
+    let mut failed = coverage(
+        name,
+        CoverageState::Missing,
+        Some("input unavailable"),
+        at(0),
+    );
+    failed.payload["bounded_by"] = json!(DISCOVERY_ONLY);
+    admit(&mut conn, vec![failed]).await;
+    let status = "sources where source = test.shell | fields state,last_error,expiry_margin";
+    assert_eq!(ask(&mut conn, status).await.rows[0]["state"], "stalled");
+    let mut retired = coverage(
+        name,
+        CoverageState::RecordedUnknownCoverage,
+        Some("removed"),
+        at(2),
+    );
+    retired.payload["bounded_by"] = json!(DISCOVERY_ONLY);
+    retired.reading_order = ReadingOrder(1);
+    retired.record_hash = [1; 32];
+    let id = retired.id.0;
+    admit(&mut conn, vec![retired]).await;
+    let unavailable = json!({"state":"unavailable","last_error":null,"expiry_margin":null});
+    assert_eq!(ask(&mut conn, status).await.rows[0], unavailable);
+    // Restoring an archived pre-upgrade boundary cannot turn it into contact.
+    crate::status_readings::visibility_changed(&mut conn, &[id], false)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE core.coverage_readings SET seen_at=uuid_extract_timestamp(event_id)
+         WHERE event_id=$1",
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    crate::status_readings::visibility_changed(&mut conn, &[id], true)
+        .await
+        .unwrap();
+    assert_eq!(ask(&mut conn, status).await.rows[0], unavailable);
+    let mut recovered = coverage(name, CoverageState::RecordedUnknownCoverage, None, at(3));
+    recovered.reading_order = ReadingOrder(2);
+    recovered.record_hash = [2; 32];
+    admit(&mut conn, vec![recovered]).await;
+    let head = current_seq(&mut conn).await.unwrap();
+    crate::coverage::tests::advance_to(&mut conn, head).await;
+    // The failed interval stops at retirement. Nothing witnessed the following
+    // hour before the first genuine provider poll, so it cannot be quiet.
+    let text =
+        "events where source = test.shell AND when >= 2026-09-14 08:00 AND when < 2026-09-14 11:00";
+    let facet = ask(&mut conn, text).await.coverage.unwrap();
+    let row = &facet.sources[0];
+    assert_eq!(
+        (row.gap_hours, row.empty_hours, row.unknown_hours),
+        (2, 0, 1)
+    );
+    assert_eq!(row.gaps[0].to.as_deref(), Some("2026-09-14T10:00:00Z"));
+    assert_eq!(
+        ask(&mut conn, status).await.rows[0]["expiry_margin"],
+        11 * 3600
+    );
+}

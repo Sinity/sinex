@@ -33,6 +33,8 @@ fn access_failure_and_unknown_temporal_bounds_never_supply_observed_coverage() {
         from_observation(&row).unwrap().completeness,
         Completeness::Complete
     );
+    row.bounded_by = crate::event_types::coverage::DISCOVERY_ONLY.into();
+    assert!(from_observation(&row).is_none());
 }
 
 #[devkit::test]

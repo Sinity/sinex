@@ -258,14 +258,13 @@ impl Api {
     }
 
     fn capture_failures(&self) -> Vec<crate::binding_runner::CaptureFailure> {
-        // Discovery runs every minute. Allow a missed refresh and some jitter.
         self.source_status
             .lock()
             .unwrap()
             .capture
             .values()
-            .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(150))
-            .flat_map(|(_, failures)| failures.iter())
+            .filter(|report| report.fresh())
+            .flat_map(|report| report.failures.iter())
             .filter(|failure| {
                 !self
                     .source_config

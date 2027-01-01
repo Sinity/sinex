@@ -468,6 +468,11 @@ async fn reverse_sparse_heads_keeps_post_upgrade_writes_and_orders_on_compressed
             .await
             .unwrap();
     assert_eq!(missing, 300);
+    conn.execute(include_str!(
+        "../../../../sinex-schema/tests/fixtures/discovery-v93.sql"
+    ))
+    .await
+    .unwrap();
     conn.execute(REVERSE).await.unwrap();
     let after: Vec<(Uuid, String, i64)> =
         sqlx::query_as(snapshot).fetch_all(&mut conn).await.unwrap();

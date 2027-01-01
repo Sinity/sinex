@@ -23,7 +23,9 @@ pub struct Coverage {
 /// Missing reads cannot supply observed coverage. Successful reads keep the
 /// declared completeness; access alone never supplies temporal bounds.
 pub fn from_observation(row: &SourceCoverage) -> Option<Coverage> {
-    if row.state == CoverageState::Missing {
+    if row.state == CoverageState::Missing
+        || row.bounded_by == crate::event_types::coverage::DISCOVERY_ONLY
+    {
         return None;
     }
     let completeness = if row.state == CoverageState::RecordedUnknownCoverage {

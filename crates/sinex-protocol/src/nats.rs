@@ -708,6 +708,16 @@ pub struct HelloKind {
 #[serde(deny_unknown_fields)]
 pub struct CaptureStatus {
     pub unavailable: Vec<UnavailableStream>,
+    /// Live spool counts by registered source. An absent source is unknown.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unpublished: std::collections::BTreeMap<String, Unpublished>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unpublished {
+    pub bytes: u64,
+    pub frames: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,7 +3,7 @@
 use crate::Result;
 use sinex_model::EventPayload;
 use sinex_model::event_types::{
-    coverage::SourceCoverage,
+    coverage::{DISCOVERY_ONLY, SourceCoverage},
     fused::{CommandFused, ConsideredPair, MailFused},
 };
 use sqlx::PgConnection;
@@ -30,12 +30,15 @@ pub(crate) async fn admitted(
              )
              INSERT INTO core.coverage_readings
                  (event_id, source, kind_version, class, commit_seq, seen_at, ended_at, missing, reason, live)
-             SELECT p.id, f.source, p.kind_version, p.class, p.seq, uuid_extract_timestamp(p.id),
+             SELECT p.id, f.source, p.kind_version, p.class, p.seq,
+                    CASE WHEN f.missing OR p.payload->>'bounded_by' IS DISTINCT FROM $3
+                         THEN uuid_extract_timestamp(p.id) END,
                     f.ended_at, f.missing, f.reason, true
              FROM positioned p CROSS JOIN LATERAL core.coverage_fields(p.payload) f
              WHERE p.event_type = $2",
             first,
             SourceCoverage::EVENT_TYPE,
+            DISCOVERY_ONLY,
         )
         .execute(&mut *conn)
         .await?;
@@ -61,6 +64,7 @@ pub(crate) async fn admitted(
 }
 
 /// The archive writer supplies only the readings whose visibility changed.
+/// A restored pre-v94 reading may still need the discovery-only projection.
 /// Fusion reads their immutable figures to avoid reopening cold event payloads.
 pub(crate) async fn visibility_changed(
     conn: &mut PgConnection,
@@ -72,7 +76,10 @@ pub(crate) async fn visibility_changed(
     }
     sqlx::query!(
         "WITH coverage AS (
-             UPDATE core.coverage_readings SET live = $2
+             UPDATE core.coverage_readings c SET live = $2,
+               seen_at = CASE WHEN $2 AND NOT c.missing AND
+                 (SELECT e.payload->>'bounded_by' FROM core.events e WHERE e.id = c.event_id) = $3
+                 THEN NULL ELSE c.seen_at END
              WHERE event_id = ANY($1) AND live <> $2
          )
          INSERT INTO core.fusion_counts AS counts (name, figure, class, count)
@@ -82,6 +89,7 @@ pub(crate) async fn visibility_changed(
          ON CONFLICT (name, figure, class) DO UPDATE SET count = counts.count + EXCLUDED.count",
         events,
         live,
+        DISCOVERY_ONLY,
     )
     .execute(&mut *conn)
     .await?;

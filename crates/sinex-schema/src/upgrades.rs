@@ -314,6 +314,10 @@ pub(crate) const STEPS: &[Step] = &[
             ]
         },
     },
+    Step::Sql {
+        name: "discovery_is_not_a_read",
+        statements: || vec![crate::status_readings::DISCOVERY_BOUNDARIES.into()],
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and

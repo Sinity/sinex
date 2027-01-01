@@ -3,6 +3,10 @@ use crate::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Discovery can clear an obsolete failure without polling the provider.
+/// This exact stored bound distinguishes that boundary from a successful read.
+pub const DISCOVERY_ONLY: &str = "discovery; no read attempt";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverageState {

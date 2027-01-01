@@ -168,6 +168,7 @@ const CURRENT_SQL: &str = r#"(
       LEFT JOIN LATERAL (
         SELECT commit_seq, event_id, ended_at FROM core.visible_coverage_readings
         WHERE source = s.name AND kind_version = coverage_kind.version AND class = allowed.class AND live
+          AND (seen_at IS NOT NULL OR missing)
         ORDER BY commit_seq DESC LIMIT 1
       ) boundary ON true
       LEFT JOIN LATERAL (

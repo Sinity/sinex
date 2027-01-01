@@ -122,3 +122,83 @@ async fn status_upgrade_projects_compressed_coverage_and_counts_only_live_fusion
         ]
     );
 }
+
+#[devkit::test]
+async fn discovery_upgrade_only_seeks_live_readings_and_preserves_legacy_unknowns(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    conn.execute(
+        "UPDATE sinex_schema.applied SET version=93, declaration_hash='before';
+         INSERT INTO core.events(id,event_type,kind_version,source,run_id,material_id,record_offset,ts_quality,commit_seq,payload,reading_order,record_hash,class)
+         SELECT uuidv7(),'source.coverage',3,'fixture.coverage',uuidv7(),uuidv7(),0,'unknown',n,
+           jsonb_strip_nulls(jsonb_build_object('observed_source','test.input',
+               'bounded_by',CASE WHEN n IN (1,2,4) THEN 'discovery; no read attempt' END,
+               'state',CASE WHEN n=2 THEN 'missing' ELSE 'recorded_unknown_coverage' END,
+               'ended_at','2026-09-14T10:00:00Z')),
+           1,decode(repeat('01',32),'hex'),'open' FROM generate_series(1,8192)n;
+         INSERT INTO core.coverage_readings
+         SELECT id,'test.input',kind_version,class,commit_seq,ts_coided,
+                '2026-09-14T10:00:00Z',commit_seq=2,NULL,commit_seq <= 3 FROM core.events;
+         ANALYZE core.coverage_readings; ANALYZE core.events",
+    ).await.unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    let plan: Vec<String> = sqlx::query_scalar(&format!(
+        "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) {}",
+        crate::status_readings::DISCOVERY_BOUNDARIES
+    ))
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    let plan = plan.join("\n");
+    assert!(
+        plan.contains("live_coverage_seen") && !plan.contains("Seq Scan"),
+        "{plan}"
+    );
+    assert!(plan.contains("loops=2"), "{plan}");
+    assert_eq!(
+        apply(&mut conn).await.unwrap(),
+        Applied::Upgraded {
+            from: 93,
+            to: VERSION
+        }
+    );
+    let cleared: Vec<i64> = sqlx::query_scalar(
+        "SELECT commit_seq FROM core.coverage_readings
+         WHERE seen_at IS NULL AND ended_at IS NOT NULL",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(cleared, [1]);
+    // A later restore of the old fourth observation applies the v94 projection.
+    conn.execute("UPDATE core.coverage_readings SET live=true, seen_at=NULL WHERE commit_seq=4")
+        .await
+        .unwrap();
+    conn.execute(include_str!("../../tests/fixtures/discovery-v93.sql"))
+        .await
+        .unwrap();
+    let changed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM core.coverage_readings
+         WHERE seen_at IS DISTINCT FROM uuid_extract_timestamp(event_id)",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(changed, 0);
+    assert_eq!(
+        apply(&mut conn).await.unwrap(),
+        Applied::Upgraded {
+            from: 93,
+            to: VERSION
+        }
+    );
+    let cleared: Vec<i64> = sqlx::query_scalar(
+        "SELECT commit_seq FROM core.coverage_readings WHERE seen_at IS NULL ORDER BY commit_seq",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(cleared, [1, 4]);
+}

@@ -21,6 +21,15 @@ pub(crate) const COVERAGE_INDEXES: &[&str] = &[
     "CREATE INDEX live_coverage_missing ON core.coverage_readings (source, kind_version, class, commit_seq DESC) INCLUDE (reason) WHERE live AND missing",
 ];
 
+/// Only the live projection is consulted by current health. Look up each
+/// candidate by event ID, never by scanning payloads. Historical facets
+/// already read the original bounds. Restore projects older rows on demand.
+pub(crate) const DISCOVERY_BOUNDARIES: &str = "UPDATE core.coverage_readings c
+  SET seen_at = NULL
+  WHERE c.live AND NOT c.missing AND c.seen_at IS NOT NULL
+    AND (SELECT e.payload->>'bounded_by' FROM core.events e WHERE e.id = c.event_id)
+        = 'discovery; no read attempt'";
+
 pub(crate) const COVERAGE_VIEW: &str = "CREATE VIEW core.visible_coverage_readings AS
   SELECT event_id, source, kind_version, class, commit_seq, seen_at, ended_at, missing, reason, live
   FROM core.coverage_readings WHERE core.class_visible(class)";

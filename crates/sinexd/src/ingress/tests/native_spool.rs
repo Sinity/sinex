@@ -313,7 +313,7 @@ async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
         .capture
         .get_mut("node")
         .unwrap()
-        .0 -= Duration::from_secs(151);
+        .received -= Duration::from_secs(151);
     assert_eq!(journal(true).await["availability"], "producer_reported");
     h.api.source_status.lock().unwrap().capture = previous;
     send(json!({"unavailable":[]})).await;
@@ -331,4 +331,137 @@ async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
             .contains_key("elsewhere")
     );
     assert_eq!(journal(true).await["availability"], "producer_reported");
+}
+
+#[devkit::test(multi_thread)]
+async fn held_spool_counts_expire_without_claiming_unseen_work(db: devkit::pg::TestDatabase) {
+    use sinex_source_core::binding::InputFormat;
+    use sinex_sources::discovery::{CapturePlan, DiscoveryContext};
+    // Keep an actual closed native segment queued at startup. Never open a
+    // desktop socket. The first snapshot precedes the first publication.
+    static PASSIVE: InputFormat = InputFormat {
+        capture: Some(|_, _, stop| {
+            while !stop.wait(Duration::from_secs(1)) {}
+            Ok(0)
+        }),
+        ..sinex_sources::sources::hyprland::FORMAT
+    };
+    let root = tempfile::tempdir().unwrap();
+    let spool = root.path().join("private-spool");
+    let (_, binding) = live::binding("hyprland", &spool, "test-host", Value::Null).unwrap();
+    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    writer
+        .append(sinex_model::Timestamp::now(), b"workspacev2>>1,private\n")
+        .unwrap();
+    writer.sync().unwrap();
+    drop(writer);
+    let bytes = sinex_source_core::drivers::spool_health::Spool::Lines
+        .backlog(&spool, &Value::Null)
+        .unwrap()
+        .bytes;
+    assert!(bytes > 0);
+    let spec = (PASSIVE.specs)()[0];
+    let grants = serde_json::from_value(json!({
+        "session": {"kind_prefixes": [], "classes": [], "write": {
+            "family": "sinex", "host": "test-host", "source_prefixes": [spec.name],
+            "kind_prefixes": spec.event_types, "classes": ["guarded"]
+        }}
+    }))
+    .unwrap();
+    let h = Harness::start_with_grants(db, grants).await;
+    let subject = h.subjects.connect("session");
+    let mut reports = h.observer.subscribe(subject.clone()).await.unwrap();
+    h.observer.flush().await.unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let context = DiscoveryContext {
+        host: "test-host".into(),
+        ..Default::default()
+    };
+    let positions = root.path().join("positions");
+    let producer = live::run(
+        live::Connection {
+            url: h.nats.url().into(),
+            password_file: None,
+            subjects: h.subjects.clone(),
+            producer: "session".into(),
+            upload: true,
+            ack_wait: Duration::from_secs(10),
+            retry: live::Backoff::PUBLISHING,
+        },
+        &store,
+        &positions,
+        &context,
+        false,
+        || {
+            Ok(CapturePlan {
+                bindings: vec![(&PASSIVE, binding.clone())],
+                ..Default::default()
+            })
+        },
+        Duration::from_secs(1),
+        None,
+    );
+    let received = async {
+        while let Some(message) = reports.next().await {
+            if message.reply.is_none() {
+                let body: Value = serde_json::from_slice(&message.payload).unwrap();
+                assert_eq!(
+                    body,
+                    json!({"unavailable":[],"unpublished":{(spec.name):{"bytes":bytes,"frames":0}}})
+                );
+                return;
+            }
+        }
+        panic!("report subscription closed")
+    };
+    tokio::select! {
+        result = producer => panic!("producer exited: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(15), received) => result.unwrap(),
+    }
+    let status = async |token: &str| {
+        let reply = h
+            .socket::<Value>(token, "/v1/status", "status", json!({}))
+            .await;
+        reply.value().unwrap()["capture_publication"].clone()
+    };
+    rpc(
+        &h.client,
+        subject,
+        serde_json::to_vec(&ProducerHello {
+            class: sinex_model::Class::Guarded,
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status("reader").await, json!([]));
+    let held = json!([{"producer":"session","source":spec.name,"state":"held",
+        "unpublished":{"bytes":bytes,"frames":0}}]);
+    assert_eq!(status("operator").await, held);
+    h.requests.capture_status(
+        "session",
+        br#"{"unavailable":[],"unpublished":{"machine.journald":{"bytes":123,"frames":0}}}"#,
+    );
+    assert_eq!(status("operator").await, held);
+    h.api
+        .source_status
+        .lock()
+        .unwrap()
+        .capture
+        .get_mut("session")
+        .unwrap()
+        .received -= Duration::from_secs(151);
+    assert_eq!(
+        status("operator").await,
+        json!([{"producer":"session","source":spec.name,"state":"contact_lost"}])
+    );
+    let recovered = json!({"unavailable":[],"unpublished":{(spec.name):{"bytes":0,"frames":0}}});
+    h.requests
+        .capture_status("session", &serde_json::to_vec(&recovered).unwrap());
+    assert_eq!(
+        status("operator").await,
+        json!([{"producer":"session","source":spec.name,"state":"reported",
+        "unpublished":{"bytes":0,"frames":0}}])
+    );
 }

@@ -787,6 +787,35 @@ impl Api {
                 "source_states": result["source_states"], "sources": sources}),
             );
         };
+        // Ephemeral publication evidence is distinct from historical coverage.
+        // On expiry the producer can no longer vouch for any previous counts.
+        let mut publication = Vec::new();
+        for (producer, report) in &self.source_status.lock().unwrap().capture {
+            let fresh = report.fresh();
+            for &(source, class, ref counts) in &report.unpublished {
+                if (class != sinex_model::Class::Open && !caller.holds(class.as_db()))
+                    || self
+                        .source_config
+                        .exclude
+                        .get(source)
+                        .is_some_and(Option::is_some)
+                {
+                    continue;
+                }
+                let mut row = json!({"producer":producer,"source":source});
+                if fresh {
+                    row["unpublished"] = json!(counts);
+                    row["state"] = json!(if counts.bytes > 0 || counts.frames > 0 {
+                        "held"
+                    } else {
+                        "reported"
+                    });
+                } else {
+                    row["state"] = json!("contact_lost");
+                }
+                publication.push(row);
+            }
+        }
         let storage: Vec<_> = storage.iter().map(|volume| volume.report()).collect();
         let watches = json!({"configured":self.source_config.signals.is_some(),"rules":rule_rows.into_iter().map(|(id,payload)|json!({"citation":format!("sinex:ev/{id}"),"rule":payload})).collect::<Vec<_>>()});
         let details = json!({
@@ -798,6 +827,7 @@ impl Api {
            // Inputs that cannot be read admit no records, so no record failure
            // counts them; each binding failing now is listed here instead.
            "capture_unavailable": unavailable,
+           "capture_publication": publication,
            "read_failures": read_failures,
            "request_budgets":crate::request_deadline::measure::snapshot(),
            "ingress_refusals_24h": refusals,

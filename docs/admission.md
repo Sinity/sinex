@@ -89,7 +89,10 @@ later comparisons do not need to fetch it again.
 
 Rollback normally uses the retained pre-upgrade cut and accounts for later
 writes before switching back. If those writes must be kept in the same store,
-rehearse [the v93 to v92 reversal](../crates/sinex-schema/tests/fixtures/live-heads-v92.sql)
+rehearse [the v94 to v93 reversal](../crates/sinex-schema/tests/fixtures/discovery-v93.sql)
+first when starting at v94. It reads the coverage projection and restores
+UUID receipt times for discovery-only rows, including later writes. To go
+back another version, rehearse [the v93 to v92 reversal](../crates/sinex-schema/tests/fixtures/live-heads-v92.sql)
 on an isolated copy with writers stopped. It scans the live key table under
 an exclusive lock, reads event hashes in groups of 256 for affected heads,
 rewrites those heads and validates the restored non-null column. It keeps

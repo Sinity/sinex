@@ -740,6 +740,19 @@ where
         let (connected, _) = session.as_mut().expect("connected above");
         if report_due {
             report_due = false;
+            // The same counters that drive local health. Inactive bindings have
+            // no measured backlog, so never report an invented zero for them.
+            captures.status.unpublished.clear();
+            for live in lives.iter() {
+                let pending = captures
+                    .status
+                    .unpublished
+                    .entry(live.binding.source.clone())
+                    .or_default();
+                let health = live.spool.health.lock().unwrap();
+                pending.bytes += health.bytes;
+                pending.frames += health.frames as u64;
+            }
             if let Err(error) = connected.report_capture(&captures.status).await {
                 eprintln!("reporting capture health: {error}");
             }

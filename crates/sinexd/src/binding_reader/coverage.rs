@@ -196,7 +196,7 @@ impl Coverage {
                 state: CoverageState::RecordedUnknownCoverage,
                 reason: Some(NOT_PLANNED.into()),
                 completeness: CoverageCompleteness::Unknown,
-                bounded_by: "discovery; no read attempt".into(),
+                bounded_by: sinex_model::event_types::coverage::DISCOVERY_ONLY.into(),
                 events: 0,
                 failures: 0,
             })

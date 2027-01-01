@@ -438,8 +438,10 @@ async fn evidence(
                AND expectation IN ('continuous','cadence')
            ), readings AS (
              SELECT c.source, c.commit_seq, c.ended_at, c.missing,
+                    e.payload->>'bounded_by' IS DISTINCT FROM $6 AS attempted,
                     e.payload->>'binding' AS binding, e.payload->>'host' AS host,
-                    CASE WHEN NOT c.missing AND e.payload->>'completeness' = 'complete'
+                    CASE WHEN NOT c.missing AND e.payload->>'bounded_by' IS DISTINCT FROM $6
+                        AND e.payload->>'completeness' = 'complete'
                         AND e.payload->>'state' <> 'recorded_unknown_coverage'
                       THEN core.payload_time(e.payload->>'started_at') END AS declared
              FROM core.visible_coverage_readings c
@@ -478,7 +480,7 @@ async fn evidence(
            ), contacts AS (
              SELECT source, at FROM deliveries
              UNION
-             SELECT source, ended_at FROM readings JOIN policy USING(source) WHERE poll AND NOT missing
+             SELECT source, ended_at FROM readings JOIN policy USING(source) WHERE poll AND attempted AND NOT missing
            ), links AS (
              SELECT source, at, lead(at) OVER (PARTITION BY source ORDER BY at) AS next_at,
                     at + bound AS deadline
@@ -514,7 +516,7 @@ async fn evidence(
              CASE WHEN bool_and(ended IS NOT NULL) THEN max(ended) END AS "end?",
              stalled AS "stalled!"
            FROM islands GROUP BY source, stalled, island ORDER BY source, min(started)"#,
-        sources, from, to, now, seq,
+        sources, from, to, now, seq, sinex_model::event_types::coverage::DISCOVERY_ONLY,
     )
     .fetch_all(conn)
     .await?)

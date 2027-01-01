@@ -47,11 +47,29 @@ pub(crate) struct CaptureFailure {
     pub reason: String,
 }
 
+#[derive(Clone)]
+pub(crate) struct CaptureReport {
+    pub received: std::time::Instant,
+    pub failures: Vec<CaptureFailure>,
+    pub unpublished: Vec<(
+        &'static str,
+        sinex_model::Class,
+        sinex_protocol::nats::Unpublished,
+    )>,
+}
+
+impl CaptureReport {
+    pub fn fresh(&self) -> bool {
+        // Discovery runs every minute. Allow a missed refresh and some jitter.
+        self.received.elapsed() < std::time::Duration::from_secs(150)
+    }
+}
+
 /// The plan actually used by the binding runner and the failures that cannot
 /// appear in admitted records because the binding could not read them.
 #[derive(Clone, Default)]
 pub(crate) struct SourceObservation {
-    pub capture: BTreeMap<String, (std::time::Instant, Vec<CaptureFailure>)>,
+    pub capture: BTreeMap<String, CaptureReport>,
     pub discovery: Option<Arc<[DiscoveredInput]>>,
     pub failures: BTreeMap<String, ReadFailure>,
 }
@@ -499,7 +517,7 @@ impl Bindings {
                             .into()
                         })),
                         completeness: CoverageCompleteness::Unknown,
-                        bounded_by: "discovery; no read attempt".into(),
+                        bounded_by: sinex_model::event_types::coverage::DISCOVERY_ONLY.into(),
                         events: 0,
                         failures: 0,
                     },

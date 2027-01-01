@@ -1348,13 +1348,35 @@ impl Requests {
                 },
             });
         }
+        let mut unpublished = Vec::new();
+        for (name, counts) in status.unpublished {
+            let Some(spec) = sinex_sources::sources::formats()
+                .iter()
+                .filter(|format| format.capture.is_some())
+                .flat_map(|format| (format.specs)())
+                .find(|spec| spec.name == name)
+            else {
+                return;
+            };
+            if !write_access::matches(&write.source_prefixes, spec.name)
+                || !write.classes.contains(&spec.class)
+            {
+                return;
+            }
+            unpublished.push((spec.name, spec.class, counts));
+        }
         let mut observed = self.source_status.lock().unwrap();
-        if failures.is_empty() {
+        if failures.is_empty() && unpublished.is_empty() {
             observed.capture.remove(producer);
         } else {
-            observed
-                .capture
-                .insert(producer.to_owned(), (std::time::Instant::now(), failures));
+            observed.capture.insert(
+                producer.to_owned(),
+                crate::binding_runner::CaptureReport {
+                    received: std::time::Instant::now(),
+                    failures,
+                    unpublished,
+                },
+            );
         }
     }
 
