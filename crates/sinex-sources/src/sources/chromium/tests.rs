@@ -2,7 +2,7 @@ use super::*;
 use crate::sources::fields::WEBKIT_EPOCH_OFFSET_US;
 use rusqlite::Connection;
 use serde_json::json;
-use sinex_source_core::drivers::sqlite_rows::RowState;
+use sinex_source_core::drivers::sqlite_rows::{RowState, SqliteRows};
 use sinex_source_core::test_support::NOW;
 
 const NOW_WEBKIT: i64 = 13_370_000_000_000_000;
@@ -57,7 +57,7 @@ fn context(manifest: &sinex_model::Manifest) -> RecordContext<'_> {
 #[devkit::test]
 fn visits_carry_their_url_and_unknown_times_stay_unknown() {
     let path = history();
-    let (rows, manifest) = rows(&visits_driver(path, "h".into()));
+    let (rows, manifest) = rows(&VISIT_TABLE.at(path, "h".into()));
     let cx = context(&manifest);
     let open = VisitParser.parse(&rows[0], &cx).unwrap();
     assert!(open[0].profile.ends_with("/Default"));
@@ -80,7 +80,7 @@ fn visits_carry_their_url_and_unknown_times_stay_unknown() {
 #[devkit::test]
 fn urls_read_counts_and_never_visited_is_unknown() {
     let path = history();
-    let (rows, manifest) = rows(&urls_driver(path, "h".into()));
+    let (rows, manifest) = rows(&URL_TABLE.at(path, "h".into()));
     let b = UrlParser.parse(&rows[1], &context(&manifest)).unwrap();
     assert_eq!(b[0].last_visited_at, None);
     assert_eq!(b[0].title, None);
@@ -141,8 +141,8 @@ fn an_explicit_history_copy_needs_no_special_filename() {
     let copied = path.with_file_name("copied-history.sqlite");
     std::fs::copy(&path, &copied).unwrap();
     assert_eq!(profiles(&copied, &InputAccess::Local).unwrap()[0].1, copied);
-    let (live, original) = rows(&visits_driver(path, "fixture-host".into()));
-    let (captured, copy) = rows(&visits_driver(copied, "fixture-host".into()));
+    let (live, original) = rows(&VISIT_TABLE.at(path, "fixture-host".into()));
+    let (captured, copy) = rows(&VISIT_TABLE.at(copied, "fixture-host".into()));
     assert_eq!(captured.len(), 2);
     assert_ne!(
         original.detail("database_generation"),
@@ -201,7 +201,7 @@ fn committed_wal_visits_survive_restart_and_in_place_duration_updates() {
             NOW_WEBKIT + 2
         ))
         .unwrap();
-    let d = visits_driver(path, "fixture-host".into());
+    let d = VISIT_TABLE.at(path, "fixture-host".into());
     let mut state = RowState::default();
     let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();
@@ -268,7 +268,7 @@ fn committed_wal_visits_survive_restart_and_in_place_duration_updates() {
 fn an_exclusively_locked_database_is_unavailable_until_the_lock_is_released() {
     use std::os::unix::fs::FileExt;
     let path = history();
-    let d = visits_driver(path.clone(), "fixture-host".into());
+    let d = VISIT_TABLE.at(path.clone(), "fixture-host".into());
     let mut state = RowState::default();
     let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let m = first.material.as_ref().unwrap();

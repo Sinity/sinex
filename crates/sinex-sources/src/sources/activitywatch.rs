@@ -13,10 +13,9 @@ use sinex_model::event_types::desktop::{
 use sinex_model::{Class, Timestamp, json::JsonExt};
 use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows};
+use sinex_source_core::drivers::sqlite_rows::{Changes, Table};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError, RecordResult};
-use std::path::PathBuf;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -185,22 +184,18 @@ impl Parser for ActivityWatchParser {
     }
 }
 
-pub fn driver(path: PathBuf, host: String) -> SqliteRows {
-    SqliteRows {
-        path,
-        host,
-        table: "events",
-        from: Some(
-            "(SELECT e.id AS rowid, b.name AS bucket, b.type AS bucket_type, e.starttime AS starttime, e.endtime AS endtime, e.data AS data FROM events e JOIN buckets b ON e.bucketrow = b.id)",
-        ),
-        required: &["id", "bucketrow", "starttime", "endtime", "data"],
-        // A bucket's latest event grows while the watcher heartbeats.
-        changes: Changes::InPlace {
-            mutable: "endtime >= ?1",
-            full_pass_secs: 86_400,
-        },
-    }
-}
+pub const TABLE: Table = Table {
+    name: "events",
+    from: Some(
+        "(SELECT e.id AS rowid, b.name AS bucket, b.type AS bucket_type, e.starttime AS starttime, e.endtime AS endtime, e.data AS data FROM events e JOIN buckets b ON e.bucketrow = b.id)",
+    ),
+    required: &["id", "bucketrow", "starttime", "endtime", "data"],
+    // A bucket's latest event grows while the watcher heartbeats.
+    changes: Changes::InPlace {
+        mutable: "endtime >= ?1",
+        full_pass_secs: 86_400,
+    },
+};
 
 /// `stage --parser activitywatch PATH`: `aw-server-rust`'s database.
 pub const FORMAT: InputFormat = InputFormat {
@@ -209,7 +204,7 @@ pub const FORMAT: InputFormat = InputFormat {
         "activitywatch/aw-server-rust/sqlite.db",
     )]),
     plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
-    reader: Some(|_, b| Ok(sinex_source_core::binding::rows(b.driver(driver)))),
+    reader: Some(|_, b| Ok(b.rows(TABLE))),
     ..crate::sources::declare(
         "activitywatch",
         || vec![&SPEC],

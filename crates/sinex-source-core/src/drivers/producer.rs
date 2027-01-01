@@ -33,6 +33,7 @@ use sinex_protocol::{
     Acknowledgment, Ingress, MaterialFrame, ProducerEvent, ProducerFailure, ProducerHello,
     ProducerWelcome, Subjects,
 };
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -463,8 +464,11 @@ impl Producer {
             if restarting || matches!(batch.frames.first(), Some(Ingress::Material { .. })) {
                 if let Some(frame) = batch.frames.first_mut() {
                     let body = serde_json::to_vec(frame).expect("frame serializes");
-                    let prepared = self.frame_for_message(frame.clone(), &body);
-                    let body = serde_json::to_vec(&prepared).expect("frame serializes");
+                    let prepared = self.frame_for_message(frame, &body);
+                    let body = match &prepared {
+                        Cow::Borrowed(_) => body,
+                        Cow::Owned(large) => serde_json::to_vec(large).expect("frame serializes"),
+                    };
                     let names = [
                         prepared.frame().to_owned(),
                         format!("malformed/{}", blake3::hash(&body).to_hex()),
@@ -508,7 +512,7 @@ impl Producer {
                     {
                         // The authenticated receipt above matched the exact frame
                         // body. Its spool tail can have vanished in the crash.
-                        self.clear_frame_directories(&[prepared], store)?;
+                        self.clear_frame(prepared.frame(), store)?;
                         batch.frames.remove(0);
                         batch.mismatch = None;
                         batch.refusal = None;
@@ -557,14 +561,22 @@ impl Producer {
         store: &Store,
         mut captured: Option<&Snapshots>,
     ) -> Result<bool, Error> {
-        while let Some(frame) = batch.frames.first().cloned() {
+        while let Some(frame) = batch.frames.first() {
             let prepared = match captured.take() {
-                Some(captured) => self.prepare(frame.clone(), captured, store),
-                None => self.rebuild(&frame, &batch.sources, store),
+                Some(captured) => self.prepare(frame, captured, store),
+                None => self.rebuild(frame, &batch.sources, store),
             };
-            let (result, transfer) = match prepared {
-                Ok(prepared) => (self.deliver(prepared.clone(), store).await, Some(prepared)),
-                Err(error) => (Err(error), None),
+            // The journal owns the pending frame through delivery. A large
+            // message uses the same frame name for its staged bytes.
+            let (result, staged) = match prepared {
+                Ok(prepared) => (
+                    self.deliver(&prepared, store).await,
+                    matches!(
+                        &*prepared,
+                        Ingress::Material { .. } | Ingress::LargeFrame { .. }
+                    ),
+                ),
+                Err(error) => (Err(error), false),
             };
             match result {
                 Ok(_) => {}
@@ -592,8 +604,8 @@ impl Producer {
                         reason: reason.clone(),
                         attempts,
                     });
-                    if let Some(transfer) = &transfer {
-                        self.clear_frame_directories(std::slice::from_ref(transfer), store)?;
+                    if staged {
+                        self.clear_frame(frame.frame(), store)?;
                     }
                     if attempts < 3 {
                         retry(&mut batch.frames[0]);
@@ -601,10 +613,11 @@ impl Producer {
                         continue;
                     }
                     if batch.reporting_failure {
+                        let refused = frame.frame().to_owned();
                         retry(&mut batch.frames[0]);
                         batch.save(state, binding)?;
                         return Err(Error::Refused {
-                            frame: frame.frame().into(),
+                            frame: refused,
                             reason,
                             recorded: true,
                             kind: FrameRefusal::Bytes,
@@ -664,36 +677,36 @@ impl Producer {
                         batch.refusal = Some(*kind);
                         batch.save(state, binding)?;
                         if matches!(kind, FrameRefusal::Content | FrameRefusal::Configuration)
-                            && let Some(transfer) = &transfer
+                            && staged
                         {
-                            self.clear_frame_directories(std::slice::from_ref(transfer), store)?;
+                            self.clear_frame(frame.frame(), store)?;
                         }
                     }
                     return Err(error);
                 }
             }
-            batch.frames.remove(0);
+            let frame = batch.frames.remove(0);
             batch.refusal = None;
             batch.mismatch = None;
             // Keep the original batch until its position is durable. A retry
             // reuses the same identities and receipts for its accepted prefix.
             self.frames_changed(binding, batch.frames.len());
-            if let Some(transfer) = &transfer {
-                self.clear_frame_directories(std::slice::from_ref(transfer), store)?;
+            if staged {
+                self.clear_frame(frame.frame(), store)?;
             }
         }
         Ok(false)
     }
 
-    fn rebuild(
+    fn rebuild<'a>(
         &self,
-        frame: &Ingress,
+        frame: &'a Ingress,
         sources: &[CapturedRange],
         store: &Store,
-    ) -> Result<Ingress, Error> {
+    ) -> Result<Cow<'a, Ingress>, Error> {
         let snapshots = Snapshots::default();
         let Ingress::Material { material, .. } = frame else {
-            return self.prepare(frame.clone(), &snapshots, store);
+            return self.prepare(frame, &snapshots, store);
         };
         for source in sources.iter().filter(|source| source.blob == material.blob) {
             let from_spool = encode_spooled(source, material.length, &snapshots);
@@ -702,12 +715,10 @@ impl Producer {
             }
             // A power loss can take the end of the spool, which is synced
             // later than the copy in the frame directory.
-            let body = serde_json::to_vec(frame).expect("frame serializes");
-            let prepared = self.frame_for_message(frame.clone(), &body);
             let copy = frame_bytes::reader(
                 self.frame_root(store),
                 &self.name,
-                prepared.frame(),
+                frame.frame(),
                 &source.blob,
                 material.length,
             );
@@ -733,7 +744,7 @@ impl Producer {
                 });
             }
         }
-        self.prepare(frame.clone(), &snapshots, store)
+        self.prepare(frame, &snapshots, store)
     }
 
     /// The root whose frame directories hold this producer's bytes.
@@ -741,48 +752,39 @@ impl Producer {
         &self.upload.as_ref().unwrap_or(shared).0
     }
 
-    fn clear_frame_directories(&self, frames: &[Ingress], shared: &Store) -> Result<(), Error> {
-        for frame in frames {
-            if matches!(frame, Ingress::Material { .. } | Ingress::LargeFrame { .. }) {
-                frame_bytes::discard(self.frame_root(shared), &self.name, frame.frame())
-                    .map_err(|e| Error::Local(e.to_string()))?;
-            }
-        }
-        Ok(())
+    fn clear_frame(&self, frame: &str, shared: &Store) -> Result<(), Error> {
+        frame_bytes::discard(self.frame_root(shared), &self.name, frame)
+            .map_err(|e| Error::Local(e.to_string()))
     }
 
-    fn frame_for_message(&self, frame: Ingress, body: &[u8]) -> Ingress {
+    fn frame_for_message<'a>(&self, frame: &'a Ingress, body: &[u8]) -> Cow<'a, Ingress> {
         if body.len() + 4096 > self.max_message {
-            Ingress::LargeFrame {
+            Cow::Owned(Ingress::LargeFrame {
                 frame: frame.frame().to_owned(),
                 blob: format!("blake3:{}", blake3::hash(body).to_hex()),
                 length: body.len() as u64,
-            }
+            })
         } else {
-            frame
+            Cow::Borrowed(frame)
         }
     }
 
     /// Write the bytes `frame` needs to its frame directory: a material's
     /// bytes, and the frame itself when it is too large for one message, in
     /// which case a `LargeFrame` naming those bytes takes its place.
-    fn prepare(
+    fn prepare<'a>(
         &self,
-        frame: Ingress,
+        frame: &'a Ingress,
         snapshots: &Snapshots,
         shared: &Store,
-    ) -> Result<Ingress, Error> {
-        let body = serde_json::to_vec(&frame).expect("frame serializes");
-        let material = match &frame {
-            Ingress::Material { material, .. } => Some(material.as_ref().clone()),
-            _ => None,
-        };
-        let frame = self.frame_for_message(frame, &body);
+    ) -> Result<Cow<'a, Ingress>, Error> {
+        let body = serde_json::to_vec(frame).expect("frame serializes");
         let root = self.frame_root(shared);
-        if let Some(material) = material {
+        if let Ingress::Material { material, .. } = frame {
             snapshots.place_in_frame(root, &self.name, frame.frame(), &material.blob)?;
         }
-        if let Ingress::LargeFrame { blob, length, .. } = &frame {
+        let frame = self.frame_for_message(frame, &body);
+        if let Ingress::LargeFrame { blob, length, .. } = &*frame {
             frame_bytes::write(
                 root,
                 &self.name,
@@ -797,7 +799,7 @@ impl Producer {
     }
 
     /// Transfer the encoded frame bytes, then submit the frame message.
-    async fn deliver(&mut self, frame: Ingress, shared: &Store) -> Result<Acknowledgment, Error> {
+    async fn deliver(&mut self, frame: &Ingress, shared: &Store) -> Result<Acknowledgment, Error> {
         let root = self.frame_root(shared).to_owned();
         if self.upload.is_some() {
             sinex_transport::producer::transfer_frame(
@@ -806,7 +808,7 @@ impl Producer {
                 &self.name,
                 &mut self.acks,
                 &root,
-                &frame,
+                frame,
                 self.ack_wait,
             )
             .await
@@ -816,21 +818,20 @@ impl Producer {
     }
 
     /// Send one frame and wait for its acknowledgment.
-    async fn send(&mut self, frame: Ingress) -> Result<Acknowledgment, Error> {
-        let id = frame.frame().to_owned();
+    async fn send(&mut self, frame: &Ingress) -> Result<Acknowledgment, Error> {
         let ack = sinex_transport::producer::submit_frame(
             &self.client,
             &self.subjects,
             &self.name,
             &mut self.acks,
-            &frame,
+            frame,
             self.ack_wait,
         )
         .await
         .map_err(submit_error)?;
         if let Some((kind, reason)) = ack.refusal() {
             return Err(Error::Refused {
-                frame: id,
+                frame: frame.frame().to_owned(),
                 reason: reason.to_owned(),
                 recorded: true,
                 kind,
@@ -890,7 +891,7 @@ impl Producer {
             ));
         }
         let records: u64 = batches.iter().map(|batch| batch.records.len() as u64).sum();
-        let skip_position = batches.last().and_then(|batch| match &batch.kind {
+        let mut skip_position = batches.last().and_then(|batch| match &batch.kind {
             BatchKind::Source(progress) => Some(Position {
                 cursor: progress.cursor.clone(),
                 carry: progress.carry.clone(),
@@ -902,10 +903,10 @@ impl Producer {
         let mut material = String::new();
         for (index, batch) in batches.into_iter().enumerate() {
             let mut frames = Vec::new();
-            let BatchKind::Source(progress) = &batch.kind else {
+            let BatchKind::Source(progress) = batch.kind else {
                 unreachable!("drivers build source batches")
             };
-            if let Some(m) = &progress.material {
+            if let Some(m) = progress.material {
                 material = m.id.to_string();
                 let frame = Box::new(MaterialFrame {
                     source: sinex_model::SourceRef {
@@ -913,15 +914,15 @@ impl Producer {
                         version: source.spec().parser_version,
                     },
                     id: m.id,
-                    input: progress.input.clone(),
-                    blob: m.blob.clone(),
+                    input: progress.input,
+                    blob: m.blob,
                     length: m.length,
                     chunks: Vec::new(),
-                    parser: m.parser.clone(),
+                    parser: m.parser,
                     parser_version: m.parser_version,
                     part_index: m.part_index,
                     previous_part: m.previous_part,
-                    manifest: m.manifest.clone(),
+                    manifest: m.manifest,
                 });
                 sources.push(CapturedRange::for_material(&input.input, &frame));
                 frames.push(Ingress::Material {
@@ -931,7 +932,7 @@ impl Producer {
             }
             let mut events = Vec::new();
             let mut failures = Vec::new();
-            for outcome in &batch.records {
+            for outcome in batch.records {
                 match outcome {
                     RecordOutcome::Events { events: built, .. } => {
                         for e in built {
@@ -946,7 +947,7 @@ impl Producer {
                             // revision from the offer, even for a bundled parser.
                             events.push(ProducerEvent {
                                 kind: e.kind_ref(),
-                                payload: e.payload.clone(),
+                                payload: e.payload,
                                 location,
                                 output_index,
                                 parents: vec![],
@@ -955,10 +956,9 @@ impl Producer {
                             });
                         }
                     }
-                    RecordOutcome::Failure { location, reason } => failures.push(ProducerFailure {
-                        location: *location,
-                        reason: reason.clone(),
-                    }),
+                    RecordOutcome::Failure { location, reason } => {
+                        failures.push(ProducerFailure { location, reason })
+                    }
                 }
             }
             let mut chunks = split(events);
@@ -981,8 +981,8 @@ impl Producer {
                 });
             }
             let after = Position {
-                cursor: progress.cursor.clone(),
-                carry: progress.carry.clone(),
+                cursor: progress.cursor,
+                carry: progress.carry,
                 capture_failures: std::mem::take(&mut saved.capture_failures),
             };
             if frames.is_empty() {
@@ -998,9 +998,9 @@ impl Producer {
             let mut pending = UnacknowledgedFrames {
                 frames,
                 position: after,
-                sources: sources.clone(),
+                sources,
                 mismatch: None,
-                skip_position: skip_position.clone(),
+                skip_position,
                 records,
                 refusal: None,
                 reporting_failure: false,
@@ -1015,6 +1015,8 @@ impl Producer {
             if skipped_material {
                 break;
             }
+            sources = pending.sources;
+            skip_position = pending.skip_position;
         }
         Ok(saved)
     }

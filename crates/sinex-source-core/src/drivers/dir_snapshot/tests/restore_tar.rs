@@ -298,10 +298,8 @@ fn membership_markers_do_not_replace_a_source_directory_with_the_same_name() {
     let source = PathBuf::from(".sinex-membership/1");
     std::fs::write(root.path().join(&source), "source file").unwrap();
     std::fs::write(root.path().join("gone.md"), "removed file").unwrap();
-    let d = DirSnapshot {
-        select: |_| true,
-        ..driver(root.path().to_owned(), 1 << 20)
-    };
+    let mut d = driver(root.path().to_owned(), 1 << 20);
+    d.directory.select = |_| true;
     let mut state = DirState::default();
     let first = d
         .poll(sinex_model::Timestamp::now, &Value::Null, &mut state)

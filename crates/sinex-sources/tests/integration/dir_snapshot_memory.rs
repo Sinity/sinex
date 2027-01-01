@@ -17,10 +17,12 @@ fn the_bundle_does_not_hold_whole_file_bodies_in_memory() {
     let driver = DirSnapshot {
         root: dir.path().to_owned(),
         host: "synthetic".into(),
-        select: |path| path.ends_with(".md"),
+        directory: sinex_source_core::drivers::dir_snapshot::Directory {
+            select: |path| path.ends_with(".md"),
+            removed_at_source: false,
+        },
         part_bytes: 32 << 20,
         locate: None,
-        removed_at_source: false,
     };
     let mut state = DirState::default();
     // Counting is local to this synchronous poll. It excludes executable page

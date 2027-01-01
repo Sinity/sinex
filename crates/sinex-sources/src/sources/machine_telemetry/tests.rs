@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
 use sinex_model::{EventPayload, TimeQuality};
+use std::path::PathBuf;
 
 fn row(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
@@ -144,7 +145,8 @@ fn a_row_has_one_key_in_every_file() {
     let sealed = dir.join("telemetry.20260301T000000Z.sqlite");
     std::fs::copy(&active, &sealed).unwrap();
     let read = |path: &Path, table: &'static str| {
-        let acquired = driver(path.to_path_buf(), "box".into(), table)
+        let acquired = rows(table)
+            .at(path.to_path_buf(), "box".into())
             .poll(
                 sinex_model::Timestamp::now,
                 &Value::Null,
@@ -226,7 +228,7 @@ fn a_directory_plans_each_database_and_table_it_has() {
         .iter()
         .map(|b| {
             let file = b.input.file_name().unwrap().to_string_lossy().into_owned();
-            format!("{file} {}", table_of(&b.parser).unwrap())
+            format!("{file} {}", table_of(&b.parser).unwrap().1)
         })
         .collect();
     names.sort();

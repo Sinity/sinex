@@ -431,10 +431,12 @@ async fn bundle_checkpoint_roundtrip(db: devkit::pg::TestDatabase, removed_at_so
                     sinex_source_core::drivers::dir_snapshot::DirSnapshot {
                         root: root.clone(),
                         host: "synthetic".into(),
-                        select: |name| name.ends_with(".md"),
+                        directory: sinex_source_core::drivers::dir_snapshot::Directory {
+                            select: |name| name.ends_with(".md"),
+                            removed_at_source: true,
+                        },
                         part_bytes: 4096,
                         locate: None,
-                        removed_at_source: true,
                     },
                 ),
             )

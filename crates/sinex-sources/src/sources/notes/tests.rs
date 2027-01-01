@@ -13,7 +13,7 @@ fn notes_and_their_removal() {
     std::fs::create_dir_all(root.join(".obsidian")).unwrap();
     std::fs::write(root.join("a.md"), "# A\n").unwrap();
     std::fs::write(root.join(".obsidian/app.json"), "{}").unwrap();
-    let d = driver(root.clone(), "h".into());
+    let d = DIRECTORY.at(root.clone(), "h".into());
     let mut state = DirState::default();
     let parser = Stateless(NotesParser);
     let run = |a: &sinex_source_core::drivers::Acquired| {
@@ -351,7 +351,7 @@ fn raw_byte_note_paths_stay_distinct_after_memory_and_removal() {
     let raw_name = std::ffi::OsString::from_vec(b"a\xff.md".to_vec());
     std::fs::write(directory.path().join(&raw_name), "same text").unwrap();
     std::fs::write(directory.path().join("a%FF.md"), "same text").unwrap();
-    let driver = driver(directory.path().to_owned(), "host".into());
+    let driver = DIRECTORY.at(directory.path().to_owned(), "host".into());
     let mut state = DirState::default();
     let acquired = driver.poll(NOW, &Value::Null, &mut state).unwrap();
     let memory = acquired.memory.as_ref().unwrap().bytes.clone();
@@ -432,7 +432,8 @@ fn raw_byte_vault_roots_stay_distinct_from_equal_display_names() {
     for root in roots {
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("note.md"), "---\nid: fixed\n---\nsame text").unwrap();
-        let material = driver(root, "host".into())
+        let material = DIRECTORY
+            .at(root, "host".into())
             .poll(NOW, &Value::Null, &mut DirState::default())
             .unwrap()
             .material

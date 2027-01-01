@@ -60,16 +60,32 @@ impl From<rusqlite::Error> for DriverError {
 pub struct SqliteRows {
     pub path: PathBuf,
     pub host: String,
-    pub table: &'static str,
-    /// What to read rows from when the parser needs more than `table` (a join
+    pub table: Table,
+}
+
+/// Stable SQLite input contract. Only the path and host vary across bindings.
+#[derive(Clone, Copy, Debug)]
+pub struct Table {
+    pub name: &'static str,
+    /// What to read rows from when the parser needs more than the table (a join
     /// that names a bucket, say), as a parenthesized subquery exposing a column
     /// named `rowid` (the table's row ID). `required` is still checked against
-    /// `table`.
+    /// the named base table.
     pub from: Option<&'static str>,
     /// Columns the parser needs; a missing one makes the input unavailable,
     /// named, rather than silently empty.
     pub required: &'static [&'static str],
     pub changes: Changes,
+}
+
+impl Table {
+    pub fn at(self, path: PathBuf, host: String) -> SqliteRows {
+        SqliteRows {
+            path,
+            host,
+            table: self,
+        }
+    }
 }
 
 /// How the provider changes the rows of its table.
@@ -560,19 +576,20 @@ impl SqliteRows {
         let columns: Vec<String> = {
             let mut stmt = connection.prepare(&format!(
                 "SELECT name FROM pragma_table_info('{}')",
-                self.table
+                self.table.name
             ))?;
             stmt.query_map([], |r| r.get::<_, String>(0))
                 .and_then(|rows| rows.collect::<Result<_, _>>())?
         };
         if let Some(missing) = self
+            .table
             .required
             .iter()
             .find(|c| !columns.iter().any(|have| have == *c))
         {
             return Ok(Some(format!(
                 "table {} has no column {missing}",
-                self.table
+                self.table.name
             )));
         }
         Ok(None)
@@ -609,7 +626,7 @@ impl SqliteRows {
         &self,
         access: &crate::input::InputAccess,
     ) -> Result<Option<Value>, DriverError> {
-        if !matches!(self.changes, Changes::Appended) {
+        if !matches!(self.table.changes, Changes::Appended) {
             return Ok(None);
         }
         let facts = access.revision(&self.path)?;
@@ -620,7 +637,7 @@ impl SqliteRows {
         }
         let max_rowid = connection
             .query_row(
-                &format!("SELECT max(rowid) FROM {}", self.table),
+                &format!("SELECT max(rowid) FROM {}", self.table.name),
                 [],
                 |row| row.get::<_, Option<i64>>(0),
             )?
@@ -681,7 +698,7 @@ impl SqliteRows {
             .expect("a continued cursor has a generation");
         let now = clock();
         let now_ns = i64::try_from(now.unix_ns()).unwrap_or(i64::MAX);
-        let (mutable, full) = match self.changes {
+        let (mutable, full) = match self.table.changes {
             Changes::InPlace {
                 mutable,
                 full_pass_secs,
@@ -749,7 +766,7 @@ impl SqliteRows {
             (false, None) => "rowid > ?2".to_string(),
         };
         let open_column = mutable.map_or("0".to_string(), |m| format!("({m})"));
-        let page = match self.changes {
+        let page = match self.table.changes {
             Changes::InPlace { .. } | Changes::InPlaceWithExpiry { .. } => String::new(),
             Changes::Appended => format!(" LIMIT {ROWS_PER_PART}"),
         };
@@ -757,7 +774,7 @@ impl SqliteRows {
         // statement at the same parameter count.
         let sql = format!(
             "SELECT {open_column} AS _open, rowid AS _rowid, * FROM {} WHERE ({filter}) AND ?1 IS NOT NULL AND ?2 IS NOT NULL ORDER BY rowid{page}",
-            self.from.unwrap_or(self.table)
+            self.table.from.unwrap_or(self.table.name)
         );
         let mut stmt = connection.prepare(&sql)?;
         let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
@@ -861,7 +878,7 @@ impl SqliteRows {
             Vec::new()
         };
         gone.sort_unstable();
-        if matches!(self.changes, Changes::InPlaceWithExpiry { .. }) {
+        if matches!(self.table.changes, Changes::InPlaceWithExpiry { .. }) {
             // Expired by the provider: nothing is recorded, and the rows are
             // no longer compared.
             for rowid in gone.drain(..) {
@@ -913,7 +930,7 @@ impl SqliteRows {
         // never below what earlier polls gave out, so a row read again later
         // (in this poll or a later one) is always newer.
         let base = now_ns.max(previous.last_order.saturating_add(1));
-        let mut described = json!({"role": "records", "path": self.path.display().to_string(), "host": self.host, "table": self.table, "from": self.from, "media_type": "application/x-ndjson", "full_pass": full, "read_at_ns": now_ns, "order_base": base, "read_from": "database", "database_generation": generation});
+        let mut described = json!({"role": "records", "path": self.path.display().to_string(), "host": self.host, "table": self.table.name, "from": self.table.from, "media_type": "application/x-ndjson", "full_pass": full, "read_at_ns": now_ns, "order_base": base, "read_from": "database", "database_generation": generation});
         if let Some(export) = &state.export {
             described["acquisition_material"] = json!(export.material);
         }

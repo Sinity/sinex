@@ -6,9 +6,9 @@
 //! adding a source touches only its own module (and one line in the registry
 //! list).
 use crate::drivers::append_file::{AppendFile, AppendState};
-use crate::drivers::dir_snapshot::{DirSnapshot, DirState};
+use crate::drivers::dir_snapshot::{DirSnapshot, DirState, Directory};
 #[cfg(feature = "sqlite")]
-use crate::drivers::sqlite_rows::{DatabaseExport, RowState, SqliteRows};
+use crate::drivers::sqlite_rows::{DatabaseExport, RowState, SqliteRows, Table};
 use crate::drivers::{Acquired, DriverError};
 use crate::registry::{Source, SourceSpec};
 use serde::{Deserialize, Serialize};
@@ -177,6 +177,22 @@ impl Binding {
     /// Build a path-based driver with the host captured in these settings.
     pub fn driver<D>(&self, build: fn(PathBuf, String) -> D) -> D {
         build(self.input.clone(), self.settings.host.clone())
+    }
+
+    pub fn directory(&self, directory: Directory) -> DirSnapshot {
+        directory.at(self.input.clone(), self.settings.host.clone())
+    }
+
+    #[cfg(feature = "sqlite")]
+    pub fn rows(&self, table: Table) -> Reading {
+        self.rows_with_access(table, crate::input::InputAccess::Local)
+    }
+
+    #[cfg(feature = "sqlite")]
+    pub fn rows_with_access(&self, table: Table, access: crate::input::InputAccess) -> Reading {
+        table
+            .at(self.input.clone(), self.settings.host.clone())
+            .reading(access)
     }
 
     /// A binding of `spec` on `input`, named `spec:input@host`.
@@ -694,15 +710,15 @@ pub struct Rows {
 }
 
 #[cfg(feature = "sqlite")]
-pub fn rows(driver: SqliteRows) -> Reading {
-    rows_with_access(driver, crate::input::InputAccess::Local)
-}
-
-#[cfg(feature = "sqlite")]
-pub fn rows_with_access(driver: SqliteRows, access: crate::input::InputAccess) -> Reading {
-    let mut state = RowState::default();
-    state.access = access;
-    Reading::Polled(Box::new(Rows { driver, state }))
+impl SqliteRows {
+    pub(crate) fn reading(self, access: crate::input::InputAccess) -> Reading {
+        let mut state = RowState::default();
+        state.access = access;
+        Reading::Polled(Box::new(Rows {
+            driver: self,
+            state,
+        }))
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -723,7 +739,7 @@ impl Reader for Rows {
 
     /// An appended table needs only its cursor, so it reads no history.
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
-        match self.driver.changes {
+        match self.driver.table.changes {
             crate::drivers::sqlite_rows::Changes::InPlace { .. }
             | crate::drivers::sqlite_rows::Changes::InPlaceWithExpiry { .. } => {
                 crate::drivers::cursor_material(cursor).map(|(material, _)| material)
@@ -806,8 +822,11 @@ impl Reader for Walked {
 
     fn restore(&mut self, _cursor: &Value, material: StoredMaterial) -> Result<bool, DriverError> {
         let admitted = material.admitted_through()?;
-        self.state
-            .restore_part(&material.reference, admitted, self.driver.removed_at_source)
+        self.state.restore_part(
+            &material.reference,
+            admitted,
+            self.driver.directory.removed_at_source,
+        )
     }
 
     fn restore_memory(
@@ -816,12 +835,16 @@ impl Reader for Walked {
         memory_part: Option<&sinex_model::MaterialRef>,
         admitted: Option<u64>,
     ) -> Result<bool, DriverError> {
-        self.state
-            .restore_checkpoint(memory, memory_part, admitted, self.driver.removed_at_source)
+        self.state.restore_checkpoint(
+            memory,
+            memory_part,
+            admitted,
+            self.driver.directory.removed_at_source,
+        )
     }
 
     fn restored(&mut self) -> Result<(), DriverError> {
-        if self.driver.removed_at_source {
+        if self.driver.directory.removed_at_source {
             self.state.check_locations()?;
         }
         self.state.finish_remembering();

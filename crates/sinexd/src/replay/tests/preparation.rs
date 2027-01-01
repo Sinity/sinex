@@ -5,7 +5,7 @@ use crate::lifecycle::{self, Answer};
 use crate::writer::WriteError;
 use sinex_model::Class;
 use sinex_model::lifecycle::{Act, Scope as LifecycleScope};
-use sinex_source_core::drivers::sqlite_rows::{Changes, RowState, SqliteRows};
+use sinex_source_core::drivers::sqlite_rows::{Changes, RowState, SqliteRows, Table};
 use sinex_source_core::{DrainOutput, RecordError, SourceSpec};
 use sinex_sources::sources::atuin;
 use sinex_store::{lifecycle as store_lifecycle, query};
@@ -592,13 +592,14 @@ fn sqlite_history(dir: &Path) -> (rusqlite::Connection, SqliteRows) {
     let sqlite = rusqlite::Connection::open(&path).unwrap();
     sqlite.execute_batch("CREATE TABLE history(id TEXT, timestamp INTEGER, duration INTEGER, exit INTEGER, command TEXT, cwd TEXT, session TEXT, hostname TEXT);
         INSERT INTO history VALUES ('a',1,-1,-1,'first','/synthetic','s','h'), ('b',2,-1,-1,'second','/synthetic','s','h');").unwrap();
-    let driver = SqliteRows {
+    let driver = Table {
         changes: Changes::InPlace {
             mutable: "duration = -1",
             full_pass_secs: 0,
         },
-        ..atuin::driver(path, "h".into())
-    };
+        ..atuin::TABLE
+    }
+    .at(path, "h".into());
     (sqlite, driver)
 }
 

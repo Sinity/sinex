@@ -28,7 +28,7 @@ use sinex_model::json::JsonExt;
 use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
-use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
+use sinex_source_core::drivers::dir_snapshot::Directory;
 
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
@@ -345,21 +345,15 @@ pub(super) fn is_mbox(member: &str) -> bool {
     member.ends_with(".mbox")
 }
 
-pub fn maildir_driver(root: PathBuf, host: String) -> DirSnapshot {
-    DirSnapshot {
-        locate: None,
-        removed_at_source: true,
-        root,
-        host,
-        select: |p| {
-            p.split('/')
-                .rev()
-                .nth(1)
-                .is_some_and(|dir| dir == "cur" || dir == "new")
-        },
-        part_bytes: 64 << 20,
-    }
-}
+const MAILDIR_FILES: Directory = Directory {
+    removed_at_source: true,
+    select: |p| {
+        p.split('/')
+            .rev()
+            .nth(1)
+            .is_some_and(|dir| dir == "cur" || dir == "new")
+    },
+};
 
 /// `stage --parser mbox PATH`: each mbox file in PATH.
 pub const MBOX_FORMAT: InputFormat = InputFormat {
@@ -381,7 +375,11 @@ pub const MBOX_FORMAT: InputFormat = InputFormat {
 pub const MAILDIR_FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "maildir")]),
     plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&MAILDIR, i, s))),
-    reader: Some(|_, b| Ok(sinex_source_core::binding::walked(b.driver(maildir_driver)))),
+    reader: Some(|_, b| {
+        Ok(sinex_source_core::binding::walked(
+            b.directory(MAILDIR_FILES),
+        ))
+    }),
     ..crate::sources::declare(
         "maildir",
         || vec![&MAILDIR],

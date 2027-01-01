@@ -158,7 +158,7 @@ fn the_driver_reads_the_join_and_sees_heartbeat_growth() {
          INSERT INTO events VALUES (1, 1, {now}, {now}, '{{\"app\":\"kitty\",\"title\":\"⠋ a\"}}');"
     ))
     .unwrap();
-    let d = driver(path.clone(), "h".into());
+    let d = TABLE.at(path.clone(), "h".into());
     let mut state = RowState::default();
     let first = d
         .poll(sinex_model::Timestamp::now, &Value::Null, &mut state)

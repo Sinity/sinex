@@ -115,6 +115,7 @@ category and when it started. Detailed coverage readings retain their class.
 The producer client is the Rust implementation of this contract, in the `sinex-transport` crate. Sinex's own capture programs use it; a producer in another language implements the same behaviour against the frames above.
 
 - **Save before send.** Bytes and frames are written to the producer's local spool before they are sent, so nothing is lost when NATS or Sinex is down. Capture starts before any connection exists and continues while either is unavailable (capture survival for Sinex's own programs is in [sources](sources.md)).
+- **A capture retry keeps the original frame.** The capture program prepares a message from the frame in its pending batch. When the message exceeds the broker budget, the `LargeFrame` reference and the original frame use the same frame directory. After a restart the producer can recover verified material bytes there even if the spool segment disappeared or the message budget changed.
 - **Retry forever.** Publishing retries with interruptible backoff. There is no attempt count and no age limit.
 - **Resend on reconnect.** Unacknowledged frames are sent again, under their original identities; Sinex answers repeats from its record. A producer may send `have` to learn which frames are already recorded.
 - **Remove only what is acknowledged.** Spooled bytes and frames are removed only once acknowledged and behind the producer's committed position.

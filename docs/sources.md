@@ -135,9 +135,15 @@ One driver per shape, shared by every source of that shape:
 | export archive | the archive's hash | the archive stored as received; records located in its member stream; one forward pass serves every binding that reads the archive, each with its own parts and cursor |
 | file drop | new files | each file as received |
 
+### Directory snapshots
+
+A `dir_snapshot::Directory` declares the relative paths to read and whether a missing file withdraws the source reading. Notes and Maildir use driver-level withdrawals. Documents, Kitty scrollback and experiment runs leave the interpretation of removal markers to their parsers. Each binding supplies its own root and host. Walks use 64 MiB parts by default. Document exclusions and the opt-in media locator still come from the binding.
+
 ### SQLite as rows
 
 A database Sinex polls is captured as rows read in one committed read transaction, never as a page, file or WAL image, and there is no snapshot stream beside the row stream.
+
+The source declares the base table, required columns, optional join and change policy together in `sqlite_rows::Table`. The binding supplies the selected path and host. Chromium also confines reads to the selected profile or the narrower stage scope. Steering and machine telemetry derive the table from the registered parser name so live reads and replay use the same table.
 
 - **Sinex never writes beside a database it reads.** The database is opened read-only, never with the create flag, never with `immutable=1`, and never by copying the main file, WAL or `-shm`. A locked database reports `busy` for that poll and is retried without advancing the cursor.
 - **The input includes its log.** A read records the database's WAL and journal state with the rows it read, and marks a read during which they changed.

@@ -15,10 +15,10 @@ use sinex_model::Class;
 use sinex_model::event_types::operator::{LogEntry, SteeringRow};
 use sinex_source_core::InputFormat;
 use sinex_source_core::{
-    Binding, DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
-    Shape, Source, SourceSpec, Stateless, StatelessParser, binding,
+    Binding, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult, Shape,
+    SourceSpec, Stateless, StatelessParser, binding,
     discovery::{DiscoverySpec, Location},
-    drivers::sqlite_rows::{Changes, SqliteRows},
+    drivers::sqlite_rows::{Changes, Table},
 };
 
 pub const RAW_LOG: SourceSpec = SourceSpec {
@@ -155,14 +155,6 @@ impl StatelessParser for SteeringParser {
     }
 }
 
-pub fn steering(table: &'static str) -> Option<DeclaredSource<Stateless<SteeringParser>>> {
-    let spec = STEERING
-        .iter()
-        .find(|s| s.parser.strip_prefix("steering-") == Some(table))?
-        .clone();
-    Some(spec.with_parser(Stateless(SteeringParser { table })))
-}
-
 /// `stage --parser raw-log PATH`: the operator's raw log, read in the binding's
 /// zone, recorded when it is planned.
 pub const RAW_LOG_FORMAT: InputFormat = InputFormat {
@@ -186,11 +178,13 @@ pub const RAW_LOG_FORMAT: InputFormat = InputFormat {
     )
 };
 
-/// The steering table a binding reads, from its spec name.
-fn steering_table(b: &Binding) -> Result<&'static str, String> {
-    ["commitments", "activities", "reviews"]
-        .into_iter()
-        .find(|t| b.parser.strip_prefix("steering-") == Some(*t))
+fn steering_tables() -> impl Iterator<Item = (&'static SourceSpec, &'static str)> {
+    super::table_specs(&STEERING, "steering-")
+}
+
+fn steering_table(b: &Binding) -> Result<(&'static SourceSpec, &'static str), String> {
+    steering_tables()
+        .find(|(spec, _)| spec.parser == b.parser)
         .ok_or_else(|| format!("{}: not a steering table", b.parser))
 }
 
@@ -198,19 +192,14 @@ fn steering_table(b: &Binding) -> Result<&'static str, String> {
 pub const STEERING_FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("declared", "steering")]),
     plan: Some(|input, settings, _| {
-        Ok(STEERING
-            .iter()
-            .map(|spec| {
-                let table = spec.parser.strip_prefix("steering-").unwrap_or(spec.parser);
-                Binding::of(spec, input, settings.clone()).named(table)
-            })
+        Ok(steering_tables()
+            .map(|(spec, table)| Binding::of(spec, input, settings.clone()).named(table))
             .collect())
     }),
     reader: Some(|_, b| {
-        Ok(binding::rows(SqliteRows {
-            path: b.input.clone(),
-            host: b.settings.host.clone(),
-            table: steering_table(b)?,
+        let (_, name) = steering_table(b)?;
+        Ok(b.rows(Table {
+            name,
             from: None,
             required: &["id"],
             changes: Changes::InPlace {
@@ -223,10 +212,8 @@ pub const STEERING_FORMAT: InputFormat = InputFormat {
         "steering",
         || STEERING.iter().collect(),
         |b| {
-            let table = steering_table(b)?;
-            steering(table)
-                .map(|s| Box::new(s) as Box<dyn Source>)
-                .ok_or_else(|| format!("{table}: not a steering table"))
+            let (spec, table) = steering_table(b)?;
+            Ok(spec.clone().boxed(Stateless(SteeringParser { table })))
         },
     )
 };

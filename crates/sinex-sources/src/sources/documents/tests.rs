@@ -2,6 +2,7 @@ use super::*;
 use serde_json::Value;
 use sinex_model::{ReadingOrder, RecordOutcome};
 use sinex_source_core::DeclaredSource;
+use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
 use sinex_source_core::drivers::dir_snapshot::DirState;
 use sinex_source_core::test_support::NOW;
 use sinex_source_core::{DrainInput, Limits, drain};
@@ -41,7 +42,7 @@ fn binary_empty_and_large_documents_replay_after_originals_are_gone() {
     std::fs::write(root.join("c.pdf"), b"%PDF-1.4\nexample").unwrap();
     std::fs::write(root.join("note.md"), b"# Notes").unwrap();
     std::fs::write(root.join("z.whitespace"), b" \n\t").unwrap();
-    let driver = driver(root.to_path_buf(), "example-host".into());
+    let driver = DIRECTORY.at(root.to_path_buf(), "example-host".into());
     let acquired = driver
         .poll(NOW, &Value::Null, &mut DirState::default())
         .unwrap();
@@ -74,7 +75,7 @@ fn binary_empty_and_large_documents_replay_after_originals_are_gone() {
 #[devkit::test]
 fn unchanged_changed_removed_and_missing_roots_are_distinct() {
     let temp = tempfile::tempdir().unwrap();
-    let driver = driver(temp.path().into(), "example-host".into());
+    let driver = DIRECTORY.at(temp.path().into(), "example-host".into());
     let mut state = DirState::default();
     assert!(
         driver
@@ -115,7 +116,7 @@ fn reader_restart_rebuilds_file_facts_and_keeps_held_bytes() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("a.txt"), b"captured").unwrap();
     let sinex_source_core::Reading::Polled(mut reader) =
-        sinex_source_core::binding::walked(driver(temp.path().into(), "example-host".into()))
+        sinex_source_core::binding::walked(DIRECTORY.at(temp.path().into(), "example-host".into()))
     else {
         panic!()
     };
@@ -148,7 +149,7 @@ fn reader_restart_rebuilds_file_facts_and_keeps_held_bytes() {
     let reference = progress.material.unwrap();
     let bytes = sink.0.lock().unwrap().get(&reference.blob).unwrap().clone();
     let sinex_source_core::Reading::Polled(mut restarted) =
-        sinex_source_core::binding::walked(driver(temp.path().into(), "example-host".into()))
+        sinex_source_core::binding::walked(DIRECTORY.at(temp.path().into(), "example-host".into()))
     else {
         panic!()
     };
@@ -261,7 +262,8 @@ fn raw_byte_document_names_stay_distinct_from_utf8() {
     .unwrap();
     std::fs::write(temp.path().join("file-%FF.bin"), b"utf8").unwrap();
     let events = parse(
-        &driver(temp.path().into(), "example".into())
+        &DIRECTORY
+            .at(temp.path().into(), "example".into())
             .poll(NOW, &Value::Null, &mut DirState::default())
             .unwrap(),
     );
@@ -298,7 +300,7 @@ fn typed_document_options_preserve_excluded_roots_and_refuse_json_strings() {
 }
 
 fn located_driver(root: PathBuf) -> DirSnapshot {
-    let mut driver = driver(root, "example-host".into());
+    let mut driver = DIRECTORY.at(root, "example-host".into());
     driver.locate = Some(locate_audio_video);
     driver
 }
@@ -664,7 +666,8 @@ fn sparse_document_reads_bounded_packed_ranges_and_hashes_logical_bytes() {
         .update_reader(std::fs::File::open(&path).unwrap())
         .unwrap()
         .finalize();
-    let capture = driver(root.path().into(), "fixture".into())
+    let capture = DIRECTORY
+        .at(root.path().into(), "fixture".into())
         .poll(NOW, &Value::Null, &mut DirState::default())
         .unwrap();
     std::fs::remove_file(path).unwrap();

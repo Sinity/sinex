@@ -178,10 +178,10 @@ async fn deployed_state_samples_resend_an_unacknowledged_batch_with_uploaded_byt
         failures: vec![],
     };
     let prepared = producer
-        .prepare(big, &Snapshots::default(), &store)
+        .prepare(&big, &Snapshots::default(), &store)
         .unwrap();
-    assert!(matches!(&prepared, Ingress::LargeFrame { frame, .. } if frame == "b/big"));
-    producer.deliver(prepared, &store).await.unwrap();
+    assert!(matches!(&*prepared, Ingress::LargeFrame { frame, .. } if frame == "b/big"));
+    producer.deliver(&prepared, &store).await.unwrap();
     let got = received.lock().unwrap();
     assert!(matches!(got.last(), Some(Ingress::LargeFrame { frame, .. }) if frame == "b/big"));
     assert!(matches!(got.first(), Some(Ingress::Chunk { .. })));
@@ -933,7 +933,7 @@ async fn a_stale_malformed_acknowledgment_does_not_refuse_another_frame() {
         .unwrap();
     client.flush().await.unwrap();
     let ack = producer
-        .send(Ingress::Events {
+        .send(&Ingress::Events {
             source: None,
             frame: "valid".into(),
             events: vec![event(1)],
@@ -1166,7 +1166,7 @@ async fn missing_spool_needs_verified_stored_material_bytes() {
     let nats = devkit::nats::test_nats().unwrap();
     let subjects = Subjects::new(nats.prefix());
     standin(&nats, &subjects, "stored").await;
-    let producer = Producer::connect(
+    let mut producer = Producer::connect(
         nats.url(),
         None,
         subjects,
@@ -1274,6 +1274,24 @@ async fn missing_spool_needs_verified_stored_material_bytes() {
     assert!(producer.rebuild(&frame, &ranges, &store).is_ok());
     std::fs::remove_file(&path).unwrap();
     assert!(producer.rebuild(&frame, &ranges, &store).is_ok());
+    // Changing the message budget after restart must preserve the frame
+    // directory and the original bytes, even without the source segment.
+    let encoded = serde_json::to_vec(&frame).unwrap();
+    producer.max_message = encoded.len() + 4096;
+    assert_eq!(
+        producer.rebuild(&frame, &ranges, &store).unwrap().as_ref(),
+        &frame
+    );
+    producer.max_message -= 1;
+    let large = producer.rebuild(&frame, &ranges, &store).unwrap();
+    assert_eq!(
+        large.as_ref(),
+        &Ingress::LargeFrame {
+            frame: frame.frame().into(),
+            blob: format!("blake3:{}", blake3::hash(&encoded)),
+            length: encoded.len() as u64,
+        }
+    );
     let stored = frame_bytes::directory(&store.0, "stored", frame.frame())
         .join(blob.strip_prefix("blake3:").unwrap());
     // A same-length replacement must fail the hash check; truncation must fail the length check.
@@ -1398,9 +1416,6 @@ async fn local_material_is_one_frame() {
     let source = root.path().join("input");
     std::fs::write(&source, &bytes).unwrap();
     let blob = snapshots.put_file(&source).unwrap();
-    snapshots
-        .place_in_frame(root.path(), "local", "one-material", &blob)
-        .unwrap();
     let frame = Ingress::Material {
         frame: "one-material".into(),
         material: Box::new(MaterialFrame {
@@ -1433,7 +1448,9 @@ async fn local_material_is_one_frame() {
     )
     .await
     .unwrap();
-    let ack = producer.deliver(frame.clone(), &store).await.unwrap();
+    let prepared = producer.prepare(&frame, &snapshots, &store).unwrap();
+    assert!(matches!(prepared, Cow::Borrowed(original) if std::ptr::eq(original, &frame)));
+    let ack = producer.deliver(&prepared, &store).await.unwrap();
     assert_eq!(ack.refusal(), None);
     assert_eq!(*received.lock().unwrap(), vec![frame]);
     let mut stored = Vec::new();

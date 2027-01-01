@@ -14,7 +14,7 @@ use sinex_source_core::binding::{Binding, InputFormat};
 use sinex_source_core::discovery::{
     Availability, Cause, DiscoveredInput, DiscoveryContext, DiscoverySpec, Location,
 };
-use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
+use sinex_source_core::drivers::dir_snapshot::Directory;
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{
@@ -228,16 +228,10 @@ fn media_type(bytes: &[u8], text: bool) -> &'static str {
         "application/octet-stream"
     }
 }
-pub fn driver(root: PathBuf, host: String) -> DirSnapshot {
-    DirSnapshot {
-        root,
-        host,
-        select: |_| true,
-        part_bytes: 64 << 20,
-        locate: None,
-        removed_at_source: false,
-    }
-}
+pub const DIRECTORY: Directory = Directory {
+    select: |_| true,
+    removed_at_source: false,
+};
 
 fn locate_audio_video(head: &[u8]) -> Option<&'static str> {
     let kind = crate::media_type::sniff(head);
@@ -392,7 +386,7 @@ pub const FORMAT: InputFormat = InputFormat {
     }),
     reader: Some(|_, binding| {
         let options = Options::from_settings(&binding.settings)?;
-        let mut driver = driver(binding.input.clone(), binding.settings.host.clone());
+        let mut driver = binding.directory(DIRECTORY);
         driver.locate = options.locate_media.then_some(locate_audio_video);
         Ok(binding::walked_excluding(driver, options.excluded_roots))
     }),

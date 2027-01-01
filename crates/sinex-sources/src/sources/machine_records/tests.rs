@@ -287,7 +287,7 @@ fn experiment_runs_start_and_finish() {
     std::fs::write(nested.join("manifest.template.json"), "{}").unwrap();
     std::fs::write(root.join("bench-1/plan.json"), "{}").unwrap();
 
-    let d = experiment_driver(root.clone(), "host-a".into());
+    let d = EXPERIMENT_DIR.at(root.clone(), "host-a".into());
     let mut state = DirState::default();
     let acquired = d
         .poll(sinex_model::Timestamp::now, &Value::Null, &mut state)

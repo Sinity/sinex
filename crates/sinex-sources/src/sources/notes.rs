@@ -14,11 +14,10 @@ use sinex_model::json::JsonExt;
 use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
-use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
+use sinex_source_core::drivers::dir_snapshot::Directory;
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 mod metadata;
 
@@ -122,22 +121,16 @@ pub fn select(path: &str) -> bool {
     !hidden && (path.ends_with(".md") || path.ends_with(".markdown"))
 }
 
-pub fn driver(root: PathBuf, host: String) -> DirSnapshot {
-    DirSnapshot {
-        locate: None,
-        removed_at_source: true,
-        root,
-        host,
-        select,
-        part_bytes: 64 << 20,
-    }
-}
+pub const DIRECTORY: Directory = Directory {
+    removed_at_source: true,
+    select,
+};
 
 /// `stage --parser notes PATH`: the note vault at PATH, walked as one directory.
 pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("declared", "notes")]),
     plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
-    reader: Some(|_, b| Ok(sinex_source_core::binding::walked(b.driver(driver)))),
+    reader: Some(|_, b| Ok(sinex_source_core::binding::walked(b.directory(DIRECTORY)))),
     ..crate::sources::declare("notes", || vec![&SPEC], |_b| Ok(Box::new(source())))
 };
 

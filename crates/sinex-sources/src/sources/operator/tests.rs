@@ -69,9 +69,6 @@ fn steering_rows_take_their_tables_time() {
     let mut expected = row.clone();
     expected.as_object_mut().unwrap().remove("_rowid");
     assert_eq!(wire["values"], expected);
-    assert!(steering("reviews").is_some());
-    assert!(steering("nope").is_none());
-    assert!(steering("").is_none());
     assert_eq!(
         STEERING
             .iter()
@@ -79,6 +76,24 @@ fn steering_rows_take_their_tables_time() {
             .collect::<Vec<_>>(),
         vec![3; 3]
     );
+}
+
+#[devkit::test]
+fn steering_reader_and_replay_require_a_registered_table() {
+    let mut binding = crate::sources::binding_for_parser("steering-reviews", "h").unwrap();
+    let reader = STEERING_FORMAT.reader.unwrap();
+    assert!((STEERING_FORMAT.source)(&binding).is_ok());
+    assert!(reader(sinex_model::Timestamp::now, &binding).is_ok());
+    for name in [
+        "steering-nope",
+        "steering-",
+        "reviews",
+        "machine-telemetry:metric_sample",
+    ] {
+        binding.parser = name.into();
+        assert!((STEERING_FORMAT.source)(&binding).is_err());
+        assert!(reader(sinex_model::Timestamp::now, &binding).is_err());
+    }
 }
 
 #[devkit::test]
@@ -104,12 +119,13 @@ fn each_steering_table_is_its_own_binding() {
 #[devkit::test]
 fn unknown_steering_shapes_are_accounted_without_losing_later_coordinates() {
     use sinex_model::{MaterialId, Origin, ReadingOrder, RecordLocation, RecordOutcome};
-    use sinex_source_core::{DrainInput, Limits, Source};
+    use sinex_source_core::{DrainInput, Limits};
     let bytes = b"{\"_rowid\":1,\"id\":\"c1\",\"status\":\"open\",\"text\":\"before\"}\n{\"_rowid\":2,\"id\":\"unknown\",\"future_column\":true}\n{\"_rowid\":3,\"id\":\"c3\",\"forecast_p\":null,\"text\":\"after\"}\n";
     let (records, covered) = sinex_source_core::drivers::append_file::lines(bytes);
     assert_eq!(covered, bytes.len());
     let material = MaterialId::new();
-    let outputs = steering("commitments")
+    let binding = crate::sources::binding_for_parser("steering-commitments", "h").unwrap();
+    let outputs = (STEERING_FORMAT.source)(&binding)
         .unwrap()
         .drain(DrainInput {
             source: "operator.steering",

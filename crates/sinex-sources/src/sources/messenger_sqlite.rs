@@ -10,10 +10,9 @@ use sinex_model::event_types::communication::ConversationMessage;
 use sinex_model::json::JsonExt;
 use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::sqlite_rows::SqliteRows;
+use sinex_source_core::drivers::sqlite_rows::{Changes, Table};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "communication.messenger-sqlite",
@@ -68,29 +67,25 @@ impl StatelessParser for MessengerSqliteParser {
     }
 }
 
-pub fn driver(path: PathBuf, host: String) -> SqliteRows {
-    SqliteRows {
-        path,
-        host,
-        table: "messages",
-        from: Some(
-            "(SELECT m.rowid AS rowid, m.uid, m.thread_id, m.timestamp, m.author, m.text, \
+const TABLE: Table = Table {
+    name: "messages",
+    from: Some(
+        "(SELECT m.rowid AS rowid, m.uid, m.thread_id, m.timestamp, m.author, m.text, \
              m.data, t.name AS thread_name \
              FROM messages m LEFT JOIN threads t ON t.uid = m.thread_id)",
-        ),
-        required: &["uid", "thread_id", "timestamp", "author", "text", "data"],
-        changes: sinex_source_core::drivers::sqlite_rows::Changes::InPlace {
-            mutable: "0",
-            full_pass_secs: 86_400,
-        },
-    }
-}
+    ),
+    required: &["uid", "thread_id", "timestamp", "author", "text", "data"],
+    changes: Changes::InPlace {
+        mutable: "0",
+        full_pass_secs: 86_400,
+    },
+};
 
 /// `stage --parser messenger-sqlite PATH`: an `fbmessengerexport` database.
 pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "messenger-sqlite")]),
     plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
-    reader: Some(|_, b| Ok(sinex_source_core::binding::rows(b.driver(driver)))),
+    reader: Some(|_, b| Ok(b.rows(TABLE))),
     ..crate::sources::declare(
         "messenger-sqlite",
         || vec![&SPEC],

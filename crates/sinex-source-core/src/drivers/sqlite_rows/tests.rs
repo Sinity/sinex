@@ -10,18 +10,18 @@ fn db() -> PathBuf {
     path
 }
 
+const TABLE: Table = Table {
+    name: "t",
+    from: None,
+    required: &["id", "n"],
+    changes: Changes::InPlace {
+        mutable: "n = -1",
+        full_pass_secs: 3600,
+    },
+};
+
 fn driver(path: PathBuf) -> SqliteRows {
-    SqliteRows {
-        path,
-        host: "h".into(),
-        table: "t",
-        from: None,
-        required: &["id", "n"],
-        changes: Changes::InPlace {
-            mutable: "n = -1",
-            full_pass_secs: 3600,
-        },
-    }
+    TABLE.at(path, "h".into())
 }
 
 fn lines(a: &Acquired) -> Vec<Value> {
@@ -219,7 +219,7 @@ fn locked_rollback_spill_is_unavailable_until_rollback() {
 fn failed_poll_retries_same_material_before_reading_source_changes() {
     let path = db();
     let mut d = driver(path.clone());
-    d.changes = Changes::InPlace {
+    d.table.changes = Changes::InPlace {
         mutable: "n = -1",
         full_pass_secs: 0,
     };
@@ -249,7 +249,7 @@ fn failed_poll_retries_same_material_before_reading_source_changes() {
 #[devkit::test]
 fn missing_column_is_named() {
     let mut d = driver(db());
-    d.required = &["id", "nope"];
+    d.table.required = &["id", "nope"];
     let a = d.poll(NOW, &Value::Null, &mut RowState::default()).unwrap();
     assert_eq!(
         a.observation.unavailable.as_deref(),
@@ -310,10 +310,11 @@ fn a_read_stays_on_its_committed_view_and_the_next_read_sees_wal_commits() {
 }
 
 fn appended(path: PathBuf) -> SqliteRows {
-    SqliteRows {
+    Table {
         changes: Changes::Appended,
-        ..driver(path)
+        ..TABLE
     }
+    .at(path, "h".into())
 }
 
 fn end_cursor(a: &Acquired) -> Value {
@@ -393,12 +394,16 @@ fn an_appended_table_remembers_nothing_but_its_cursor() {
 #[devkit::test]
 fn an_appended_table_reads_no_history_on_a_restart() {
     let path = db();
-    let mut reader = crate::binding::rows(appended(path.clone()))
+    let mut reader = appended(path.clone())
+        .reading(Default::default())
         .into_polled()
         .unwrap();
     let first = reader.poll(NOW, &Value::Null).unwrap();
     assert!(reader.history_from(&end_cursor(&first)).is_none());
-    let mut changing = crate::binding::rows(driver(path)).into_polled().unwrap();
+    let mut changing = driver(path)
+        .reading(Default::default())
+        .into_polled()
+        .unwrap();
     let first = changing.poll(NOW, &Value::Null).unwrap();
     assert!(changing.history_from(&end_cursor(&first)).is_some());
 }
@@ -452,13 +457,14 @@ fn polls_read_a_continuously_committing_writer_one_commit_at_a_time() {
             }
         }
     });
-    let d = SqliteRows {
+    let d = Table {
         changes: Changes::InPlace {
             mutable: "0",
             full_pass_secs: 0,
         },
-        ..driver(path)
-    };
+        ..TABLE
+    }
+    .at(path, "h".into());
     let mut state = RowState::default();
     let mut cursor = Value::Null;
     let mut polls: Vec<Vec<Value>> = Vec::new();
@@ -580,7 +586,7 @@ fn infinite_reals_keep_their_value() {
         .execute_batch("CREATE TABLE r (id TEXT, n INTEGER, x REAL); INSERT INTO r VALUES ('up', 0, 1e999), ('down', 0, -1e999), ('plain', 0, 1.5);")
         .unwrap();
     let mut d = driver(path);
-    d.table = "r";
+    d.table.name = "r";
     let rows = lines(&d.poll(NOW, &Value::Null, &mut RowState::default()).unwrap());
     assert_eq!(rows[0]["x"], json!({"real": "inf"}));
     assert_eq!(rows[1]["x"], json!({"real": "-inf"}));
@@ -589,13 +595,14 @@ fn infinite_reals_keep_their_value() {
 
 /// The driver of `db()` with a full pass at every poll.
 fn full_passes(path: PathBuf) -> SqliteRows {
-    SqliteRows {
+    Table {
         changes: Changes::InPlace {
             mutable: "n = -1",
             full_pass_secs: 0,
         },
-        ..driver(path)
+        ..TABLE
     }
+    .at(path, "h".into())
 }
 
 fn admitted(read: &Acquired) -> Value {
@@ -763,13 +770,14 @@ fn saved_memory_restores_rows_with_and_without_locations() {
 #[devkit::test]
 fn a_row_the_provider_expired_is_not_reported_removed() {
     let path = db();
-    let expiring = SqliteRows {
+    let expiring = Table {
         changes: Changes::InPlaceWithExpiry {
             mutable: "n = -1",
             full_pass_secs: 0,
         },
-        ..driver(path.clone())
-    };
+        ..TABLE
+    }
+    .at(path.clone(), "h".into());
     let mut state = RowState::default();
     let first = expiring.poll(NOW, &Value::Null, &mut state).unwrap();
     let cursor = admitted(&first);
@@ -1234,7 +1242,7 @@ fn an_appended_table_follows_only_rows_committed_after_first_sight() {
     let mut d = driver(path.clone());
     let mut state = RowState::default();
     assert!(d.follow_from(&state.access).unwrap().is_none());
-    d.changes = Changes::Appended;
+    d.table.changes = Changes::Appended;
     let c = Connection::open(&path).unwrap();
     c.execute_batch("PRAGMA journal_mode=WAL; INSERT INTO t VALUES ('c',3,NULL); BEGIN; INSERT INTO t VALUES ('d',4,NULL)").unwrap();
     let start = d.follow_from(&state.access).unwrap().unwrap();

@@ -44,7 +44,8 @@ fn the_driver_reads_messages_with_their_thread_names() {
     .unwrap();
     drop(db);
     let mut state = sinex_source_core::drivers::sqlite_rows::RowState::default();
-    let acquired = driver(path, "h".into())
+    let acquired = TABLE
+        .at(path, "h".into())
         .poll(sinex_model::Timestamp::now, &Value::Null, &mut state)
         .unwrap();
     let material = acquired.material.unwrap();
@@ -71,7 +72,8 @@ impl Live {
     fn poll(&mut self, path: &std::path::Path) -> usize {
         use sinex_model::{ReadingOrder, RecordOutcome};
         use std::os::unix::fs::FileExt;
-        let read = driver(path.to_owned(), "h".into())
+        let read = TABLE
+            .at(path.to_owned(), "h".into())
             .poll(sinex_model::Timestamp::now, &self.cursor, &mut self.state)
             .unwrap();
         let Some(material) = read.material else {

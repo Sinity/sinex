@@ -75,7 +75,7 @@ impl Part {
                 .await
             }
             Self::Atuin(path) => {
-                let driver = atuin::driver(path.clone(), "h".into());
+                let driver = atuin::TABLE.at(path.clone(), "h".into());
                 let mut state = RowState::default();
                 ingest_as(context, &atuin::source(), |cursor| {
                     driver

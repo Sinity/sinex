@@ -16,7 +16,7 @@ use sinex_model::json::JsonExt;
 use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
-use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows};
+use sinex_source_core::drivers::sqlite_rows::{Changes, Table};
 use sinex_source_core::input::InputAccess;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser, binding};
@@ -77,15 +77,6 @@ fn database_generation(context: &RecordContext<'_>) -> Result<String, RecordErro
         .record("Chromium database generation is unknown; keep this material and establish its original generation before replay")
 }
 
-const VISIT_COLUMNS: &[&str] = &[
-    "id",
-    "url",
-    "visit_time",
-    "from_visit",
-    "transition",
-    "visit_duration",
-];
-
 pub struct VisitParser;
 
 impl StatelessParser for VisitParser {
@@ -122,23 +113,13 @@ impl StatelessParser for VisitParser {
             duration_us: (duration > 0).then_some(duration),
             extra: fields::extra_columns(
                 row,
-                VISIT_COLUMNS,
+                VISIT_TABLE.required,
                 &["_rowid", "rowid", "_url", "_title"],
             ),
         };
         Ok(vec![payload])
     }
 }
-
-const URL_COLUMNS: &[&str] = &[
-    "id",
-    "url",
-    "title",
-    "visit_count",
-    "typed_count",
-    "last_visit_time",
-    "hidden",
-];
 
 pub struct UrlParser;
 
@@ -166,7 +147,7 @@ impl StatelessParser for UrlParser {
                 Some(fields::from_webkit_us(last)?)
             },
             hidden: fields::int(row, "hidden")? != 0,
-            extra: fields::extra_columns(row, URL_COLUMNS, &["_rowid"]),
+            extra: fields::extra_columns(row, URL_TABLE.required, &["_rowid"]),
         };
         Ok(vec![payload])
     }
@@ -177,39 +158,46 @@ impl StatelessParser for UrlParser {
 const RECENT_VISIT: &str = "visit_duration = 0 OR visit_time > ?1 / 1000 + 11644473600000000";
 const RECENT_URL: &str = "last_visit_time > ?1 / 1000 + 11644473600000000";
 
-pub fn visits_driver(history: PathBuf, host: String) -> SqliteRows {
-    SqliteRows {
-        path: history,
-        host,
-        table: "visits",
-        from: Some(
-            "(SELECT visits.id AS rowid, visits.*, urls.url AS _url, urls.title AS _title FROM visits LEFT JOIN urls ON urls.id = visits.url)",
-        ),
-        required: VISIT_COLUMNS,
-        // Chromium expires history itself (`expires_after`): a visit or URL
-        // gone from the database was expired, not deleted.
-        changes: Changes::InPlaceWithExpiry {
-            mutable: RECENT_VISIT,
-            full_pass_secs: 3600,
-        },
-    }
-}
+pub const VISIT_TABLE: Table = Table {
+    name: "visits",
+    from: Some(
+        "(SELECT visits.id AS rowid, visits.*, urls.url AS _url, urls.title AS _title FROM visits LEFT JOIN urls ON urls.id = visits.url)",
+    ),
+    required: &[
+        "id",
+        "url",
+        "visit_time",
+        "from_visit",
+        "transition",
+        "visit_duration",
+    ],
+    // Chromium expires history itself (`expires_after`): a visit or URL
+    // gone from the database was expired, not deleted.
+    changes: Changes::InPlaceWithExpiry {
+        mutable: RECENT_VISIT,
+        full_pass_secs: 3600,
+    },
+};
 
-pub fn urls_driver(history: PathBuf, host: String) -> SqliteRows {
-    SqliteRows {
-        path: history,
-        host,
-        table: "urls",
-        from: None,
-        required: URL_COLUMNS,
-        // Chromium expires history itself (`expires_after`): a visit or URL
-        // gone from the database was expired, not deleted.
-        changes: Changes::InPlaceWithExpiry {
-            mutable: RECENT_URL,
-            full_pass_secs: 3600,
-        },
-    }
-}
+const URL_TABLE: Table = Table {
+    name: "urls",
+    from: None,
+    required: &[
+        "id",
+        "url",
+        "title",
+        "visit_count",
+        "typed_count",
+        "last_visit_time",
+        "hidden",
+    ],
+    // Chromium expires history itself (`expires_after`): a visit or URL
+    // gone from the database was expired, not deleted.
+    changes: Changes::InPlaceWithExpiry {
+        mutable: RECENT_URL,
+        full_pass_secs: 3600,
+    },
+};
 
 /// Every profile under a browser's user-data directory
 /// (`~/.config/google-chrome`, `~/.config/chromium`): each directory holding
@@ -282,24 +270,23 @@ pub const FORMAT: InputFormat = InputFormat {
             .collect())
     }),
     reader: Some(|_, b| {
-        let (input, host) = (b.input.clone(), b.settings.host.clone());
         // Chrome can keep an exclusive lock between transactions. Use the
         // confined snapshot reader, keeping any existing stage restrictions.
         let access = match &b.settings.inputs {
             InputAccess::Local => InputAccess::within(vec![
-                input
+                b.input
                     .parent()
                     .ok_or("History needs a profile directory")?
                     .to_owned(),
             ]),
             access => access.clone(),
         };
-        let driver = if b.source == VISITS.name {
-            visits_driver(input, host)
+        let table = if b.source == VISITS.name {
+            VISIT_TABLE
         } else {
-            urls_driver(input, host)
+            URL_TABLE
         };
-        Ok(binding::rows_with_access(driver, access))
+        Ok(b.rows_with_access(table, access))
     }),
     ..crate::sources::declare(
         "chromium",

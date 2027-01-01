@@ -22,6 +22,22 @@ const fn declare(
     }
 }
 
+/// A stored parser name fixes its SQLite table for both acquisition and replay.
+/// Never take a table name from an input path or from an unverified binding.
+#[cfg(feature = "full")]
+fn table_specs(
+    specs: &'static [SourceSpec],
+    prefix: &'static str,
+) -> impl Iterator<Item = (&'static SourceSpec, &'static str)> {
+    specs.iter().map(move |spec| {
+        let table = spec
+            .parser
+            .strip_prefix(prefix)
+            .expect("registered table parser prefix");
+        (spec, table)
+    })
+}
+
 #[cfg(feature = "full")]
 pub mod activitywatch;
 #[cfg(feature = "full")]

@@ -17,10 +17,12 @@ fn driver(root: PathBuf, part_bytes: usize) -> DirSnapshot {
     DirSnapshot {
         root,
         host: "h".into(),
-        select: |p| p.ends_with(".md"),
+        directory: Directory {
+            select: |p| p.ends_with(".md"),
+            removed_at_source: false,
+        },
         part_bytes,
         locate: None,
-        removed_at_source: false,
     }
 }
 
@@ -86,7 +88,7 @@ fn one_walk_reaches_later_parts_while_the_first_file_keeps_changing() {
     static SELECTED: AtomicUsize = AtomicUsize::new(0);
     let root = tempfile::tempdir().unwrap();
     let mut d = driver(root.path().to_owned(), 1);
-    d.select = |_| {
+    d.directory.select = |_| {
         SELECTED.fetch_add(1, Ordering::Relaxed);
         true
     };
@@ -124,7 +126,7 @@ fn excluded_subtrees_are_never_selected_and_cannot_prove_a_removal() {
     std::fs::write(owned.join("old.md"), "before exclusion").unwrap();
     std::fs::write(root.join("owned-sibling.md"), "sibling").unwrap();
     let mut d = driver(alias.clone(), 1 << 20);
-    d.removed_at_source = true;
+    d.directory.removed_at_source = true;
     let mut state = DirState::default();
     let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let cursor = final_cursor(&first);
@@ -133,7 +135,7 @@ fn excluded_subtrees_are_never_selected_and_cannot_prove_a_removal() {
     std::fs::remove_file(owned.join("old.md")).unwrap();
     std::fs::write(owned.join("deep/child.md"), "private subtree").unwrap();
     std::fs::remove_file(root.join("owned-sibling.md")).unwrap();
-    d.select = |_| panic!("selection must not see the excluded subtree");
+    d.directory.select = |_| panic!("selection must not see the excluded subtree");
     let part = d
         .poll_excluding(NOW, &cursor, &mut state, &[owned])
         .unwrap();
@@ -148,7 +150,7 @@ fn excluded_subtrees_are_never_selected_and_cannot_prove_a_removal() {
             .is_none()
     );
 
-    d.select = |_| true;
+    d.directory.select = |_| true;
     let visible = d.poll(NOW, &cursor, &mut state).unwrap();
     assert_eq!(paths(&visible), ["owned/deep/child.md", "owned/old.md"]);
     assert_eq!(visible.material.unwrap().removed, [location]);
@@ -721,7 +723,7 @@ fn an_unreadable_entry_fails_only_its_record_and_is_retried() {
     std::fs::write(dir.path().join("b.md"), "readable").unwrap();
     *REMOVED.lock().unwrap() = Some(bad.clone());
     let mut d = driver(dir.path().to_owned(), 1);
-    d.select = select;
+    d.directory.select = select;
     let mut state = DirState::default();
     let material = d
         .poll(NOW, &Value::Null, &mut state)
@@ -758,7 +760,7 @@ fn an_unreadable_entry_fails_only_its_record_and_is_retried() {
     assert!(!restored.files.contains_key(Path::new("a.md")));
     let cursor = (material.cursor_at)(material.records.last().unwrap().1).unwrap();
     std::fs::write(&bad, "readable now").unwrap();
-    d.select = |_| true;
+    d.directory.select = |_| true;
     let retried = d.poll(NOW, &cursor, &mut state).unwrap().material.unwrap();
     assert_eq!(retried.records.len(), 1);
     assert_eq!(retried.manifest.members[0].path, "a.md");
@@ -1191,7 +1193,7 @@ fn a_link_replacing_a_known_subtree_cannot_withdraw_its_members() {
     std::fs::create_dir(&subtree).unwrap();
     std::fs::write(subtree.join("old.md"), "old").unwrap();
     let mut d = driver(root.path().to_owned(), 1 << 20);
-    d.removed_at_source = true;
+    d.directory.removed_at_source = true;
     let mut state = DirState::default();
     let first = d.poll(NOW, &Value::Null, &mut state).unwrap();
     let cursor = final_cursor(&first);

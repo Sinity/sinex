@@ -69,11 +69,11 @@ fn a_message_without_id_or_date_keeps_both_unknown() {
 
 #[devkit::test]
 fn maildir_selects_message_files() {
-    let d = maildir_driver(PathBuf::from("/m"), "h".into());
-    assert!((d.select)("INBOX/cur/1.host:2,S"));
-    assert!((d.select)("new/2.host"));
-    assert!(!(d.select)("INBOX/tmp/3"));
-    assert!(!(d.select)("dovecot.index"));
+    let d = MAILDIR_FILES.at(PathBuf::from("/m"), "h".into());
+    assert!((d.directory.select)("INBOX/cur/1.host:2,S"));
+    assert!((d.directory.select)("new/2.host"));
+    assert!(!(d.directory.select)("INBOX/tmp/3"));
+    assert!(!(d.directory.select)("dovecot.index"));
 }
 
 fn parse(raw: &[u8]) -> MailMessage {
@@ -141,7 +141,7 @@ fn walked(
     sinex_source_core::drivers::dir_snapshot::DirState,
 ) {
     (
-        maildir_driver(root.to_path_buf(), "h".into()),
+        MAILDIR_FILES.at(root.to_path_buf(), "h".into()),
         sinex_source_core::drivers::dir_snapshot::DirState::default(),
     )
 }

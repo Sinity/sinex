@@ -12,10 +12,9 @@ use sinex_source_core::InputFormat;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows};
+use sinex_source_core::drivers::sqlite_rows::{Changes, Table};
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "terminal.atuin-history",
@@ -27,17 +26,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::of_class(Class::Guarded)
 };
-
-const REQUIRED: &[&str] = &[
-    "id",
-    "timestamp",
-    "duration",
-    "exit",
-    "command",
-    "cwd",
-    "session",
-    "hostname",
-];
 
 pub struct AtuinParser;
 
@@ -74,7 +62,7 @@ impl StatelessParser for AtuinParser {
         };
         let extra = super::fields::extra_columns(
             row,
-            REQUIRED,
+            TABLE.required,
             &["_rowid", "deleted_at", "author", "intent", "shell"],
         );
         let payload = CommandExecuted {
@@ -100,30 +88,35 @@ pub fn source() -> DeclaredSource<Stateless<AtuinParser>> {
     SPEC.with_parser(Stateless(AtuinParser))
 }
 
-pub fn driver(path: PathBuf, host: String) -> SqliteRows {
-    SqliteRows {
-        path,
-        host,
-        table: "history",
-        from: None,
-        required: REQUIRED,
-        // Rows still running, or started in the last day, can still change.
-        changes: Changes::InPlace {
-            mutable: "duration = -1 OR timestamp > ?1",
-            full_pass_secs: 3600,
-        },
-    }
-}
+pub const TABLE: Table = Table {
+    name: "history",
+    from: None,
+    required: &[
+        "id",
+        "timestamp",
+        "duration",
+        "exit",
+        "command",
+        "cwd",
+        "session",
+        "hostname",
+    ],
+    // Rows still running, or started in the last day, can still change.
+    changes: Changes::InPlace {
+        mutable: "duration = -1 OR timestamp > ?1",
+        full_pass_secs: 3600,
+    },
+};
 
 /// `stage --parser atuin PATH`: Atuin's history database.
 pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("data", "atuin/history.db")]),
     accepts: &[sinex_source_core::stage::Structure::SqliteTable {
-        table: "history",
-        columns: REQUIRED,
+        table: TABLE.name,
+        columns: TABLE.required,
     }],
     plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
-    reader: Some(|_, b| Ok(sinex_source_core::binding::rows(b.driver(driver)))),
+    reader: Some(|_, b| Ok(b.rows(TABLE))),
     ..crate::sources::declare("atuin", || vec![&SPEC], |_b| Ok(Box::new(source())))
 };
 

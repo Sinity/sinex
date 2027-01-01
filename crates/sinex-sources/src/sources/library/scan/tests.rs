@@ -454,7 +454,7 @@ fn shared_walk_keeps_library_selection_and_prior_copy_on_a_blocked_branch() {
         "hidden",
     )
     .unwrap();
-    let documents = crate::sources::documents::driver(dir.path().into(), "h".into());
+    let documents = crate::sources::documents::DIRECTORY.at(dir.path().into(), "h".into());
     let bundle = documents
         .poll(NOW, &Value::Null, &mut DirState::default())
         .unwrap()

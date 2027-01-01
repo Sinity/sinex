@@ -161,7 +161,7 @@ fn changed_older_bundle_bytes_use_current_tar_and_original_removal_offsets_survi
     state.remember_locations(&old, u64::MAX, material).unwrap();
     state.finish_remembering();
     let mut d = driver(dir.path().to_owned(), 4096);
-    d.removed_at_source = true;
+    d.directory.removed_at_source = true;
     let next = d.poll(NOW, &cursor(material, 11), &mut state).unwrap();
     let next = next.material.unwrap();
     assert_eq!(
@@ -293,7 +293,7 @@ fn older_metadata_fills_only_saved_file_locations_within_its_admitted_prefix() {
     let older_manifest = older_bundle(&[("a.md", b"alpha", -17), ("b.md", b"beta", -18)]);
     let memory = bundle_memory(&[("a.md", b"alpha", -17), ("b.md", b"beta", -18)], 6);
     let mut d = driver(dir.path().to_owned(), 4096);
-    d.removed_at_source = true;
+    d.directory.removed_at_source = true;
     let crate::Reading::Polled(mut reader) = crate::binding::walked(d) else {
         panic!("walked reader")
     };

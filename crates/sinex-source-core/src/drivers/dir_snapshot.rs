@@ -63,16 +63,34 @@ pub(crate) use format::{decode as decode_record, is_directory, validate as valid
 
 type Locate = fn(&[u8]) -> Option<&'static str>;
 
-pub struct DirSnapshot {
-    pub root: PathBuf,
-    pub host: String,
+/// Source-owned selection and removal policy, also used to restore prior walks.
+#[derive(Clone, Copy)]
+pub struct Directory {
     /// Which files to read, by display path relative to the root.
     pub select: fn(&str) -> bool,
-    /// Bytes per material; a walk that reaches it continues on the next poll.
-    pub part_bytes: usize,
     /// Whether a removed file's last reading is recorded as removed at the
     /// source, for parsers that cannot read the removal from its marker.
     pub removed_at_source: bool,
+}
+
+impl Directory {
+    pub fn at(self, root: PathBuf, host: String) -> DirSnapshot {
+        DirSnapshot {
+            root,
+            host,
+            directory: self,
+            part_bytes: 64 << 20,
+            locate: None,
+        }
+    }
+}
+
+pub struct DirSnapshot {
+    pub root: PathBuf,
+    pub host: String,
+    pub directory: Directory,
+    /// Bytes per material; a walk that reaches it continues on the next poll.
+    pub part_bytes: usize,
     /// A media type records a file by hash and facts, with no stored file bytes.
     /// The classifier receives at most its first 4,096 bytes.
     pub locate: Option<Locate>,
@@ -287,7 +305,7 @@ impl DirSnapshot {
                         &self.root,
                         &self.root,
                         &mut |path| excluded.iter().any(|prefix| path.starts_with(prefix)),
-                        &|path| (self.select)(&paths::display(path)),
+                        &|path| (self.directory.select)(&paths::display(path)),
                         &mut |path, result| {
                             let facts = result
                                 .map(|metadata| (metadata.len(), tar::change_time(&metadata)));
@@ -463,7 +481,7 @@ impl DirSnapshot {
             paths::add_path_bytes(members.last_mut().expect("member added"), relative);
             length = tar::position(&mut bundle)?;
             records.push((offset, end));
-            if self.removed_at_source {
+            if self.directory.removed_at_source {
                 changes.locations.insert(
                     relative.clone(),
                     RecordLocation {

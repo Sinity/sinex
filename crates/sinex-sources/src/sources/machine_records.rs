@@ -25,10 +25,10 @@ use sinex_source_core::InputFormat;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
+use sinex_source_core::drivers::dir_snapshot::Directory;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Binding, Settings, Stateless, StatelessParser};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const fn line_spec(
     name: &'static str,
@@ -487,16 +487,10 @@ fn plan(input: &Path, settings: &Settings) -> Result<Vec<Binding>, String> {
     Ok(bindings)
 }
 
-pub fn experiment_driver(root: PathBuf, host: String) -> DirSnapshot {
-    DirSnapshot {
-        root,
-        host,
-        locate: None,
-        removed_at_source: false,
-        select: experiment_file,
-        part_bytes: 64 << 20,
-    }
-}
+const EXPERIMENT_DIR: Directory = Directory {
+    removed_at_source: false,
+    select: experiment_file,
+};
 
 /// `stage --parser machine-records PATH`: the machine root's record files and
 /// experiment runs, one binding each.
@@ -509,10 +503,7 @@ pub const FORMAT: InputFormat = InputFormat {
     reader: Some(|_, b| {
         let spec = spec_of(&b.parser)?;
         Ok(if spec.parser == EXPERIMENTS.parser {
-            sinex_source_core::binding::walked(experiment_driver(
-                b.input.clone(),
-                b.settings.host.clone(),
-            ))
+            sinex_source_core::binding::walked(b.directory(EXPERIMENT_DIR))
         } else {
             spec.framer.append_reader(b)
         })

@@ -27,10 +27,10 @@ use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::binding::{Binding, Settings};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::sqlite_rows::{Changes, DatabaseInput, SqliteRows};
+use sinex_source_core::drivers::sqlite_rows::{Changes, DatabaseInput, Table};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 sinex_model::payload_enum! {
     #[derive(Clone, Debug, PartialEq)]
@@ -79,12 +79,13 @@ const fn spec(parser: &'static str, event_types: &'static [&'static str]) -> Sou
     }
 }
 
-/// The table a parser name reads.
-fn table_of(parser: &str) -> Result<&'static str, String> {
-    SPECS
-        .iter()
-        .find(|s| s.parser == parser)
-        .and_then(|s| s.parser.strip_prefix("machine-telemetry:"))
+fn declared_tables() -> impl Iterator<Item = (&'static SourceSpec, &'static str)> {
+    super::table_specs(&SPECS, "machine-telemetry:")
+}
+
+fn table_of(parser: &str) -> Result<(&'static SourceSpec, &'static str), String> {
+    declared_tables()
+        .find(|(spec, _)| spec.parser == parser)
         .ok_or_else(|| format!("{parser}: not a machine telemetry table"))
 }
 
@@ -193,11 +194,9 @@ fn values(columns: Map<String, Value>) -> Map<String, Value> {
         .collect()
 }
 
-pub fn driver(path: PathBuf, host: String, table: &'static str) -> SqliteRows {
-    SqliteRows {
-        path,
-        host,
-        table,
+fn rows(table: &'static str) -> Table {
+    Table {
+        name: table,
         from: None,
         required: match table {
             "kill_event" => &["id", "killer", "raw_line"],
@@ -222,8 +221,7 @@ fn plan(
         let database = DatabaseInput::open(&file, &settings.inputs)
             .map_err(|error| format!("{}: {error}", file.display()))?;
         let present = tables(&database.path);
-        for spec in &SPECS {
-            let table = table_of(spec.parser)?;
+        for (spec, table) in declared_tables() {
             if present
                 .as_ref()
                 .is_none_or(|tables| tables.iter().any(|t| t == table))
@@ -260,23 +258,15 @@ pub const FORMAT: InputFormat = InputFormat {
     ]),
     plan: Some(plan),
     reader: Some(|_, b| {
-        Ok(sinex_source_core::binding::rows(driver(
-            b.input.clone(),
-            b.settings.host.clone(),
-            table_of(&b.parser)?,
-        )))
+        let (_, table) = table_of(&b.parser)?;
+        Ok(b.rows(rows(table)))
     }),
     ..crate::sources::declare(
         "machine-telemetry",
         || SPECS.iter().collect(),
         |b| {
-            let table = table_of(&b.parser)?;
-            let spec = SPECS
-                .iter()
-                .find(|s| s.parser.strip_prefix("machine-telemetry:") == Some(table))
-                .ok_or_else(|| format!("{table}: not a machine telemetry table"))?
-                .clone();
-            Ok(spec.boxed(Stateless(TelemetryParser { table })))
+            let (spec, table) = table_of(&b.parser)?;
+            Ok(spec.clone().boxed(Stateless(TelemetryParser { table })))
         },
     )
 };

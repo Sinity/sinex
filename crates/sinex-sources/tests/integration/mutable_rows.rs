@@ -62,7 +62,7 @@ fn a_growing_activitywatch_span_is_read_to_its_final_end() {
          INSERT INTO events VALUES (1, 1, {start}, {start}, '{{\"status\":\"afk\"}}');"
     ))
     .unwrap();
-    let d = sinex_sources::sources::activitywatch::driver(path, "h".into());
+    let d = sinex_sources::sources::activitywatch::TABLE.at(path, "h".into());
     let (mut cursor, mut state) = (Value::Null, RowState::default());
     let mut afk_ends = Vec::new();
     let mut take = |rows: Vec<Value>| {
@@ -126,7 +126,7 @@ fn a_visit_duration_written_later_is_read() {
          INSERT INTO visits VALUES (1, 1, {at}, 0, 805306368, 0, 0, 0);"
     ))
     .unwrap();
-    let d = sinex_sources::sources::chromium::visits_driver(path, "h".into());
+    let d = sinex_sources::sources::chromium::VISIT_TABLE.at(path, "h".into());
     let (mut cursor, mut state) = (Value::Null, RowState::default());
     let first = poll_rows(&d, &mut cursor, &mut state);
     assert_eq!(first[0]["visit_duration"], json!(0));

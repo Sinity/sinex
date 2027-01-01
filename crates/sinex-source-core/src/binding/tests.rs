@@ -71,10 +71,12 @@ fn removal_readers_require_original_locations_before_finishing_restore() {
     let driver = |removed_at_source| DirSnapshot {
         root: directory.path().to_owned(),
         host: "fixture".into(),
-        select: |_| true,
+        directory: Directory {
+            select: |_| true,
+            removed_at_source,
+        },
         part_bytes: 4096,
         locate: None,
-        removed_at_source,
     };
     let facts = driver(false)
         .poll(

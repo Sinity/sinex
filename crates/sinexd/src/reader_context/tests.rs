@@ -25,7 +25,7 @@ async fn directory_resumes_from_admitted_cursor_with_original_bytes(db: devkit::
     .unwrap();
     let sink = Sink(ctx.blobs.clone());
     let source = notes::source();
-    let mut reader = binding::walked(notes::driver(root.clone(), "synthetic".into()))
+    let mut reader = binding::walked(notes::DIRECTORY.at(root.clone(), "synthetic".into()))
         .into_polled()
         .unwrap();
     let acquired = reader

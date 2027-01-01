@@ -18,11 +18,10 @@ use sinex_source_core::InputFormat;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
-use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
+use sinex_source_core::drivers::dir_snapshot::Directory;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "terminal.kitty-scrollback",
@@ -289,22 +288,16 @@ pub fn select(path: &str) -> bool {
     path.ends_with(".ansi") || path.ends_with(".meta.json")
 }
 
-pub fn driver(root: PathBuf, host: String) -> DirSnapshot {
-    DirSnapshot {
-        root,
-        host,
-        locate: None,
-        removed_at_source: false,
-        select,
-        part_bytes: 64 << 20,
-    }
-}
+const DIRECTORY: Directory = Directory {
+    removed_at_source: false,
+    select,
+};
 
 /// `stage --parser kitty-scrollback DIR`: the lake's scrollback snapshots in DIR.
 pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("capture", "kitty-scrollback")]),
     plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
-    reader: Some(|_, b| Ok(sinex_source_core::binding::walked(b.driver(driver)))),
+    reader: Some(|_, b| Ok(sinex_source_core::binding::walked(b.directory(DIRECTORY)))),
     ..crate::sources::declare(
         "kitty-scrollback",
         || vec![&SPEC],

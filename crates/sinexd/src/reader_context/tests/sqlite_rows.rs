@@ -35,7 +35,9 @@ async fn sqlite_rows_keep_failed_and_partial_snapshots_until_writer_commits(
     .unwrap();
     let sink = Sink(ctx.blobs.clone());
     let source = atuin::source();
-    let mut reader = binding::rows(atuin::driver(path, "synthetic".into()))
+    let binding = binding::Binding::of(&atuin::SPEC, &path, binding::Settings::new("synthetic"));
+    let mut reader = (atuin::FORMAT.reader.unwrap())(sinex_model::Timestamp::now, &binding)
+        .unwrap()
         .into_polled()
         .unwrap();
     let acquired = reader
