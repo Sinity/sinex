@@ -116,7 +116,7 @@ impl Library<'_> {
         }
         let n = records.len();
         let binding = format!("library.request:{actor}@{}", self.host);
-        let mut acquired = library_source::request_material(
+        let mut acquired = library_source::REQUEST.material(
             &records,
             library_source::RequestWriter {
                 author: actor,
@@ -138,7 +138,7 @@ impl Library<'_> {
         // Boxed: the request future is the bulk of every library write, and
         // inline it gave each caller's debug-build poll frame a ~15 KiB slot
         // per await site, enough to overflow a 2 MiB thread stack.
-        let source = std::sync::Arc::new(library_source::request_source());
+        let source = std::sync::Arc::new(library_source::REQUEST.source());
         let planned = stored.planned.is_some();
         let admission = match stored.planned {
             Some(receipt) => {

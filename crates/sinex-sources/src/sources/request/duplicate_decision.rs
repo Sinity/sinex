@@ -1,0 +1,97 @@
+//! Duplicate decisions (`same`, `distinct`, `withdraw-decision`) kept as
+//! JSON-line request materials. The server supplies the author, channel and
+//! time from the request's manifest; a line cannot claim another author.
+use serde_json::{Map, Value, json};
+use sinex_model::{Class, InputRef, Timestamp, event_types::duplicate::Duplicate, json::JsonExt};
+use sinex_source_core::{RecordContext, RecordError, RecordResult, SourceSpec, drivers::Acquired};
+
+use super::Request;
+
+pub const REQUEST: Request<Duplicate> = Request {
+    decode,
+    spec: SourceSpec {
+        name: "duplicate.request",
+        purpose: "decisions on whether two records are one occurrence",
+        parser: "duplicate-request",
+        event_types: &["curation.duplicate"],
+        ..super::spec(Class::Guarded)
+    },
+};
+
+fn decode(
+    record: &Map<String, Value>,
+    context: &RecordContext<'_>,
+) -> Result<Vec<Duplicate>, RecordError> {
+    let detail = |name: &str| {
+        context
+            .manifest
+            .details
+            .str(name)
+            .filter(|s| !s.trim().is_empty())
+            .record_with(|| format!("decision manifest has no {name}"))
+    };
+    let actor = detail("actor")?;
+    let via = detail("via")?;
+    let written_ns = detail("written_at_ns")?
+        .parse::<i128>()
+        .record("decision manifest has no time")?;
+    let mut object = record.clone();
+    object.insert("author".into(), json!(actor));
+    object.insert("via".into(), json!(via));
+    object.insert(
+        "at".into(),
+        json!(i64::try_from(written_ns / 1_000_000).unwrap_or(i64::MAX)),
+    );
+    let decision: Duplicate =
+        serde_json::from_value(Value::Object(object)).record("invalid record")?;
+    if decision.pair.len() != 2 || decision.pair[0] >= decision.pair[1] {
+        return Err(RecordError::new(
+            "a duplicate decision names two different records, sorted",
+        ));
+    }
+    decision.header().record("invalid record")?;
+    if decision.decision.is_none() && decision.withdraws.is_empty() {
+        return Err(RecordError::new(
+            "a record without a decision must withdraw one",
+        ));
+    }
+    Ok(vec![decision])
+}
+
+impl Request<Duplicate> {
+    /// Keep a decision's request bytes with the author, channel and time Sinex
+    /// records. `author`, `via` and `at` in `decision` are replaced by the
+    /// manifest's.
+    pub fn material(
+        &self,
+        decision: &Duplicate,
+        actor: &str,
+        via: &str,
+        host: &str,
+        at: Timestamp,
+    ) -> Acquired {
+        let mut line = serde_json::to_value(decision).expect("decisions serialize");
+        if let Some(object) = line.as_object_mut() {
+            object.remove("author");
+            object.remove("via");
+            object.remove("at");
+        }
+        let mut manifest = super::authored("duplicate", self.spec.parser, actor, host, at);
+        manifest["via"] = json!(via);
+        super::material(
+            InputRef {
+                kind: "duplicate".into(),
+                locator: "decisions".into(),
+                host: host.into(),
+            },
+            at,
+            manifest,
+            [line],
+        )
+    }
+}
+
+input_format! { pub FORMAT = "duplicate" { request: REQUEST } }
+
+#[cfg(test)]
+mod tests;

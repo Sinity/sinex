@@ -140,14 +140,18 @@ impl Api {
         step: (sinex_model::OperationId, usize),
     ) -> Result<Value> {
         let writer = self.writer.as_ref().ok_or_else(Error::no_writer)?;
-        let acquired =
-            sinex_sources::sources::query::request_material(record, caller.actor, &self.host, now);
+        let acquired = sinex_sources::sources::request::query::REQUEST.material(
+            record,
+            caller.actor,
+            &self.host,
+            now,
+        );
         let material = acquired
             .material
             .as_ref()
             .map(|material| material.id)
             .ok_or_else(|| Error::internal("query acquisition has no material"))?;
-        let source = Arc::new(sinex_sources::sources::query::request_source());
+        let source = Arc::new(sinex_sources::sources::request::query::REQUEST.source());
         let binding = format!("query.request:{}@{}", caller.actor, self.host);
         let (operation, index) = step;
         let done = crate::submit::request(

@@ -92,7 +92,6 @@ fn with(mut manifest: Value, fields: Value) -> Value {
 #[cfg(feature = "full")]
 #[devkit::test]
 fn query_forecast_and_analysis_requests_name_their_author_and_time() {
-    use crate::sources::{analysis, forecast, query};
     use sinex_model::event_types::analysis::AnalysisRequest;
     use sinex_model::event_types::forecast::{ForecastRecord, Resolved};
     use sinex_model::event_types::query::{Mark, QueryRecord};
@@ -111,7 +110,7 @@ fn query_forecast_and_analysis_requests_name_their_author_and_time() {
         focus_record: None,
     };
     check(
-        query::request_material(QueryRecord::Mark(mark), "agent", "h", at()),
+        query::REQUEST.material(QueryRecord::Mark(mark), "agent", "h", at()),
         ["query", "requests", "h"],
         concat!(
             r#"{"record":"mark","host":"m","at":"2026-09-14T08:00:00.123456789Z","#,
@@ -131,7 +130,7 @@ fn query_forecast_and_analysis_requests_name_their_author_and_time() {
         at: at(),
     };
     check(
-        forecast::request_material(ForecastRecord::Resolved(resolved), "agent", "h", at()),
+        forecast::REQUEST.material(ForecastRecord::Resolved(resolved), "agent", "h", at()),
         ["forecast", "requests", "h"],
         concat!(
             r#"{"record":"resolved","forecast":"f","outcome":null,"outcome_at":null,"#,
@@ -159,7 +158,7 @@ fn query_forecast_and_analysis_requests_name_their_author_and_time() {
         requested_at: at(),
     };
     check(
-        analysis::request_material(asked, "agent", "h", at()),
+        analysis::REQUEST.material(asked, "agent", "h", at()),
         ["analysis", "requests", "h"],
         concat!(
             r#"{"request":"r","operation":"panel","recipe":null,"from":"a","to":"b","#,
@@ -176,7 +175,7 @@ fn query_forecast_and_analysis_requests_name_their_author_and_time() {
 #[cfg(feature = "full")]
 #[devkit::test]
 fn duplicate_library_and_signal_requests_also_name_their_channel() {
-    use crate::sources::{duplicate_decision, library, signals};
+    use crate::sources::library;
     use sinex_model::event_types::duplicate::Duplicate;
     use sinex_model::event_types::library::{LibraryRecord, Target, View};
 
@@ -195,7 +194,7 @@ fn duplicate_library_and_signal_requests_also_name_their_channel() {
         family: None,
         family_key: None,
     };
-    let acquired = duplicate_decision::request_material(&decision, "agent", "mcp", "h", at());
+    let acquired = duplicate_decision::REQUEST.material(&decision, "agent", "mcp", "h", at());
     let bytes = &acquired.material.as_ref().unwrap().bytes;
     assert_eq!(
         serde_json::from_slice::<Value>(bytes).unwrap(),
@@ -232,7 +231,7 @@ fn duplicate_library_and_signal_requests_also_name_their_channel() {
         via: "mcp",
     };
     check(
-        library::request_material(&[view("one"), view("two")], writer, "h", "curate", at()),
+        library::REQUEST.material(&[view("one"), view("two")], writer, "h", "curate", at()),
         ["operator", "library", "h"],
         concat!(
             r#"{"record":"view","view":"one","target":{"item":"i","revision":null,"rendition":null,"part":null},"player":"p","#,
@@ -250,7 +249,7 @@ fn duplicate_library_and_signal_requests_also_name_their_channel() {
 
     // Signals keep their times in the records, not in the manifest.
     check(
-        signals::material(&[], "agent", "mcp", "h", at()),
+        signals::REQUEST.material(&[], "agent", "mcp", "h", at()),
         ["signal", "host", "h"],
         "",
         json!({
@@ -281,7 +280,7 @@ fn a_source_observation_is_read_at_the_end_of_its_attempt() {
         failures: 0,
     };
     check(
-        crate::sources::coverage::observation_material(observation),
+        crate::sources::request::coverage::REQUEST.material(observation),
         ["source-observation", "b", "h"],
         concat!(
             r#"{"observed_source":"terminal.synthetic","binding":"b","host":"h","#,

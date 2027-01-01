@@ -1,5 +1,12 @@
 //! Every source, one module per family, registered in one list.
 macro_rules! input_format {
+    ($vis:vis $name:ident = $format:literal { request: $request:expr }) => {
+        input_format! { $vis $name = $format {
+            specs: [$request.spec], source: |_| Ok(Box::new($request.source())),
+            discovery: ::sinex_source_core::discovery::DiscoverySpec::DEFAULT,
+            plan: none, reader: none,
+        } }
+    };
     ($(#[$attr:meta])* $vis:vis $name:ident = $format:literal {
         specs: [$first:expr $(, $spec:expr)* $(,)?], parser: |$b:ident| $parser:expr,
         $($fields:tt)*
@@ -96,8 +103,6 @@ pub(crate) use input_format;
 #[cfg(feature = "full")]
 pub mod activitywatch;
 #[cfg(feature = "full")]
-pub mod analysis;
-#[cfg(feature = "full")]
 pub mod arbtt;
 #[cfg(feature = "full")]
 pub mod asciinema;
@@ -113,16 +118,11 @@ pub mod chromium;
 /// The Wayland clipboard and primary selection.
 pub mod clipboard;
 #[cfg(feature = "full")]
-pub mod coverage;
-#[cfg(feature = "full")]
 pub mod documents;
-pub mod duplicate_decision;
 pub(crate) mod fields;
 pub mod file_watch;
 #[cfg(feature = "full")]
 pub mod fish;
-#[cfg(feature = "full")]
-pub mod forecast;
 #[cfg(feature = "full")]
 pub mod gmail;
 #[cfg(feature = "full")]
@@ -162,8 +162,6 @@ pub mod outlook;
 #[cfg(feature = "full")]
 pub mod page_crawl;
 #[cfg(feature = "full")]
-pub mod query;
-#[cfg(feature = "full")]
 pub mod raindrop;
 #[cfg(feature = "full")]
 pub mod reddit;
@@ -171,7 +169,7 @@ pub mod reddit;
 #[cfg(feature = "full")]
 pub mod repository;
 /// The material of a request Sinex writes itself.
-mod request;
+pub mod request;
 #[cfg(feature = "full")]
 pub mod samsung_cloud;
 #[cfg(feature = "full")]
@@ -183,8 +181,6 @@ pub mod session_socket;
 /// Numbering shell history records, shared by zsh, bash and fish.
 #[cfg(feature = "full")]
 pub(crate) mod shell_history;
-#[cfg(feature = "full")]
-pub mod signals;
 /// The Sinnix capture lake's lanes.
 #[cfg(feature = "full")]
 pub mod sinnix_lake;
@@ -333,12 +329,12 @@ pub fn formats() -> &'static [&'static InputFormat] {
         &session_socket::FORMAT,
         &media_capture::FORMAT,
         &library::FORMAT,
-        &coverage::FORMAT,
-        &forecast::FORMAT,
-        &duplicate_decision::FORMAT,
-        &query::FORMAT,
-        &analysis::FORMAT,
-        &signals::FORMAT,
+        &request::coverage::FORMAT,
+        &request::forecast::FORMAT,
+        &request::duplicate_decision::FORMAT,
+        &request::query::FORMAT,
+        &request::analysis::FORMAT,
+        &request::signals::FORMAT,
         &page_crawl::FORMAT,
         &telemetry::FORMAT,
     ];

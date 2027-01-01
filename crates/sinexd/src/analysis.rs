@@ -6,7 +6,7 @@ use sinex_model::span::Span;
 use sinex_model::time_settings::TimeSettings;
 
 mod access;
-use sinex_sources::sources::analysis as request;
+use sinex_sources::sources::request::analysis as request;
 mod brief;
 mod panel;
 mod recipes;

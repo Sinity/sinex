@@ -247,7 +247,7 @@ impl Api {
             .as_ref()
             .ok_or_else(|| Error::bad_request("forecast writes require sinexd run"))?;
         let binding = format!("forecast.request:{}@{}", caller.actor, self.host);
-        let acquired = sinex_sources::sources::forecast::request_material(
+        let acquired = sinex_sources::sources::request::forecast::REQUEST.material(
             record,
             caller.actor,
             &self.host,
@@ -272,7 +272,7 @@ impl Api {
             &mut conn,
             writer,
             &self.blobs,
-            std::sync::Arc::new(sinex_sources::sources::forecast::request_source()),
+            std::sync::Arc::new(sinex_sources::sources::request::forecast::REQUEST.source()),
             &binding,
             &self.host,
             acquired,

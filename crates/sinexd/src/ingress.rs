@@ -1076,7 +1076,12 @@ fn built_in_source(frame: Option<&Ingress>) -> Option<&sinex_model::SourceRef> {
 }
 fn frame_source(frame: Option<&Ingress>) -> Option<String> {
     if matches!(frame, Some(Ingress::Signals { .. })) {
-        return Some(sinex_sources::sources::signals::SPEC.name.into());
+        return Some(
+            sinex_sources::sources::request::signals::REQUEST
+                .spec
+                .name
+                .into(),
+        );
     }
     built_in_source(frame).map(|source| source.name.clone())
 }

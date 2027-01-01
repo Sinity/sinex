@@ -1377,7 +1377,7 @@ async fn a_planned_write_curates_once_and_refuses_a_competing_tag(db: devkit::pg
         let [record] = planned.records.as_slice() else {
             panic!("one tag definition")
         };
-        let acquired = library::request_material(
+        let acquired = library::REQUEST.material(
             &[LibraryRecord::Curation(record.clone())],
             RequestWriter {
                 author: &record.author,
@@ -1395,8 +1395,8 @@ async fn a_planned_write_curates_once_and_refuses_a_competing_tag(db: devkit::pg
         };
         material.input = acquired.input;
         material.manifest = captured.manifest;
-        material.parser = library::REQUEST.parser.into();
-        material.parser_version = library::REQUEST.parser_version;
+        material.parser = library::REQUEST.spec.parser.into();
+        material.parser_version = library::REQUEST.spec.parser_version;
         assert_eq!(h.send("curator", &frame).await.refusal(), None);
         writes.push(Ingress::Write {
             frame: id.into(),

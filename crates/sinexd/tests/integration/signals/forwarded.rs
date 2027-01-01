@@ -213,7 +213,9 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
     );
     assert_eq!(
         u32::try_from(parser_version).unwrap(),
-        sinex_sources::sources::signals::SPEC.parser_version
+        sinex_sources::sources::request::signals::REQUEST
+            .spec
+            .parser_version
     );
 
     let second = submit(

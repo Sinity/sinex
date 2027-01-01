@@ -340,7 +340,7 @@ fn requests_take_author_and_time_from_the_manifest() {
         slots: vec![],
     };
     let written = Timestamp::from_unix_secs(1_000).unwrap();
-    let a = request_material(
+    let a = REQUEST.material(
         &[LibraryRecord::Curation(tag)],
         OPERATOR,
         "h",
@@ -349,7 +349,7 @@ fn requests_take_author_and_time_from_the_manifest() {
     );
     let m = a.material.as_ref().unwrap();
     let out = drain(
-        &sinex_source_core::Stateless(RequestParser),
+        &sinex_source_core::Stateless(REQUEST),
         DrainInput {
             source: "library.request",
             class: Class::Open,
@@ -401,13 +401,13 @@ fn request_citations_keep_payload_identity_and_refuse_invalid_facts() {
         by: String::new(),
         at: Timestamp::from_unix_secs(1).unwrap(),
     });
-    let acquired = request_material(&[record], OPERATOR, "h", "preview", Timestamp::now());
+    let acquired = REQUEST.material(&[record], OPERATOR, "h", "preview", Timestamp::now());
     let material = acquired.material.unwrap();
     let outcomes = |manifest: &sinex_model::Manifest| {
         drain(
-            &sinex_source_core::Stateless(RequestParser),
+            &sinex_source_core::Stateless(REQUEST),
             DrainInput {
-                source: REQUEST.name,
+                source: REQUEST.spec.name,
                 class: Class::Open,
                 material: material.id,
                 bytes: material.bytes.as_slice().into(),

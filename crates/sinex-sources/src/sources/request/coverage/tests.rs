@@ -22,12 +22,12 @@ fn observation() -> SourceCoverage {
 }
 
 fn parse(observation: SourceCoverage) -> Vec<sinex_source_core::DrainOutput> {
-    let material = observation_material(observation).material.unwrap();
+    let material = REQUEST.material(observation).material.unwrap();
     drain(
-        &Stateless(ObservationParser),
+        &sinex_source_core::Stateless(REQUEST),
         DrainInput {
-            source: OBSERVATION.name,
-            class: OBSERVATION.class,
+            source: REQUEST.spec.name,
+            class: REQUEST.spec.class,
             material: material.id,
             bytes: material.bytes.as_slice().into(),
             records: &material.records,

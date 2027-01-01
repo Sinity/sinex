@@ -624,6 +624,31 @@ async fn command_families_share_answers_and_refusals_across_cli_and_mcp() {
 }
 
 #[devkit::test]
+async fn authenticated_save_shares_a_receipt_between_native_and_mcp_clients() {
+    let world = World::start().await;
+    let request = json!({"operation":"rows","request_id":"shared-save","arguments":{"selection":"events","steps":[{"verb":"save","name":"shared"}]},"deadline":null});
+    let native = world.daemon.line(OPERATOR, request.clone());
+    let mcp = world.mcp(OPERATOR, &[("sinex_write", request.clone())]);
+    assert_eq!(native["outcome"], "ok", "{native}");
+    assert_eq!(mcp[0]["outcome"], "ok", "{}", mcp[0]);
+    let receipt = &native["value"]["steps"][0]["outcome"]["reply"]["reply"];
+    assert!(receipt["material"].is_string(), "{native}");
+    assert_eq!(
+        receipt,
+        &mcp[0]["value"]["steps"][0]["outcome"]["reply"]["reply"]
+    );
+    let mut spoofed = request;
+    spoofed["request_id"] = json!("spoofed-save");
+    spoofed["arguments"]["steps"][0]["by"] = json!("someone-else");
+    let refused = world.daemon.line(OPERATOR, spoofed);
+    assert_eq!(refused["outcome"], "error", "{refused}");
+    let saved = world.line(OPERATOR, &["events where event_type = query.saved", "read"]);
+    assert_eq!(saved["value"]["population"]["total"], 1, "{saved}");
+    assert_eq!(rows(&saved)[0]["id"], receipt["event"]);
+    assert_eq!(rows(&saved)[0]["payload"]["by"], "operator", "{saved}");
+}
+
+#[devkit::test]
 async fn mcp_retry_without_request_id_writes_once() {
     let world = World::start().await;
     let save = json!({"arguments":{"selection":"events","steps":[{"verb":"save","name":"synthetic-retry"}]},"deadline":null});

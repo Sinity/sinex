@@ -85,6 +85,10 @@ Each source has one declaration in Rust, with its parser and event kinds beside 
 - **Per-field use is declared, never elided.** Each kind's declaration records which fields are copied into the payload and which are read on demand from the raw bytes ([materials](materials.md)). A field read by reference is still captured.
 - **Parsers are pure.** A driver gets bytes from an input; a parser reads framed records and opens no files, sockets or clocks. Anything specific to one provider lives with its source, never in admission, storage or the daemon.
 
+### Authored requests
+
+A typed `Request<P>` pairs the source declaration with the decoder used for initial admission and replay. The daemon supplies the authenticated actor, channel when the operation has one, and writing time through the material manifest. A marked moment can predate the act of writing it. The original request bytes remain citable even when the decoder replaces a supplied author with the authenticated actor. Library citations, source observations and forwarded signal frames retain their own validation and framing.
+
 ### External formats
 
 A source reads data as an external service or program produces it: the vendor's export, the program's database, the protocol's bytes. A format the operator once invented to hold data in the meantime is not a source format; exceptions exist but are the exception. Sinex therefore never ingests a stand-in tool's database, CSVs or merged products, temporary capture envelopes as a permanent format, merged sleep, hand-filtered piles, title classifications or merged web-history ledgers; their purposes are served by derivations over the primary inputs.

@@ -1,5 +1,7 @@
 use super::*;
+use serde_json::json;
 use sinex_model::RecordOutcome;
+use sinex_model::Timestamp;
 use sinex_model::event_types::query::{Mark, Saved};
 use sinex_source_core::drivers::NewMaterial;
 use sinex_source_core::{DrainInput, Limits, drain};
@@ -21,14 +23,14 @@ fn query_requests_keep_bytes_and_use_manifest_authorship_without_changing_the_ma
         by: "spoofed".into(),
         written_at: marked,
     });
-    let acquired = request_material(record, "operator", "synthetic", at);
+    let acquired = REQUEST.material(record, "operator", "synthetic", at);
     let material = acquired.material.unwrap();
     assert!(String::from_utf8_lossy(&material.bytes).contains("spoofed"));
     let result = drain(
-        &Stateless(RequestParser),
+        &sinex_source_core::Stateless(REQUEST),
         DrainInput {
-            source: REQUEST.name,
-            class: REQUEST.class,
+            source: REQUEST.spec.name,
+            class: REQUEST.spec.class,
             material: material.id,
             bytes: material.bytes.as_slice().into(),
             records: &material.records,
@@ -65,19 +67,20 @@ fn saved_query_records_parse_without_reading_referenced_definitions() {
         by: "operator".into(),
         written_at: Timestamp::from_unix_secs(100).unwrap(),
     });
-    let material = request_material(
-        record,
-        "operator",
-        "synthetic",
-        Timestamp::from_unix_secs(100).unwrap(),
-    )
-    .material
-    .unwrap();
+    let material = REQUEST
+        .material(
+            record,
+            "operator",
+            "synthetic",
+            Timestamp::from_unix_secs(100).unwrap(),
+        )
+        .material
+        .unwrap();
     let result = drain(
-        &Stateless(RequestParser),
+        &sinex_source_core::Stateless(REQUEST),
         DrainInput {
-            source: REQUEST.name,
-            class: REQUEST.class,
+            source: REQUEST.spec.name,
+            class: REQUEST.spec.class,
             material: material.id,
             bytes: material.bytes.as_slice().into(),
             records: &material.records,
@@ -111,15 +114,16 @@ fn saved_query_records_carry_their_parsed_template() {
         by: "spoofed".into(),
         written_at: Timestamp::from_unix_secs(1).unwrap(),
     });
-    let mut material = request_material(record, "operator", "synthetic", at)
+    let mut material = REQUEST
+        .material(record, "operator", "synthetic", at)
         .material
         .unwrap();
     let read = |material: &NewMaterial| {
         drain(
-            &Stateless(RequestParser),
+            &sinex_source_core::Stateless(REQUEST),
             DrainInput {
-                source: REQUEST.name,
-                class: REQUEST.class,
+                source: REQUEST.spec.name,
+                class: REQUEST.spec.class,
                 material: material.id,
                 bytes: material.bytes.as_slice().into(),
                 records: &material.records,
@@ -168,4 +172,45 @@ fn saved_query_records_carry_their_parsed_template() {
         &read(&material)[0].outcomes[0],
         RecordOutcome::Failure { .. }
     ));
+}
+
+/// Bytes and manifest from the version-three constructor. Replay must not
+/// need to run the current constructor or consult a caller's present identity.
+#[devkit::test]
+fn stored_query_mark_replays_with_original_authorship() {
+    let bytes = br#"{"record":"mark","host":"m","at":"2026-09-14T08:00:00.123456789Z","text":"note","cwd":null,"command":null,"app":null,"title":null,"by":"x","written_at":"2026-09-14T08:00:00.123456789Z"}
+"#;
+    let manifest = sinex_model::Manifest::from_json(json!({
+        "path": "query", "host": "synthetic", "actor": "operator",
+        "written_at_ns": "1789372801123456789", "read_at_ns": 1789372801123456789i64,
+        "media_type": "application/x-sinex-query-request"
+    }));
+    let material = sinex_model::MaterialId::new();
+    let source = REQUEST.source();
+    let result = drain(
+        &source.parser,
+        DrainInput {
+            source: source.spec.name,
+            class: source.spec.class,
+            material,
+            bytes: bytes.as_slice().into(),
+            records: &[(0, bytes.len())],
+            carry: Value::Null,
+            reading_order: &|_| sinex_model::ReadingOrder(1789372801123456789),
+            limits: Limits::default(),
+            manifest: &manifest,
+        },
+    )
+    .unwrap();
+    let RecordOutcome::Events { events, .. } = &result[0].outcomes[0] else {
+        panic!("stored mark was refused")
+    };
+    let mark: Mark = events[0].payload_as().unwrap();
+    assert_eq!(
+        (mark.by.as_str(), mark.host.as_str(), mark.text.as_deref()),
+        ("operator", "synthetic", Some("note"))
+    );
+    assert_eq!(mark.at.unix_ns(), 1789372800123456789);
+    assert_eq!(mark.written_at.unix_ns(), 1789372801123456789);
+    assert_eq!(events[0].location().unwrap().0.material, material);
 }

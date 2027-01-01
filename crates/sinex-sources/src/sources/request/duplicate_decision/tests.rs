@@ -6,10 +6,10 @@ use sinex_source_core::{DrainInput, Limits, drain};
 fn read(acquired: Acquired) -> (MaterialId, RecordOutcome) {
     let material = acquired.material.unwrap();
     let result = drain(
-        &Stateless(RequestParser),
+        &sinex_source_core::Stateless(REQUEST),
         DrainInput {
-            source: REQUEST.name,
-            class: REQUEST.class,
+            source: REQUEST.spec.name,
+            class: REQUEST.spec.class,
             material: material.id,
             bytes: material.bytes.as_slice().into(),
             records: &material.records,
@@ -43,7 +43,7 @@ fn decision(pair: [&str; 2], decision: Option<Decision>) -> Duplicate {
 #[devkit::test]
 fn decisions_take_their_author_channel_and_time_from_the_request() {
     let at = Timestamp::from_unix_secs(100).unwrap();
-    let acquired = request_material(
+    let acquired = REQUEST.material(
         &decision(["a:1:0", "b:2:0"], Some(Decision::Distinct)),
         "operator",
         "api",
@@ -86,13 +86,7 @@ fn malformed_decisions_are_record_failures() {
         ("nothing withdrawn", withdrawal_of_nothing),
         ("bad revision", bad_revision),
     ] {
-        let (_, outcome) = read(request_material(
-            &record,
-            "operator",
-            "api",
-            "synthetic",
-            at,
-        ));
+        let (_, outcome) = read(REQUEST.material(&record, "operator", "api", "synthetic", at));
         assert!(!matches!(outcome, RecordOutcome::Events { .. }), "{name}");
     }
 }

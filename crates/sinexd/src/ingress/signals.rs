@@ -4,7 +4,7 @@ use super::*;
 use crate::Result;
 use serde_json::json;
 use sinex_model::{MaterialId, Origin, Payloads, ReadingOrder, RecordLocation};
-use sinex_sources::sources::signals::SPEC;
+use sinex_sources::sources::request::signals::REQUEST;
 
 impl Ingest {
     pub(super) async fn signal_run(&mut self, producer: &str) -> Result<sinex_model::RunId> {
@@ -12,15 +12,15 @@ impl Ingest {
         if let Some(run) = self.runs.get(&key) {
             return Ok(*run);
         }
-        let version = SPEC.parser_version.to_string();
+        let version = REQUEST.spec.parser_version.to_string();
         let run = sinex_store::runs::start(
             &mut self.conn,
             &sinex_store::runs::Manifest {
-                name: SPEC.parser,
+                name: REQUEST.spec.parser,
                 kind: "source",
                 version: &version,
                 build: crate::build_identity::current()?,
-                emits: SPEC.event_types,
+                emits: REQUEST.spec.event_types,
             },
             &self.host,
         )
@@ -55,9 +55,13 @@ impl Ingest {
         let at = Timestamp::now();
         let value =
             serde_json::to_value(frame).map_err(|error| Check::Malformed(error.to_string()))?;
-        let records =
-            sinex_sources::sources::signals::forwarded_reports(&value, producer, &write.family, at)
-                .map_err(|error| Check::Refused(error.to_string()))?;
+        let records = sinex_sources::sources::request::signals::forwarded_reports(
+            &value,
+            producer,
+            &write.family,
+            at,
+        )
+        .map_err(|error| Check::Refused(error.to_string()))?;
         let blobs = self.blobs.clone();
         let root = self.blobs.root().to_owned();
         let producer_owned = producer.to_owned();
@@ -111,8 +115,8 @@ impl Ingest {
                 length,
                 part_index: 0,
                 previous_part: None,
-                parser: SPEC.parser.into(),
-                parser_version: SPEC.parser_version,
+                parser: REQUEST.spec.parser.into(),
+                parser_version: REQUEST.spec.parser_version,
                 manifest: sinex_model::Manifest::from_json(
                     json!({"media_type":"application/x-sinex-signals-frame","authenticated_producer":producer,"authenticated_family":write.family,"received_at":at}),
                 ),
@@ -130,7 +134,7 @@ impl Ingest {
             .map(|(index, record)| {
                 record
                     .build(
-                        SPEC.name,
+                        REQUEST.spec.name,
                         Origin::Record {
                             location: RecordLocation {
                                 material,

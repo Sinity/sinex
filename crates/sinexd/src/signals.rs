@@ -44,8 +44,10 @@ fn timestamp(at: i64) -> Result<Timestamp> {
 
 pub(crate) const SOURCE: sinex_store::query::signals::WatchSource =
     sinex_store::query::signals::WatchSource {
-        name: sinex_sources::sources::signals::SPEC.name,
-        parser: sinex_sources::sources::signals::SPEC.parser,
+        name: sinex_sources::sources::request::signals::REQUEST.spec.name,
+        parser: sinex_sources::sources::request::signals::REQUEST
+            .spec
+            .parser,
         notification: sinex_model::event_types::session::NotificationShown::EVENT_TYPE,
     };
 
@@ -586,7 +588,7 @@ fn record_output(
         deliveries.push((
             sinex_model::Event::build(
                 &recorded,
-                sinex_sources::sources::signals::SPEC.name,
+                sinex_sources::sources::request::signals::REQUEST.spec.name,
                 sinex_model::Origin::Derived { parents },
                 sinex_model::ReadingOrder(i64::try_from(now.unix_ns())?),
                 *canonical_json::canonical_hash("sinex-signal-delivery", &recorded)
@@ -821,10 +823,11 @@ async fn persist(
         conn,
         writer,
         &api.blobs,
-        Arc::new(sinex_sources::sources::signals::source()),
+        Arc::new(sinex_sources::sources::request::signals::REQUEST.source()),
         &format!("signals.host:{}", api.host),
         &api.host,
-        sinex_sources::sources::signals::material(&records, "sinexd", "host", &api.host, at),
+        sinex_sources::sources::request::signals::REQUEST
+            .material(&records, "sinexd", "host", &api.host, at),
         crate::submit::Admission::Signals(Box::new(commit)),
     )
     .await?;

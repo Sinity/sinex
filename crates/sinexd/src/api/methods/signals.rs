@@ -161,10 +161,10 @@ impl Api {
             &mut conn,
             writer,
             &self.blobs,
-            std::sync::Arc::new(sinex_sources::sources::signals::source()),
+            std::sync::Arc::new(sinex_sources::sources::request::signals::REQUEST.source()),
             &format!("signal.request:{}@{}", caller.actor, self.host),
             &self.host,
-            sinex_sources::sources::signals::material(
+            sinex_sources::sources::request::signals::REQUEST.material(
                 &[record],
                 caller.actor,
                 "api",

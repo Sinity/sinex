@@ -3,11 +3,11 @@ use crate::Result;
 use crate::writer::WriteError;
 use sinex_model::Timestamp;
 use sinex_model::event_types::forecast::{ForecastRecord, Issued};
-use sinex_sources::sources::forecast;
+use sinex_sources::sources::request::forecast;
 
 fn acquisition(id: &str) -> drivers::Acquired {
     let at = Timestamp::from_unix_secs(1_700_000_000).unwrap();
-    forecast::request_material(
+    forecast::REQUEST.material(
         ForecastRecord::Issued(Issued {
             forecast: id.into(),
             target: "synthetic event".into(),
@@ -37,10 +37,10 @@ async fn request_run(conn: &mut PgConnection, expected_events: i64) {
         "every request attempt has one real source run"
     );
     let (name, version, build, emits, host, events, ended) = &rows[0];
-    assert_eq!(name, forecast::REQUEST.name);
-    assert_eq!(version, &forecast::REQUEST.parser_version.to_string());
+    assert_eq!(name, forecast::REQUEST.spec.name);
+    assert_eq!(version, &forecast::REQUEST.spec.parser_version.to_string());
     assert_eq!(build, crate::build_identity::current().unwrap());
-    assert_eq!(emits, forecast::REQUEST.event_types);
+    assert_eq!(emits, forecast::REQUEST.spec.event_types);
     assert_eq!(host, "synthetic");
     assert_eq!(*events, expected_events);
     assert!(*ended, "the request run is finalized on its exit path");
@@ -90,7 +90,7 @@ async fn a_prepared_retry_finishes_its_run_with_the_original_receipt(db: devkit:
             &mut ctx.read_conn,
             &ctx.writer,
             &ctx.blobs,
-            Arc::new(forecast::request_source()),
+            Arc::new(forecast::REQUEST.source()),
             "synthetic-request",
             "synthetic",
             acquired,
@@ -141,7 +141,7 @@ async fn request_refuses_all_records_when_one_does_not_parse(db: devkit::pg::Tes
         &mut ctx.read_conn,
         &ctx.writer,
         &ctx.blobs,
-        Arc::new(forecast::request_source()),
+        Arc::new(forecast::REQUEST.source()),
         "synthetic-request",
         "synthetic",
         acquired,
@@ -187,7 +187,7 @@ async fn request_commits_its_records_together_with_the_source_class(db: devkit::
         &mut ctx.read_conn,
         &ctx.writer,
         &ctx.blobs,
-        Arc::new(forecast::request_source()),
+        Arc::new(forecast::REQUEST.source()),
         "synthetic-request",
         "synthetic",
         acquired,
@@ -229,7 +229,7 @@ async fn submission_checks_again_inside_the_writer(db: devkit::pg::TestDatabase)
     let result = Submitter {
         host: None,
         writer: &ctx.writer,
-        source: Arc::new(forecast::request_source()),
+        source: Arc::new(forecast::REQUEST.source()),
         binding: "synthetic-check",
         run: RunId::new(),
         material: materials(ctx.blobs.clone()),
@@ -365,7 +365,7 @@ async fn overlap(fail_first: bool) {
     let closed = Arc::new(AtomicBool::new(false));
     let second = Arc::new(tokio::sync::Notify::new());
     let source = CountedSource {
-        source: Box::new(forecast::request_source()),
+        source: Box::new(forecast::REQUEST.source()),
         parsed: parsed.clone(),
         second: second.clone(),
         closed: closed.clone(),
@@ -497,7 +497,7 @@ async fn synchronous_storage_does_not_stop_other_runtime_tasks() {
     };
     let mut batches = blocking::Batches::start(Priority::Live, move |send| {
         let started = Instant::now();
-        let source = forecast::request_source();
+        let source = forecast::REQUEST.source();
         let prepared = drivers::prepare(
             &source,
             "synthetic-slow-sink",
@@ -560,7 +560,7 @@ async fn queued_submission(db: devkit::pg::TestDatabase, cancel: bool, source_pu
     let worker_queued = queued.clone();
     let second = Arc::new(tokio::sync::Notify::new());
     let source = CountedSource {
-        source: Box::new(forecast::request_source()),
+        source: Box::new(forecast::REQUEST.source()),
         parsed: Arc::new(AtomicUsize::new(0)),
         second: second.clone(),
         closed: Arc::new(AtomicBool::new(false)),
@@ -740,7 +740,7 @@ async fn an_unavailable_request_finalizes_its_observed_source_run(db: devkit::pg
         &mut ctx.read_conn,
         &ctx.writer,
         &ctx.blobs,
-        Arc::new(forecast::request_source()),
+        Arc::new(forecast::REQUEST.source()),
         "synthetic-request",
         "synthetic",
         acquired,
@@ -811,7 +811,7 @@ async fn abandoned_submission_cancels_owned_file_preparation() {
             blob: "blake3:synthetic".into(),
         });
     let work = Preparation {
-        source: Arc::new(forecast::request_source()),
+        source: Arc::new(forecast::REQUEST.source()),
         binding: "synthetic-owned-file".into(),
         host: None,
         run: RunId::new(),

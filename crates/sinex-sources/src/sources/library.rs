@@ -55,9 +55,7 @@ mod requests;
 mod scan;
 
 pub use files::{Digests, digest, dimensions, is_structured, media_type_for_path};
-pub use requests::{
-    RequestParser, RequestPayload, RequestWriter, request_material, request_source,
-};
+pub use requests::{REQUEST, RequestPayload, RequestWriter};
 pub use scan::{Known, LibraryReader, LibraryScan, ScanParser, ScanState, scan_source, skipped};
 
 pub const SCAN: SourceSpec = SourceSpec {
@@ -72,27 +70,15 @@ pub const SCAN: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Open)
 };
 
-pub const REQUEST: SourceSpec = SourceSpec {
-    name: "library.request",
-    intake: Intake::Request,
-    expect: Expectation::OnDemand,
-    purpose: "the media library",
-    parser: "library-request",
-    parser_version: 2,
-    event_types: sinex_model::event_types::library::REQUEST_TYPES,
-    framer: Framer::export(Framing::Lines),
-    ..SourceSpec::of_class(Class::Open)
-};
-
 super::input_format! {
     /// Library roots are bindings like any other; library requests are supplied by the API.
     pub FORMAT = "library" {
-    specs: [SCAN, REQUEST],
+    specs: [SCAN, REQUEST.spec],
     source: |b| {
         if b.source == SCAN.name {
             Ok(Box::new(scan_source()))
         } else {
-            Ok(Box::new(request_source()))
+            Ok(Box::new(REQUEST.source()))
         }
     },
     discovery: DiscoverySpec::system(&[Location::new("declared", "library")]),

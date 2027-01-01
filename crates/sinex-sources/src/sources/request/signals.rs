@@ -7,25 +7,26 @@ use sinex_model::{
     json::JsonExt,
 };
 use sinex_source_core::{
-    DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
-    SourceSpec, Stateless, StatelessParser,
-    discovery::DiscoverySpec,
+    Framer, RecordContext, RecordError, RecordResult, SourceSpec,
     drivers::{Acquired, export_archive::Framing},
 };
 
-pub const SPEC: SourceSpec = SourceSpec {
-    name: "sinex.signals",
-    parser: "signals",
-    parser_version: 2,
-    intake: Intake::Request,
-    expect: Expectation::OnDemand,
-    purpose: "authored watch rules, delivery outcomes and forwarded evaluator reports",
-    event_types: &["signal.rule", "signal.outcome", "signal.report"],
-    framer: Framer::export(Framing::Custom {
-        name: "signals-json-values",
-        frame,
-    }),
-    ..SourceSpec::of_class(Class::Open)
+use super::Request;
+
+pub const REQUEST: Request<SignalRecord> = Request {
+    decode,
+    spec: SourceSpec {
+        name: "sinex.signals",
+        parser: "signals",
+        parser_version: 2,
+        purpose: "authored watch rules, delivery outcomes and forwarded evaluator reports",
+        event_types: &["signal.rule", "signal.outcome", "signal.report"],
+        framer: Framer::export(Framing::Custom {
+            name: "signals-json-values",
+            frame,
+        }),
+        ..super::spec(Class::Open)
+    },
 };
 
 /// Host JSON lines and a producer's complete JSON frame share exact byte
@@ -98,63 +99,57 @@ fn frame(bytes: &[u8], eof: bool) -> (Vec<(usize, usize)>, usize) {
     }
 }
 
-pub struct SignalParser;
-impl StatelessParser for SignalParser {
-    type Record<'a> = Map<String, Value>;
-    type Payload = SignalRecord;
-    fn parse(
-        &self,
-        record: &Map<String, Value>,
-        context: &RecordContext<'_>,
-    ) -> Result<Vec<SignalRecord>, RecordError> {
-        let detail = |name: &str| {
-            context
-                .manifest
-                .details
-                .str(name)
-                .record_with(|| format!("watch material lacks its {name}"))
-        };
-        if record.str("kind") == Some("signals") {
-            let at = context
-                .manifest
-                .details
-                .get("received_at")
-                .cloned()
-                .record("watch frame lacks its arrival time")?;
-            let at: Timestamp = serde_json::from_value(at).record("invalid record")?;
-            return forwarded_reports(
-                &Value::Object(record.clone()),
-                detail("authenticated_producer")?,
-                detail("authenticated_family")?,
-                at,
-            );
-        }
-        let mut record: SignalRecord =
-            serde_json::from_value(Value::Object(record.clone())).record("invalid record")?;
-        match &mut record {
-            SignalRecord::Rule(rule) => {
-                rule.active.author = match detail("actor")? {
-                    "operator" => signals::Author::Operator,
-                    "sinexd" => signals::Author::Shipped,
-                    actor => signals::Author::Agent(actor.into()),
-                };
-                rule.active.via = detail("via")?.into();
-                if rule.name != rule.active.rule.name || rule.active.version.product != "sinex" {
-                    return Err(RecordError::new(
-                        "watch rule identity differs from its host product",
-                    ));
-                }
-            }
-            // Reports arrive only inside an authenticated producer's frame.
-            SignalRecord::Report(_) => {
+fn decode(
+    record: &Map<String, Value>,
+    context: &RecordContext<'_>,
+) -> Result<Vec<SignalRecord>, RecordError> {
+    let detail = |name: &str| {
+        context
+            .manifest
+            .details
+            .str(name)
+            .record_with(|| format!("watch material lacks its {name}"))
+    };
+    if record.str("kind") == Some("signals") {
+        let at = context
+            .manifest
+            .details
+            .get("received_at")
+            .cloned()
+            .record("watch frame lacks its arrival time")?;
+        let at: Timestamp = serde_json::from_value(at).record("invalid record")?;
+        return forwarded_reports(
+            &Value::Object(record.clone()),
+            detail("authenticated_producer")?,
+            detail("authenticated_family")?,
+            at,
+        );
+    }
+    let mut record: SignalRecord =
+        serde_json::from_value(Value::Object(record.clone())).record("invalid record")?;
+    match &mut record {
+        SignalRecord::Rule(rule) => {
+            rule.active.author = match detail("actor")? {
+                "operator" => signals::Author::Operator,
+                "sinexd" => signals::Author::Shipped,
+                actor => signals::Author::Agent(actor.into()),
+            };
+            rule.active.via = detail("via")?.into();
+            if rule.name != rule.active.rule.name || rule.active.version.product != "sinex" {
                 return Err(RecordError::new(
-                    "a forwarded report needs its authenticated frame",
+                    "watch rule identity differs from its host product",
                 ));
             }
-            SignalRecord::Outcome(_) => {}
         }
-        Ok(vec![record])
+        // Reports arrive only inside an authenticated producer's frame.
+        SignalRecord::Report(_) => {
+            return Err(RecordError::new(
+                "a forwarded report needs its authenticated frame",
+            ));
+        }
+        SignalRecord::Outcome(_) => {}
     }
+    Ok(vec![record])
 }
 
 /// One record per report in a producer's frame. A report names only its own
@@ -205,43 +200,35 @@ pub fn forwarded_reports(
         .collect()
 }
 
-pub fn source() -> DeclaredSource<Stateless<SignalParser>> {
-    DeclaredSource {
-        spec: SPEC,
-        parser: Stateless(SignalParser),
+impl Request<SignalRecord> {
+    pub fn material(
+        &self,
+        records: &[SignalRecord],
+        actor: &str,
+        via: &str,
+        host: &str,
+        at: Timestamp,
+    ) -> Acquired {
+        super::material(
+            InputRef {
+                kind: "signal".into(),
+                locator: "host".into(),
+                host: host.into(),
+            },
+            at,
+            json!({
+                "path": "signals",
+                "host": host,
+                "actor": actor,
+                "via": via,
+                "media_type": "application/x-sinex-signals",
+            }),
+            records,
+        )
     }
 }
 
-pub fn material(
-    records: &[SignalRecord],
-    actor: &str,
-    via: &str,
-    host: &str,
-    at: Timestamp,
-) -> Acquired {
-    super::request::material(
-        InputRef {
-            kind: "signal".into(),
-            locator: "host".into(),
-            host: host.into(),
-        },
-        at,
-        json!({
-            "path": "signals",
-            "host": host,
-            "actor": actor,
-            "via": via,
-            "media_type": "application/x-sinex-signals",
-        }),
-        records,
-    )
-}
-
-input_format! { pub FORMAT = "signals" {
-    specs: [SPEC], parser: |_b| Stateless(SignalParser),
-    discovery: DiscoverySpec::DEFAULT,
-    plan: none, reader: none,
-} }
+input_format! { pub FORMAT = "signals" { request: REQUEST } }
 
 #[cfg(test)]
 mod tests;

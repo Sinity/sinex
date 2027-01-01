@@ -236,7 +236,7 @@ impl Api {
             .writer
             .as_ref()
             .ok_or_else(|| Error::bad_request("decisions require sinexd run"))?;
-        let acquired = sinex_sources::sources::duplicate_decision::request_material(
+        let acquired = sinex_sources::sources::request::duplicate_decision::REQUEST.material(
             &record,
             caller.actor,
             &record.via,
@@ -247,7 +247,9 @@ impl Api {
             &mut conn,
             writer,
             &self.blobs,
-            std::sync::Arc::new(sinex_sources::sources::duplicate_decision::request_source()),
+            std::sync::Arc::new(
+                sinex_sources::sources::request::duplicate_decision::REQUEST.source(),
+            ),
             &format!("duplicate.request:{}@{}", caller.actor, self.host),
             &self.host,
             acquired,

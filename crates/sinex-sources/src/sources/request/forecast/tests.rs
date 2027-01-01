@@ -1,5 +1,6 @@
 use super::*;
 use sinex_model::RecordOutcome;
+use sinex_model::Timestamp;
 use sinex_model::event_types::forecast::{Issued, Resolved};
 use sinex_source_core::{DrainInput, Limits, drain};
 
@@ -18,14 +19,14 @@ fn forecast_requests_keep_bytes_but_take_author_and_time_from_manifest() {
         by: "spoofed".into(),
         at: Timestamp::from_unix_secs(50).unwrap(),
     };
-    let acquired = request_material(ForecastRecord::Issued(spoofed), "agent", "synthetic", at);
+    let acquired = REQUEST.material(ForecastRecord::Issued(spoofed), "agent", "synthetic", at);
     let material = acquired.material.unwrap();
     assert!(String::from_utf8_lossy(&material.bytes).contains("spoofed"));
     let out = drain(
-        &Stateless(RequestParser),
+        &sinex_source_core::Stateless(REQUEST),
         DrainInput {
-            source: REQUEST.name,
-            class: REQUEST.class,
+            source: REQUEST.spec.name,
+            class: REQUEST.spec.class,
             material: material.id,
             bytes: material.bytes.as_slice().into(),
             records: &material.records,
@@ -49,7 +50,7 @@ fn forecast_requests_keep_bytes_but_take_author_and_time_from_manifest() {
 #[devkit::test]
 fn forecast_unknown_resolution_keeps_unknown_outcome_and_time() {
     let at = Timestamp::from_unix_secs(100).unwrap();
-    let acquired = request_material(
+    let acquired = REQUEST.material(
         ForecastRecord::Resolved(Resolved {
             forecast: "f1".into(),
             outcome: None,
@@ -64,10 +65,10 @@ fn forecast_unknown_resolution_keeps_unknown_outcome_and_time() {
     );
     let material = acquired.material.unwrap();
     let out = drain(
-        &Stateless(RequestParser),
+        &sinex_source_core::Stateless(REQUEST),
         DrainInput {
-            source: REQUEST.name,
-            class: REQUEST.class,
+            source: REQUEST.spec.name,
+            class: REQUEST.spec.class,
             material: material.id,
             bytes: material.bytes.as_slice().into(),
             records: &material.records,

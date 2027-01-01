@@ -1,5 +1,6 @@
 use super::*;
 use sinex_model::RecordOutcome;
+use sinex_model::Timestamp;
 use sinex_source_core::{DrainInput, Limits, drain};
 
 #[devkit::test]
@@ -22,15 +23,16 @@ fn analysis_requests_round_trip_with_manifest_authorship() {
         by: "spoofed".into(),
         requested_at: at,
     };
-    let material = request_material(request.clone(), "operator", "synthetic", at)
+    let material = REQUEST
+        .material(request.clone(), "operator", "synthetic", at)
         .material
         .unwrap();
     let written = material.bytes.clone();
     let decoded = drain(
-        &Stateless(RequestParser),
+        &sinex_source_core::Stateless(REQUEST),
         DrainInput {
-            source: REQUEST.name,
-            class: REQUEST.class,
+            source: REQUEST.spec.name,
+            class: REQUEST.spec.class,
             material: material.id,
             bytes: material.bytes.as_slice().into(),
             records: &material.records,

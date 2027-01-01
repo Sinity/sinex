@@ -265,7 +265,7 @@ pub(super) fn rule_reference(name: &str) -> String {
         "key",
         &format!(
             "{}/{}/{}",
-            sinex_sources::sources::signals::SPEC.name,
+            sinex_sources::sources::request::signals::REQUEST.spec.name,
             RuleWritten::EVENT_TYPE,
             key.0
         ),

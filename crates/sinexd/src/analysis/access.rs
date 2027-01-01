@@ -112,12 +112,12 @@ pub(crate) async fn materialize(
         None => {
             request.by = actor.into();
             let now = Timestamp::now();
-            let acquired = super::request::request_material(request.clone(), actor, host, now);
+            let acquired = super::request::REQUEST.material(request.clone(), actor, host, now);
             let done = crate::submit::request(
                 conn,
                 writer,
                 blobs,
-                std::sync::Arc::new(super::request::request_source()),
+                std::sync::Arc::new(super::request::REQUEST.source()),
                 &format!("analysis.request:{actor}@{host}"),
                 host,
                 acquired,

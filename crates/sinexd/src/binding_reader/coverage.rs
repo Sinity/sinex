@@ -9,7 +9,7 @@ use crate::{Error, Result};
 use sinex_model::event_types::coverage::{CoverageCompleteness, CoverageState, SourceCoverage};
 use sinex_model::{Class, EventPayload, KindRef, RunId, Timestamp};
 use sinex_source_core::Binding;
-use sinex_sources::sources::coverage;
+use sinex_sources::sources::request::coverage;
 use sinex_store::{Blobs, bindings};
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
@@ -253,7 +253,7 @@ async fn record(
     observation: SourceCoverage,
 ) -> Result<()> {
     let binding = format!("source.observation:{}", observation.binding);
-    let acquired = coverage::observation_material(observation.clone());
+    let acquired = coverage::REQUEST.material(observation.clone());
     bindings::save(
         conn,
         &bindings::Stored {
@@ -328,7 +328,7 @@ async fn record(
     let result = crate::submit::Submitter {
         host: Some(&observation.host),
         writer,
-        source: Arc::new(coverage::observation_source()),
+        source: Arc::new(coverage::REQUEST.source()),
         binding: &binding,
         run,
         material,
