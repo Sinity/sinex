@@ -161,7 +161,7 @@ impl Parser for SamsungCloudParser {
             .unwrap_or_else(|| format!("blake3:{}", blake3::hash(record).to_hex()));
         if table == "Call Log" {
             return Ok((
-                vec![SamsungEvent::Call(call(native_id, &values)?)],
+                vec![SamsungEvent::Call(call(native_id, values)?)],
                 carry.clone(),
             ));
         }
@@ -182,11 +182,10 @@ impl Parser for SamsungCloudParser {
 }
 
 /// A call log row: Android's call log columns in `VALUE`, each a string.
-fn call(account_key: String, values: &Map<String, Value>) -> Result<CallLogged, RecordError> {
-    let Some(Value::Object(entry)) = values.get("VALUE") else {
+fn call(account_key: String, mut values: Map<String, Value>) -> Result<CallLogged, RecordError> {
+    let Some(Value::Object(mut extra)) = values.remove("VALUE") else {
         return Err(RecordError::new("call log row without a VALUE object"));
     };
-    let mut extra = entry.clone();
     let mut text = |name: &str| -> Result<Option<String>, RecordError> {
         match extra.remove(name) {
             None | Some(Value::Null) => Ok(None),

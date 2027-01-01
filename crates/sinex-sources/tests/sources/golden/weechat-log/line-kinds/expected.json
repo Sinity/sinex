@@ -1,0 +1,170 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "chat.message",
+        "ts": "2024-09-18T23:30:12Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "buffer": "irc.example.#demo",
+          "sent_at": "2024-09-18T23:30:12Z",
+          "nick": "pat",
+          "prefix": null,
+          "text": "pat (~p@h) has joined #demo",
+          "kind": "join"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 52,
+    "events": [
+      {
+        "type": "chat.message",
+        "ts": "2024-09-18T23:30:12Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "buffer": "irc.example.#demo",
+          "sent_at": "2024-09-18T23:30:12Z",
+          "nick": "ann",
+          "prefix": null,
+          "text": "ann (~a@h) has quit (Ping timeout)",
+          "kind": "quit"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 111,
+    "events": [
+      {
+        "type": "chat.message",
+        "ts": "2024-09-18T23:30:12Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "buffer": "irc.example.#demo",
+          "sent_at": "2024-09-18T23:30:12Z",
+          "nick": "ann",
+          "prefix": null,
+          "text": "ann (~a@h) has left #demo",
+          "kind": "part"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 161,
+    "events": []
+  },
+  {
+    "record_offset": 162,
+    "events": [
+      {
+        "type": "chat.message",
+        "ts": "2024-09-18T23:30:12Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "buffer": "irc.example.#demo",
+          "sent_at": "2024-09-18T23:30:12Z",
+          "nick": null,
+          "prefix": null,
+          "text": "Topic for #demo is \"x\"",
+          "kind": "system"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 208,
+    "events": [
+      {
+        "type": "chat.message",
+        "ts": "2024-09-18T23:30:12Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "buffer": "irc.example.#demo",
+          "sent_at": "2024-09-18T23:30:12Z",
+          "nick": "ann",
+          "prefix": null,
+          "text": "ann waves",
+          "kind": "action"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 241,
+    "events": [
+      {
+        "type": "chat.message",
+        "ts": "2024-09-18T23:30:12Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "buffer": "irc.example.#demo",
+          "sent_at": "2024-09-18T23:30:12Z",
+          "nick": null,
+          "prefix": null,
+          "text": "error",
+          "kind": "system"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 271,
+    "failure": "invalid time \"not-a-time\""
+  },
+  {
+    "record_offset": 292,
+    "events": [
+      {
+        "type": "chat.message",
+        "ts": "2024-09-18T23:30:12Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "buffer": "irc.example.#demo",
+          "sent_at": "2024-09-18T23:30:12Z",
+          "nick": null,
+          "prefix": null,
+          "text": "Notice(service): Ready",
+          "kind": "notice"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 338,
+    "events": [
+      {
+        "type": "chat.message",
+        "ts": "2024-09-18T23:30:12Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "buffer": "irc.example.#demo",
+          "sent_at": "2024-09-18T23:30:12Z",
+          "nick": "pat",
+          "prefix": "@+",
+          "text": "hello\twörld",
+          "kind": "message"
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,89 @@
+[
+  {
+    "record_offset": 21,
+    "events": [
+      {
+        "type": "operator_log.entry",
+        "ts": "2025-04-15T23:34:10Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "written_at": "2025-04-15T23:34:10Z",
+          "text": "another one\n  continued here"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 76,
+    "events": [
+      {
+        "type": "operator_log.entry",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "written_at": null,
+          "text": "[[note]].",
+          "label": "SPECIAL"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 101,
+    "events": [
+      {
+        "type": "operator_log.entry",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "written_at": null,
+          "text": "a day",
+          "label": "2025-08-18"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 124,
+    "events": [
+      {
+        "type": "operator_log.entry",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "written_at": null,
+          "text": "a day",
+          "label": "2025-08-03"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 148,
+    "failure": "entry heading \"2025-07-30 25:00\" is not a time or a label"
+  },
+  {
+    "record_offset": 180,
+    "events": [
+      {
+        "type": "operator_log.entry",
+        "ts": "2025-07-30T21:57:00Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "written_at": "2025-07-30T21:57:00Z",
+          "text": "minutes"
+        }
+      }
+    ]
+  }
+]

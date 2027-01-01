@@ -286,26 +286,29 @@ impl StatelessParser for EventsParser {
     fn parse(
         &self,
         row: &Map<String, Value>,
-
         context: &RecordContext<'_>,
     ) -> Result<Vec<TerminalReport>, RecordError> {
-        let event = fields::text(row, "type")?;
-        let received_at = fields::from_unix_ms(fields::int(row, "ts_ms")?)?;
-        let text = |name: &str| row.str(name).map(str::to_owned);
-        let mut extra = row.clone();
-        for name in ["type", "ts_ms", "cwd", "command", "exit_code", "terminal"] {
-            extra.remove(name);
-        }
+        let mut row = fields::BorrowedRow::new(row);
+        let event = row.read("type", fields::text)?;
+        let received_at = fields::from_unix_ms(row.read("ts_ms", fields::int)?)?;
+        // An explicitly empty command or working directory is still text.
+        let mut text = |name| row.read(name, JsonExt::str).map(str::to_owned);
+        let terminal = text("terminal").unwrap_or_else(|| "capture".into());
+        let cwd = text("cwd");
+        let cmdline = text("command");
+        let exit_status = row.read("exit_code", JsonExt::i64);
+        row.omit("session"); // The recording directory identifies this session.
+        let mut extra = row.rest();
         extra.insert("session".into(), Value::String(directory(context)));
         Ok(vec![TerminalReport {
             received_at,
-            terminal: text("terminal").unwrap_or_else(|| "capture".into()),
+            terminal,
             event,
             window_id: None,
             execution: None,
-            cwd: text("cwd"),
-            cmdline: text("command"),
-            exit_status: row.i64("exit_code"),
+            cwd,
+            cmdline,
+            exit_status,
             title: None,
             output: None,
             extra,

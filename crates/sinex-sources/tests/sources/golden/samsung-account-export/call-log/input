@@ -1,0 +1,4 @@
+﻿ITEM_DATA,FILE_LIST,TIMESTAMP,SIZE,VALUE,CREATETIME,KEY
+,,1755081462183,468,"""{\""_id\"":\""12\"",\""date\"":\""1704067200678\"",\""duration\"":\""0\"",\""number\"":\""+10000000000\"",\""type\"":\""3\"",\""logtype\"":\""100\"",\""name\"":\""Synthetic Person\"",\""cnap_name\"":\""ignored\"",\""is_read\"":\""1\""}""",1755081462183,k1
+,,1755081462183,468,"""{\""name\"":\""Demo\"",\""cnap_name\"":12}""",1755081462183,bad
+,,1755081462183,468,"""{\""_id\"":\""13\"",\""date\"":\""1704067200000\"",\""duration\"":\""0\"",\""number\"":\""\"",\""type\"":\""1\"",\""logtype\"":\""300\"",\""cnap_name\"":\""Service\"",\""m_content\"":\""synthetic text\""}""",1755081462183,k2

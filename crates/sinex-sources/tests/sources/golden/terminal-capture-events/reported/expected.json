@@ -1,0 +1,62 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "terminal.reported",
+        "ts": "2024-01-01T00:00:00.123Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "received_at": "2024-01-01T00:00:00.123Z",
+          "terminal": "demo",
+          "event": "cmd_start",
+          "window_id": null,
+          "cwd": "",
+          "cmdline": "echo test",
+          "exit_status": null,
+          "title": null,
+          "output": null,
+          "extra": {
+            "session": "demo",
+            "custom": [
+              true
+            ],
+            "blank": null
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 155,
+    "failure": "ts_ms is not an integer: None"
+  },
+  {
+    "record_offset": 172,
+    "events": [
+      {
+        "type": "terminal.reported",
+        "ts": "2024-01-01T00:00:02Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "received_at": "2024-01-01T00:00:02Z",
+          "terminal": "capture",
+          "event": "cmd_end",
+          "window_id": null,
+          "cwd": null,
+          "cmdline": null,
+          "exit_status": 0,
+          "title": null,
+          "output": null,
+          "extra": {
+            "session": "demo"
+          }
+        }
+      }
+    ]
+  }
+]

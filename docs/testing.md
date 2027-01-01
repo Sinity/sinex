@@ -79,6 +79,11 @@ The Wykop examples keep sibling columns out of posts and votes while
 preserving ambiguous local times and the first required field failure.
 The kitty sidecar case checks filename fallbacks, strict numeric fields
 and the difference between ignored metadata and extra fields.
+WeeChat line kinds and operator log headings use the default UTC binding.
+The reader tests still check configured local time, ambiguous wall times
+and a continuation appended after the previous read. Terminal reports use
+the recording directory for the session, and Samsung call logs carry the
+CSV header across malformed nested values.
 The iCalendar case checks repeated properties, original order and normalized
 recurrence exceptions.
 

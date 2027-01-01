@@ -33,62 +33,6 @@ fn local_times_use_the_configured_zone() {
 }
 
 #[devkit::test]
-fn line_kinds() {
-    assert_eq!(
-        parse("2024-09-18 23:30:12\t-->\tsinity (~s@h) has joined #c\n").kind,
-        ChatLineKind::Join
-    );
-    let q = parse("2024-09-18 23:30:12\t<--\tann (~a@h) has quit (Ping timeout)\n");
-    assert_eq!(
-        (q.kind, q.nick.as_deref()),
-        (ChatLineKind::Quit, Some("ann"))
-    );
-    assert_eq!(
-        parse("2024-09-18 23:30:12\t<--\tann (~a@h) has left #c\n").kind,
-        ChatLineKind::Part
-    );
-    assert_eq!(
-        parse("2024-09-18 23:30:12\t--\tTopic for #c is \"x\"\n").kind,
-        ChatLineKind::System
-    );
-    let a = parse("2024-09-18 23:30:12\t *\tann waves\n");
-    assert_eq!(
-        (a.kind, a.nick.as_deref()),
-        (ChatLineKind::Action, Some("ann"))
-    );
-    assert_eq!(
-        parse("2024-09-18 23:30:12\t=!=\terror\n").kind,
-        ChatLineKind::System
-    );
-}
-
-#[devkit::test]
-fn empty_lines_are_not_messages() {
-    let p = WeeChatParser {
-        zone: jiff::tz::TimeZone::UTC,
-    };
-    assert!(
-        p.parse(&&b"\n"[..], &sinex_source_core::RecordContext::none())
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[devkit::test]
-fn invalid_timestamp_is_a_record_error() {
-    let parser = WeeChatParser {
-        zone: jiff::tz::TimeZone::UTC,
-    };
-    let error = parser
-        .parse(
-            &&b"not-a-time\tann\thello\n"[..],
-            &sinex_source_core::RecordContext::none(),
-        )
-        .unwrap_err();
-    assert!(error.to_string().contains("invalid time"));
-}
-
-#[devkit::test]
 fn acquisition_time_comes_from_the_passed_clock() {
     use serde_json::Value;
     use sinex_source_core::{DrainInput, Limits, discovery::DiscoveryContext};

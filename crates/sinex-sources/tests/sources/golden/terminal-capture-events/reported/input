@@ -1,0 +1,3 @@
+{"type":"cmd_start","ts_ms":1704067200123,"session":"wrong","cwd":"","command":"echo test","terminal":"demo","exit_code":"0","custom":[true],"blank":null}
+{"type":"close"}
+{"type":"cmd_end","ts_ms":1704067202000,"cwd":1,"exit_code":0}

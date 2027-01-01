@@ -24,32 +24,6 @@ fn entries_with_continuations() {
     );
     let out = p
         .parse(
-            &&b"- **SPECIAL:** [[note]].\n"[..],
-            &sinex_source_core::RecordContext::none(),
-        )
-        .unwrap();
-    assert_eq!(out[0].written_at, None);
-    assert_eq!(out[0].label.as_deref(), Some("SPECIAL"));
-    assert_eq!(out[0].text, "[[note]].");
-    let out = p
-        .parse(
-            &&b"- **2025-08-18** a day\n"[..],
-            &sinex_source_core::RecordContext::none(),
-        )
-        .unwrap();
-    assert_eq!(
-        (out[0].written_at, out[0].label.as_deref()),
-        (None, Some("2025-08-18"))
-    );
-    let out = p
-        .parse(
-            &&b"- **2025-08-03:** a day\n"[..],
-            &sinex_source_core::RecordContext::none(),
-        )
-        .unwrap();
-    assert_eq!(out[0].label.as_deref(), Some("2025-08-03"));
-    let out = p
-        .parse(
             &&b"- **2025-07-30 21:57** minutes\n"[..],
             &sinex_source_core::RecordContext::none(),
         )

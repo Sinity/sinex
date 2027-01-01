@@ -1,0 +1,65 @@
+[
+  {
+    "record_offset": 0,
+    "events": []
+  },
+  {
+    "record_offset": 59,
+    "events": [
+      {
+        "type": "call.logged",
+        "ts": "2024-01-01T00:00:00.678Z",
+        "time": "Intrinsic",
+        "key": "711e304d392d3c61bc94c09fb74879e6cbee81dafc126b2201375580ba511dd1",
+        "state": "Present",
+        "payload": {
+          "account_key": "k1",
+          "at": "2024-01-01T00:00:00.678Z",
+          "number": "+10000000000",
+          "name": "Synthetic Person",
+          "direction": "missed",
+          "call_type": 3,
+          "duration_seconds": 0,
+          "log_type": 100,
+          "text": null,
+          "subject": null,
+          "extra": {
+            "_id": "12",
+            "is_read": "1"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 338,
+    "failure": "call log cnap_name is not a string"
+  },
+  {
+    "record_offset": 425,
+    "events": [
+      {
+        "type": "call.logged",
+        "ts": "2024-01-01T00:00:00Z",
+        "time": "Intrinsic",
+        "key": "4038a61c4f0b7d152dd1fe4d64b695e33d215d9c35ae6d8a78380e068533c47f",
+        "state": "Present",
+        "payload": {
+          "account_key": "k2",
+          "at": "2024-01-01T00:00:00Z",
+          "number": null,
+          "name": "Service",
+          "direction": "incoming",
+          "call_type": 1,
+          "duration_seconds": 0,
+          "log_type": 300,
+          "text": "synthetic text",
+          "subject": null,
+          "extra": {
+            "_id": "13"
+          }
+        }
+      }
+    ]
+  }
+]
