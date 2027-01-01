@@ -409,26 +409,13 @@ fn resolved(
     Ok(context)
 }
 
-fn requested(
-    run: &Run,
-    context: &sinex_source_core::discovery::DiscoveryContext,
-) -> Result<sinex_sources::discovery::CapturePlan, String> {
-    use sinex_sources::discovery::{self, CapturedBy};
-    if run.drain {
-        return Ok(discovery::CapturePlan {
-            bindings: discovery::spools(context, CapturedBy::Session)?,
-            ..Default::default()
-        });
-    }
-    discovery::captures(context, CapturedBy::Session)
-}
-
 /// Capture threads write spools; the shared loop produces what they wrote.
 async fn produce(
     run: Run,
     environment: std::collections::BTreeMap<String, String>,
 ) -> Result<(), String> {
     use sinex_source_core::drivers::producer::Store;
+    use sinex_sources::discovery::{self, CapturedBy};
 
     let context = resolved(
         run.sources.as_deref(),
@@ -438,7 +425,14 @@ async fn produce(
         &run.watch,
     )?;
     let desktop_notifications = context.environment.contains_key("DBUS_SESSION_BUS_ADDRESS");
-    let plan = requested(&run, &context)?;
+    let draining = if run.drain {
+        Some(discovery::spools(&context, CapturedBy::Session)?)
+    } else {
+        // Reject bad configuration before recovering recordings. The live
+        // loop selects the first streams after recovery, just as on refresh.
+        discovery::validate(&context)?;
+        None
+    };
     if let Some(root) = &run.recording_root {
         let pending = integration_pending(&context)?;
         record::recover(root, &pending).map_err(|e| format!("recover terminal recordings: {e}"))?;
@@ -454,13 +448,13 @@ async fn produce(
         ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
         retry: live::Backoff::PUBLISHING,
     };
-    if run.drain {
+    if let Some(bindings) = draining {
         return live::drain(
             &connection,
             &store,
             &run.state.join("positions"),
             &context,
-            plan.bindings,
+            bindings,
         )
         .await;
     }
@@ -473,7 +467,7 @@ async fn produce(
         &run.state.join("positions"),
         &context,
         desktop_notifications,
-        || requested(&run, &context),
+        || discovery::captures(&context, CapturedBy::Session),
         Duration::from_secs(run.every),
         until,
     )
