@@ -30,3 +30,7 @@ proptest.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "restore_v94"
+required-features = ["test-support"]

@@ -152,6 +152,19 @@ async fn stored(
 /// attestation before replacing it. The table lock and trigger change are
 /// held by the schema transaction, including on failure.
 pub(crate) async fn upgrade_hashes(conn: &mut PgConnection) -> Result<(), Error> {
+    rewrite_hashes(
+        conn,
+        KindDeclaration::definition_hash,
+        KindDeclaration::document_hash,
+    )
+    .await
+}
+
+pub(crate) async fn rewrite_hashes(
+    conn: &mut PgConnection,
+    target: fn(&KindDeclaration) -> String,
+    previous: fn(&KindDeclaration) -> String,
+) -> Result<(), Error> {
     sqlx::query("LOCK TABLE registry.event_types IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *conn)
         .await?;
@@ -159,11 +172,11 @@ pub(crate) async fn upgrade_hashes(conn: &mut PgConnection) -> Result<(), Error>
     let mut versions = Vec::new();
     let mut hashes = Vec::new();
     for (sqlx::types::Json(kind), stored_hash) in stored(conn, None).await? {
-        let hash = kind.definition_hash();
+        let hash = target(&kind);
         if stored_hash == hash {
             continue;
         }
-        if stored_hash != kind.document_hash() {
+        if stored_hash != previous(&kind) {
             return Err(invalid(format!(
                 "definition_conflict: stored hash of {} version {} differs before upgrade",
                 kind.kind.name, kind.kind.version

@@ -430,6 +430,15 @@ pub fn find(event_type: &str) -> Option<&'static RegisteredEventType> {
     ALL.iter().find(|k| k.event_type == event_type)
 }
 
+/// Rust validators are tied to the complete contract of one kind
+/// version. Stored documentation can predate the executable.
+pub fn validator_for(declaration: &crate::KindDeclaration) -> Option<&'static RegisteredEventType> {
+    ALL.iter()
+        .zip(declarations())
+        .find(|(_, bundled)| bundled.kind == declaration.kind && bundled.same_contract(declaration))
+        .map(|(kind, _)| kind)
+}
+
 /// Whether an event records Sinex's own sampled state.
 pub fn is_telemetry(event_type: &str) -> bool {
     telemetry::TYPES.contains(&event_type)

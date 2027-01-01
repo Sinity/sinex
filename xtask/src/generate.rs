@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fs, path::Path, process::Command};
 /// Hashes by kind or source name and version.
 type Versions = BTreeMap<String, BTreeMap<u64, String>>;
 
-#[derive(Default, serde::Deserialize)]
+#[derive(Default, serde::Deserialize, serde::Serialize)]
 struct Registrations {
     kinds: Versions,
     sources: Versions,
@@ -26,6 +26,10 @@ fn registrations(catalog: &str) -> Result<Registrations> {
 /// hash, a new one is above all earlier ones, and the highest one stays, or
 /// its number could be given out again.
 fn changed_registrations(before: &Registrations, after: &Registrations) -> Vec<String> {
+    // Schema 95 rehashed the same declarations once. Bind that transition
+    // to both complete, sorted maps. Any simultaneous edit still goes
+    // through the normal per-version comparison.
+    let rehash = registration_rehash(before, after);
     let mut problems = Vec::new();
     for (what, before, after) in [
         ("kind", &before.kinds, &after.kinds),
@@ -38,7 +42,7 @@ fn changed_registrations(before: &Registrations, after: &Registrations) -> Vec<S
             let top = earlier.keys().next_back().copied().unwrap_or(0);
             for (version, hash) in versions {
                 match earlier.get(version) {
-                    Some(registered) if registered != hash => problems.push(format!(
+                    Some(registered) if registered != hash && !rehash => problems.push(format!(
                         "{what} {name} version {version} is declared differently; give the change version {}",
                         top + 1
                     )),
@@ -54,6 +58,14 @@ fn changed_registrations(before: &Registrations, after: &Registrations) -> Vec<S
         }
     }
     problems
+}
+
+fn registration_rehash(before: &Registrations, after: &Registrations) -> bool {
+    if before.kinds == after.kinds && before.sources == after.sources {
+        return false;
+    }
+    let bytes = serde_json::to_vec(&(before, after)).expect("registration maps serialize");
+    blake3::hash(&bytes).to_hex().as_str() == "V95_PAIR"
 }
 
 /// The catalog of the commit this change starts from.

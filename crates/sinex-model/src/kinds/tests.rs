@@ -406,3 +406,21 @@ fn instant_evidence_rule_reads_typed_evidence() {
         assert_eq!(d.evaluate(&value, Class::Open).unwrap().ts_orig, expected);
     }
 }
+
+#[test]
+fn current_bundled_prose_is_visible_only_for_the_same_contract() {
+    let current = crate::event_types::CommandImported::declaration();
+    let mut previous = current.clone();
+    previous.payload_schema.as_mut().unwrap()["description"] = json!("Earlier wording");
+    let registered = Definition::new(previous.clone());
+    assert_eq!(registered.documented_body(), current);
+    assert_eq!(registered.body(), &previous);
+    assert!(previous.accepts_hash(registered.hash()));
+    assert!(previous.accepts_hash(&previous.document_hash()));
+    assert!(!previous.accepts_hash("other"));
+    previous.payload_schema.as_mut().unwrap()["type"] = json!("integer");
+    assert_eq!(
+        Definition::new(previous.clone()).documented_body(),
+        &previous
+    );
+}

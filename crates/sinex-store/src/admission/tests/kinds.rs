@@ -551,6 +551,17 @@ async fn a_saved_rust_declaration_needs_the_exact_executable_validator(
         .await
         .unwrap();
     let mut declaration = sinex_model::event_types::CommandExecuted::declaration().clone();
+    conn.execute("ALTER TABLE registry.event_types DISABLE TRIGGER keep_definition;
+        UPDATE registry.event_types SET payload_schema=payload_schema || jsonb_build_object('description','Previous wording') WHERE name='command.executed';
+        ALTER TABLE registry.event_types ENABLE TRIGGER keep_definition").await.unwrap();
+    sinex_schema::kinds::require_bundled(&mut conn)
+        .await
+        .unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    tx.admit_fixture(&batch(vec![keyed("test", 1, 1, 1)]), &NoDerivations)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
     declaration.kind.version = 9;
     sqlx::query("INSERT INTO registry.event_types (name,version,declaring_producer,payload_schema,normalization,key_rule,replace_rule,time_rule,field_hints,removed_rule,keep_known,owned_blobs,search,definition_hash) SELECT name,$1,declaring_producer,payload_schema,normalization,key_rule,replace_rule,time_rule,field_hints,removed_rule,keep_known,owned_blobs,search,$2 FROM registry.event_types WHERE name=$3 AND version=2")
         .bind(9i64).bind(declaration.definition_hash()).bind(&declaration.kind.name).execute(&mut *conn).await.unwrap();

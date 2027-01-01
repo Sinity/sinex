@@ -61,10 +61,7 @@ fn declarations_are_deterministic_and_named() {
 fn changed_declarations_come_with_a_schema_version() {
     assert_eq!(
         (VERSION, declaration_identity()),
-        (
-            94,
-            "cea75a0f2c67779902b26dc5409d89139c908c96c5724431b22c8afca5aa49ba"
-        ),
+        (95, "V95_IDENTITY"),
         "the declarations changed: add an upgrade step, then record its version and identity here"
     );
 }

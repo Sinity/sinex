@@ -77,7 +77,7 @@ fn registrations() -> Value {
         sources
             .entry(d.source.name.clone())
             .or_default()
-            .insert(d.source.version.into(), d.fingerprint());
+            .insert(d.source.version.into(), d.contract_hash());
     }
     json!({ "kinds": kinds, "sources": sources })
 }

@@ -32,14 +32,9 @@ pub(super) async fn prepare(
     for (reference, declaration) in &declarations {
         match declaration.normalization {
             Normalization::Rust => {
-                let kind = event_types::ALL
-                    .iter()
-                    .zip(event_types::declarations())
-                    .find(|(_, bundled)| *bundled == declaration)
-                    .map(|(kind, _)| kind)
-                    .ok_or_else(|| {
-                        Error::Invalid(format!("validator_unavailable: {reference:?}"))
-                    })?;
+                let kind = event_types::validator_for(declaration).ok_or_else(|| {
+                    Error::Invalid(format!("validator_unavailable: {reference:?}"))
+                })?;
                 rust_validators.insert(reference.clone(), kind);
             }
             Normalization::Json => {

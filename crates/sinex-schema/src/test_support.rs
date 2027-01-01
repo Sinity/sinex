@@ -183,3 +183,56 @@ pub async fn published_before_references(conn: &mut PgConnection) {
 pub async fn upgrade_signal_checkpoints(conn: &mut PgConnection) {
     crate::signal_checkpoints::upgrade(conn).await.unwrap();
 }
+
+pub(crate) const V94: &str = "cea75a0f2c67779902b26dc5409d89139c908c96c5724431b22c8afca5aa49ba";
+
+/// Only the v95 build and its exact v94 predecessor share this reversal.
+/// Later registrations survive, including kinds absent from the bundled set.
+pub async fn restore_v94(conn: &mut PgConnection) -> Result<(), crate::Error> {
+    if crate::VERSION != 95
+        || crate::schema_identity(94, sinex_model::KindDeclaration::document_hash) != V94
+    {
+        return Err(crate::Error::DeclarationMismatch);
+    }
+    before_kind_contracts(conn, V94).await
+}
+
+pub(crate) async fn before_kind_contracts(
+    conn: &mut PgConnection,
+    identity: &str,
+) -> Result<(), crate::Error> {
+    use sqlx::Connection;
+    let mut tx = conn.begin().await?;
+    if !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(crate::WRITER_LOCK)
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(crate::Error::WriterRunning);
+    }
+    crate::require_current(&mut tx).await?;
+    let installed = crate::kinds::all(&mut tx).await?;
+    if !sinex_model::event_types::declarations()
+        .iter()
+        .all(|d| installed.get(&d.kind) == Some(d))
+    {
+        return Err(crate::Error::DeclarationMismatch);
+    }
+    crate::kinds::rewrite_hashes(
+        &mut tx,
+        sinex_model::KindDeclaration::document_hash,
+        sinex_model::KindDeclaration::definition_hash,
+    )
+    .await?;
+    tx.execute("DELETE FROM sinex_schema.applied WHERE version>94")
+        .await?;
+    let saved = sqlx::query("INSERT INTO sinex_schema.applied(version,declaration_hash) VALUES(94,$1)
+        ON CONFLICT(version) DO UPDATE SET declaration_hash=EXCLUDED.declaration_hash
+        WHERE applied.declaration_hash IS NULL OR applied.declaration_hash=EXCLUDED.declaration_hash")
+        .bind(identity).execute(&mut *tx).await?.rows_affected();
+    if saved != 1 {
+        return Err(crate::Error::DeclarationMismatch);
+    }
+    tx.commit().await?;
+    Ok(())
+}

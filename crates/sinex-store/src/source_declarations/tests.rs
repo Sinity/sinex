@@ -108,3 +108,34 @@ async fn source_kinds_must_agree_with_each_other_and_the_registered_version(
     second.kinds[0].kind.version += 1;
     register(&mut conn, &[second]).await.unwrap();
 }
+
+#[devkit::test]
+async fn changed_comments_preserve_the_source_used_to_attest_frames(db: devkit::pg::TestDatabase) {
+    use sinex_model::{EventPayload, event_types::CommandImported};
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let first = SourceDeclaration {
+        source: SourceRef {
+            name: "example.reader".into(),
+            version: 1,
+        },
+        family: "example".into(),
+        kinds: vec![CommandImported::declaration().clone()],
+    };
+    register(&mut conn, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    let mut edited = first.clone();
+    edited.kinds[0].payload_schema.as_mut().unwrap()["description"] =
+        serde_json::json!("Updated instructions");
+    assert_ne!(first.fingerprint(), edited.fingerprint());
+    assert_eq!(first.contract_hash(), edited.contract_hash());
+    let mut configured = [edited.clone(), first.clone(), edited.clone()];
+    register_configured(&mut conn, &mut configured)
+        .await
+        .unwrap();
+    assert!(configured.iter().all(|source| source == &first));
+    edited.kinds[0].payload_schema.as_mut().unwrap()["type"] = serde_json::json!("number");
+    assert_ne!(first.contract_hash(), edited.contract_hash());
+    assert!(register(&mut conn, &[edited]).await.is_err());
+    assert_eq!(load(&mut conn, &first.source).await.unwrap(), Some(first));
+}

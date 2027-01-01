@@ -230,6 +230,20 @@ An application outside the daemon publishes results through the same admission a
 
 ## Kind registration
 
+Since schema 95, the definition hash excludes JSON Schema annotations
+(`description`, `title` and `examples`) in schema positions. Fields with those
+names, object literals, rules and validation constraints still count. A reference
+into an annotation or an unresolved reference keeps the full document in the
+hash. Bundled kinds display the build’s current help for matching definitions.
+Stored declarations, source fingerprints and event versions retain the exact
+originals. A source may update wording without changing its registration.
+
+New receipts and confirmed events use the contract hash. A producer replay or
+recorded header can still cite the exact older document hash for its registered
+kind. The family, kind, source and access checks still apply. Consumers that
+pin returned hashes must refresh them, and callers should restart a catalog
+page sequence if its prior snapshot is unavailable.
+
 A family may register kinds under its own name when the first component is unclaimed. To assign a different namespace, set `services.sinex.kindPrefixes.acme = "acme-producer";` or pass `--kind-prefix acme=acme-producer` to the schema command. Creation reserves the names. On an existing database, stop the daemon and run the explicit upgrade with the mappings before startup. Startup checks the configured owners. Omitting an existing mapping leaves the stored owner in place. A mapping grants no read or write access.
 
 **The operator installs each producer's catalog.** Sinex compiles in no outside producer's kinds. The installed catalog is immutable from startup and binds a `SourceRef` (name and version), its family, and the full emitted kind definitions. A credential has separate allowed source prefixes, kind prefixes and classes. Registration accepts only definitions present in that installed catalog; conflicting definitions under one source or kind version are refused.

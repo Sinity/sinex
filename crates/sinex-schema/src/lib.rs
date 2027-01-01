@@ -170,19 +170,21 @@ pub fn declaration_hash() -> String {
 
 fn declaration_identity() -> &'static str {
     static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    IDENTITY.get_or_init(|| {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&VERSION.to_le_bytes());
-        for statement in declarations() {
-            hasher.update(statement.as_bytes());
-            hasher.update(&[0]);
-        }
-        for kind in event_types::declarations() {
-            hasher.update(kind.definition_hash().as_bytes());
-            hasher.update(&[0]);
-        }
-        hasher.finalize().to_hex().to_string()
-    })
+    IDENTITY.get_or_init(|| schema_identity(VERSION, sinex_model::KindDeclaration::definition_hash))
+}
+
+fn schema_identity(version: i32, hash: fn(&sinex_model::KindDeclaration) -> String) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&version.to_le_bytes());
+    for statement in declarations() {
+        hasher.update(statement.as_bytes());
+        hasher.update(&[0]);
+    }
+    for kind in event_types::declarations() {
+        hasher.update(hash(kind).as_bytes());
+        hasher.update(&[0]);
+    }
+    hasher.finalize().to_hex().to_string()
 }
 
 /// CHECK lists generated from the model's enums.

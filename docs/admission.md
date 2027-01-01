@@ -88,7 +88,20 @@ hashes for a batch together and stores the hash on a confirmed head, so
 later comparisons do not need to fetch it again.
 
 Rollback normally uses the retained pre-upgrade cut and accounts for later
-writes before switching back. If those writes must be kept in the same store,
+writes before switching back. Schema 95 updates only the definition hashes
+of registered kinds under an exclusive registry lock. It verifies each old
+hash before updating and keeps all versions. Events, original source
+declarations and material evidence remain untouched. Older daemons refuse
+the newer ledger. To retain later writes on an isolated copy with writers
+stopped, use the original v95 checkout and run
+`cargo run -p sinex-schema --features test-support --example restore_v94 -- "$ISOLATED_DATABASE_URL"`.
+This checks the writer lock, both build identities and the stored bundled
+definitions. It restores the full document hashes for every registered kind,
+including later registrations, and the v94 ledger. If any check fails, keep
+the copy at v95. Verify v94 startup and look up later records before switching
+back. Use the matching v94 source configuration too.
+
+For earlier releases, to keep those writes in the same store,
 rehearse [the v94 to v93 reversal](../crates/sinex-schema/tests/fixtures/discovery-v93.sql)
 first when starting at v94. It reads the coverage projection and restores
 UUID receipt times for discovery-only rows, including later writes. To go

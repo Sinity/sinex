@@ -122,6 +122,16 @@ async fn recorded_material_continuation_conserves_source3_when_startup_artifact_
     ));
     assert_eq!(headers, RecordedHeaders::PermittedHeaders);
 
+    let mut legacy = asked.clone();
+    legacy.uses[0].kind_definition_hash = imported_kind().document_hash();
+    assert_ne!(legacy.uses, asked.uses);
+    assert!(matches!(
+        lookup(&h, "kitty", legacy).await,
+        RecordedContinuation::Stored {
+            headers: RecordedHeaders::PermittedHeaders,
+            ..
+        }
+    ));
     // A fresh configured artifact does not relabel the already recorded one.
     let mut requests = h.requests.clone();
     let mut grants = (*requests.read_grants).clone();
