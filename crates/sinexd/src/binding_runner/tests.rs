@@ -675,7 +675,9 @@ fn unrecorded_alias_change_decides_first_sight_again() {
 }
 
 #[devkit::test]
-fn failed_replacement_retires_the_live_reader_and_retries_the_saved_name() {
+async fn failed_replacement_retires_the_live_reader_and_retries_the_saved_name(
+    db: devkit::pg::TestDatabase,
+) {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
     let repo = root.path().join("repo");
@@ -708,7 +710,19 @@ fn failed_replacement_retires_the_live_reader_and_retries_the_saved_name() {
     invalid.options = Value::Null;
     bindings.install(proposal(&invalid), &first, &mut coverage);
     assert!(bindings.readers.is_empty());
+    let mut context = open_context(&db.url(None), &root.path().join("store")).await;
+    flush_coverage(&mut context, &mut coverage).await;
     assert!(coverage.has_reading(&name, "h"));
+    let shown: Value = sqlx::query_scalar(
+        "SELECT payload FROM core.visible_events WHERE event_type='source.coverage'",
+    )
+    .fetch_one(&mut context.read_conn)
+    .await
+    .unwrap();
+    assert_eq!(shown, json!({"withheld":"guarded"}));
+    coverage.end(&mut context.read_conn).await.unwrap();
+    context.close().await.unwrap();
+    let mut coverage = Coverage::default();
     let error = bindings.status.lock().unwrap().failures[&name]
         .error
         .clone();
@@ -935,21 +949,10 @@ fn read_failure_status_keeps_the_cause_without_quoting_the_source() {
     assert_eq!(cursor.since, denied.since);
 }
 
-/// Plan `configuration` once, admit the coverage it observed, and return the
-/// live spotify coverage readings as binding and state.
-async fn admit(
+async fn flush_coverage(
     context: &mut crate::reader_context::ReaderContext,
-    bindings: &mut Bindings,
-    coverage: &mut binding_reader::coverage::Coverage,
-    configuration: &Config,
-) -> Vec<(String, String)> {
-    bindings.extend(
-        configuration,
-        "h",
-        &[],
-        &all_positioned(configuration, &[]),
-        coverage,
-    );
+    coverage: &mut Coverage,
+) {
     let mut errors = Vec::new();
     coverage
         .flush(
@@ -965,6 +968,24 @@ async fn admit(
         .filter_map(|(source, result)| result.err().map(|error| format!("{source}: {error}")))
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// Plan `configuration` once, admit the coverage it observed, and return the
+/// live spotify coverage readings as binding and state.
+async fn admit(
+    context: &mut crate::reader_context::ReaderContext,
+    bindings: &mut Bindings,
+    coverage: &mut binding_reader::coverage::Coverage,
+    configuration: &Config,
+) -> Vec<(String, String)> {
+    bindings.extend(
+        configuration,
+        "h",
+        &[],
+        &all_positioned(configuration, &[]),
+        coverage,
+    );
+    flush_coverage(context, coverage).await;
     sqlx::query_as(
         "SELECT e.payload->>'binding', e.payload->>'state' FROM core.events e
          WHERE e.event_type='source.coverage' AND e.payload->>'observed_source'='media.spotify-history'
