@@ -940,14 +940,13 @@ impl Staging<'_> {
         let locator = file.path.display().to_string();
         let mut details = serde_json::Map::new();
         details.insert("host".into(), json!(request.host));
-        match &file.reading {
+        let media_type = match &file.reading {
             FileReading::Unparsed { candidates } => {
                 details.insert("candidates".into(), json!(candidates));
+                None
             }
-            FileReading::Parsed { .. } => {
-                details.insert("role".into(), json!("original-database"));
-            }
-        }
+            FileReading::Parsed { .. } => Some("application/vnd.sqlite3".into()),
+        };
         if let Some(account) = &request.account {
             details.insert("account".into(), json!(account));
         }
@@ -955,6 +954,7 @@ impl Staging<'_> {
             details.insert("export_date".into(), json!(date));
         }
         let manifest = Manifest {
+            media_type,
             path: Some(locator.clone()),
             container: file
                 .container

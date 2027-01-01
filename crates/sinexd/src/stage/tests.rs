@@ -452,6 +452,17 @@ async fn frozen_sqlite_copies_retain_each_original_and_replay_one_native_message
             }
         );
         let parts = manifests(&db, file).await;
+        let typed: Vec<Manifest> = parts
+            .iter()
+            .cloned()
+            .map(|m| serde_json::from_value(m).unwrap())
+            .collect();
+        assert!(
+            typed
+                .iter()
+                .any(|m| m.role == sinex_model::MaterialRole::Input
+                    && m.media_type.as_deref() == Some("application/vnd.sqlite3"))
+        );
         assert!(
             parts
                 .iter()
