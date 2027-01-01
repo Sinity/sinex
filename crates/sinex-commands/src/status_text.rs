@@ -28,6 +28,8 @@ fn space(bytes: u64) -> String {
 }
 
 const TOP: usize = 3;
+// Keep room for other reported problems after the first few failed reads.
+const MAX_REASONS: usize = 6;
 
 fn rows<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value[key].as_array().map_or(&[], Vec::as_slice)
@@ -81,15 +83,19 @@ fn wrap(text: &str, width: usize, details: bool) -> String {
     out
 }
 
-fn issues(out: &mut String, reasons: &[&str], details: bool) {
-    for reason in reasons
-        .iter()
-        .take(if details { reasons.len() } else { TOP })
-    {
+fn issues(out: &mut String, reasons: &[&str], details: bool, limit: usize) {
+    let shown = if details {
+        reasons.len()
+    } else {
+        reasons.len().min(limit)
+    };
+    for reason in &reasons[..shown] {
         writeln!(out, "  - {}", reason.replace(char::is_control, " ")).unwrap();
     }
-    if !details && reasons.len() > TOP {
-        writeln!(out, "  + {} more in --details", reasons.len() - TOP).unwrap();
+    match reasons.len() - shown {
+        0 => {}
+        1 => out.push_str("  + 1 more reason\n"),
+        n => writeln!(out, "  + {n} more reasons").unwrap(),
     }
 }
 
@@ -129,19 +135,16 @@ pub fn render(status: &Value, details: bool, width: usize) -> String {
         .chain(rows(status, "reasons").iter().filter_map(Value::as_str))
         .filter(|reason| seen.insert(*reason))
         .collect();
-    let mut suggested_details = false;
     if !reasons.is_empty() {
-        issues(&mut out, &reasons, details);
-        if !rows(status, "read_failures").is_empty() {
-            out.push_str("Check the listed input paths and read permissions.\n");
-        } else if matches!(&verdict, Some(Verdict::Unknown { .. })) {
+        issues(&mut out, &reasons, details, MAX_REASONS);
+        if matches!(&verdict, Some(Verdict::Unknown { .. })) {
             out.push_str("Check telemetry and consumer progress before relying on this status.\n");
-        } else if details {
-            out.push_str("Inspect the affected bindings and consumer progress below.\n");
-        } else {
-            suggested_details = true;
-            out.push_str("Inspect affected inputs and progress with sinexctl status --details.\n");
         }
+    }
+    if !rows(status, "read_failures").is_empty() {
+        out.push_str(
+            "See read_failures in sinexctl status --json for each error and start time.\n",
+        );
     }
     if let Some(states) = status["source_states"]
         .as_object()
@@ -189,15 +192,19 @@ pub fn render(status: &Value, details: bool, width: usize) -> String {
         inventory(&mut out, status);
     } else {
         summary(&mut out, status);
-        if !suggested_details
-            && ["consumers", "producer_versions", "sources"]
+    }
+    let local = &status["local_capture"];
+    local_capture(&mut out, local, details);
+    if !details
+        && (!reasons.is_empty()
+            || ["consumers", "producer_versions", "sources"]
                 .iter()
                 .any(|key| !rows(status, key).is_empty())
-        {
-            out.push_str("--details lists the requested inventory.\n");
-        }
+            || !rows(local, "spools").is_empty()
+            || !rows(local, "unable_to_run").is_empty())
+    {
+        out.push_str("Run sinexctl status --details to list all reasons and source states.\n");
     }
-    local_capture(&mut out, &status["local_capture"], details);
     wrap(&out, width, details)
 }
 
@@ -448,7 +455,7 @@ fn local_capture(out: &mut String, report: &Value, details: bool) {
     }
     if !problems.is_empty() {
         let reasons = problems.iter().map(String::as_str).collect::<Vec<_>>();
-        issues(out, &reasons, details);
+        issues(out, &reasons, details, TOP);
         out.push_str("Check the local capture service and its spool.\n");
     }
 }

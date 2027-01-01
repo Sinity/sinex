@@ -386,19 +386,22 @@ fn status_matches_plain_text_and_keeps_all_requested_fields_in_json() {
         )
         .unwrap();
     let report = json!({"verdict":{"state":"degraded","reason":"sample unavailable"},
-        "reasons":["sample unavailable", "waiting for history"],
+        "reasons":["sample unavailable", "poll failed", "HTTP 5xx", "waiting for history",
+            "refused input", "disk warning"],
         "sources":[{"binding":"private.example","state":"waiting","last_event":null}],
         "source_states":{"waiting":1}});
     let answer =
         || command_surface::Answer::ok(report.clone()).with_note(sinex_protocol::DATA_NOTICE);
     let text = table.mcp_result(Some(&request), answer());
     let shown = text["content"][0]["text"].as_str().unwrap();
-    assert!(
-        shown.contains(sinex_commands::status_text::render(&report, false, 80).trim()),
-        "{shown}"
-    );
+    let body = sinex_commands::status_text::render(&report, false, 80);
+    assert!(shown.contains(body.trim()), "{shown}");
     assert_eq!(shown.matches("sample unavailable").count(), 1);
     assert!(!shown.contains("private.example"));
+    assert!(shown.contains("disk warning"));
+    assert_eq!(shown.matches("--details").count(), 1);
+    assert!(!shown.contains("read permissions"));
+    assert!(body.lines().all(|line| line.len() <= 80));
     request.format = command_surface::Format::Json;
     let machine = table.mcp_result(Some(&request), answer());
     assert_eq!(machine["structuredContent"]["value"], report);

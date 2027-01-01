@@ -221,10 +221,16 @@ fn status_brief_and_full_share_one_summary_on_a_pipe_and_terminals() {
     let reason = format!("source: /{}: access denied", "x".repeat(133));
     assert_eq!(reason.len(), 157);
     let mut value = json!({"verdict":{"state":"degraded","reason":reason},
-        "reasons":[reason,"check the publisher"],"source_states":{"stalled":1},
+        "reasons":[reason,"provider A: HTTP 5xx","provider B: poll failed",
+            "waiting for history","check the publisher","disk warning"],"source_states":{"stalled":1},
         "sources":[{"binding":"synthetic.input","state":"stalled","last_event":null}]});
     let brief = status_output(&["--brief"], json!({"brief":true}), value.clone(), None);
     assert!(!brief.contains("complete report"));
+    assert!(!brief.contains("read_failures"));
+    value["read_failures"] = json!([
+        {"binding":"provider A","error":"HTTP 5xx","since":"2026-01-01T00:00:00Z"},
+        {"binding":"provider B","error":"poll failed","since":"2026-01-01T00:00:00Z"}
+    ]);
     value["producer_versions"] = json!(
         (0..40)
             .map(|i| json!({"state":"turned_off","name":format!("synthetic.reader.{i}")}))
@@ -244,14 +250,25 @@ fn status_brief_and_full_share_one_summary_on_a_pipe_and_terminals() {
             1,
             "{text}"
         );
-        assert_eq!(text.matches("check the publisher").count(), 1);
-        assert!(text.contains("--details") && !text.contains("synthetic.reader."));
+        for issue in [
+            "HTTP 5xx",
+            "poll failed",
+            "waiting for history",
+            "check the publisher",
+            "disk warning",
+        ] {
+            assert_eq!(text.matches(issue).count(), 1, "{text}");
+        }
+        assert_eq!(text.matches("--details").count(), 1);
+        assert!(!text.contains("synthetic.reader.") && !text.contains("read permissions"));
         assert!(text.lines().all(|line| line.width() <= width), "{text}");
     }
     assert_eq!(narrow.lines().map(UnicodeWidthStr::width).max(), Some(80));
     assert_eq!(wide.lines().map(UnicodeWidthStr::width).max(), Some(120));
-    assert_eq!(narrow.lines().count(), 9, "{narrow}");
-    assert_eq!(wide.lines().count(), 8, "{wide}");
+    assert_eq!(narrow.lines().count(), 15, "{narrow}");
+    assert_eq!(wide.lines().count(), 14, "{wide}");
+    assert!(pipe.contains("read_failures in sinexctl status --json"));
+    assert!(pipe.contains("2 inputs failing to read"));
     assert!(pipe.contains("derivations turned off: 40"));
     let details = status_output(&["--details"], json!({}), value.clone(), None);
     assert!(details.contains("synthetic.input"));
@@ -265,6 +282,7 @@ fn status_brief_and_full_share_one_summary_on_a_pipe_and_terminals() {
         serde_json::from_str(&status_output(&["--json"], json!({}), value.clone(), None)).unwrap();
     assert_eq!(machine["producer_versions"], value["producer_versions"]);
     assert_eq!(machine["reasons"], value["reasons"]);
+    assert_eq!(machine["read_failures"], value["read_failures"]);
 }
 
 fn status_output(flags: &[&str], arguments: Value, value: Value, columns: Option<u16>) -> String {

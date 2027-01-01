@@ -116,7 +116,7 @@ fn status_keeps_the_error_after_a_long_location_and_bounds_inventory() {
         .collect::<Vec<_>>();
     let status = json!({
         "verdict":{"state":"degraded","reason":reason},
-        "reasons":[reason,"source unavailable","source unavailable","disk warning","publisher stalled"],
+        "reasons":[reason,"source unavailable","source unavailable","disk warning","publisher stalled","waiting for history","derivation refused","seventh reason"],
         "source_states":{"capturing":60},
         "sources":[{"binding":"synthetic.good","state":"capturing","last_event":"2026-01-01T00:00:00Z"}],
         "producer_versions":versions,
@@ -140,13 +140,19 @@ fn status_keeps_the_error_after_a_long_location_and_bounds_inventory() {
             "{summary}"
         );
         assert_eq!(summary.matches("source unavailable").count(), 1);
-        assert!(summary.contains("1 more in --details"));
+        assert!(summary.contains("1 more reason"));
+        assert_eq!(summary.matches("--details").count(), 1);
+        assert!(summary.contains("derivation refused"));
+        assert!(!summary.contains("seventh reason"));
         assert!(summary.contains("derivations turned off: 60"));
         assert!(!summary.contains("synthetic.reader.") && !summary.contains("synthetic.good"));
         assert!(summary.contains("large: at least 99 behind") && !summary.contains("small:"));
-        assert!(summary.contains("read permissions"));
+        assert!(summary.contains("read_failures"));
+        assert!(!summary.contains("read permissions"));
         let details = render(&status, true, width);
         assert!(details.contains("publisher stalled"));
+        assert!(details.contains("seventh reason"));
+        assert!(!details.contains("--details"));
         assert_eq!(details.matches("資").count(), 300);
         assert!(details.contains("synthetic.good"));
         assert!(

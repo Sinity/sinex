@@ -303,10 +303,14 @@ carries the wire data without I/O.
 
 Bare `sinexctl`, `sinexctl status` and MCP status text show the daemon verdict,
 each distinct reason once in daemon order and the next check to make. The
-summary shows up to three reasons, state counts, the three largest reported
-backlogs and counts of disabled derivations. Very long lines keep the start
+summary shows up to six distinct reasons, the number of additional reasons,
+state counts, the three largest reported backlogs and counts of disabled
+derivations. A failed read can be a provider poll or a local read. Check
+`read_failures` in `sinexctl status --json` for the affected binding, the
+reported error and when the failure began. Very long lines keep the start
 and end, including an error after a long path. A terminal uses its width up
-to 120 columns. Pipes and MCP use 80. The CLI adds its local capture report.
+to 120 columns. Pipes and MCP use 80 for the status body. MCP appends the
+common safety notice separately. The CLI adds its local capture report.
 
 Use `sinexctl status --details` for all reasons and the requested inventory,
 including healthy consumers, rates, bindings, storage and disabled names.
