@@ -1,0 +1,85 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "post.published",
+        "ts": "2024-05-18T04:53:25Z",
+        "time": "Intrinsic",
+        "key": "5477addc56fcd1aca69f4e053b303659738081a6e72f81aa02fa036546bed411",
+        "state": "Present",
+        "payload": {
+          "service": "wykop",
+          "kind": "entry",
+          "native_id": "76315507",
+          "created_at": "2024-05-18T04:53:25Z",
+          "title": null,
+          "body": "x #tag",
+          "url": null,
+          "parent": null,
+          "community": null,
+          "tags": [
+            "tag"
+          ],
+          "score": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 168,
+    "failure": "unknown Wykop kind \"nope\""
+  },
+  {
+    "record_offset": 184,
+    "events": [
+      {
+        "type": "vote.cast",
+        "ts": null,
+        "time": "Unknown",
+        "key": "0fa0b158785d1e29e9edffb23e59c9c5769dd8f66f1bf830a3060757a0ed2568",
+        "state": "Present",
+        "payload": {
+          "service": "wykop",
+          "target_kind": "link",
+          "target_id": "7",
+          "direction": "down",
+          "cast_at": null,
+          "target_created_at": "2024-01-08T16:14:47Z",
+          "target_title": "t",
+          "target_url": null,
+          "target_author": null,
+          "withdrawn_at": null
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 278,
+    "events": [
+      {
+        "type": "post.published",
+        "ts": null,
+        "time": "Unknown",
+        "key": "dc7f1c2fa7c09a391fc546d6038b939fc62e30fa9ba5fea554c0aa30970fbbb1",
+        "state": "Present",
+        "payload": {
+          "service": "wykop",
+          "kind": "entry",
+          "native_id": "1",
+          "created_at": null,
+          "title": null,
+          "body": "x",
+          "url": null,
+          "parent": null,
+          "community": null,
+          "tags": [],
+          "score": 0,
+          "extra": {
+            "entry_created_at_local": "2030-10-27 02:30:00"
+          }
+        }
+      }
+    ]
+  }
+]

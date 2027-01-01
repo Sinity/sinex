@@ -58,33 +58,6 @@ sinex_model::payload_enum! {
     }
 }
 
-/// Fields interpreted by the parser or omitted as scrape bookkeeping;
-/// anything else is kept. Actions use `username` to identify the export subject.
-const KNOWN: &[&str] = &[
-    "kind",
-    "page",
-    "platform",
-    "username",
-    "entry_id",
-    "entry_url",
-    "entry_created_at",
-    "entry_author",
-    "entry_content",
-    "entry_tags",
-    "votes_score",
-    "comment_id",
-    "comment_content",
-    "comment_created_at",
-    "comment_rating",
-    "comment_url",
-    "link_id",
-    "link_title",
-    "link_url",
-    "link_created_at",
-    "link_tags",
-    "link_slug",
-];
-
 pub struct WykopParser;
 
 impl StatelessParser for WykopParser {
@@ -96,69 +69,8 @@ impl StatelessParser for WykopParser {
         row: &Map<String, Value>,
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<WykopEvent>, RecordError> {
-        let kind = fields::text(row, "kind")?;
-        let id = |name: &str| -> Result<String, RecordError> {
-            match row.get(name) {
-                Some(Value::Number(n)) => Ok(n.to_string()),
-                Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),
-                other => Err(RecordError::new(format!("{name} missing: {other:?}"))),
-            }
-        };
-        let at = |name: &str| {
-            fields::optional_text(row, name)
-                .map(|t| warsaw(&t))
-                .transpose()
-                .map(Option::flatten)
-        };
-        let tags = |name: &str| -> Vec<String> {
-            row.array(name)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|t| t.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let text = |name: &str| fields::optional_text(row, name);
-        let int = |name: &str| row.i64(name);
-        let mut extra = fields::extra(row, KNOWN);
-        unresolved_times(
-            row,
-            &["entry_created_at", "comment_created_at", "link_created_at"],
-            &mut extra,
-        );
-        let post = |kind: &str, native_id, created_at, title, body, url, parent, tags, score| {
-            WykopEvent::Post(PostPublished {
-                service: "wykop".into(),
-                kind: kind.into(),
-                native_id,
-                created_at,
-                title,
-                body,
-                url,
-                parent,
-                community: None,
-                tags,
-                score,
-                extra: extra.clone(),
-            })
-        };
-        let vote = |target_kind: &str, target_id, direction: &str, created, title, url, author| {
-            WykopEvent::Vote(VoteCast {
-                service: "wykop".into(),
-                target_kind: target_kind.into(),
-                target_id,
-                direction: direction.into(),
-                cast_at: None,
-                target_created_at: created,
-                target_title: title,
-                target_url: url,
-                target_author: author,
-                withdrawn: false,
-                withdrawn_at: None,
-                extra: extra.clone(),
-            })
-        };
+        let mut input = fields::BorrowedRow::new(row);
+        let kind = input.read("kind", fields::text)?;
         match kind.as_str() {
             "action" => return action(row),
             "notification" | "notification_group_item" => {
@@ -167,75 +79,148 @@ impl StatelessParser for WykopParser {
             "setting_item" => return Ok(vec![setting(row)?]),
             _ => {}
         }
+
+        // The post and vote files share columns. A sibling's columns stay
+        // in the original, even when this particular event does not use them.
+        for key in ["page", "platform", "username", "link_slug"] {
+            input.omit(key);
+        }
+        let entry_id = input.read("entry_id", required_id);
+        let comment_id = input.read("comment_id", required_id);
+        let link_id = input.read("link_id", required_id);
+        let entry_content = input.read("entry_content", JsonExt::str);
+        let entry_url = input.read("entry_url", JsonExt::str);
+        let entry_author = input.read("entry_author", JsonExt::str);
+        let entry_tags = input.read("entry_tags", JsonExt::array);
+        let votes_score = input.read("votes_score", JsonExt::i64);
+        let comment_content = input.read("comment_content", JsonExt::str);
+        let comment_url = input.read("comment_url", JsonExt::str);
+        let comment_rating = input.read("comment_rating", JsonExt::i64);
+        let link_title = input.read("link_title", JsonExt::str);
+        let link_url = input.read("link_url", JsonExt::str);
+        let link_tags = input.read("link_tags", JsonExt::array);
+
+        // A repeated local hour is evidence even on a sibling column.
+        // Only a malformed time selected below rejects the record.
+        let mut local = Map::new();
+        let mut time =
+            |name| input.read(name, |record, key| optional_time(record, key, &mut local));
+        let entry_created_at = time("entry_created_at");
+        let comment_created_at = time("comment_created_at");
+        let link_created_at = time("link_created_at");
+        let mut extra = input.rest();
+        extra.extend(local);
+
+        let text = |value: Option<&str>| value.filter(|s| !s.is_empty()).map(str::to_owned);
+        let post =
+            |kind: &str, native_id, created_at, title, body, url, parent, tags, score, extra| {
+                WykopEvent::Post(PostPublished {
+                    service: "wykop".into(),
+                    kind: kind.into(),
+                    native_id,
+                    created_at,
+                    title,
+                    body,
+                    url,
+                    parent,
+                    community: None,
+                    tags,
+                    score,
+                    extra,
+                })
+            };
+        let vote =
+            |target_kind: &str, target_id, direction: &str, created, title, url, author, extra| {
+                WykopEvent::Vote(VoteCast {
+                    service: "wykop".into(),
+                    target_kind: target_kind.into(),
+                    target_id,
+                    direction: direction.into(),
+                    cast_at: None,
+                    target_created_at: created,
+                    target_title: title,
+                    target_url: url,
+                    target_author: author,
+                    withdrawn: false,
+                    withdrawn_at: None,
+                    extra,
+                })
+            };
         let event = match kind.as_str() {
             "entry" => post(
                 "entry",
-                id("entry_id")?,
-                at("entry_created_at")?,
+                entry_id()?,
+                entry_created_at?,
                 None,
-                text("entry_content"),
-                text("entry_url"),
+                text(entry_content),
+                text(entry_url),
                 None,
-                tags("entry_tags"),
-                int("votes_score"),
+                tags(entry_tags),
+                votes_score,
+                extra,
             ),
             "entry_comment" => post(
                 "entry_comment",
-                id("comment_id")?,
-                at("comment_created_at")?,
+                comment_id()?,
+                comment_created_at?,
                 None,
-                text("comment_content"),
-                text("comment_url"),
-                Some(format!("entry:{}", id("entry_id")?)),
+                text(comment_content),
+                text(comment_url),
+                Some(format!("entry:{}", entry_id()?)),
                 vec![],
-                int("comment_rating"),
+                comment_rating,
+                extra,
             ),
             "link_comment" => post(
                 "link_comment",
-                id("comment_id")?,
-                at("comment_created_at")?,
-                text("link_title"),
-                text("comment_content"),
-                text("comment_url"),
-                Some(format!("link:{}", id("link_id")?)),
-                tags("link_tags"),
-                int("comment_rating"),
+                comment_id()?,
+                comment_created_at?,
+                text(link_title),
+                text(comment_content),
+                text(comment_url),
+                Some(format!("link:{}", link_id()?)),
+                tags(link_tags),
+                comment_rating,
+                extra,
             ),
             "link_added" | "link_opublikowane" | "link_powiazane" => post(
                 match kind.as_str() {
                     "link_powiazane" => "related_link",
                     _ => "link",
                 },
-                id("link_id")?,
-                at("link_created_at")?,
-                text("link_title"),
+                link_id()?,
+                link_created_at?,
+                text(link_title),
                 None,
-                text("link_url"),
+                text(link_url),
                 None,
-                tags("link_tags"),
+                tags(link_tags),
                 None,
+                extra,
             ),
             "entry_plusowane" => vote(
                 "entry",
-                id("entry_id")?,
+                entry_id()?,
                 "up",
-                at("entry_created_at")?,
+                entry_created_at?,
                 None,
-                text("entry_url"),
-                text("entry_author").map(|a| a.split_whitespace().collect::<Vec<_>>().join(" ")),
+                text(entry_url),
+                text(entry_author).map(|a| a.split_whitespace().collect::<Vec<_>>().join(" ")),
+                extra,
             ),
             "link_wykopane" | "link_zakopane" => vote(
                 "link",
-                id("link_id")?,
+                link_id()?,
                 if kind == "link_wykopane" {
                     "up"
                 } else {
                     "down"
                 },
-                at("link_created_at")?,
-                text("link_title"),
-                text("link_url"),
+                link_created_at?,
+                text(link_title),
+                text(link_url),
                 None,
+                extra,
             ),
             other => return Err(RecordError::new(format!("unknown Wykop kind {other:?}"))),
         };
@@ -245,6 +230,18 @@ impl StatelessParser for WykopParser {
 
 fn object<'a>(row: &'a Map<String, Value>, name: &str) -> Option<&'a Map<String, Value>> {
     row.object(name)
+}
+
+/// Check a required ID only if the selected kind needs it, in the same
+/// order as its other required fields. A malformed sibling ID is harmless.
+fn required_id(
+    row: &Map<String, Value>,
+    key: &'static str,
+) -> impl FnOnce() -> Result<String, RecordError> {
+    move || {
+        let value = row.get(key);
+        id_text(value).record_with(|| format!("{key} missing: {value:?}"))
+    }
 }
 
 fn id_text(v: Option<&Value>) -> Option<String> {
@@ -263,11 +260,29 @@ fn item_url(resource: &str, id: &str, slug: Option<&str>) -> String {
     }
 }
 
-fn optional_time(row: &Map<String, Value>, name: &str) -> Result<Option<Timestamp>, RecordError> {
-    fields::optional_text(row, name)
-        .map(|t| warsaw(&t))
-        .transpose()
-        .map(Option::flatten)
+fn tags(values: Option<&Vec<Value>>) -> Vec<String> {
+    values
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Preserve the written Warsaw time when the local clock repeated that hour.
+fn optional_time(
+    row: &Map<String, Value>,
+    name: &str,
+    extra: &mut Map<String, Value>,
+) -> Result<Option<Timestamp>, RecordError> {
+    let Some(raw) = row.str(name).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let instant = warsaw(raw)?;
+    if instant.is_none() {
+        extra.insert(format!("{name}_local"), Value::String(raw.into()));
+    }
+    Ok(instant)
 }
 
 /// One activity-feed item: the operator's own post, a vote, a favourite, or an
@@ -281,25 +296,18 @@ fn action(row: &Map<String, Value>) -> Result<Vec<WykopEvent>, RecordError> {
     let id = id_text(row.get("id")).record("action without id")?;
     let slug = fields::optional_text(row, "slug");
     let url = item_url(&resource, &id, slug.as_deref());
-    let created = optional_time(row, "created_at")?;
+    let mut extra = Map::new();
+    let created = optional_time(row, "created_at", &mut extra)?;
     let author = object(row, "author")
         .and_then(|a| a.get("username"))
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let tags: Vec<String> = row
-        .array("tags")
-        .map(|a| {
-            a.iter()
-                .filter_map(|t| t.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
+    let tags = tags(row.array("tags"));
     let title = fields::optional_text(row, "title");
     let votes = object(row, "votes");
     let up = votes.and_then(|v| v.get("up")).and_then(Value::as_i64);
     let down = votes.and_then(|v| v.get("down")).and_then(Value::as_i64);
-    let mut extra = Map::new();
-    unresolved_times(row, &["created_at"], &mut extra);
+
     for key in [
         "source",
         "media",
@@ -387,7 +395,7 @@ fn notification(row: &Map<String, Value>) -> Result<WykopEvent, RecordError> {
         })
         .unwrap_or((None, None));
     let mut extra = Map::new();
-    unresolved_times(row, &["created_at"], &mut extra);
+    let created_at = optional_time(row, "created_at", &mut extra);
     for key in [
         "group_id",
         "group_count",
@@ -403,7 +411,7 @@ fn notification(row: &Map<String, Value>) -> Result<WykopEvent, RecordError> {
         service: "wykop".into(),
         native_id: id,
         kind: fields::text(row, "type")?,
-        created_at: optional_time(row, "created_at")?,
+        created_at: created_at?,
         read: row.i64("read").map(|r| r != 0),
         target,
         target_url,
@@ -437,18 +445,6 @@ fn setting(row: &Map<String, Value>) -> Result<WykopEvent, RecordError> {
         value,
         extra: Map::new(),
     }))
-}
-
-/// Keep, as `<name>_local`, the written Warsaw time of each field whose
-/// instant stays unknown because the clock repeated that hour.
-fn unresolved_times(row: &Map<String, Value>, names: &[&str], extra: &mut Map<String, Value>) {
-    for name in names {
-        if let Some(raw) = fields::optional_text(row, name)
-            && matches!(warsaw(&raw), Ok(None))
-        {
-            extra.insert(format!("{name}_local"), Value::String(raw));
-        }
-    }
 }
 
 /// `YYYY-MM-DD HH:MM:SS`, Warsaw local time; unknown in the repeated hour.
