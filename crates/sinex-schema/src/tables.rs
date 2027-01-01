@@ -156,6 +156,8 @@ $$"#;
 // retain the declared digest. A bucket per 128 adjacent sequence
 // numbers puts a cast on nearby leaves. Pointer keys include the session
 // and UTC logged_at string, so use its minute for the same purpose.
+// A native journal cursor starts with the sequence ID and hexadecimal
+// sequence number. Ignore its last two digits to group 256 neighbours.
 // Never derive a bucket from arrival time. Bucket collisions affect
 // locality only: the full digest follows. Never project sealed fields.
 // The first entry is for inserts. Probe both it and the unprefixed form
@@ -176,6 +178,12 @@ RETURNS bytea[] LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
     THEN ARRAY[decode('04', 'hex')
                || substring(sha256(convert_to((body->>'session') || ':' ||
                     left(body->>'logged_at', 16), 'UTF8')) FROM 1 FOR 4)
+               || decode(key, 'hex'), decode('00' || key, 'hex')]
+    WHEN kind = 'journal.entry' AND length(key) = 64 AND key COLLATE "C" ~ '^[0-9a-f]{64}$'
+         AND body->>'cursor' COLLATE "C" ~ '^s=[0-9a-f]{32};i=[0-9a-f]{1,16};'
+    THEN ARRAY[decode('04', 'hex')
+               || substring(sha256(convert_to(left(split_part(body->>'cursor', ';', 1)
+                    || ';i=' || lpad(substr(split_part(body->>'cursor', ';', 2), 3), 16, '0'), -2), 'UTF8')) FROM 1 FOR 4)
                || decode(key, 'hex'), decode('00' || key, 'hex')]
     ELSE ARRAY[core.encode_equivalence_key(key)]
   END
