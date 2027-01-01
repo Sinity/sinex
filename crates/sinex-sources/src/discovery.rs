@@ -158,9 +158,6 @@ fn status_format(format: &InputFormat, context: &DiscoveryContext) -> Vec<Discov
             discover_format(format, context)
         } else {
             capture_format_inputs(context, format, false)
-                .into_iter()
-                .map(|stream| stream.input)
-                .collect()
         }
     } else {
         (format.discover)(format, context)
@@ -170,7 +167,7 @@ fn status_format(format: &InputFormat, context: &DiscoveryContext) -> Vec<Discov
             input.availability = Availability::Excluded;
             input.reason = Some(exclusion.reason.clone());
             input.bindings.clear();
-        } else if input.capture && input.availability != Availability::Excluded {
+        } else if input.capture.is_some() && input.availability != Availability::Excluded {
             let producer =
                 match sources::format(&input.format).map(|format| format.discovery.captured_by) {
                     Some(CapturedBy::System) => "capture unit",
@@ -322,7 +319,7 @@ pub fn discover_format(format: &InputFormat, context: &DiscoveryContext) -> Vec<
             input,
             settings: settings.clone(),
             availability,
-            capture: false,
+            capture: None,
             reason,
             bindings,
         };
@@ -405,10 +402,9 @@ pub fn discover_format(format: &InputFormat, context: &DiscoveryContext) -> Vec<
         }
         if format.capture.is_some() {
             out.extend(
-                capture_inputs(context, format.discovery.captured_by, true)
+                capture_format_inputs(context, format, true)
                     .into_iter()
-                    .map(|stream| stream.input)
-                    .filter(|input| input.format == format.name && input.source == spec.name),
+                    .filter(|input| input.source == spec.name),
             );
         }
         if out.iter().all(|input| input.source != spec.name) {
@@ -558,47 +554,7 @@ pub fn captures(
     let context = resolved(context);
     let context = context.as_ref();
     validate(context)?;
-    Ok(CapturePlan {
-        bindings: select_captures(context, captured_by, sources::formats()),
-        unavailable: capture_inputs(context, captured_by, true)
-            .into_iter()
-            .filter(|stream| matches!(stream.input.availability, Availability::Unavailable(_)))
-            .map(
-                |CaptureInput {
-                     input,
-                     stream,
-                     missing,
-                 }| {
-                    let report = sinex_protocol::nats::UnavailableStream {
-                        format: input.format,
-                        stream: stream.into(),
-                        missing: missing.into_iter().map(str::to_owned).collect(),
-                    };
-                    let spool = input.input.unwrap_or_default();
-                    let name = spool
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    (
-                        format!("{} ({name})", input.source),
-                        UnavailableStream {
-                            report,
-                            spool,
-                            reason: input
-                                .reason
-                                .unwrap_or_else(|| "unavailable for an unstated reason".into()),
-                        },
-                    )
-                },
-            )
-            .collect(),
-        exclude: context
-            .exclude
-            .iter()
-            .filter(|(_, exclusion)| exclusion.is_some())
-            .map(|(source, _)| source.clone())
-            .collect(),
-    })
+    Ok(select_captures(context, captured_by, sources::formats()))
 }
 
 /// Existing spools can drain after their session capabilities have disappeared.
@@ -609,71 +565,92 @@ pub fn spools(
     let context = resolved(context);
     let context = context.as_ref();
     validate(context)?;
-    let inputs = capture_inputs(context, captured_by, false);
     let mut bindings = Vec::new();
-    for CaptureInput { input, .. } in inputs {
-        if matches!(input.availability, Availability::Unavailable(_)) {
-            return Err(input.reason.unwrap_or_else(|| "spool unavailable".into()));
+    for format in capture_formats(sources::formats(), captured_by) {
+        for input in capture_format_inputs(context, format, false) {
+            if matches!(input.availability, Availability::Unavailable(_)) {
+                return Err(input.reason.unwrap_or_else(|| "spool unavailable".into()));
+            }
+            bindings.extend(input.bindings.into_iter().map(|binding| (format, binding)));
         }
-        let format = sources::format(&input.format).expect("capture format");
-        bindings.extend(input.bindings.into_iter().map(|binding| (format, binding)));
     }
     Ok(bindings)
+}
+
+fn capture_formats(
+    formats: &[&'static InputFormat],
+    captured_by: CapturedBy,
+) -> impl Iterator<Item = &'static InputFormat> {
+    formats.iter().copied().filter(move |format| {
+        format.capture.is_some() && format.discovery.captured_by == captured_by
+    })
 }
 
 fn select_captures(
     context: &DiscoveryContext,
     captured_by: CapturedBy,
     formats: &[&'static InputFormat],
-) -> Vec<(&'static InputFormat, Binding)> {
-    formats
-        .iter()
-        .copied()
-        .filter(|format| format.capture.is_some() && format.discovery.captured_by == captured_by)
-        .flat_map(|format| {
-            (format.discover)(format, context)
-                .into_iter()
-                .filter(|input| input.capture && input.availability == Availability::Capturing)
-                .flat_map(move |input| {
-                    input
-                        .bindings
-                        .into_iter()
-                        .filter(move |binding| {
-                            !context
-                                .exclude
-                                .get(&binding.source)
-                                .is_some_and(Option::is_some)
-                        })
-                        .map(move |binding| (format, binding))
-                })
-        })
-        .collect()
-}
-
-struct CaptureInput {
-    input: DiscoveredInput,
-    stream: &'static str,
-    missing: Vec<&'static str>,
-}
-
-fn capture_inputs(
-    context: &DiscoveryContext,
-    captured_by: CapturedBy,
-    check_capabilities: bool,
-) -> Vec<CaptureInput> {
-    sources::formats()
-        .iter()
-        .copied()
-        .filter(|format| format.capture.is_some() && format.discovery.captured_by == captured_by)
-        .flat_map(|format| capture_format_inputs(context, format, check_capabilities))
-        .collect()
+) -> CapturePlan {
+    let mut plan = CapturePlan {
+        exclude: context
+            .exclude
+            .iter()
+            .filter(|(_, exclusion)| exclusion.is_some())
+            .map(|(source, _)| source.clone())
+            .collect(),
+        ..Default::default()
+    };
+    for format in capture_formats(formats, captured_by) {
+        for input in (format.discover)(format, context) {
+            let Some(stream) = input.capture else {
+                continue;
+            };
+            if plan.exclude.contains(&input.source) {
+                continue;
+            }
+            match input.availability {
+                Availability::Capturing => {
+                    plan.bindings.extend(
+                        input
+                            .bindings
+                            .into_iter()
+                            .filter(|binding| !plan.exclude.contains(&binding.source))
+                            .map(|binding| (format, binding)),
+                    );
+                }
+                Availability::Unavailable(_) => {
+                    let report = sinex_protocol::nats::UnavailableStream {
+                        format: input.format,
+                        stream: stream.spool.into(),
+                        missing: stream.missing.into_iter().map(str::to_owned).collect(),
+                    };
+                    let spool = input.input.unwrap_or_default();
+                    let name = spool.file_name().unwrap_or_default().to_string_lossy();
+                    plan.unavailable.insert(
+                        format!("{} ({name})", input.source),
+                        UnavailableStream {
+                            report,
+                            spool,
+                            reason: input
+                                .reason
+                                .unwrap_or_else(|| "unavailable for an unstated reason".into()),
+                        },
+                    );
+                }
+                Availability::Excluded
+                | Availability::OnDemand
+                | Availability::ProducerReported => {}
+            }
+        }
+    }
+    plan
 }
 
 fn capture_format_inputs(
     context: &DiscoveryContext,
     format: &InputFormat,
     check_capabilities: bool,
-) -> Vec<CaptureInput> {
+) -> Vec<DiscoveredInput> {
     let mut out = Vec::new();
     let spec = (format.specs)()[0];
     if context.exclude.get(spec.name).is_some_and(Option::is_some) {
@@ -708,37 +685,45 @@ fn capture_format_inputs(
             .filter(|name| check_capabilities && !capability(context, name))
             .copied()
             .collect();
-        let mut found = DiscoveredInput {
-            format: format.name.into(),
-            source: spec.name.into(),
-            input: Some(input.clone()),
-            settings,
-            availability: Availability::Unavailable(Cause::NotApplicable),
-            capture: true,
-            reason: None,
-            bindings: vec![],
-        };
-        if !missing.is_empty() {
-            found.reason = Some(format!("capture requires {}", missing.join(", ")));
-        } else {
+        let (settings, availability, reason, bindings) = if missing.is_empty() {
             match crate::live::binding(format.name, &input, &context.host, options) {
                 Ok((_, mut binding)) => {
                     binding.settings.class = configured.class;
                     binding.settings.zone = configured.zone.clone();
-                    found.settings = binding.settings.clone();
-                    found.bindings.push(binding);
-                    found.availability = Availability::Capturing;
+                    (
+                        binding.settings.clone(),
+                        Availability::Capturing,
+                        None,
+                        vec![binding],
+                    )
                 }
-                Err(error) => {
-                    found.availability = Availability::Unavailable(Cause::Failed);
-                    found.reason = Some(error);
-                }
+                Err(error) => (
+                    settings,
+                    Availability::Unavailable(Cause::Failed),
+                    Some(error),
+                    vec![],
+                ),
             }
-        }
-        out.push(CaptureInput {
-            input: found,
-            stream: stream.spool,
-            missing,
+        } else {
+            (
+                settings,
+                Availability::Unavailable(Cause::NotApplicable),
+                Some(format!("capture requires {}", missing.join(", "))),
+                vec![],
+            )
+        };
+        out.push(DiscoveredInput {
+            format: format.name.into(),
+            source: spec.name.into(),
+            input: Some(input),
+            settings,
+            availability,
+            capture: Some(DiscoveredStream {
+                spool: stream.spool,
+                missing,
+            }),
+            reason,
+            bindings,
         });
     }
     out

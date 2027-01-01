@@ -167,6 +167,21 @@ pub enum Availability {
     ProducerReported,
 }
 
+/// The declared spool and the capabilities missing at discovery time.
+/// The public discovery report exposes only whether this input is a capture.
+#[derive(Clone, Debug)]
+pub struct DiscoveredStream {
+    pub spool: &'static str,
+    pub missing: Vec<&'static str>,
+}
+
+fn is_capture<S: serde::Serializer>(
+    capture: &Option<DiscoveredStream>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(capture.is_some())
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct DiscoveredInput {
     pub format: String,
@@ -174,8 +189,9 @@ pub struct DiscoveredInput {
     pub input: Option<PathBuf>,
     pub settings: Settings,
     pub availability: Availability,
-    /// True for acquisition into a spool, false for reading an existing input.
-    pub capture: bool,
+    /// Present for acquisition into a spool, absent for an existing input.
+    #[serde(serialize_with = "is_capture")]
+    pub capture: Option<DiscoveredStream>,
     pub reason: Option<String>,
     /// Planned bindings preserve each format's distinguishing suffix.
     pub bindings: Vec<Binding>,

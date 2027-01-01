@@ -199,7 +199,7 @@ pub(crate) fn plan_with_saved(
         .into();
     let proposed = inputs
         .iter()
-        .filter(|input| !input.capture)
+        .filter(|input| input.capture.is_none())
         .flat_map(|input| {
             let format = sources::format(&input.format).expect("discovered format");
             input
@@ -436,7 +436,11 @@ fn input_key(input: &DiscoveredInput) -> String {
         "input {} {} {} {}",
         input.source,
         input.format,
-        if input.capture { "capture" } else { "read" },
+        if input.capture.is_some() {
+            "capture"
+        } else {
+            "read"
+        },
         input
             .input
             .as_ref()

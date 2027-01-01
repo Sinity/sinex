@@ -56,7 +56,7 @@ fn telemetry_discovery_reads_the_supplied_spool_without_starting_a_capture() {
     assert!(
         initial
             .iter()
-            .all(|input| input.bindings.is_empty() && !input.capture)
+            .all(|input| input.bindings.is_empty() && input.capture.is_none())
     );
     let spool = tempfile::tempdir().unwrap();
     context
@@ -69,6 +69,6 @@ fn telemetry_discovery_reads_the_supplied_spool_without_starting_a_capture() {
         .collect();
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0].input, spool.path());
-    assert!(discovered.iter().all(|input| !input.capture));
+    assert!(discovered.iter().all(|input| input.capture.is_none()));
     assert!(FORMAT.capture.is_none(), "sampling belongs to the daemon");
 }

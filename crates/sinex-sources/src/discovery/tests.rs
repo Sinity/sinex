@@ -492,8 +492,11 @@ fn invalid_capture_settings_do_not_disable_other_streams() {
 
 #[devkit::test]
 fn capture_selection_uses_the_formats_discovery_callback() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
     const FORMAT: InputFormat = InputFormat {
         discover: |format, context| {
+            CALLS.fetch_add(1, Ordering::Relaxed);
             let binding = format
                 .plan(
                     &context.spool.join("dynamic-device"),
@@ -501,16 +504,31 @@ fn capture_selection_uses_the_formats_discovery_callback() {
                 )
                 .unwrap()
                 .remove(0);
-            vec![DiscoveredInput {
+            let active = DiscoveredInput {
                 format: format.name.into(),
                 source: binding.source.clone(),
                 input: Some(binding.input.clone()),
                 settings: binding.settings.clone(),
                 availability: Availability::Capturing,
-                capture: true,
+                capture: Some(DiscoveredStream {
+                    spool: "dynamic-device",
+                    missing: Vec::new(),
+                }),
                 reason: None,
                 bindings: vec![binding],
-            }]
+            };
+            let absent = DiscoveredInput {
+                input: Some(context.spool.join("offline")),
+                availability: Availability::Unavailable(Cause::NotApplicable),
+                capture: Some(DiscoveredStream {
+                    spool: "offline",
+                    missing: vec!["display", "helper"],
+                }),
+                reason: Some("independent reason".into()),
+                bindings: vec![],
+                ..active.clone()
+            };
+            vec![active, absent]
         },
         ..crate::sources::file_watch::FORMAT
     };
@@ -520,18 +538,27 @@ fn capture_selection_uses_the_formats_discovery_callback() {
         ..Default::default()
     };
     let captures = select_captures(&context, CapturedBy::Session, &[&FORMAT]);
-    assert_eq!(captures.len(), 1);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    assert_eq!(captures.bindings.len(), 1);
     assert_eq!(
-        captures[0].1.input,
+        captures.bindings[0].1.input,
         Path::new("/synthetic/spool/dynamic-device")
     );
+    assert_eq!(captures.unavailable.len(), 1);
+    let absent = captures.unavailable.values().next().unwrap();
+    assert_eq!(absent.spool, context.spool.join("offline"));
+    assert_eq!(absent.report.stream, "offline");
+    assert_eq!(absent.report.missing, ["display", "helper"]);
+    assert_eq!(absent.reason, "independent reason");
     context.exclude.insert(
         (FORMAT.specs)()[0].name.into(),
         Some(Exclusion {
             reason: "fixture exclusion".into(),
         }),
     );
-    assert!(select_captures(&context, CapturedBy::Session, &[&FORMAT]).is_empty());
+    let excluded = select_captures(&context, CapturedBy::Session, &[&FORMAT]);
+    assert!(excluded.bindings.is_empty());
+    assert!(excluded.unavailable.is_empty());
 }
 
 #[devkit::test]
@@ -587,7 +614,7 @@ fn status_still_discovers_local_and_archived_inputs() {
     fn local(format: &InputFormat, context: &DiscoveryContext) -> Vec<DiscoveredInput> {
         let mut inputs = discover_format(format, context);
         for input in &mut inputs {
-            if !input.capture {
+            if input.capture.is_none() {
                 input.reason = Some("local discovery ran".into());
             }
         }
@@ -623,11 +650,16 @@ fn status_still_discovers_local_and_archived_inputs() {
         ..sources::file_watch::FORMAT
     };
     let inputs = status_format(&mixed, &context);
-    assert!(inputs.iter().any(|input| !input.capture
+    for input in &inputs {
+        let wire = serde_json::to_value(input).unwrap();
+        assert_eq!(wire["capture"], input.capture.is_some());
+        assert!(wire.get("missing").is_none());
+    }
+    assert!(inputs.iter().any(|input| input.capture.is_none()
         && input.input.as_ref() == Some(&archive)
         && input.availability == Availability::Capturing
         && input.reason.as_deref() == Some("local discovery ran")));
-    assert!(inputs.iter().any(|input| input.capture
+    assert!(inputs.iter().any(|input| input.capture.is_some()
         && input.availability == Availability::ProducerReported
         && input.bindings.is_empty()));
 }
@@ -637,7 +669,10 @@ fn daemon_status_leaves_every_capture_stream_to_its_producer() {
     let root = tempfile::tempdir().unwrap();
     let context = context(root.path());
     let inputs = status(&context).unwrap();
-    let captures: Vec<_> = inputs.iter().filter(|input| input.capture).collect();
+    let captures: Vec<_> = inputs
+        .iter()
+        .filter(|input| input.capture.is_some())
+        .collect();
     let mut seen = BTreeSet::new();
     for input in captures {
         let captured_by = sources::format(&input.format)
@@ -693,7 +728,7 @@ fn a_journal_written_by_its_capture_unit_is_read_without_journalctl_on_the_daemo
     );
     let read = journal
         .iter()
-        .find(|input| !input.capture && input.input.as_ref() == Some(&spool))
+        .find(|input| input.capture.is_none() && input.input.as_ref() == Some(&spool))
         .unwrap();
     assert_eq!(read.availability, Availability::Capturing);
     assert_eq!(read.bindings.len(), 1);
