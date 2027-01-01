@@ -614,17 +614,18 @@ where
     F: FnMut() -> Result<CapturePlan, String>,
 {
     let mut selected_at = Instant::now();
-    let mut producer: Option<Producer> = None;
-    let mut _backup_responder = None;
+    // Never publish or reclaim a segment without the matching backup
+    // subscriber. Drop both together when the declaration changes.
+    let mut session: Option<(Producer, sinex_transport::backup::BackupResponder)> = None;
     let mut retry = Retry::new(connection.retry);
-    let mut configuration_error = None;
+    let mut setup_error = None;
     loop {
         if selected_at.elapsed() >= Duration::from_secs(60) {
-            let _publication: Option<tokio::sync::OwnedRwLockReadGuard<()>> =
-                match producer.as_ref() {
-                    Some(producer) => Some(producer.publication().enter().await),
-                    None => None,
-                };
+            let _publication: Option<tokio::sync::OwnedRwLockReadGuard<()>> = match session.as_ref()
+            {
+                Some((producer, _)) => Some(producer.publication().enter().await),
+                None => None,
+            };
             match select() {
                 Ok(plan) => {
                     if extend(
@@ -636,16 +637,7 @@ where
                         connection.retry,
                     )? {
                         health_bindings.send_replace(captures.monitored());
-                        _backup_responder = None;
-                        producer = None;
-                        if let Some(reason) = configuration_error.take() {
-                            for live in &captures.lives {
-                                let mut health = live.spool.health.lock().unwrap();
-                                if health.error.as_ref() == Some(&reason) {
-                                    health.error = None;
-                                }
-                            }
-                        }
+                        session = None;
                     }
                 }
                 Err(error) => eprintln!("source discovery: {error}"),
@@ -653,42 +645,65 @@ where
             selected_at = Instant::now();
         }
         let lives = &mut captures.lives;
-        if configuration_error.is_some() || !retry.ready() {
+        if !retry.ready() {
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         }
-        if producer.is_none() {
+        if session.is_none() {
             let hello = declaration(lives.iter().map(|live| live.source.as_ref()), context)?;
-            match connection.connect(&hello, store).await {
+            let setup = async {
+                let connected = connection.connect(&hello, store).await?;
+                let state = positions.to_owned();
+                let bindings = health_bindings.subscribe();
+                #[cfg(test)]
+                if tests::INTERRUPT_BACKUP
+                    .try_with(|interrupt| {
+                        interrupt.swap(false, std::sync::atomic::Ordering::SeqCst)
+                    })
+                    .unwrap_or(false)
+                {
+                    return Err(Error::Nats("backup subscription interrupted".into()));
+                }
+                let responder = connected
+                    .backup_responder(Arc::new(move |cancel| {
+                        let planned = bindings
+                            .borrow()
+                            .iter()
+                            .map(|(binding, _)| binding.clone())
+                            .collect::<Vec<_>>();
+                        backup::capture(Some(&state), &planned, &cancel)
+                    }))
+                    .await
+                    .map_err(Error::Nats)?;
+                Ok((connected, responder))
+            }
+            .await;
+            match setup {
                 Ok(connected) => {
-                    let state = positions.to_owned();
-                    let bindings = health_bindings.subscribe();
-                    _backup_responder = Some(
-                        connected
-                            .backup_responder(Arc::new(move |cancel| {
-                                let planned = bindings
-                                    .borrow()
-                                    .iter()
-                                    .map(|(binding, _)| binding.clone())
-                                    .collect::<Vec<_>>();
-                                backup::capture(Some(&state), &planned, &cancel)
-                            }))
-                            .await?,
-                    );
-                    producer = Some(connected);
+                    session = Some(connected);
+                    if let Some(reason) = setup_error.take() {
+                        for live in lives.iter() {
+                            let mut health = live.spool.health.lock().unwrap();
+                            if health.publisher_error.as_ref() == Some(&reason) {
+                                health.publisher_error = None;
+                            }
+                        }
+                    }
                     retry.recovered(&connection.producer);
                 }
                 Err(Error::Configuration(reason)) => {
-                    for live in lives.iter() {
-                        live.spool
-                            .health
-                            .lock()
-                            .unwrap()
-                            .error
-                            .get_or_insert_with(|| reason.clone());
+                    retry.failed(&connection.producer, "checking configuration", &reason);
+                    if setup_error.as_ref() != Some(&reason) {
+                        notifier::raise(&connection.producer, &reason, desktop_notifications).await;
                     }
-                    notifier::raise(&connection.producer, &reason, desktop_notifications).await;
-                    configuration_error = Some(reason);
+                    for live in lives.iter() {
+                        let mut health = live.spool.health.lock().unwrap();
+                        if health.publisher_error.is_none() || health.publisher_error == setup_error
+                        {
+                            health.publisher_error = Some(reason.clone());
+                        }
+                    }
+                    setup_error = Some(reason);
                     continue;
                 }
                 Err(error) => {
@@ -697,7 +712,7 @@ where
                 }
             }
         }
-        let connected = producer.as_mut().expect("connected above");
+        let (connected, _) = session.as_mut().expect("connected above");
         for live in lives.iter() {
             connected.monitor(&live.binding.name, live.spool.health.clone());
         }
@@ -782,8 +797,7 @@ where
             }
         }
         if reconnect {
-            _backup_responder = None;
-            producer = None;
+            session = None;
             continue;
         }
         let now = Instant::now();

@@ -1379,8 +1379,12 @@ async fn capture_drains_after_the_first_connection_fails_and_nats_starts() {
     capture_recovers_when_nats_returns(true).await;
 }
 
+tokio::task_local! {
+    pub(super) static INTERRUPT_BACKUP: Arc<std::sync::atomic::AtomicBool>;
+}
+
 #[devkit::test(multi_thread)]
-async fn a_connect_refusal_is_reported_once_while_capture_continues() {
+async fn a_refused_declaration_and_interrupted_backup_setup_keep_spooling_and_recover() {
     let nats = devkit::nats::test_nats().unwrap();
     let subjects = Subjects::new(nats.prefix());
     let client = async_nats::connect(nats.url()).await.unwrap();
@@ -1415,7 +1419,10 @@ async fn a_connect_refusal_is_reported_once_while_capture_continues() {
     let store = Store::open(&dir.path().join("store")).unwrap();
     let task_positions = positions.clone();
     let url = nats.url().to_owned();
-    let mut running = Running(tokio::spawn(async move {
+    let interrupted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let attempt = interrupted.clone();
+    let name = binding.name.clone();
+    let mut running = Running(tokio::spawn(INTERRUPT_BACKUP.scope(attempt, async move {
         run_bindings(
             Connection {
                 url,
@@ -1433,7 +1440,7 @@ async fn a_connect_refusal_is_reported_once_while_capture_continues() {
             None,
         )
         .await
-    }));
+    })));
     let report = dir.path().join("health.json");
     wait_for_daemon(&mut running, &mut responder, || {
         std::fs::read(&report)
@@ -1460,17 +1467,64 @@ async fn a_connect_refusal_is_reported_once_while_capture_continues() {
         health["spools"][0]["unpublished"]["bytes"] == bytes
     })
     .await;
-    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
-    let report: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert!(count.load(std::sync::atomic::Ordering::SeqCst) > 1);
+    let health: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
     assert_eq!(
-        report["spools"][0]["state"],
+        health["spools"][0]["state"],
         "error: producer bytes cannot be stored sealed"
     );
-    assert_eq!(report["spools"][0]["unpublished"]["bytes"], bytes);
-    running.0.abort();
-    assert!((&mut running.0).await.unwrap_err().is_cancelled());
+    assert_eq!(health["spools"][0]["unpublished"]["bytes"], bytes);
     responder.abort();
     assert!(responder.await.unwrap_err().is_cancelled());
+
+    // Only the daemon changes. The first accepted declaration loses its
+    // backup subscription during setup. The very same writer must drain.
+    let (_available, receiving) = tokio::sync::watch::channel(true);
+    let (_, order, mut ingress) = fake_ingress(
+        nats.url(),
+        &Subjects::new(nats.prefix()),
+        receiving,
+        Arc::new(tokio::sync::Notify::new()),
+    )
+    .await;
+    wait_for_daemon(&mut running, &mut ingress, || {
+        let cursor = Position::load(&positions, &name).unwrap().cursor;
+        sinex_source_core::drivers::spool_health::line_offset(&cursor) == bytes
+            && std::fs::read(&report)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .is_some_and(|health| {
+                    health["spools"][0]["state"] == "capturing"
+                        && health["spools"][0]["unpublished"]["bytes"] == 0
+                        && health["spools"][0]["unpublished"]["frames"] == 0
+                })
+    })
+    .await;
+    assert!(!interrupted.load(std::sync::atomic::Ordering::SeqCst));
+    {
+        let frames = order.lock().unwrap();
+        let payloads: Vec<_> = frames
+            .iter()
+            .filter_map(|frame| match frame {
+                Ingress::Events { events, .. } => Some(events),
+                _ => None,
+            })
+            .flatten()
+            .map(|event| event.payload.to_string())
+            .collect();
+        assert_eq!(payloads.len() as u64, captured);
+        assert_eq!(
+            payloads
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len() as u64,
+            captured
+        );
+    }
+    running.0.abort();
+    assert!((&mut running.0).await.unwrap_err().is_cancelled());
+    ingress.abort();
+    assert!(ingress.await.unwrap_err().is_cancelled());
 }
 
 #[devkit::test(multi_thread)]
