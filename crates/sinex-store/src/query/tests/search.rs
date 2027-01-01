@@ -324,19 +324,19 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
     sqlx::query("WITH inserted AS (
         INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,ts_quality,commit_seq,payload,reading_order,record_hash,class)
         SELECT ((CASE WHEN n<=128 THEN '01800000-0000-7000-8000-' ELSE '01810000-0000-7000-8000-' END)||lpad(to_hex(n),12,'0'))::uuid,
-          'command.imported',CASE WHEN n BETWEEN 65 AND 72 THEN 'synthetic-sparse' ELSE 'synthetic-search-reuse' END,uuidv7(),uuidv7(),n,'unknown',1,'{}',1,decode(repeat('01',32),'hex'),
+          'command.imported',CASE WHEN n BETWEEN 65 AND 124 THEN 'synthetic-sparse' ELSE 'synthetic-search-reuse' END,uuidv7(),uuidv7(),n,'unknown',1,'{}',1,decode(repeat('01',32),'hex'),
           CASE WHEN n<=128 AND n%4=0 THEN 'guarded' ELSE 'open' END
         FROM generate_series(1,8320)n RETURNING id,record_offset
       ) INSERT INTO core.search_text(event_id,text)
         SELECT id,CASE WHEN record_offset<=128 AND record_offset%4=0 THEN 'matchingreuse common words private example'
                        WHEN record_offset<=128 THEN 'matchingreuse common words' ELSE 'unrelated history' END FROM inserted")
         .execute(&mut conn).await.unwrap();
-    // Mix a dense segment (64), a sparse one (8) and unkeyed history
-    // (56). Each includes guarded rows.
+    // A few dozen hits still need point probes. Both keyed groups
+    // (64 and 60) and the four unkeyed hits mix guarded and open rows.
     sqlx::query(
         "INSERT INTO core.live_equivalence
          SELECT source,event_type,core.encode_equivalence_key(id::text),id,reading_order,record_hash
-         FROM core.events WHERE record_offset<=72",
+         FROM core.events WHERE record_offset<=124",
     )
     .execute(&mut conn)
     .await
@@ -446,17 +446,19 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
     for grants in ["guarded", ""] {
         set_grants(&mut conn, grants).await.unwrap();
         let query = "events where matchingreuse AND common | fields id,snippet";
-        let plan = search_plan(&mut conn, query).await;
-        // Only the dense hidden IDs can be dropped before hydration.
-        // Sparse and unkeyed hidden IDs must still fail final visibility.
-        let survivors = if grants.is_empty() { 112 } else { 128 };
-        assert!(
-            has_node(&plan[0]["Plan"], &|node| {
-                node["CTE Name"] == "screened"
-                    && node["Actual Rows"].as_f64() == Some(f64::from(survivors))
-            }),
-            "{plan}"
-        );
+        for text in [query, r#"events where "matchingreuse common" | fields id"#] {
+            let plan = search_plan(&mut conn, text).await;
+            // Only the dense hidden IDs can be dropped before hydration.
+            // Sparse and unkeyed hidden IDs must still fail final visibility.
+            let survivors = if grants.is_empty() { 112 } else { 128 };
+            assert!(
+                has_node(&plan[0]["Plan"], &|node| {
+                    node["CTE Name"] == "screened"
+                        && node["Actual Rows"].as_f64() == Some(f64::from(survivors))
+                }),
+                "{plan}"
+            );
+        }
         let page = ask_page(
             &mut conn,
             query,

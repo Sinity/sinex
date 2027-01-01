@@ -1091,15 +1091,17 @@ impl<'c> Compiler<'c> {
     // Dense mandatory matches can repeatedly decompress the same segment
     // just to reject hidden rows. Read IDs and classes together by UUIDv7
     // day, source and kind. The range prunes chunks, ANY keeps exact IDs.
-    // Below 32 hits per segment/day the extra scan buys little. Unkeyed
-    // history and guarded readers also keep direct seeks. Every survivor
-    // still goes through the full visible event lookup and predicate.
+    // A few dozen scattered hits can span most of a cold segment. Keep
+    // individual equality probes below 64 hits so Timescale can skip
+    // compressed batches by ID. Unkeyed history and guarded readers also
+    // keep direct seeks. All survivors still require the full event
+    // visibility check and text predicate.
     // OFFSET 0 keeps that lookup after the screening join.
     fn screen_word_groups(from: &mut SqlFragment, hits: &str) {
         from.push(format!(
             "), groups AS (
                 SELECT source, event_type, array_agg(event_id ORDER BY event_id) AS ids,
-                       source IS NULL OR count(*) < 32 OR core.class_visible('guarded') AS direct
+                       source IS NULL OR count(*) < 64 OR core.class_visible('guarded') AS direct
                 FROM candidates
                 GROUP BY source, event_type,
                     date_bin('1 day', uuid_extract_timestamp(event_id), '2000-01-01 00:00+00')
