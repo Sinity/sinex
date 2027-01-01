@@ -610,8 +610,8 @@ impl Github {
         what: &str,
         response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<(Value, Option<String>), DriverError> {
-        let mut response =
-            response.map_err(|e| DriverError::Read(format!("GitHub {what}: {e}")))?;
+        let mut response = response
+            .map_err(|e| DriverError::Read(format!("GitHub {what}: {e}")).at_stage("transport"))?;
         let header = |name: &str| {
             response
                 .headers()
@@ -655,9 +655,19 @@ impl Github {
                 .ok()
                 .and_then(|v| v.str("message").map(str::to_owned))
                 .unwrap_or(body);
-            return Err(DriverError::Read(format!(
-                "GitHub {what}: HTTP {status}: {message}"
-            )));
+            let category = match status {
+                429 => "rate limit",
+                403 if remaining.as_deref() == Some("0") => "rate limit",
+                401 => "HTTP 401",
+                403 => "HTTP 403",
+                404 => "HTTP 404",
+                500..=599 => "HTTP 5xx",
+                _ => "HTTP refusal",
+            };
+            return Err(
+                DriverError::Read(format!("GitHub {what}: HTTP {status}: {message}"))
+                    .at_stage(category),
+            );
         }
         let value = serde_json::from_str(&body)
             .map_err(|e| DriverError::Read(format!("GitHub {what}: {e}")))?;
@@ -704,10 +714,17 @@ impl Github {
         if let Some(errors) = answer.array("errors")
             && !errors.is_empty()
         {
+            let category = match errors[0].str("type") {
+                Some("RATE_LIMITED") => "rate limit",
+                Some("NOT_FOUND") => "GraphQL not found",
+                Some("FORBIDDEN") => "GraphQL forbidden",
+                _ => "GraphQL error",
+            };
             return Err(DriverError::Read(format!(
                 "GitHub GraphQL: {}",
                 Value::Array(errors.clone())
-            )));
+            ))
+            .at_stage(category));
         }
         answer
             .get("data")
@@ -979,6 +996,23 @@ impl Api for Github {
     }
 }
 
+/// Keep the request and its fixed failure category together. Neither
+/// the endpoint nor provider-supplied error text is safe for status.
+fn request_error(error: DriverError, stage: &'static str) -> DriverError {
+    match error {
+        DriverError::ReadAt {
+            stage: cause,
+            detail,
+            cause: None,
+        } => DriverError::ReadAt {
+            stage,
+            cause: Some(cause),
+            detail,
+        },
+        other => other.at_stage(stage),
+    }
+}
+
 impl Github {
     fn ask(
         &self,
@@ -996,7 +1030,7 @@ impl Github {
 
         let pull_requests = self
             .pull_requests(&token, owner, name, &position.pull_requests)
-            .map_err(|error| error.at_stage("GitHub pull request listing"))?;
+            .map_err(|error| request_error(error, "GitHub pull request listing"))?;
         let mut checked = BTreeMap::new();
         for node in &pull_requests {
             let number = item_number(node, "number")?;
@@ -1009,7 +1043,7 @@ impl Github {
         let mut open_checks = BTreeMap::new();
         for node in self
             .open_checks(&token, owner, name)
-            .map_err(|error| error.at_stage("GitHub open checks"))?
+            .map_err(|error| request_error(error, "GitHub open checks"))?
         {
             let number = item_number(&node, "number")?;
             let hash = checks_hash(&node);
@@ -1049,7 +1083,7 @@ impl Github {
         }
         let (traversed, issues) = self
             .issues(&token, url, &position.issues)
-            .map_err(|error| error.at_stage("GitHub issue listing"))?;
+            .map_err(|error| request_error(error, "GitHub issue listing"))?;
         position.issues = traversed;
         for item in issues {
             records.push(record("issue", &repository, json!({"item": item})));
@@ -1063,7 +1097,7 @@ impl Github {
         });
         let runs = self
             .runs(&token, &repository, walk_floor)
-            .map_err(|error| error.at_stage("GitHub workflow listing"))?;
+            .map_err(|error| request_error(error, "GitHub workflow listing"))?;
         let mut states = BTreeMap::new();
         let mut unfinished: Option<Timestamp> = None;
         let mut newest = position.runs.floor;

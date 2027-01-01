@@ -57,7 +57,11 @@ pub enum DriverError {
     /// A fixed description for unclassified status. The detail can contain
     /// private paths, URLs or response text and belongs only to the caller.
     #[error("{stage}: {detail}")]
-    ReadAt { stage: &'static str, detail: String },
+    ReadAt {
+        stage: &'static str,
+        cause: Option<&'static str>,
+        detail: String,
+    },
     #[error("stored cursor does not decode: {0}")]
     Cursor(String),
     #[error("content store: {0}")]
@@ -76,7 +80,11 @@ impl DriverError {
     /// Label a plain read error without erasing a more specific cause.
     pub fn at_stage(self, stage: &'static str) -> Self {
         match self {
-            Self::Read(detail) => Self::ReadAt { stage, detail },
+            Self::Read(detail) => Self::ReadAt {
+                stage,
+                cause: None,
+                detail,
+            },
             other => other,
         }
     }

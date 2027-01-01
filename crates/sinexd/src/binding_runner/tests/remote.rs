@@ -360,14 +360,14 @@ async fn local_inputs_are_read_while_a_provider_holds_its_second_page(
     assert!(reason.as_ref().unwrap().contains("502"), "{reason:?}");
     assert_eq!(
         status.lock().unwrap().failures[&host.github].error,
-        "GitHub pull request listing failed"
+        "GitHub pull request listing failed (HTTP 5xx)"
     );
     host.activity_again();
     admitted(conn, "command.imported", 2).await;
     assert_eq!(provider.requests.load(Ordering::SeqCst), 2);
     assert_eq!(
         status.lock().unwrap().failures[&host.github].error,
-        "GitHub pull request listing failed"
+        "GitHub pull request listing failed (HTTP 5xx)"
     );
     assert_eq!(provider.at_once.load(Ordering::SeqCst), 1);
     let position = sinex_store::positions::load(conn, &host.github).await;

@@ -520,6 +520,14 @@ fn a_rate_limit_holds_asks_until_its_reset() {
     let mut d = ApiCursor { api: github(&url) };
     let refused = d.poll(&Value::Null).err().expect("refused");
     assert!(refused.to_string().contains("rate limit"), "{refused}");
+    assert!(matches!(
+        refused,
+        DriverError::ReadAt {
+            stage: "GitHub pull request listing",
+            cause: Some("rate limit"),
+            ..
+        }
+    ));
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert!(d.looked(), "the refused request was a look");
     assert!(d.poll(&Value::Null).unwrap().material.is_none());
@@ -750,4 +758,27 @@ fn a_new_attempt_of_an_older_finished_run_is_read() {
 
     let third = d.poll(&cursor(&second)).unwrap();
     assert!(records(&third).is_empty(), "{:?}", records(&third));
+}
+
+#[devkit::test]
+fn graphql_error_types_cannot_supply_status_text() {
+    for (kind, expected) in [
+        ("NOT_FOUND", "GraphQL not found"),
+        ("private detail", "GraphQL error"),
+    ] {
+        let (url, _asked) =
+            serve(move |_| ok(json!({"errors":[{"type":kind,"message":"private response"}]})));
+        let mut reader = ApiCursor { api: github(&url) };
+        let Err(DriverError::ReadAt {
+            stage,
+            cause,
+            detail,
+        }) = reader.poll(&Value::Null)
+        else {
+            panic!("expected a classified provider refusal")
+        };
+        assert_eq!(stage, "GitHub pull request listing");
+        assert_eq!(cause, Some(expected));
+        assert!(detail.contains("private response"));
+    }
 }
