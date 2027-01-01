@@ -1192,17 +1192,17 @@ fn capture_and_drain_exclude_each_other_without_closing_a_live_segment() {
         .cursor_without_material;
     reader.committed(&cursor).unwrap();
     busy();
-    prepare_rollback(spool, &cursor).unwrap();
+    verify_drained(spool, &cursor).unwrap();
     drop(drain);
     assert_eq!(open().unwrap().segment(), 2);
 }
 
 #[devkit::test]
-fn drained_spool_can_run_the_old_release_then_resume_native_writes() {
+fn a_repeated_drain_seals_once_and_resumes_native_writes() {
     let dir = tempfile::tempdir().unwrap();
     let spool = dir.path();
     let drain = close_for_drain(spool).unwrap();
-    prepare_rollback(spool, &Value::Null).unwrap();
+    verify_drained(spool, &Value::Null).unwrap();
     drop(drain);
     assert!(segments(spool).unwrap().is_empty());
     let mut writer = SpoolWriter::open(
@@ -1221,7 +1221,7 @@ fn drained_spool_can_run_the_old_release_then_resume_native_writes() {
     drop(close_for_drain(spool).unwrap());
     let drain = close_for_drain(spool).unwrap();
     assert_eq!(segments(spool).unwrap(), [0, 1, 2]);
-    assert!(prepare_rollback(spool, &Value::Null).is_err());
+    assert!(verify_drained(spool, &Value::Null).is_err());
     let mut reader = stream(spool);
     let mut cursor = Value::Null;
     for line in ["one", "two"] {
@@ -1229,41 +1229,21 @@ fn drained_spool_can_run_the_old_release_then_resume_native_writes() {
         assert_eq!(lines_of(&read), [line]);
         cursor = end_cursor(&read);
         reader.committed(&cursor).unwrap();
-        assert!(prepare_rollback(spool, &cursor).is_err());
+        assert!(verify_drained(spool, &cursor).is_err());
     }
     let empty = reader.poll(&cursor).unwrap();
     assert!(empty.material.is_none());
     cursor = empty.cursor_without_material;
     assert_eq!(cursor["segment"], 2);
-    assert!(prepare_rollback(spool, &cursor).is_err());
+    assert!(verify_drained(spool, &cursor).is_err());
     reader.committed(&cursor).unwrap();
-    prepare_rollback(spool, &cursor).unwrap();
-    prepare_rollback(spool, &cursor).unwrap();
+    verify_drained(spool, &cursor).unwrap();
+    verify_drained(spool, &cursor).unwrap();
     drop(drain);
-    // The old release enumerates .ndjson alone. It starts at the last
-    // such number plus one and unlinks numbers below the saved cursor.
-    let old_files = || indexes(spool, ".ndjson", &InputAccess::Local).unwrap();
-    let opened = old_files().last().map_or(0, |n| n + 1);
-    assert_eq!(opened, 3);
-    let path = segment_path(spool, opened);
-    File::create_new(&path)
-        .unwrap()
-        .write_all(&wrapped_record(Timestamp::now(), b"old"))
-        .unwrap();
-    for n in old_files()
-        .into_iter()
-        .filter(|n| *n < cursor["segment"].as_u64().unwrap())
-    {
-        std::fs::remove_file(segment_path(spool, n)).unwrap();
-    }
-    assert!(path.exists());
-    assert!(prepare_rollback(spool, &cursor).is_err());
-    let read = reader.poll(&cursor).unwrap();
-    assert_eq!(lines_of(&read), ["old"]);
-    cursor = end_cursor(&read);
-    reader.committed(&cursor).unwrap();
+    assert_eq!(segments(spool).unwrap(), [2]);
+    assert!(stream_path(spool, 2).is_file());
     let mut writer = SpoolWriter::open(spool, Rotation::default()).unwrap();
-    assert_eq!(writer.segment(), 4);
+    assert_eq!(writer.segment(), 3);
     writer.append(Timestamp::now(), b"new").unwrap();
     writer.sync().unwrap();
     assert_eq!(lines_of(&stream(spool).poll(&cursor).unwrap()), ["new"]);

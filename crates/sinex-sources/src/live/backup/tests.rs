@@ -77,7 +77,7 @@ fn failed_or_cancelled_latched_media_remains_unavailable() {
 }
 
 #[devkit::test]
-fn capture_continues_after_an_interruption_but_backup_and_rollback_refuse() {
+fn capture_continues_after_an_interruption_but_backup_and_drain_refuse() {
     let root = tempfile::tempdir().unwrap();
     let spool = root.path();
     let lost = media::Recording::begin(spool).unwrap();
@@ -95,7 +95,7 @@ fn capture_continues_after_an_interruption_but_backup_and_rollback_refuse() {
     assert_eq!(std::fs::read(&published).unwrap(), b"next recording");
     std::fs::remove_file(published).unwrap();
     std::fs::remove_file(spool.join("m00000000000000000002.json")).unwrap();
-    let error = media::prepare_rollback(spool, &mut serde_json::Value::Null).unwrap_err();
+    let error = media::verify_drained(spool).unwrap_err();
     assert!(error.to_string().contains("recover the partial files"));
     assert!(capture(None, &[media_binding(spool)], &AtomicBool::new(false)).is_err());
     assert_eq!(std::fs::read(wav).unwrap(), b"original audio");

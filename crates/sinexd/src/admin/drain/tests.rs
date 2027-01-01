@@ -6,7 +6,7 @@ use sinex_sources::sources::telemetry;
 use sqlx::{Connection, PgConnection};
 
 #[devkit::test]
-async fn rollback_resumes_the_saved_binding_and_commits_the_empty_segment(
+async fn drain_resumes_the_saved_binding_and_commits_the_empty_segment(
     db: devkit::pg::TestDatabase,
 ) {
     let url = db.url(None);
@@ -78,7 +78,7 @@ async fn rollback_resumes_the_saved_binding_and_commits_the_empty_segment(
         assert_eq!(cursor["inner"]["offset"], 0);
         assert_eq!(live_stream::segments(&spool).unwrap(), [1]);
         assert_eq!(
-            std::fs::read(spool.join("000000000001.ndjson"))
+            std::fs::read(spool.join("000000000001.stream"))
                 .unwrap()
                 .len(),
             0

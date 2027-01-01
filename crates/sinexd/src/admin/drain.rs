@@ -105,7 +105,7 @@ impl Args {
             .await?
             .map(|(cursor, _)| cursor)
             .unwrap_or_default();
-        live_stream::prepare_rollback(&dir, &cursor).map_err(|error| Error::file(dir, error))
+        live_stream::verify_drained(&dir, &cursor).map_err(|error| Error::file(dir, error))
     }
 }
 

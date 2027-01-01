@@ -71,25 +71,26 @@ wrapped segments and stored materials remain readable in their original
 order. A restart opens the next number, leaving earlier bytes untouched.
 Upgrade producer and reader together.
 
-#### Rolling back capture
+#### Draining stopped capture
 
-Keep the new daemon accepting frames while stopping each external producer.
-Run `sinex-session run --drain` or `sinex-capture --drain` with that producer's
-usual configuration and state, including its previous source selection.
-After they finish, stop the daemon and local recorders. With the new build
-run `sinexd admin drain-spool` for each daemon-owned text binding, including
-the journal and telemetry, using the same store, database, host, settings
-and spool paths. Keep all writers stopped until the switch.
+To publish the remaining records before moving storage, stop the external
+producer while the daemon still accepts frames. Run `sinex-session run --drain`
+or `sinex-capture --drain` with that producer’s normal configuration, source
+selection and state. For a daemon-owned line spool, stop its recorder and the
+daemon, then use `sinexd admin drain-spool` with the original binding and store.
 
-The drain holds the same exclusive directory lock as the recorder through
-verification. It refuses to run beside an active writer. It closes the current
-file, publishes through the regular reader
-and checks the committed position. It leaves an empty numbered `.ndjson`
-successor for the older writer. After all media pairs are acknowledged it
-clears the media filename threshold while retaining material lineage.
-A failed drain blocks rollback. Preserve the spool and its position, resolve
-the reported failure and rerun the drain with the new build. Never reset
-the text cursor or start an old writer on an undrained spool.
+The line drain locks the directory through verification. An empty numbered
+`.stream` closes the last segment so the reader can account for a damaged
+suffix. Repeating the drain reuses that successor. The committed position
+must point to its start and consumed segments must be gone. A media drain
+checks for unfinished recordings and unpublished pairs and keeps both the
+numbered cursor and its material link. Resolve any error with the spool and
+position intact before retrying.
+
+Roll back to a build that supports native segments and numbered recordings.
+Draining no longer converts a spool for a writer that understands only
+wrapped lines or timestamp filenames. The reader still accepts earlier
+materials and pending wrapped segments.
 
 ### pcapng
 

@@ -396,11 +396,11 @@ pub fn backup_segments(dir: &Path, from: Option<u64>) -> std::io::Result<Vec<Pat
     Ok(present
         .into_iter()
         .map(|(index, native)| {
-            let mut path = segment_path(dir, index);
             if native {
-                path.set_extension("stream");
+                stream_path(dir, index)
+            } else {
+                segment_path(dir, index)
             }
-            path
         })
         .collect())
 }
@@ -420,28 +420,27 @@ pub fn lock_spool(dir: &Path) -> std::io::Result<File> {
 }
 
 /// Close the last segment of a stopped capture so the ordinary reader
-/// can account for a damaged suffix too. The old release enumerates only
-/// .ndjson files, so leave a number it can continue from after the drain.
-#[must_use = "hold the directory lock through prepare_rollback"]
+/// can account for a damaged suffix too. Reuse an empty native successor
+/// when retrying a drain after a lost acknowledgment.
+#[must_use = "hold the directory lock through drain verification"]
 pub fn close_for_drain(dir: &Path) -> std::io::Result<File> {
     let lock = lock_spool(dir)?;
     let present = list(dir, &InputAccess::Local)?;
     let Some((&last, &native)) = present.last_key_value() else {
         return Ok(lock);
     };
-    if native || segment_path(dir, last).symlink_metadata()?.len() != 0 {
+    if !native || stream_path(dir, last).symlink_metadata()?.len() != 0 {
         let next = last
             .checked_add(1)
             .ok_or_else(|| std::io::Error::other("no next spool segment"))?;
-        File::create_new(segment_path(dir, next))?.sync_all()?;
+        create_segment(dir, next)?.sync_all()?;
     }
     lock.sync_all()?;
     Ok(lock)
 }
 
-/// Verify the committed drain, including its cleanup. A retained native
-/// failure or an unread segment still needs this release's reader.
-pub fn prepare_rollback(dir: &Path, cursor: &Value) -> std::io::Result<()> {
+/// Confirm both the committed position and the removal of consumed segments.
+pub fn verify_drained(dir: &Path, cursor: &Value) -> std::io::Result<()> {
     let present = if dir.try_exists()? {
         list(dir, &InputAccess::Local)?
     } else {
@@ -456,29 +455,33 @@ pub fn prepare_rollback(dir: &Path, cursor: &Value) -> std::io::Result<()> {
             ))
         };
     };
-    if present.values().any(|&native| native) {
+    if present.len() != 1 || !present[&last] {
         return Err(std::io::Error::other(
-            "native spool segments remain after drain",
+            "unresolved spool segments after drain",
         ));
     }
-    let metadata = segment_path(dir, last).symlink_metadata()?;
+    let metadata = stream_path(dir, last).symlink_metadata()?;
     if !metadata.is_file()
         || metadata.len() != 0
         || cursor.u64("segment") != Some(last)
         || cursor["inner"].u64("offset") != Some(0)
     {
         return Err(std::io::Error::other(
-            "spool has not drained to the empty rollback segment",
+            "spool has not drained to the empty native segment",
         ));
     }
     Ok(())
+}
+
+fn stream_path(dir: &Path, index: u64) -> PathBuf {
+    dir.join(format!("{index:012}.stream"))
 }
 
 fn create_segment(dir: &Path, index: u64) -> std::io::Result<File> {
     let file = OpenOptions::new()
         .create_new(true)
         .append(true)
-        .open(dir.join(format!("{index:012}.stream")))?;
+        .open(stream_path(dir, index))?;
     File::open(dir)?.sync_all()?;
     Ok(file)
 }
@@ -957,13 +960,8 @@ impl Reader for LiveStream {
             && let Some(segment) = cursor.u64("segment")
             && let Some(next) = segment.checked_add(1)
             && !segment_path(&self.spool, next).exists()
-            && !segment_path(&self.spool, next)
-                .with_extension("stream")
-                .exists()
-            && small_tail(
-                &segment_path(&self.spool, segment).with_extension("stream"),
-                cursor,
-            )
+            && !stream_path(&self.spool, next).exists()
+            && small_tail(&stream_path(&self.spool, segment), cursor)
         {
             return Ok(ControlFlow::Break(deadline));
         }
@@ -1015,12 +1013,11 @@ impl Reader for LiveStream {
                 .next_back()
                 .is_some_and(|last| *last > segment);
             let closed = later || self.staged.is_some();
-            let path = segment_path(&self.spool, segment);
             let file = AppendFile {
                 path: if native {
-                    path.with_extension("stream")
+                    stream_path(&self.spool, segment)
                 } else {
-                    path
+                    segment_path(&self.spool, segment)
                 },
                 host: self.input.host.clone(),
                 framer: crate::Framer::incremental(if native { records::frames } else { lines }),
@@ -1141,10 +1138,11 @@ impl Reader for LiveStream {
             };
             let mut removed = 0;
             for (index, native) in list(&self.spool, &InputAccess::Local)? {
-                let mut path = segment_path(&self.spool, index);
-                if native {
-                    path.set_extension("stream");
-                }
+                let path = if native {
+                    stream_path(&self.spool, index)
+                } else {
+                    segment_path(&self.spool, index)
+                };
                 let keep = committed.array("keep_files").is_some_and(|paths| {
                     paths.iter().any(|p| {
                         serde_json::from_value::<Vec<u8>>(p.clone())

@@ -91,7 +91,7 @@ struct Run {
     /// Seconds between productions of what was captured.
     #[arg(long, default_value_t = 2)]
     every: u64,
-    /// Drain spools and prepare them for rollback. Stop capture first.
+    /// Publish stopped spools and verify the committed positions.
     #[arg(long, conflicts_with = "seconds")]
     drain: bool,
     /// Stop after this many seconds.

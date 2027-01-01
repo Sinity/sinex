@@ -80,7 +80,7 @@ pub(crate) enum Admin {
         capture_host: Option<String>,
     },
     /// With sinexd and the producer stopped, drain one local line spool
-    /// and verify it is ready for rollback to the previous capture format.
+    /// and verify its committed position and empty successor.
     DrainSpool(drain::Args),
     /// With sinexd stopped, accept all existing records and future activity
     /// for one exact binding listed as following=false by status.

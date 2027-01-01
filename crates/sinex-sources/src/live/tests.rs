@@ -627,7 +627,7 @@ async fn stopped_drain_recovers_a_lost_live_ack_only_after_sealing_the_spool() {
     stopped().await.unwrap();
     assert!(pending().is_none());
     let cursor = Position::load(&positions, &binding.name).unwrap().cursor;
-    live_stream::prepare_rollback(&spool, &cursor).unwrap();
+    live_stream::verify_drained(&spool, &cursor).unwrap();
     stopped().await.unwrap();
     assert_eq!(
         Position::load(&positions, &binding.name).unwrap().cursor,

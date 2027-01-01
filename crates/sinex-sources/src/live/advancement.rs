@@ -37,7 +37,7 @@ impl SpoolReader {
     }
 
     /// A live turn yields after one batch. A stopped spool stays sealed until
-    /// its last cursor-only advance and rollback preparation have finished.
+    /// its last cursor-only advance and drain verification have finished.
     pub(super) async fn publish(
         &mut self,
         producer: &mut Producer,
@@ -89,21 +89,15 @@ impl SpoolReader {
 
         if !position.capture_failures.is_empty() {
             return Err(Error::Local(format!(
-                "{}: unresolved capture failures prevent rollback",
+                "{}: unresolved capture failures prevent a complete drain",
                 binding.name
             )));
         }
         match self.kind {
             Spool::Lines => {
-                live_stream::prepare_rollback(&binding.input, &position.cursor).map_err(fault)?
+                live_stream::verify_drained(&binding.input, &position.cursor).map_err(fault)?
             }
-            Spool::Segments => {
-                let previous = position.cursor.clone();
-                media::prepare_rollback(&binding.input, &mut position.cursor).map_err(fault)?;
-                if position.cursor != previous {
-                    position.save(positions, &binding.name)?;
-                }
-            }
+            Spool::Segments => media::verify_drained(&binding.input).map_err(fault)?,
             Spool::Pcapng => {}
         }
         Ok(None)

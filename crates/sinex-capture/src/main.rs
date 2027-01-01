@@ -53,7 +53,7 @@ struct Cli {
     watch: Vec<PathBuf>,
     #[arg(long, default_value_t = 2)]
     every: u64,
-    /// Drain spools and prepare them for rollback. Stop capture first.
+    /// Publish stopped spools and verify the committed positions.
     #[arg(long)]
     drain: bool,
 }
