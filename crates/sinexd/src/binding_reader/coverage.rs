@@ -258,7 +258,7 @@ async fn record(
         conn,
         &bindings::Stored {
             binding: binding.clone(),
-            source: coverage::OBSERVATION.name.into(),
+            source: coverage::REQUEST.spec.name.into(),
             input: acquired.input.locator.clone(),
             key_input: None,
             part: None,
@@ -270,7 +270,7 @@ async fn record(
         conn,
         [
             observation.observed_source.as_str(),
-            coverage::OBSERVATION.name,
+            coverage::REQUEST.spec.name,
         ]
         .into_iter(),
     )
@@ -308,15 +308,15 @@ async fn record(
     let run = match runs.get(&observation.host) {
         Some(run) => *run,
         None => {
-            let version = coverage::OBSERVATION.parser_version.to_string();
+            let version = coverage::REQUEST.spec.parser_version.to_string();
             let run = sinex_store::runs::start(
                 conn,
                 &sinex_store::runs::Manifest {
-                    name: coverage::OBSERVATION.name,
+                    name: coverage::REQUEST.spec.name,
                     kind: "source",
                     version: &version,
                     build: crate::build_identity::current()?,
-                    emits: coverage::OBSERVATION.event_types,
+                    emits: coverage::REQUEST.spec.event_types,
                 },
                 &observation.host,
             )

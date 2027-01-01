@@ -406,7 +406,7 @@ async fn binding_reads_store_coverage_with_bytes_in_one_run(db: devkit::pg::Test
             .bind(material.unwrap()).fetch_one(&mut context.read_conn).await.unwrap();
         assert_eq!(
             identity,
-            (coverage::OBSERVATION.name.into(), "source".into())
+            (coverage::REQUEST.spec.name.into(), "source".into())
         );
     }
     assert_eq!(
