@@ -467,6 +467,93 @@ fn located_record_hash_follows_content_even_at_the_same_path_and_size() {
 }
 
 #[devkit::test]
+fn nested_downloads_keep_exact_members_out_of_the_parent_bundle() {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("documents");
+    let downloads = parent.join("downloads");
+    let alias = temp.path().join("alias");
+    std::fs::create_dir_all(&downloads).unwrap();
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    std::fs::write(parent.join("downloads.txt"), b"sibling").unwrap();
+    let raw = std::ffi::OsStr::from_bytes(b"clip-\xff");
+    let mut media = media_fixture();
+    media.truncate(128);
+    std::fs::write(downloads.join(raw), &media).unwrap();
+    std::fs::write(downloads.join("clip-%FF"), b"literal").unwrap();
+    let mut context = DiscoveryContext::default();
+    context
+        .input_roots
+        .insert("documents".into(), vec![parent.clone()]);
+    context.input_roots.insert(
+        "downloads".into(),
+        vec![downloads.clone(), alias.join("later")],
+    );
+    let found = discover(&FORMAT, &context);
+    // The unavailable child appears after discovery. Its parent still
+    // cannot adopt its bytes under a more permissive policy.
+    std::fs::create_dir(parent.join("later")).unwrap();
+    std::fs::write(parent.join("later/video"), &media).unwrap();
+    let capture = |root: &Path| {
+        let binding = found
+            .iter()
+            .find(|i| i.input.as_deref() == Some(root))
+            .unwrap()
+            .bindings
+            .first()
+            .unwrap();
+        let sinex_source_core::Reading::Polled(mut reader) =
+            (FORMAT.reader.unwrap())(binding).unwrap()
+        else {
+            panic!()
+        };
+        reader.poll(&Value::Null).unwrap()
+    };
+    let outer = capture(&parent);
+    let events = parse(&outer);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].payload["path"], "downloads.txt");
+    let inner = capture(&downloads);
+    let events = parse(&inner);
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|e| e.payload["path"] == "clip-%FF"));
+    assert_ne!(events[0].origin, events[1].origin);
+    for event in events {
+        let native = event.payload["native_path_bytes"].is_string();
+        let expected = if native { media.as_slice() } else { b"literal" };
+        assert_eq!(event.payload["located"], native);
+        assert_eq!(
+            event.payload["content"],
+            format!("blake3:{}", blake3::hash(expected))
+        );
+    }
+    let members = &inner.material.as_ref().unwrap().manifest.members;
+    assert_eq!(members.iter().map(|m| m.length).sum::<u64>(), 7);
+}
+
+#[devkit::test]
+fn an_unrepresentable_subtree_never_leaves_an_unrestricted_parent() {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("documents");
+    let raw = parent.join(std::ffi::OsStr::from_bytes(b"child-\xff"));
+    let alias = temp.path().join("child");
+    std::fs::create_dir_all(&raw).unwrap();
+    std::os::unix::fs::symlink(&raw, &alias).unwrap();
+    let mut context = DiscoveryContext::default();
+    context
+        .input_roots
+        .insert("documents".into(), vec![parent.clone()]);
+    context.input_roots.insert("downloads".into(), vec![alias]);
+    let found = discover(&FORMAT, &context);
+    assert_eq!(found.len(), 2);
+    for input in found {
+        assert_eq!(input.availability, Availability::Unavailable(Cause::Failed));
+        assert!(input.bindings.is_empty());
+    }
+}
+
+#[devkit::test]
 fn only_discovered_download_roots_get_a_fresh_located_binding() {
     let root = tempfile::tempdir().unwrap();
     let documents = root.path().join("documents");

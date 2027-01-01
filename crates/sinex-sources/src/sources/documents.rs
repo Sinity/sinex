@@ -21,7 +21,7 @@ use sinex_source_core::{
     Framer, RecordContext, RecordError, RecordResult, RecordShape, Stateless, StatelessParser,
     binding,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "knowledge.documents",
@@ -34,7 +34,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     framer: Framer::export(Framing::Whole),
     ..SourceSpec::of_class(Class::Guarded)
 };
-/// Subtrees assigned to another source are excluded before this reader walks.
+/// Subtrees assigned to another binding are excluded before this reader walks.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
@@ -244,6 +244,21 @@ fn locate_audio_video(head: &[u8]) -> Option<&'static str> {
     (kind.starts_with("audio/") || kind.starts_with("video/")).then_some(kind)
 }
 
+// A declared subtree can be absent while the parent is discovered, then
+// appear before its walk. Resolve existing ancestors so a symlink spelling
+// of the parent cannot let that subtree fall under the parent's policy.
+fn declared_root(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if let Ok(mut root) = std::fs::canonicalize(ancestor) {
+            if ancestor != path {
+                root.push(path.strip_prefix(ancestor).expect("ancestor"));
+            }
+            return root;
+        }
+    }
+    path.to_owned()
+}
+
 fn discover(format: &InputFormat, context: &DiscoveryContext) -> Vec<DiscoveredInput> {
     let mut found = crate::discovery::discover_format(format, context);
     // Roots that notes or the library read stay theirs even when that reader is excluded.
@@ -254,17 +269,46 @@ fn discover(format: &InputFormat, context: &DiscoveryContext) -> Vec<DiscoveredI
     for format in [super::notes::FORMAT, super::library::FORMAT] {
         for input in (format.discover)(&format, &readers) {
             if let Some(path) = input.input {
-                claimed.push(std::fs::canonicalize(&path).unwrap_or(path));
+                claimed.push(declared_root(&path));
             }
         }
     }
+    // Every more specific declaration owns its own walk, even when it
+    // currently has no reader. Equal roots are aliases, not descendants.
+    let roots: std::collections::BTreeMap<_, _> = found
+        .iter()
+        .filter_map(|input| {
+            let path = input.input.as_ref()?;
+            let root = input
+                .bindings
+                .first()
+                .map(|b| b.key_input.clone())
+                .unwrap_or_else(|| declared_root(path));
+            Some((path.clone(), root))
+        })
+        .collect();
+    let downloads: Vec<_> = context
+        .input_roots
+        .get("downloads")
+        .into_iter()
+        .flatten()
+        .filter_map(|path| roots.get(path))
+        .collect();
     for input in &mut found {
         if let Some(path) = &input.input {
-            let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            let resolved = &roots[path];
             if claimed.iter().any(|other| resolved.starts_with(other)) {
                 input.bindings.clear();
                 input.availability = Availability::Excluded;
                 input.reason = Some("root is read by notes or the library".into());
+                continue;
+            }
+            // Members retain native bytes, but discovery persists a text
+            // key. A lossy root could reuse another binding's cursor.
+            if path.to_str().is_none() || resolved.to_str().is_none() {
+                input.bindings.clear();
+                input.availability = Availability::Unavailable(Cause::Failed);
+                input.reason = Some("document root cannot be represented exactly".into());
                 continue;
             }
             if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -273,38 +317,37 @@ fn discover(format: &InputFormat, context: &DiscoveryContext) -> Vec<DiscoveredI
                     resolved.display()
                 ));
             }
-            let excluded: Vec<_> = claimed
+            let excluded = claimed
                 .iter()
-                .filter(|p| p.starts_with(&resolved))
-                .collect();
-            for binding in &mut input.bindings {
+                .chain(roots.values())
+                .filter(|p| *p != resolved && p.starts_with(resolved));
+            input.bindings.retain_mut(|binding| {
                 let mut options = match Options::from_settings(&binding.settings) {
                     Ok(options) => options,
                     Err(reason) => {
                         input.availability = Availability::Unavailable(Cause::Failed);
                         input.reason = Some(reason);
-                        continue;
+                        return false;
                     }
                 };
-                options
-                    .excluded_roots
-                    .extend(excluded.iter().map(|path| path.as_path().to_path_buf()));
+                options.excluded_roots.extend(excluded.clone().cloned());
                 options.excluded_roots.sort();
                 options.excluded_roots.dedup();
-                options.locate_media = context.input_roots.get("downloads").is_some_and(|roots| {
-                    roots.iter().any(|root| {
-                        std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()) == resolved
-                    })
-                });
+                options.locate_media = downloads.contains(&resolved);
                 let suffix = if options.locate_media {
                     "located"
                 } else {
                     "directory"
                 };
-                binding.settings.options =
-                    serde_json::to_value(options).expect("document options serialize");
-                *binding = Binding::of(&SPEC, path, binding.settings.clone()).named(suffix);
-            }
+                let Ok(settings) = serde_json::to_value(options) else {
+                    input.availability = Availability::Unavailable(Cause::Failed);
+                    input.reason = Some("document exclusion cannot be represented exactly".into());
+                    return false;
+                };
+                binding.settings.options = settings;
+                *binding = binding.clone().named(suffix);
+                true
+            });
         }
     }
     found
