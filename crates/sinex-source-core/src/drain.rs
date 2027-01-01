@@ -9,7 +9,8 @@ use sinex_model::{
 };
 use std::collections::HashMap;
 
-/// Batch size bounds. Batches are sized by events and bytes; a record too large
+/// Batch size bounds. The event limit also bounds record outcomes, so
+/// runs of one-byte headers cannot fill memory. A record too large
 /// for a normal batch goes alone in a batch of one. Records sharing a byte
 /// end stay together because one byte checkpoint cannot distinguish them.
 /// No valid record is refused.
@@ -734,6 +735,7 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
             let full = !current.outcomes.is_empty()
                 && end != current.end
                 && (current.events + events > self.input.limits.max_events
+                    || current.outcomes.len() >= self.input.limits.max_events
                     || bytes_in_chunk.saturating_add(size) > self.input.limits.max_bytes);
             if full {
                 // The closed chunk ends at the previous record; this record

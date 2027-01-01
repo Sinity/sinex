@@ -167,6 +167,24 @@ fn blank_records_count_as_headers_without_emitting_readings() {
     totals.records(&out[0].outcomes);
     assert_eq!((totals.read, totals.headers), (2, 1));
     totals.balanced().unwrap();
+    let blanks = run(
+        b"\n\n\n\n\n",
+        Value::Null,
+        Limits {
+            max_events: 2,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(
+        blanks
+            .iter()
+            .map(|chunk| (chunk.end, chunk.outcomes.len()))
+            .collect::<Vec<_>>(),
+        [(2, 2), (4, 2), (5, 1)]
+    );
+    assert!(blanks.iter().all(|chunk| chunk.events == 0
+        && chunk.failures == 0
+        && chunk.carry == serde_json::json!(0)));
 }
 
 #[devkit::test]
