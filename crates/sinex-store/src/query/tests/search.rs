@@ -322,8 +322,19 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
           CASE WHEN n<=128 AND n%4=0 THEN 'guarded' ELSE 'open' END
         FROM generate_series(1,8320)n RETURNING id,record_offset
       ) INSERT INTO core.search_text(event_id,text)
-        SELECT id,CASE WHEN record_offset<=128 THEN 'matchingreuse common words' ELSE 'unrelated history' END FROM inserted")
+        SELECT id,CASE WHEN record_offset<=128 AND record_offset%4=0 THEN 'matchingreuse common words private example'
+                       WHEN record_offset<=128 THEN 'matchingreuse common words' ELSE 'unrelated history' END FROM inserted")
         .execute(&mut conn).await.unwrap();
+    // Give half the hits a live key, including both open and guarded rows.
+    // The remaining hits must still be found by ID alone.
+    sqlx::query(
+        "INSERT INTO core.live_equivalence
+         SELECT source,event_type,core.encode_equivalence_key(id::text),id,reading_order,record_hash
+         FROM core.events WHERE record_offset<=64",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
     sqlx::query("UPDATE core.counters SET value=greatest(value,1) WHERE name='commit_seq'")
         .execute(&mut conn)
         .await
@@ -426,7 +437,20 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
     )
     .await;
     assert_eq!(guarded.total, 128);
-    set_grants(&mut conn, "").await.unwrap();
+    // Every matching ID exists in a compressed chunk. None may contribute
+    // to the page or its count once the grant is removed.
+    for (grants, expected) in [("guarded", 32), ("", 0)] {
+        set_grants(&mut conn, grants).await.unwrap();
+        for query in [
+            "events where private AND example | fields id",
+            r#"events where "private example" | fields id"#,
+        ] {
+            let page = ask(&mut conn, query).await;
+            assert_eq!(page.total, expected, "{query}");
+            assert_eq!(page.rows.len() as i64, expected, "{query}");
+            assert!(page.page.cursor.is_none());
+        }
+    }
 }
 
 #[devkit::test]

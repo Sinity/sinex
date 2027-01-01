@@ -1143,10 +1143,28 @@ impl<'c> Compiler<'c> {
             if search.order_candidates {
                 from.push(" ORDER BY rank DESC NULLS LAST");
             }
-            // The event ID is the primary key. Stop at its one visible row
-            // instead of exhausting the compressed chunk after finding it.
+            // Compressed chunks are segmented by source and kind. A live
+            // key gives both for this immutable ID. It is not a membership
+            // test: unkeyed readings and historical hits may have no key.
+            // Keep the two seeks separate so the planner can prune segments.
+            let key = self.alias("key");
+            let lookup = format!(
+                "SELECT {event}.* FROM core.visible_events {event}
+                 WHERE {event}.id={hits}.event_id AND core.class_visible({event}.class)"
+            );
             from.push(format!(
-                " OFFSET 0) {hits} CROSS JOIN LATERAL (SELECT {event}.* FROM core.visible_events {event} WHERE {event}.id={hits}.event_id AND core.class_visible({event}.class) LIMIT 1) {visible}) "
+                " OFFSET 0) {hits}
+                 LEFT JOIN LATERAL (
+                    SELECT source, event_type FROM core.live_equivalence
+                    WHERE event_id={hits}.event_id LIMIT 1
+                 ) {key} ON true
+                 CROSS JOIN LATERAL (
+                    {lookup} AND {key}.source IS NOT NULL
+                      AND {event}.source={key}.source AND {event}.event_type={key}.event_type
+                    UNION ALL
+                    {lookup} AND {key}.source IS NULL
+                    LIMIT 1
+                 ) {visible}) "
             ));
             from.push(Self::template(base, "{t}"));
         }
