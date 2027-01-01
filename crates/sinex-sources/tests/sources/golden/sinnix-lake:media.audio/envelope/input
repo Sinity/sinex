@@ -1,0 +1,3 @@
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"audio-devices","host":"synthetic-host","seq":4294967296,"ts":1760000000.25,"payload":{"kind":"provider-kind","value":[1,null,"original"]},"raw_ref":"capture.bin"}
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"audio-topology","host":"synthetic-host","seq":4294967296,"ts":1760000000.25,"payload":{"kind":"provider-kind","value":[1,null,"original"]},"raw_ref":"capture.bin"}
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"audio-index","host":"synthetic-host","seq":4294967296,"ts":1760000000.25,"payload":{"kind":"provider-kind","value":[1,null,"original"]},"raw_ref":"capture.bin"}

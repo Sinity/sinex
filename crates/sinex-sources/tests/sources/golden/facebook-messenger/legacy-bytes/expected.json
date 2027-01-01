@@ -1,0 +1,34 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "conversation.message",
+        "ts": "2017-07-14T02:40:00Z",
+        "time": "Intrinsic",
+        "key": "f8934004eca4f41005dfbce0beafc38ad802429e373a8830d61f9e820d4f138e",
+        "state": "Present",
+        "payload": {
+          "service": "facebook-messenger",
+          "thread": "B|Michał",
+          "thread_name": "B",
+          "participants": [
+            "B",
+            "Michał"
+          ],
+          "sender": "Michał",
+          "sent_at": "2017-07-14T02:40:00Z",
+          "occurrence": 0,
+          "text": "zażółć",
+          "kind": "Generic",
+          "media": [
+            "messages/photos/p.jpg"
+          ],
+          "reactions": [],
+          "message_id": null,
+          "unsent_at": null
+        }
+      }
+    ]
+  }
+]

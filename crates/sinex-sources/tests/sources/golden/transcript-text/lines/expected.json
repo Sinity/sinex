@@ -1,0 +1,66 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "transcript.cue",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "provider_id": null,
+          "start_seconds": null,
+          "end_seconds": null,
+          "start_ms": null,
+          "end_ms": null,
+          "speaker": null,
+          "language": null,
+          "confidence": null,
+          "confidence_scale": null,
+          "model": null,
+          "external_run": null,
+          "at": null,
+          "input": "",
+          "text": "first",
+          "at_rounded": false,
+          "extra": {}
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 6,
+    "events": []
+  },
+  {
+    "record_offset": 7,
+    "events": [
+      {
+        "type": "transcript.cue",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "provider_id": null,
+          "start_seconds": null,
+          "end_seconds": null,
+          "start_ms": null,
+          "end_ms": null,
+          "speaker": null,
+          "language": null,
+          "confidence": null,
+          "confidence_scale": null,
+          "model": null,
+          "external_run": null,
+          "at": null,
+          "input": "",
+          "text": "second",
+          "at_rounded": false,
+          "extra": {}
+        }
+      }
+    ]
+  }
+]

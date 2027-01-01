@@ -1,0 +1,29 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "config_drift.checked",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "check": "sample",
+          "evidence": null,
+          "intended": {
+            "model": "linear"
+          },
+          "live": {
+            "model": "linear"
+          },
+          "matches": true,
+          "reboot_required": false,
+          "schema": "config-drift-v1",
+          "severity": "info",
+          "status": "matched"
+        }
+      }
+    ]
+  }
+]

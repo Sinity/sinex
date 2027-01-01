@@ -1,0 +1,1 @@
+{"ts":"2026-10-01T05:08:00+02:00","type":"task_store_restore_drill","archive":"sample.1","authority_path":"state/tasks/.beads","dolt_commit":"abc","issue":{"id":"t-1","title":"a task"},"ok":true}

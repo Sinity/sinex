@@ -1,0 +1,3 @@
+{"ts":1786882577,"window_days":90,"name":"tool-a","declared_in":"scripts/tool-a","evidence":{"history":{"n":18}},"static_refs":["modules/a.nix"],"used_via_edges":false,"verdict":"active","class":"scripts"}
+{"snapshot_id":"s","ts":1,"rows":[{"name":"no class"}]}
+{"schema":"usage-census-v2","snapshot_id":"s-1","ts":1791856675,"collected_at":1791856684,"since":1784080675,"until":1791856675.5,"window_days":90,"complete":true,"row_count":2,"classes":["scripts"],"coverage_gaps":[],"index_digest":"d","rows":[{"class":"scripts","name":"a","verdict":"active","static_refs":[],"enabled":null},{"class":"skills","name":"b","verdict":"unused","static_refs":["x"],"never_prune":true}]}

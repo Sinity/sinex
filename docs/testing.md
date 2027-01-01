@@ -94,6 +94,21 @@ Samsung SMS distinguishes a phone row number from a message ID and a
 draft thread from a received message. The Outlook input is Windows-1250,
 including a line break inside the body and distinct blind-copy addresses.
 Goodreads uses UTC in the examples and a separate Berlin midnight test.
+A cast header needs a line ending to finish the record. The example uses
+the original line ending when checking its framing, then passes just the
+cited header to the parser. The final array is complete without a newline.
+The raw journal export case also ends without a newline. Messenger messages
+sent at the same instant remain distinct, including two from one sender.
+Takeout examples cover access headers, Fit point offsets, Assistant file
+names, Play wrappers, purchase orders and HTML activity cells. Samsung
+Health attachment names and Reddit tables come from the supplied paths.
+
+Each machine receipt, router file and lake envelope parser has an example.
+The clipboard sequence checks both a proved gap and a broken chain after a
+bad envelope. One usage census emits a summary and two items. Imported OCR
+and transcript examples use the parser-only binding’s empty input name.
+Their acquisition tests additionally check real input names, archive
+members, document defaults and preserved offsets after restart.
 The Wykop examples keep sibling columns out of posts and votes while
 preserving ambiguous local times and the first required field failure.
 The kitty sidecar case checks filename fallbacks, strict numeric fields
@@ -123,6 +138,10 @@ and Reddit use the member name to identify the table. Takeout readers must
 select products within archives, and Messenger groups messages by thread.
 Their source tests exercise these boundaries alongside single-file examples.
 The binary arbtt log and native journal export have byte-level framing tests.
+SQLite-only account exports and telemetry use real table layouts. Live bus,
+resource and socket readers require a protocol peer or a captured binary
+frame. Media inputs require the recording and its metadata. Authored
+requests use the request protocol and its own admission checks.
 
 ## The test database
 

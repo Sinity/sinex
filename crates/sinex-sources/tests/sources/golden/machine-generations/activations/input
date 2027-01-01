@@ -1,0 +1,5 @@
+{"generation":"453","activated_at":"2026-07-05T23:41:04+00:00","host":"host-a","sinnix_revision":"f6de85-dirty","store_path":"/nix/store/aaaa-nixos-system-host-1","nixos_label":"26.11.1.abc"}
+{"generation":"453","activated_at":"2026-07-06T08:31:47+00:00","host":"host-a","sinnix_revision":"a30b46","store_path":"/nix/store/aaaa-nixos-system-host-1","nixos_label":"26.11.1.abc"}
+{"generation":"453","activated_at":"2026-07-06T08:33:04+00:00","host":"host-a","sinnix_revision":"unknown","store_path":"/nix/store/aaaa-nixos-system-host-1","nixos_label":"26.11.1.abc"}
+{"host":"h","generation":"x"}
+{"host":"h","generation":"1"}

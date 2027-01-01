@@ -1,0 +1,85 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "terminal.session",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Intrinsic",
+        "key": "b19c38eb8d80634809c786efbecf7ad4fd2067d6a49916164add66cf0bd061f4",
+        "state": "Present",
+        "payload": {
+          "host": null,
+          "recording": "08e28d2e0616a4314ce6e5a81547938edd932488c9f3feee220e0fe74dc132c3",
+          "session": "demo",
+          "started_at": "2023-11-14T22:13:20Z",
+          "cols": 80,
+          "rows": 24,
+          "command": null,
+          "header": {
+            "version": 3,
+            "timestamp": 1700000000,
+            "term": {
+              "cols": 80,
+              "rows": 24
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 66,
+    "events": [
+      {
+        "type": "terminal.output",
+        "ts": "2023-11-14T22:13:20.000000001Z",
+        "time": "Intrinsic",
+        "key": "473100b8d7b72f4adfa6232db8ce8aa190cb3aac314dd8594286420667c8eb8d",
+        "state": "Present",
+        "payload": {
+          "host": null,
+          "recording": "08e28d2e0616a4314ce6e5a81547938edd932488c9f3feee220e0fe74dc132c3",
+          "session": "demo",
+          "sequence": 1,
+          "code": "o",
+          "time": "0.000000001",
+          "started_at": "2023-11-14T22:13:20.000000001Z",
+          "elapsed_ns": 1,
+          "data_json": "\"hi\\r\""
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 91,
+    "events": []
+  },
+  {
+    "record_offset": 103,
+    "failure": "invalid cast event time"
+  },
+  {
+    "record_offset": 117,
+    "events": [
+      {
+        "type": "terminal.output",
+        "ts": "2023-11-14T22:13:20.250000001Z",
+        "time": "Intrinsic",
+        "key": "63de7d3475c9eb30858d8e27243dd30300abefe2af560912d29011a4b7841af3",
+        "state": "Present",
+        "payload": {
+          "host": null,
+          "recording": "08e28d2e0616a4314ce6e5a81547938edd932488c9f3feee220e0fe74dc132c3",
+          "session": "demo",
+          "sequence": 2,
+          "code": "future",
+          "time": "0.25",
+          "started_at": "2023-11-14T22:13:20.250000001Z",
+          "elapsed_ns": 250000001,
+          "data_json": "{\"n\":42}"
+        }
+      }
+    ]
+  }
+]

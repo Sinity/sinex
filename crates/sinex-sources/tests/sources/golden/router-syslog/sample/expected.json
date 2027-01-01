@@ -1,0 +1,43 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "router_log.line",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "logged_at": null,
+          "facility": null,
+          "severity": null,
+          "program": null,
+          "pid": null,
+          "message": "plain line",
+          "sampled_at": "2023-11-14T22:13:20Z",
+          "host": "synthetic-host",
+          "seq": 1
+        }
+      },
+      {
+        "type": "router_log.line",
+        "ts": "2023-11-14T22:13:19Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "logged_at": "2023-11-14T22:13:19Z",
+          "facility": "daemon",
+          "severity": "info",
+          "program": "example",
+          "pid": 7,
+          "message": "one",
+          "sampled_at": "2023-11-14T22:13:20Z",
+          "host": "synthetic-host",
+          "seq": 1
+        }
+      }
+    ]
+  }
+]

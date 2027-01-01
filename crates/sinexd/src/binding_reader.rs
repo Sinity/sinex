@@ -371,9 +371,12 @@ pub(crate) async fn read(
                     && let Some((cursor, _)) = positions::load(conn, &b.binding.name).await?
                     && !cursor.is_null()
                 {
-                    let state =
+                    // A decoding diagnostic can contain private cursor values.
+                    let Ok(state) =
                         serde_json::from_value::<drivers::live_stream::Cursor>(cursor.clone())
-                            .map_err(|_| Error::internal("invalid line spool position"))?;
+                    else {
+                        return Err(Error::internal("invalid line spool position"));
+                    };
                     if let Some(material) = state.last_material
                         && sinex_store::bindings::material_parser(conn, &b.binding.name, material)
                             .await?

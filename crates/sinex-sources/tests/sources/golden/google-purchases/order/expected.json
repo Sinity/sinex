@@ -1,0 +1,32 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "purchase.observed",
+        "ts": "2019-08-09T18:26:53Z",
+        "time": "Intrinsic",
+        "key": "033ea9852f6998cb8e4ccdc2b09783540fb2c70a1c0095a7f35321901acbe980",
+        "state": "Present",
+        "payload": {
+          "service": "google",
+          "record_kind": "order",
+          "native_id": "Shop:1049",
+          "at": "2019-08-09T18:26:53Z",
+          "title": "Shop",
+          "item": {
+            "merchantOrderId": "1049",
+            "creationTime": {
+              "usecSinceEpochUtc": "1565375213000000",
+              "granularity": "MICROSECOND"
+            },
+            "transactionMerchant": {
+              "name": "Shop"
+            },
+            "lineItem": []
+          }
+        }
+      }
+    ]
+  }
+]

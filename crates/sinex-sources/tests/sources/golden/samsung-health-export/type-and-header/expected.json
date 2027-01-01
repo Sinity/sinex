@@ -1,0 +1,41 @@
+[
+  {
+    "record_offset": 0,
+    "events": []
+  },
+  {
+    "record_offset": 36,
+    "events": []
+  },
+  {
+    "record_offset": 106,
+    "failure": "hrv row without a datauuid"
+  },
+  {
+    "record_offset": 166,
+    "events": [
+      {
+        "type": "health.record",
+        "ts": "2025-05-21T04:00:00Z",
+        "time": "Intrinsic",
+        "key": "753602cc73172f03e71683d0f367adf7a944679e79f9cc3562573a48666b5c93",
+        "state": "Present",
+        "payload": {
+          "provider": "samsung-health",
+          "category": "hrv",
+          "native_id": "a291",
+          "start": "2025-05-21T04:00:00Z",
+          "end": "2025-05-21T05:00:00Z",
+          "offset_minutes": 120,
+          "values": {
+            "start_time": "2025-05-21 04:00:00.000",
+            "time_offset": "UTC+0200",
+            "datauuid": "a291",
+            "end_time": "2025-05-21 05:00:00.000",
+            "score": 7
+          }
+        }
+      }
+    ]
+  }
+]

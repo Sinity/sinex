@@ -159,6 +159,3 @@ pub fn select_play_store(member: &str) -> bool {
 pub fn select_purchases(member: &str) -> bool {
     member.contains("/Purchases _ Reservations/") && member.ends_with(".json")
 }
-
-#[cfg(test)]
-mod tests;

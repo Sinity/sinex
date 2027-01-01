@@ -1,0 +1,23 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "battery.sampled",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "sampled_at": "2023-11-14T22:13:20Z",
+          "device": "Test",
+          "device_id": null,
+          "reported_by": "bluez",
+          "percent": 56.0,
+          "millivolts": null,
+          "status": null
+        }
+      }
+    ]
+  }
+]

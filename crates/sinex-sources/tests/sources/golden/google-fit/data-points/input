@@ -1,0 +1,5 @@
+{"Data Source":"synthetic","Data Points":[
+{"dataTypeName":"com.google.active_minutes","startTimeNanos":"yesterday","endTimeNanos":1627859940000000000,"fitValue":[{"value":{"intVal":1}}],"modifiedTimeMillis":1},
+{"dataTypeName":"com.google.active_minutes","startTimeNanos":1627859880000000000,"endTimeNanos":{"nanos":5},"fitValue":[{"value":{"intVal":1}}],"modifiedTimeMillis":1},
+{"dataTypeName":"com.google.active_minutes","startTimeNanos":1627859880000000000,"endTimeNanos":1627859940000000000,"fitValue":[{"value":{"intVal":1}}],"modifiedTimeMillis":1}
+]}

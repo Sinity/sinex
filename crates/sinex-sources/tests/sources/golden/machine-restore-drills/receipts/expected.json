@@ -1,0 +1,27 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "backup.drilled",
+        "ts": "2026-05-20T02:27:25Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "repo": "file:///backup/repo-a",
+          "archive": "a-1",
+          "started_at": "2026-05-20T02:27:25Z",
+          "ended_at": "2026-05-20T04:47:44Z",
+          "duration_s": 8419,
+          "exit_code": 0,
+          "status": "ok",
+          "mode": null,
+          "stderr_tail": null,
+          "within_days": 30,
+          "max_duration_s": null
+        }
+      }
+    ]
+  }
+]

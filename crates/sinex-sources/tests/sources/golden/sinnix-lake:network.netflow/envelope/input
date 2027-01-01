@@ -1,0 +1,2 @@
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"netflow","host":"synthetic-host","seq":4294967296,"ts":1760000000.25,"payload":{"kind":"provider-kind","value":[1,null,"original"]},"raw_ref":"capture.bin"}
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"netflow","host":"synthetic-host","seq":4294967297,"ts":1760000001,"payload":{"src":"127.0.0.1","dst":"127.0.0.1"},"raw_ref":null}

@@ -1,0 +1,49 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "health.record",
+        "ts": "2025-01-11T22:59:00Z",
+        "time": "Intrinsic",
+        "key": "a7cb6d3dffb1d28651029c1a0bd1ae0a8e8fefbaabf125982f9a8abf3b9ecdba",
+        "state": "Present",
+        "payload": {
+          "provider": "samsung-health",
+          "category": "stress.binning_data",
+          "native_id": "a291:binning_data:0",
+          "start": "2025-01-11T22:59:00Z",
+          "end": "2025-01-11T22:59:59Z",
+          "offset_minutes": null,
+          "values": {
+            "score": 14,
+            "start_time": 1736636340000,
+            "end_time": 1736636399000
+          },
+          "untyped": true
+        }
+      },
+      {
+        "type": "health.record",
+        "ts": "2025-01-11T22:58:00Z",
+        "time": "Intrinsic",
+        "key": "39cdfb6dab8134e08b1580d23968308c84bdd2d7d3b98a89449c05ce3c70d784",
+        "state": "Present",
+        "payload": {
+          "provider": "samsung-health",
+          "category": "stress.binning_data",
+          "native_id": "a291:binning_data:1",
+          "start": "2025-01-11T22:58:00Z",
+          "end": "2025-01-11T22:58:59Z",
+          "offset_minutes": null,
+          "values": {
+            "score": 10,
+            "start_time": 1736636280000,
+            "end_time": 1736636339000
+          },
+          "untyped": true
+        }
+      }
+    ]
+  }
+]

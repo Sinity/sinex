@@ -1,0 +1,5 @@
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"primary","host":"synthetic-host","seq":4294967296,"ts":1760000000.25,"payload":{"kind":"provider-kind","value":[1,null,"original"]},"raw_ref":"capture.bin"}
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"clipboard","host":"synthetic-host","seq":4294967296,"ts":1760000000.25,"payload":{"kind":"provider-kind","value":[1,null,"original"]},"raw_ref":"capture.bin"}
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"clipboard","host":"synthetic-host","seq":4294967300,"ts":1760000004,"payload":{"text":"sample"},"raw_ref":null}
+{"schema":"sinnix-capture-v1","schema_version":0}
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"clipboard","host":"synthetic-host","seq":4294967305,"ts":1760000009,"payload":{"text":"sample"},"raw_ref":null}

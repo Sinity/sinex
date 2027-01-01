@@ -1,0 +1,1 @@
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"reading-stack","host":"synthetic-host","seq":1,"ts":1700000000,"payload":{"event":"push","url":"https://example.org/","note":"one"},"raw_ref":null}

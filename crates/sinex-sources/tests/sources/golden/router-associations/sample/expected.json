@@ -1,0 +1,39 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "wifi_client.sampled",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "ap": "ap-1",
+          "freq": 5500,
+          "mac": "02:00:00:00:00:01",
+          "signal": -54,
+          "aid": null,
+          "assoc": true,
+          "auth": null,
+          "authorized": null,
+          "bytes": null,
+          "packets": {
+            "rx": 1,
+            "tx": 2
+          },
+          "rate": null,
+          "airtime": null,
+          "extra": {
+            "packets": {
+              "retries": 3
+            }
+          },
+          "sampled_at": "2023-11-14T22:13:20Z",
+          "host": "synthetic-host",
+          "seq": 1
+        }
+      }
+    ]
+  }
+]

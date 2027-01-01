@@ -1,0 +1,6 @@
+{"ts":"2026-06-22T23:29:29+02:00","type":"archive_freshness","label":"sample","ok":true,"age_sec":120,"max_age_sec":21600,"message":"archive fresh"}
+{"ts":"2026-06-22T23:29:22+02:00","type":"archive_freshness","ok":false,"age_sec":-1}
+{"ts":"2026-08-07T15:11:20+02:00","type":"notification_transition","state":"red","run_id":"","deadline_epoch":0}
+{"ts":"2026-08-16T10:07:35+02:00","type":"archive_freshness","state":"maintenance","run_id":"r1","deadline_epoch":1786878168,"count":"6","new_field":[1]}
+{"ts":"2026-08-02T21:38:01+02:00","type":"x","ok":"yes"}
+{"ts":"2026-08-02T21:38:01+02:00","type":"service_failure","unit":"backup.service","result":"exit-code","ok":false}

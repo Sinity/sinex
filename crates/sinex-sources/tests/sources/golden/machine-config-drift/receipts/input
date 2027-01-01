@@ -1,0 +1,1 @@
+{"check":"sample","evidence":"","intended":{"model":"linear"},"live":{"model":"linear"},"match":true,"reboot_required":false,"schema":"config-drift-v1","severity":"info","status":"matched"}

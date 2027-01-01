@@ -1,0 +1,34 @@
+[
+  {
+    "record_offset": 14,
+    "events": [
+      {
+        "type": "transcript.cue",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "provider_id": null,
+          "start_seconds": "0.25",
+          "end_seconds": "1.5",
+          "start_ms": 250,
+          "end_ms": 1500,
+          "speaker": null,
+          "language": "de",
+          "confidence": 0.0,
+          "confidence_scale": "provider",
+          "model": null,
+          "external_run": null,
+          "at": null,
+          "input": "",
+          "text": "same",
+          "at_rounded": false,
+          "extra": {
+            "custom": 42
+          }
+        }
+      }
+    ]
+  }
+]

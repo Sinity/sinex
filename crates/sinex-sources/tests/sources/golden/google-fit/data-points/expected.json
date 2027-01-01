@@ -1,0 +1,40 @@
+[
+  {
+    "record_offset": 43,
+    "failure": "startTimeNanos is not whole nanoseconds: \"yesterday\""
+  },
+  {
+    "record_offset": 212,
+    "failure": "endTimeNanos is not whole nanoseconds: {\"nanos\":5}"
+  },
+  {
+    "record_offset": 381,
+    "events": [
+      {
+        "type": "health.record",
+        "ts": "2021-08-01T23:18:00Z",
+        "time": "Intrinsic",
+        "key": "1b6be56f61ceadb738c735a02213cf154167941faf89d00fac702f31df1f2a15",
+        "state": "Present",
+        "payload": {
+          "provider": "google-fit",
+          "category": "com.google.active_minutes",
+          "native_id": "derived_com.google.active_minutes_x:1627859880000000000:1627859940000000000",
+          "start": "2021-08-01T23:18:00Z",
+          "end": "2021-08-01T23:19:00Z",
+          "offset_minutes": null,
+          "values": {
+            "fitValue": [
+              {
+                "value": {
+                  "intVal": 1
+                }
+              }
+            ],
+            "modifiedTimeMillis": 1
+          }
+        }
+      }
+    ]
+  }
+]

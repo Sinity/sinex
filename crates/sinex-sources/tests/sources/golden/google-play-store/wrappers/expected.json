@@ -1,0 +1,106 @@
+[
+  {
+    "record_offset": 2,
+    "events": [
+      {
+        "type": "purchase.observed",
+        "ts": "2014-08-03T13:48:39.862Z",
+        "time": "Intrinsic",
+        "key": "c795fe76e6e5e8254a2c608edecafddc5541919cfea78e3a6cc33c8b927c0e8b",
+        "state": "Present",
+        "payload": {
+          "service": "google",
+          "record_kind": "install",
+          "native_id": "Android Apps:Example@Phone",
+          "at": "2014-08-03T13:48:39.862Z",
+          "title": "Example",
+          "item": {
+            "doc": {
+              "documentType": "Android Apps",
+              "title": "Example"
+            },
+            "firstInstallationTime": "2014-08-03T13:48:39.862Z",
+            "deviceAttribute": {
+              "deviceDisplayName": "Phone"
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 172,
+    "events": [
+      {
+        "type": "purchase.observed",
+        "ts": "2019-02-11T07:30:57.084Z",
+        "time": "Intrinsic",
+        "key": "b5c2c1d6816f05f6dd61e7a86cb16a3fb6f8e84c945428bdb2df52a136c549be",
+        "state": "Present",
+        "payload": {
+          "service": "google",
+          "record_kind": "orderHistory",
+          "native_id": "GPA.1",
+          "at": "2019-02-11T07:30:57.084Z",
+          "title": null,
+          "item": {
+            "orderId": "GPA.1",
+            "creationTime": "2019-02-11T07:30:57.084Z"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 252,
+    "failure": "install is not an object"
+  },
+  {
+    "record_offset": 270,
+    "events": [
+      {
+        "type": "purchase.observed",
+        "ts": "2013-08-21T15:36:24.789Z",
+        "time": "Intrinsic",
+        "key": "4223319f95be7d6a956829a0c9ac13f196afb6bf8bbc3d5ef7c07b70a53ec026",
+        "state": "Present",
+        "payload": {
+          "service": "google",
+          "record_kind": "libraryDoc",
+          "native_id": "Book:S",
+          "at": "2013-08-21T15:36:24.789Z",
+          "title": "S",
+          "item": {
+            "doc": {
+              "documentType": "Book",
+              "title": "S"
+            },
+            "acquisitionTime": "2013-08-21T15:36:24.789Z"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 375,
+    "events": [
+      {
+        "type": "purchase.observed",
+        "ts": null,
+        "time": "Unknown",
+        "key": "dff00a674b13039a0fbc6ce1db79beae8580e691dd745d4bb5006ea120b01ad8",
+        "state": "Present",
+        "payload": {
+          "service": "google",
+          "record_kind": "userSetting",
+          "native_id": "blake3:7ba5a639d9e9ce5c09297b0083655a253f63e3cdc8df08a6ba4aa8760d200763",
+          "at": null,
+          "title": null,
+          "item": {
+            "userCountryCode": ""
+          }
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,51 @@
+[
+  {
+    "record_offset": 0,
+    "events": []
+  },
+  {
+    "record_offset": 8,
+    "events": []
+  },
+  {
+    "record_offset": 27,
+    "events": []
+  },
+  {
+    "record_offset": 43,
+    "events": []
+  },
+  {
+    "record_offset": 62,
+    "events": [
+      {
+        "type": "transcript.cue",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "provider_id": null,
+          "start_seconds": null,
+          "end_seconds": null,
+          "start_ms": 1125,
+          "end_ms": 2500,
+          "speaker": null,
+          "language": null,
+          "confidence": null,
+          "confidence_scale": null,
+          "model": null,
+          "external_run": null,
+          "at": null,
+          "input": "",
+          "text": "Żółw\nline two",
+          "at_rounded": false,
+          "extra": {
+            "cue_id": "id",
+            "cue_settings": "align:start"
+          }
+        }
+      }
+    ]
+  }
+]

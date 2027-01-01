@@ -1,0 +1,56 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "action.recorded",
+        "ts": "2026-08-26T19:34:44Z",
+        "time": "Intrinsic",
+        "key": "24c6a491d4ac741b00428951206a7fd6dd2994a328a5d9fa42a45cecf946afda",
+        "state": "Present",
+        "payload": {
+          "service": "Search",
+          "at": "2026-08-26T19:34:44Z",
+          "verb": "Visited",
+          "title": "A page",
+          "title_url": "https://example.org/a",
+          "unlinked_text": null,
+          "lines": [],
+          "products": [
+            "Search"
+          ],
+          "locations": [],
+          "details": [],
+          "zone_label": "CEST"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 312,
+    "events": [
+      {
+        "type": "action.recorded",
+        "ts": "2025-12-15T03:15:21Z",
+        "time": "Intrinsic",
+        "key": "ea6fdbebc1fda1f3854f7a6de3e82f5c6cb09f6c2883997a6b839492c23ce3e5",
+        "state": "Present",
+        "payload": {
+          "service": "Takeout",
+          "at": "2025-12-15T03:15:21Z",
+          "verb": null,
+          "title": "Downloaded a Takeout archive",
+          "title_url": null,
+          "unlinked_text": "Downloaded a Takeout archive",
+          "lines": [],
+          "products": [
+            "Takeout"
+          ],
+          "locations": [],
+          "details": [],
+          "zone_label": "CEST"
+        }
+      }
+    ]
+  }
+]

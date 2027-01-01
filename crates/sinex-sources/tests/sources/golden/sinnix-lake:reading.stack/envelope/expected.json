@@ -1,0 +1,24 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "reading_stack.changed",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "changed_at": "2023-11-14T22:13:20Z",
+          "action": "push",
+          "url": "https://example.org/",
+          "title": null,
+          "from_url": null,
+          "from_title": null,
+          "link_text": null,
+          "note": "one"
+        }
+      }
+    ]
+  }
+]

@@ -92,30 +92,7 @@ fn malformed_transcript_records_are_refused() {
     );
 }
 #[devkit::test]
-fn cues_keep_multiline_text_and_relative_time() {
-    for (format, text) in [
-        (
-            Format::WebVtt,
-            "id\n00:01.125 --> 00:02.500 align:start\nŻółw\nline two",
-        ),
-        (
-            Format::Srt,
-            "1\n00:00:01,125 --> 00:00:02,500\nŻółw\nline two",
-        ),
-    ] {
-        let rows = read(format, text.as_bytes()).unwrap();
-        assert_eq!(rows[0].text, "Żółw\nline two");
-        assert_eq!((rows[0].start_ms, rows[0].end_ms), (Some(1125), Some(2500)));
-        assert!(rows[0].at.is_none());
-    }
-    for text in [
-        "WEBVTT",
-        "NOTE\tcomment\nmore",
-        "STYLE\n::cue {}",
-        "REGION\nid:example",
-    ] {
-        assert!(read(Format::WebVtt, text.as_bytes()).unwrap().is_empty());
-    }
+fn invalid_webvtt_seconds_fail() {
     assert!(read(Format::WebVtt, b"00:61.000 --> 01:02.000\nx").is_err());
 }
 #[devkit::test]

@@ -1,0 +1,121 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "lake.observed",
+        "ts": "2025-10-09T08:53:20.25Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "lane": "primary",
+          "seq": 4294967296,
+          "host": "synthetic-host",
+          "observed_at": "2025-10-09T08:53:20.25Z",
+          "payload": {
+            "kind": "provider-kind",
+            "value": [
+              1,
+              null,
+              "original"
+            ]
+          },
+          "raw_ref": "capture.bin"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 214,
+    "events": [
+      {
+        "type": "lake.observed",
+        "ts": "2025-10-09T08:53:20.25Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "lane": "clipboard",
+          "seq": 4294967296,
+          "host": "synthetic-host",
+          "observed_at": "2025-10-09T08:53:20.25Z",
+          "payload": {
+            "kind": "provider-kind",
+            "value": [
+              1,
+              null,
+              "original"
+            ]
+          },
+          "raw_ref": "capture.bin"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 430,
+    "events": [
+      {
+        "type": "lake.observed",
+        "ts": "2025-10-09T08:53:24Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "lane": "clipboard",
+          "seq": 4294967300,
+          "host": "synthetic-host",
+          "observed_at": "2025-10-09T08:53:24Z",
+          "payload": {
+            "text": "sample"
+          },
+          "raw_ref": null
+        }
+      },
+      {
+        "type": "capture.gap",
+        "ts": "2025-10-09T08:53:20.25Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "stream": "[\"synthetic-host\",\"clipboard\",null,null]",
+          "start": "2025-10-09T08:53:20.25Z",
+          "end": "2025-10-09T08:53:24Z",
+          "reason": "sequence",
+          "sequence": {
+            "first_missing": 4294967297,
+            "last_missing": 4294967299
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 599,
+    "failure": "envelope schema_version is not 1"
+  },
+  {
+    "record_offset": 649,
+    "events": [
+      {
+        "type": "lake.observed",
+        "ts": "2025-10-09T08:53:29Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "lane": "clipboard",
+          "seq": 4294967305,
+          "host": "synthetic-host",
+          "observed_at": "2025-10-09T08:53:29Z",
+          "payload": {
+            "text": "sample"
+          },
+          "raw_ref": null
+        }
+      }
+    ]
+  }
+]

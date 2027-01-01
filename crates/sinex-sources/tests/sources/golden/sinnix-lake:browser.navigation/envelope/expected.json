@@ -1,0 +1,24 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "link.followed",
+        "ts": "2023-11-14T22:13:19Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "followed_at": "2023-11-14T22:13:19Z",
+          "from_url": null,
+          "from_title": null,
+          "to_url": "https://example.org/",
+          "to_title": null,
+          "link_text": "test",
+          "trigger": null,
+          "note": null
+        }
+      }
+    ]
+  }
+]

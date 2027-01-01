@@ -1,0 +1,30 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "backup.task_store_drilled",
+        "ts": "2026-10-01T03:08:00Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "drilled_at": "2026-10-01T03:08:00Z",
+          "archive": "sample.1",
+          "ok": true,
+          "dolt_commit": "abc",
+          "authority_path": "state/tasks/.beads",
+          "issue": {
+            "id": "t-1",
+            "title": "a task"
+          },
+          "source_git_head": null,
+          "issues_jsonl_sha256": null,
+          "extra": {
+            "type": "task_store_restore_drill"
+          }
+        }
+      }
+    ]
+  }
+]

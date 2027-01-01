@@ -1,7 +1,7 @@
 use super::*;
 
 #[devkit::test]
-fn type_line_header_and_rows() {
+fn type_and_header_normalize_the_carry() {
     let manifest = sinex_model::Manifest::from_json(
         json!({"path": "com.samsung.health.hrv.20260807162074.csv"}),
     );
@@ -26,22 +26,6 @@ fn type_line_header_and_rows() {
         )
         .unwrap();
     assert_eq!(c.header[0], "start_time");
-    let (out, _) = SamsungParser
-        .parse(
-            &&b"2025-05-21 04:00:00.000,UTC+0200,a291,2025-05-21 05:00:00.000,7\n"[..],
-            &c,
-            &ctx,
-        )
-        .unwrap();
-    let r = &out[0];
-    assert_eq!(r.native_id, "a291");
-    assert_eq!(
-        r.start,
-        fields::rfc3339("2025-05-21T04:00:00Z").ok(),
-        "the text is UTC"
-    );
-    assert_eq!(r.offset_minutes, Some(120));
-    assert_eq!(serde_json::to_value(r.values()).unwrap()["score"], json!(7));
 }
 
 #[devkit::test]

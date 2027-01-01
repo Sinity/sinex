@@ -1,0 +1,35 @@
+[
+  {
+    "record_offset": 0,
+    "events": []
+  },
+  {
+    "record_offset": 63,
+    "events": [
+      {
+        "type": "post.published",
+        "ts": "2014-08-27T00:59:46Z",
+        "time": "Intrinsic",
+        "key": "520a3af02b63b1eea14e8b84651c59e2a243ae9af9a3b89ac0adb1896f7e2604",
+        "state": "Present",
+        "payload": {
+          "service": "reddit",
+          "kind": "comment",
+          "native_id": "ck1",
+          "created_at": "2014-08-27T00:59:46Z",
+          "title": null,
+          "body": "hello",
+          "url": "https://example.org/x/ck1/",
+          "parent": "t3_x",
+          "community": "Example",
+          "tags": [],
+          "score": null,
+          "extra": {
+            "gildings": "0",
+            "link": "https://example.org/x/"
+          }
+        }
+      }
+    ]
+  }
+]

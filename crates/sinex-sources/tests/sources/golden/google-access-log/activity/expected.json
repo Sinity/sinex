@@ -1,0 +1,76 @@
+[
+  {
+    "record_offset": 0,
+    "failure": "unrecognized or ambiguous access log header"
+  },
+  {
+    "record_offset": 28,
+    "events": []
+  },
+  {
+    "record_offset": 130,
+    "events": [
+      {
+        "type": "service.accessed",
+        "ts": "2020-02-29T01:02:03Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "gaia_id": "000123",
+          "at": "2020-02-29T01:02:03Z",
+          "ip": null,
+          "proxied_host_ip": null,
+          "non_routable": false,
+          "country": null,
+          "region": null,
+          "city": null,
+          "user_agent": "app, os",
+          "product": "Search",
+          "sub_product": null,
+          "activity_type": null,
+          "gmail_channel": null
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 182,
+    "failure": "expected UTC activity timestamp"
+  },
+  {
+    "record_offset": 197,
+    "failure": "unknown non-routable flag"
+  },
+  {
+    "record_offset": 233,
+    "failure": "access log row width differs from header"
+  },
+  {
+    "record_offset": 237,
+    "events": [
+      {
+        "type": "service.accessed",
+        "ts": "2020-02-29T01:02:03Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "gaia_id": "000123",
+          "at": "2020-02-29T01:02:03Z",
+          "ip": null,
+          "proxied_host_ip": null,
+          "non_routable": false,
+          "country": null,
+          "region": null,
+          "city": null,
+          "user_agent": "app, os",
+          "product": "Search",
+          "sub_product": null,
+          "activity_type": null,
+          "gmail_channel": null
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,7 @@
+Gaia ID,Gaia ID,Device Type
+﻿Product Name,Gaia ID,Activity Timestamp,User Agent String,Is Non-routable IP Address,Activity City
+Search,000123,2020-02-29 01:02:03 UTC,"app, os",No,
+x,y,invalid,,,
+x,y,2020-02-29 01:02:03 UTC,,maybe,
+x,y
+Search,000123,2020-02-29 01:02:03 UTC,"app, os",No,

@@ -1,0 +1,65 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "ocr.text",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "provider_id": "word-a",
+          "page": 1,
+          "block": null,
+          "paragraph": null,
+          "line": null,
+          "word": null,
+          "bounding_box": {
+            "left": 1.0,
+            "top": 2.0,
+            "width": 3.0,
+            "height": 4.0,
+            "units": "pixels"
+          },
+          "display": null,
+          "window": null,
+          "confidence": 87.0,
+          "confidence_scale": "0-100",
+          "engine": null,
+          "external_run": null,
+          "input": "",
+          "text": "word",
+          "extra": {
+            "custom": true
+          }
+        }
+      },
+      {
+        "type": "ocr.text",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "provider_id": null,
+          "page": null,
+          "block": null,
+          "paragraph": null,
+          "line": null,
+          "word": null,
+          "bounding_box": null,
+          "display": null,
+          "window": null,
+          "confidence": null,
+          "confidence_scale": null,
+          "engine": null,
+          "external_run": null,
+          "input": "",
+          "text": "other",
+          "extra": {}
+        }
+      }
+    ]
+  }
+]

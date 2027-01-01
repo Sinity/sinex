@@ -1,0 +1,116 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "video.watched",
+        "ts": "2026-08-26T19:34:44Z",
+        "time": "Intrinsic",
+        "key": "ce48977dd9425d853d22cfc81daf61edddcbcac6fcb0dade4c5c0fb3fdc4a083",
+        "state": "Present",
+        "payload": {
+          "service": "youtube",
+          "video_id": "abc123",
+          "watched_at": "2026-08-26T19:34:44Z",
+          "url": "https://www.youtube.com/watch?v=abc123",
+          "title": "A talk",
+          "channel": "Chan",
+          "channel_url": "https://www.youtube.com/channel/C",
+          "products": [
+            "YouTube"
+          ],
+          "details": []
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 387,
+    "events": [
+      {
+        "type": "video.watched",
+        "ts": "2026-08-26T19:34:44Z",
+        "time": "Intrinsic",
+        "key": "785c544811ae592c1b9ef2ee06bcb0ee4db74c0055520463f6002cb0894f3380",
+        "state": "Present",
+        "payload": {
+          "service": "youtube",
+          "video_id": "gone1",
+          "watched_at": "2026-08-26T19:34:44Z",
+          "url": "https://www.youtube.com/watch?v=gone1",
+          "title": null,
+          "channel": null,
+          "channel_url": null,
+          "products": [
+            "YouTube"
+          ],
+          "details": []
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 748,
+    "events": [
+      {
+        "type": "video.watched",
+        "ts": "2026-08-26T19:34:44Z",
+        "time": "Intrinsic",
+        "key": "0b0adf4e93b847e1feac230f502bc0279a824eae3111a5be7325edd6447cdc97",
+        "state": "Present",
+        "payload": {
+          "service": "youtube",
+          "video_id": null,
+          "watched_at": "2026-08-26T19:34:44Z",
+          "url": null,
+          "title": null,
+          "channel": null,
+          "channel_url": null,
+          "products": [
+            "YouTube"
+          ],
+          "details": [
+            "Watched a video that has been removed"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 1049,
+    "events": []
+  },
+  {
+    "record_offset": 1373,
+    "events": []
+  },
+  {
+    "record_offset": 1649,
+    "events": []
+  },
+  {
+    "record_offset": 1924,
+    "failure": "YouTube history line of unknown form: \"Rewatched\""
+  },
+  {
+    "record_offset": 2211,
+    "events": [
+      {
+        "type": "video.searched",
+        "ts": "2026-08-26T19:34:44Z",
+        "time": "Intrinsic",
+        "key": "b3d7df2c9c7c348b105e9444cadaf9840110f05844806ea4339b01663913d9e9",
+        "state": "Present",
+        "payload": {
+          "service": "youtube",
+          "searched_at": "2026-08-26T19:34:44Z",
+          "query": "examples",
+          "url": null,
+          "products": [
+            "YouTube"
+          ]
+        }
+      }
+    ]
+  }
+]

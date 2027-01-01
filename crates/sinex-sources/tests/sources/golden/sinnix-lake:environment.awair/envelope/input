@@ -1,0 +1,1 @@
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"awair","host":"synthetic-host","seq":1,"ts":1700000000,"payload":{"timestamp":"2023-11-14T22:13:18Z","co2":510},"raw_ref":null}

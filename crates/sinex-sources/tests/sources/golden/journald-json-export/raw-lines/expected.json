@@ -1,0 +1,66 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "journal.entry",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Intrinsic",
+        "key": "4896ae904ef0a37d245f5c507989231831c82790d3c293cebd4bb18ecd858ffd",
+        "state": "Present",
+        "payload": {
+          "cursor": "fixture-1",
+          "logged_at": "2023-11-14T22:13:20Z",
+          "boot_id": null,
+          "hostname": null,
+          "message": "one",
+          "priority": null,
+          "unit": null,
+          "user_unit": null,
+          "identifier": null,
+          "pid": null,
+          "uid": null,
+          "command": null,
+          "transport": null,
+          "from_sinex": false
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 83,
+    "events": []
+  },
+  {
+    "record_offset": 84,
+    "failure": "journal entry has no __CURSOR"
+  },
+  {
+    "record_offset": 102,
+    "events": [
+      {
+        "type": "journal.entry",
+        "ts": null,
+        "time": "Unknown",
+        "key": "e2aa99d369e8c5985f9bdca54c2cee9e675d5ceb342a5cdcc2c47e59244ad3e6",
+        "state": "Present",
+        "payload": {
+          "cursor": "fixture-2",
+          "logged_at": null,
+          "boot_id": null,
+          "hostname": null,
+          "message": "two",
+          "priority": null,
+          "unit": null,
+          "user_unit": null,
+          "identifier": null,
+          "pid": null,
+          "uid": null,
+          "command": null,
+          "transport": null,
+          "from_sinex": false
+        }
+      }
+    ]
+  }
+]

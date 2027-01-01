@@ -36,44 +36,22 @@ fn one(source: &str, lane: &str, payload: Value) -> LakeEvent {
     events.remove(0)
 }
 
-fn envelope_time() -> Timestamp {
-    Timestamp::from_unix_ns(1_760_000_000_250_000_000).unwrap()
-}
-
 #[devkit::test]
-fn stream_owned_lanes_keep_the_observed_record_for_derivations() {
-    for (source, lanes) in [
-        ("desktop.clipboard", vec!["clipboard", "primary"]),
-        ("desktop.notifications", vec!["notifications"]),
-        ("desktop.media", vec!["mpris"]),
-        ("desktop.a11y", vec!["a11y"]),
-        ("desktop.idle-inhibitor", vec!["idle-inhibitors"]),
-        ("media.screen", vec!["screen-frames"]),
-        (
-            "media.audio",
-            vec!["audio-devices", "audio-topology", "audio-index"],
-        ),
-        ("network.netflow", vec!["netflow"]),
+fn observation_lanes_declare_gap_evidence() {
+    for name in [
+        "desktop.clipboard",
+        "desktop.notifications",
+        "desktop.media",
+        "desktop.a11y",
+        "desktop.idle-inhibitor",
+        "media.screen",
+        "media.audio",
+        "network.netflow",
     ] {
-        for lane in lanes {
-            let payload = json!({"kind":"provider-kind", "value":[1,null,"original"]});
-            let mut record = envelope_line(lane, u32::MAX as i64 + 1, payload.clone());
-            record.insert("raw_ref".into(), json!("capture.bin"));
-            let events = parse(source, &record).unwrap();
-            let [LakeEvent::Observation(observed)] = events.as_slice() else {
-                panic!("{source}/{lane} did not keep its observation")
-            };
-            assert_eq!(observed.payload, payload);
-            assert_eq!(observed.seq, u32::MAX as u64 + 1);
-            assert_eq!(observed.host, "synthetic-host");
-            assert_eq!(observed.lane, lane);
-            assert_eq!(observed.raw_ref.as_deref(), Some("capture.bin"));
-            assert_eq!(observed.observed_at, envelope_time());
-            assert_eq!(
-                lake_source(source).unwrap().spec.event_types,
-                &["lake.observed", "capture.gap"]
-            );
-        }
+        assert_eq!(
+            lake_source(name).unwrap().spec.event_types,
+            &["lake.observed", "capture.gap"]
+        );
     }
 }
 

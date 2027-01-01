@@ -1,0 +1,5 @@
+[
+{"id":"stable","text":"same","start_ms":125,"end_ms":500,"speaker":"A"},
+{"text":"wrong","start_ms":50,"end_ms":25},
+{"text":"same"}
+]

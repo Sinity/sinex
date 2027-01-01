@@ -19,21 +19,7 @@ fn read(member: &str, rows: &[&[u8]]) -> Vec<RedditEvent> {
 }
 
 #[devkit::test]
-fn comments_votes_saves_and_messages() {
-    let c = read("comments.csv", &[
-        b"id,permalink,date,ip,subreddit,gildings,link,parent,body,media\n",
-        b"ck1,https://r/x/ck1/,2014-08-27 00:59:46 UTC,1.2.3.4,Futurology,0,https://r/x/,t3_x,hello,\n",
-    ]);
-    let RedditEvent::Post(p) = &c[0] else {
-        panic!()
-    };
-    assert_eq!(p.kind, "comment");
-    assert_eq!(p.community.as_deref(), Some("Futurology"));
-    assert_eq!(p.created_at, fields::rfc3339("2014-08-27T00:59:46Z").ok());
-    assert!(
-        !serde_json::to_string(p).unwrap().contains("1.2.3.4"),
-        "ip dropped"
-    );
+fn votes_saves_and_messages() {
     let v = read(
         "post_votes.csv",
         &[b"id,permalink,direction\n", b"11a,https://r/p/,none\n"],

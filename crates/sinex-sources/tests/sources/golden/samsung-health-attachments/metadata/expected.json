@@ -1,0 +1,26 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "health.record",
+        "ts": null,
+        "time": "Unknown",
+        "key": "dda1ec53d059830c0f2a5013c03c8a05e91143e73be654759ff4f26f5e51c1cd",
+        "state": "Present",
+        "payload": {
+          "provider": "samsung-health",
+          "category": "sleep.extra_data",
+          "native_id": "b17:extra_data",
+          "start": null,
+          "end": null,
+          "offset_minutes": null,
+          "values": {
+            "sleep_result_type": "STAGE"
+          },
+          "untyped": true
+        }
+      }
+    ]
+  }
+]

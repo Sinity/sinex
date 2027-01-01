@@ -1,0 +1,161 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "backup.checked",
+        "ts": "2026-06-22T21:29:29Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "label": "sample",
+          "ok": true,
+          "state": null,
+          "message": "archive fresh",
+          "age_sec": 120,
+          "max_age_sec": 21600,
+          "count": null,
+          "oldest_age_sec": null,
+          "run_id": null,
+          "deadline": null,
+          "unit": null,
+          "result": null,
+          "subvolume": null,
+          "attempts": null,
+          "checked_at": "2026-06-22T21:29:29Z",
+          "check": "archive_freshness"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 149,
+    "events": [
+      {
+        "type": "backup.checked",
+        "ts": "2026-06-22T21:29:22Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "label": null,
+          "ok": false,
+          "state": null,
+          "message": null,
+          "age_sec": null,
+          "max_age_sec": null,
+          "count": null,
+          "oldest_age_sec": null,
+          "run_id": null,
+          "deadline": null,
+          "unit": null,
+          "result": null,
+          "subvolume": null,
+          "attempts": null,
+          "checked_at": "2026-06-22T21:29:22Z",
+          "check": "archive_freshness"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 235,
+    "events": [
+      {
+        "type": "backup.checked",
+        "ts": "2026-08-07T13:11:20Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "label": null,
+          "ok": null,
+          "state": "red",
+          "message": null,
+          "age_sec": null,
+          "max_age_sec": null,
+          "count": null,
+          "oldest_age_sec": null,
+          "run_id": null,
+          "deadline": null,
+          "unit": null,
+          "result": null,
+          "subvolume": null,
+          "attempts": null,
+          "checked_at": "2026-08-07T13:11:20Z",
+          "check": "notification_transition"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 348,
+    "events": [
+      {
+        "type": "backup.checked",
+        "ts": "2026-08-16T08:07:35Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "label": null,
+          "ok": null,
+          "state": "maintenance",
+          "message": null,
+          "age_sec": null,
+          "max_age_sec": null,
+          "count": 6,
+          "oldest_age_sec": null,
+          "run_id": "r1",
+          "deadline": "2026-08-16T11:02:48Z",
+          "unit": null,
+          "result": null,
+          "subvolume": null,
+          "attempts": null,
+          "checked_at": "2026-08-16T08:07:35Z",
+          "check": "archive_freshness",
+          "extra": {
+            "new_field": [
+              1
+            ]
+          }
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 502,
+    "failure": "ok is not true or false: \"yes\""
+  },
+  {
+    "record_offset": 559,
+    "events": [
+      {
+        "type": "backup.checked",
+        "ts": "2026-08-02T19:38:01Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "label": null,
+          "ok": false,
+          "state": null,
+          "message": null,
+          "age_sec": null,
+          "max_age_sec": null,
+          "count": null,
+          "oldest_age_sec": null,
+          "run_id": null,
+          "deadline": null,
+          "unit": "backup.service",
+          "result": "exit-code",
+          "subvolume": null,
+          "attempts": null,
+          "checked_at": "2026-08-02T19:38:01Z",
+          "check": "service_failure"
+        }
+      }
+    ]
+  }
+]

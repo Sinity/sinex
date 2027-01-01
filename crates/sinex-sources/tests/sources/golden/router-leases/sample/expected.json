@@ -1,0 +1,27 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "dhcp_lease.sampled",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "mac": "02:00:00:00:00:01",
+          "ip": "192.0.2.1",
+          "hostname": null,
+          "client_id": null,
+          "expires_at": null,
+          "extra": {
+            "tag": "x"
+          },
+          "sampled_at": "2023-11-14T22:13:20Z",
+          "host": "synthetic-host",
+          "seq": 1
+        }
+      }
+    ]
+  }
+]

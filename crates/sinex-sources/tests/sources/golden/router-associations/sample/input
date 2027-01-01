@@ -1,0 +1,1 @@
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"associations","host":"synthetic-host","seq":1,"ts":1700000000,"payload":{"aps":[{"ap":"ap-1","data":{"freq":5500,"clients":{"02:00:00:00:00:01":{"signal":-54,"assoc":true,"packets":{"rx":1,"tx":2,"retries":3}}}}}]},"raw_ref":null}

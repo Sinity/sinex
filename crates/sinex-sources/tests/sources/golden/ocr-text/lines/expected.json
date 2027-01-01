@@ -1,0 +1,66 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "ocr.text",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "provider_id": null,
+          "page": null,
+          "block": null,
+          "paragraph": null,
+          "line": null,
+          "word": null,
+          "bounding_box": null,
+          "display": null,
+          "window": null,
+          "confidence": null,
+          "confidence_scale": null,
+          "engine": null,
+          "external_run": null,
+          "input": "",
+          "text": "first",
+          "extra": {}
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 6,
+    "events": []
+  },
+  {
+    "record_offset": 7,
+    "events": [
+      {
+        "type": "ocr.text",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "provider_id": null,
+          "page": null,
+          "block": null,
+          "paragraph": null,
+          "line": null,
+          "word": null,
+          "bounding_box": null,
+          "display": null,
+          "window": null,
+          "confidence": null,
+          "confidence_scale": null,
+          "engine": null,
+          "external_run": null,
+          "input": "",
+          "text": "second",
+          "extra": {}
+        }
+      }
+    ]
+  }
+]

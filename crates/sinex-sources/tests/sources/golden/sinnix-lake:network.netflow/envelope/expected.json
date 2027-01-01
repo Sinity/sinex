@@ -1,0 +1,33 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "lake.observed",
+        "ts": "2025-10-09T08:53:20.25Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "lane": "netflow",
+          "seq": 4294967296,
+          "host": "synthetic-host",
+          "observed_at": "2025-10-09T08:53:20.25Z",
+          "payload": {
+            "kind": "provider-kind",
+            "value": [
+              1,
+              null,
+              "original"
+            ]
+          },
+          "raw_ref": "capture.bin"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 214,
+    "events": []
+  }
+]

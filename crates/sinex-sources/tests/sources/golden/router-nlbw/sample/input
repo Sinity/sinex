@@ -1,0 +1,1 @@
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"nlbw","host":"synthetic-host","seq":1,"ts":1700000000,"payload":{"period":"2023-10-31","rows":[{"mac":"02:00:00:00:00:01","ip":"192.0.2.1","family":4,"proto":"TCP","port":"443","layer7":"HTTPS","rx_bytes":512}]},"raw_ref":null}

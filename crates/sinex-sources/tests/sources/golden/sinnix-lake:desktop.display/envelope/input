@@ -1,0 +1,1 @@
+{"schema":"sinnix-capture-v1","schema_version":1,"lane":"monitor","host":"synthetic-host","seq":1,"ts":1700000000,"payload":{"power_sl":1,"input_sl":3,"brightness":0},"raw_ref":null}

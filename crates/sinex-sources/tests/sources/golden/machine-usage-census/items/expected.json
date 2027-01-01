@@ -1,0 +1,112 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "usage.assessed",
+        "ts": "2026-08-16T12:16:17Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "assessed_at": "2026-08-16T12:16:17Z",
+          "snapshot_id": null,
+          "window_days": 90,
+          "name": "tool-a",
+          "verdict": "active",
+          "declared_in": "scripts/tool-a",
+          "static_refs": [
+            "modules/a.nix"
+          ],
+          "used_via_edges": false,
+          "evidence": {
+            "history": {
+              "n": 18
+            }
+          },
+          "class": "scripts"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 206,
+    "failure": "rows/0: class is missing"
+  },
+  {
+    "record_offset": 262,
+    "events": [
+      {
+        "type": "usage_census.taken",
+        "ts": "2026-10-13T01:57:55Z",
+        "time": "Intrinsic",
+        "key": "18c8297b140f98da4672bd4bd13e95ef3d67294a4db325d423d61204d1c9efe2",
+        "state": "Present",
+        "payload": {
+          "snapshot_id": "s-1",
+          "taken_at": "2026-10-13T01:57:55Z",
+          "collected_at": "2026-10-13T01:58:04Z",
+          "since": "2026-07-15T01:57:55Z",
+          "until": "2026-10-13T01:57:55.5Z",
+          "window_days": 90,
+          "complete": true,
+          "row_count": 2,
+          "classes": [
+            "scripts"
+          ],
+          "schema": "usage-census-v2",
+          "extra": {
+            "coverage_gaps": [],
+            "index_digest": "d"
+          }
+        }
+      },
+      {
+        "type": "usage.assessed",
+        "ts": "2026-10-13T01:57:55Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "assessed_at": "2026-10-13T01:57:55Z",
+          "snapshot_id": "s-1",
+          "window_days": 90,
+          "name": "a",
+          "verdict": "active",
+          "declared_in": null,
+          "static_refs": [],
+          "used_via_edges": null,
+          "evidence": null,
+          "extra": {
+            "enabled": null
+          },
+          "class": "scripts"
+        }
+      },
+      {
+        "type": "usage.assessed",
+        "ts": "2026-10-13T01:57:55Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "assessed_at": "2026-10-13T01:57:55Z",
+          "snapshot_id": "s-1",
+          "window_days": 90,
+          "name": "b",
+          "verdict": "unused",
+          "declared_in": null,
+          "static_refs": [
+            "x"
+          ],
+          "used_via_edges": null,
+          "evidence": null,
+          "extra": {
+            "never_prune": true
+          },
+          "class": "skills"
+        }
+      }
+    ]
+  }
+]

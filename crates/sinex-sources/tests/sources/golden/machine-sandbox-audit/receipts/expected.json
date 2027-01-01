@@ -1,0 +1,22 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "sandbox_audit.finding",
+        "ts": "2026-08-16T12:20:03Z",
+        "time": "Intrinsic",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "found_at": "2026-08-16T12:20:03Z",
+          "unit": "-",
+          "manager": null,
+          "kind": "lane-abandoned",
+          "path": "/data/lane",
+          "detail": "no writes for 30 days"
+        }
+      }
+    ]
+  }
+]

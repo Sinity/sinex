@@ -1,0 +1,73 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "generation.activated",
+        "ts": "2026-07-05T23:41:04Z",
+        "time": "Intrinsic",
+        "key": "8388a36d5c3b0e9efd49a5fbb04f2695874b4c5bfa056927802f5f07f7abac45",
+        "state": "Present",
+        "payload": {
+          "generation": 453,
+          "activated_at": "2026-07-05T23:41:04Z",
+          "host": "host-a",
+          "store_path": "/nix/store/aaaa-nixos-system-host-1",
+          "nixos_label": "26.11.1.abc",
+          "revision": "f6de85",
+          "dirty": true
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 192,
+    "events": [
+      {
+        "type": "generation.activated",
+        "ts": "2026-07-06T08:31:47Z",
+        "time": "Intrinsic",
+        "key": "9ebe0fe3386db65f0c52172a8ee9ae517dc515bfeba22e65e29eaf32b2b4780d",
+        "state": "Present",
+        "payload": {
+          "generation": 453,
+          "activated_at": "2026-07-06T08:31:47Z",
+          "host": "host-a",
+          "store_path": "/nix/store/aaaa-nixos-system-host-1",
+          "nixos_label": "26.11.1.abc",
+          "revision": "a30b46",
+          "dirty": false
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 378,
+    "events": [
+      {
+        "type": "generation.activated",
+        "ts": "2026-07-06T08:33:04Z",
+        "time": "Intrinsic",
+        "key": "745b208a10f50e1ef38b54caeaec02d95981dcf730ed0835c180113221b1caeb",
+        "state": "Present",
+        "payload": {
+          "generation": 453,
+          "activated_at": "2026-07-06T08:33:04Z",
+          "host": "host-a",
+          "store_path": "/nix/store/aaaa-nixos-system-host-1",
+          "nixos_label": "26.11.1.abc",
+          "revision": null,
+          "dirty": null
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 565,
+    "failure": "generation is not an integer: \"x\""
+  },
+  {
+    "record_offset": 595,
+    "failure": "activated_at is missing"
+  }
+]

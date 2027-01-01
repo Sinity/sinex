@@ -1,0 +1,144 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "conversation.message",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Intrinsic",
+        "key": "a407a56c83949d5fb34a9c7ab0dd8b936e883de21fb6d1289b7d0768ad1d1498",
+        "state": "Present",
+        "payload": {
+          "service": "facebook-messenger",
+          "thread": "A|B",
+          "thread_name": "B_4",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "sender": "A",
+          "sent_at": "2023-11-14T22:13:20Z",
+          "occurrence": 0,
+          "text": "hi",
+          "kind": "text",
+          "media": [],
+          "reactions": [
+            {
+              "reaction": "x",
+              "actor": "B"
+            }
+          ],
+          "message_id": null,
+          "unsent_at": null
+        }
+      },
+      {
+        "type": "conversation.message",
+        "ts": "2023-11-14T22:13:21Z",
+        "time": "Intrinsic",
+        "key": "99243b11844f177b1b42bf842a90ffe2abb298df06937ab1f893174d285e2f83",
+        "state": "Removed",
+        "payload": {
+          "service": "facebook-messenger",
+          "thread": "A|B",
+          "thread_name": "B_4",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "sender": "B",
+          "sent_at": "2023-11-14T22:13:21Z",
+          "occurrence": 0,
+          "text": null,
+          "kind": "media",
+          "media": [
+            "media/a.webp"
+          ],
+          "reactions": [],
+          "message_id": null,
+          "unsent_at": null,
+          "unsent": true
+        }
+      },
+      {
+        "type": "conversation.message",
+        "ts": "2023-11-14T22:13:22Z",
+        "time": "Intrinsic",
+        "key": "85e795ed5a9b235bdabab1ef30b8ee63164a2ff5cdd396f7e1d28e0034a8596e",
+        "state": "Present",
+        "payload": {
+          "service": "facebook-messenger",
+          "thread": "A|B",
+          "thread_name": "B_4",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "sender": "A",
+          "sent_at": "2023-11-14T22:13:22Z",
+          "occurrence": 0,
+          "text": null,
+          "kind": "media",
+          "media": [
+            "media/one.jpg"
+          ],
+          "reactions": [],
+          "message_id": null,
+          "unsent_at": null
+        }
+      },
+      {
+        "type": "conversation.message",
+        "ts": "2023-11-14T22:13:22Z",
+        "time": "Intrinsic",
+        "key": "f954c15582cfb7691d86083ffd615b42e2a8decfc800e6589ed1d45177a784ee",
+        "state": "Present",
+        "payload": {
+          "service": "facebook-messenger",
+          "thread": "A|B",
+          "thread_name": "B_4",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "sender": "A",
+          "sent_at": "2023-11-14T22:13:22Z",
+          "occurrence": 1,
+          "text": null,
+          "kind": "media",
+          "media": [
+            "media/two.jpg"
+          ],
+          "reactions": [],
+          "message_id": null,
+          "unsent_at": null
+        }
+      },
+      {
+        "type": "conversation.message",
+        "ts": "2023-11-14T22:13:22Z",
+        "time": "Intrinsic",
+        "key": "8911f657c5aaaa11d74589c0a0cd4901abbe704ec9f50138eb15bb12a8e09e37",
+        "state": "Present",
+        "payload": {
+          "service": "facebook-messenger",
+          "thread": "A|B",
+          "thread_name": "B_4",
+          "participants": [
+            "A",
+            "B"
+          ],
+          "sender": "B",
+          "sent_at": "2023-11-14T22:13:22Z",
+          "occurrence": 0,
+          "text": "same time, other sender",
+          "kind": null,
+          "media": [],
+          "reactions": [],
+          "message_id": null,
+          "unsent_at": null
+        }
+      }
+    ]
+  }
+]

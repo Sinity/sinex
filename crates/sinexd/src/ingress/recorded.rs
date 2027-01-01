@@ -168,7 +168,9 @@ pub(crate) async fn verify_spool_head(
             binding.name
         ))
     };
-    let state: Cursor = serde_json::from_value(cursor.clone()).map_err(|_| denied())?;
+    let Ok(state) = serde_json::from_value::<Cursor>(cursor.clone()) else {
+        return Err(denied());
+    };
     if state.last_material != Some(material)
         || !state.at_empty_segment()
         || &crate::stage::stored_binding(binding)? != row

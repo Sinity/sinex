@@ -396,10 +396,9 @@ fn variants(bytes: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     out
 }
 
-/// Record offsets read back, for every variant of the case input: every event's
-/// record offset is where a framed record starts, its bytes frame alone as that
-/// record, and read alone with the state the parser carried into it (a CSV
-/// header, a span still being merged) they give the same events.
+/// In each variant, the cited bytes with any required original line ending
+/// must frame as exactly the cited range. Parsing those bytes with the
+/// original carry (a CSV header, a span being merged) must give the same events.
 fn record_offsets_read_back(parser: &str, dir: &Path) -> Result<(), String> {
     let binding = sinex_sources::sources::binding_for_parser(parser, HOST)
         .ok_or_else(|| format!("no source reads with parser {parser}"))?;
@@ -450,7 +449,24 @@ fn record_offsets_read_back(parser: &str, dir: &Path) -> Result<(), String> {
                 ));
             };
             let alone = &bytes[start..end];
-            let (again, _) = source.spec().framer.frame(alone);
+            let framer = source.spec().framer;
+            let (mut again, _) = framer.frame(alone);
+            // A cast header is complete only at a newline. Keep the actual
+            // terminator for framing, but never include it in the citation
+            // or the bytes sent to the parser.
+            if again.is_empty() {
+                let suffix = &bytes[end..];
+                let line_end = if suffix.starts_with(b"\r\n") {
+                    2
+                } else if suffix.starts_with(b"\n") {
+                    1
+                } else {
+                    0
+                };
+                if line_end > 0 {
+                    (again, _) = framer.frame(&bytes[start..end + line_end]);
+                }
+            }
             // A blank line in detected JSONL has no event citation. Alone
             // it can select CSV, which frames no record for that blank.
             if again.is_empty() && readings.is_empty() && alone.trim_ascii().is_empty() {

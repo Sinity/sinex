@@ -1,0 +1,46 @@
+[
+  {
+    "record_offset": 0,
+    "events": []
+  },
+  {
+    "record_offset": 83,
+    "events": []
+  },
+  {
+    "record_offset": 111,
+    "events": [
+      {
+        "type": "ocr.text",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "provider_id": null,
+          "page": 1,
+          "block": 1,
+          "paragraph": 1,
+          "line": 1,
+          "word": 1,
+          "bounding_box": {
+            "left": 10.0,
+            "top": 20.0,
+            "width": 30.0,
+            "height": 40.0,
+            "units": "pixels"
+          },
+          "display": null,
+          "window": null,
+          "confidence": 0.0,
+          "confidence_scale": "tesseract-0-100",
+          "engine": "tesseract",
+          "external_run": null,
+          "input": "",
+          "text": "word",
+          "extra": {}
+        }
+      }
+    ]
+  }
+]

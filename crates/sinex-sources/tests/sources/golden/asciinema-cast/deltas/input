@@ -1,0 +1,5 @@
+{"version":3,"timestamp":1700000000,"term":{"cols":80,"rows":24}}
+[0.000000001,"o","hi\r"]
+# a comment
+["bad","o",0]
+[0.25,"future",{"n":42}]

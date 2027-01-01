@@ -1,0 +1,32 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "note.observed",
+        "ts": "2019-02-10T20:35:06.574Z",
+        "time": "Intrinsic",
+        "key": "99ede90cf47e953e85c1e9643e3d0383d4a597d14eaaf7f67e03d5513a215db8",
+        "state": "Present",
+        "payload": {
+          "service": "google-assistant",
+          "created_at": "2019-02-10T20:35:06.574Z",
+          "edited_at": null,
+          "title": null,
+          "text": "buy stamps",
+          "items": [],
+          "labels": [],
+          "color": null,
+          "pinned": null,
+          "archived": null,
+          "trashed_at": null,
+          "attachments": [],
+          "extra": {
+            "state": "Active",
+            "time_note": "The filename has no UTC offset. It is read as UTC; some export versions write local time."
+          }
+        }
+      }
+    ]
+  }
+]

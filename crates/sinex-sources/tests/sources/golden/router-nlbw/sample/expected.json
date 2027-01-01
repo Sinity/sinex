@@ -1,0 +1,31 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "device_traffic.sampled",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Captured",
+        "key": "faff0eb884ae0c4436e4c994df760dd71b99697dd19dce6a8ec33f597629df93",
+        "state": "Present",
+        "payload": {
+          "period": "2023-10-31",
+          "mac": "02:00:00:00:00:01",
+          "ip": "192.0.2.1",
+          "family": 4,
+          "proto": "TCP",
+          "port": 443,
+          "layer7": "HTTPS",
+          "conns": null,
+          "rx_bytes": 512,
+          "rx_pkts": null,
+          "tx_bytes": null,
+          "tx_pkts": null,
+          "sampled_at": "2023-11-14T22:13:20Z",
+          "host": "synthetic-host",
+          "seq": 1
+        }
+      }
+    ]
+  }
+]

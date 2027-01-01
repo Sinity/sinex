@@ -1,0 +1,23 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "air.sampled",
+        "ts": "2023-11-14T22:13:18Z",
+        "time": "Intrinsic",
+        "key": "78789361d813c9ac092c378219e9414226bf7981e0885f0dcdca6ceb681f0115",
+        "state": "Present",
+        "payload": {
+          "sampled_at": "2023-11-14T22:13:18Z",
+          "score": null,
+          "temperature_c": null,
+          "humidity": null,
+          "co2_ppm": 510.0,
+          "voc_ppb": null,
+          "pm25": null
+        }
+      }
+    ]
+  }
+]

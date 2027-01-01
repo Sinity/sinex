@@ -1,0 +1,4 @@
+{"__CURSOR":"fixture-1","__REALTIME_TIMESTAMP":"1700000000000000","MESSAGE":"one"}
+
+{"MESSAGE":"bad"}
+{"__CURSOR":"fixture-2","MESSAGE":"two"}

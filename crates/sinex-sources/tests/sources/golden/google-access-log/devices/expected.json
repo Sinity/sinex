@@ -1,0 +1,29 @@
+[
+  {
+    "record_offset": 0,
+    "events": []
+  },
+  {
+    "record_offset": 41,
+    "events": [
+      {
+        "type": "account.device",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "gaia_id": "001",
+          "device_type": "Phone",
+          "brand": null,
+          "marketing_name": null,
+          "os": null,
+          "os_version": null,
+          "model": null,
+          "name": null,
+          "last_location": "one\ntwo"
+        }
+      }
+    ]
+  }
+]
