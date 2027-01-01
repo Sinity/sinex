@@ -1088,6 +1088,36 @@ impl<'c> Compiler<'c> {
         from.push(") matching_pieces");
     }
 
+    // Dense mandatory matches can repeatedly decompress the same segment
+    // just to reject hidden rows. Read IDs and classes together by UUIDv7
+    // day, source and kind. The range prunes chunks, ANY keeps exact IDs.
+    // Below 32 hits per segment/day the extra scan buys little. Unkeyed
+    // history and guarded readers also keep direct seeks. Every survivor
+    // still goes through the full visible event lookup and predicate.
+    // OFFSET 0 keeps that lookup after the screening join.
+    fn screen_word_groups(from: &mut SqlFragment, hits: &str) {
+        from.push(format!(
+            "), groups AS (
+                SELECT source, event_type, array_agg(event_id ORDER BY event_id) AS ids,
+                       source IS NULL OR count(*) < 32 OR core.class_visible('guarded') AS direct
+                FROM candidates
+                GROUP BY source, event_type,
+                    date_bin('1 day', uuid_extract_timestamp(event_id), '2000-01-01 00:00+00')
+             ), screened AS MATERIALIZED (
+                SELECT v.id FROM groups g CROSS JOIN LATERAL (
+                    SELECT unnest(g.ids) AS id WHERE g.direct
+                    UNION ALL
+                    SELECT e.id FROM core.visible_events e
+                    WHERE NOT g.direct AND e.source=g.source AND e.event_type=g.event_type
+                      AND e.id BETWEEN g.ids[1] AND g.ids[cardinality(g.ids)]
+                      AND e.id=ANY(g.ids) AND core.class_visible(e.class) OFFSET 0
+                ) v
+             )
+             SELECT c.* FROM candidates c JOIN screened a ON a.id=c.event_id
+             ORDER BY c.rank DESC NULLS LAST OFFSET 0) {hits}"
+        ));
+    }
+
     fn base_from(&mut self, base: &Cols, table: Table, search: &SearchColumns<'_>) -> SqlFragment {
         let current_health = self.current_source_health();
         let sql = fields::from(table, current_health);
@@ -1118,10 +1148,28 @@ impl<'c> Compiler<'c> {
             // The first word is necessary on every selected row. Use the
             // index to find those events, choose one piece for ranking, then
             // let the complete filter examine the visible event and its text.
+            let batch = search.order_candidates
+                && search.words.len() > 1
+                && search.indexed.iter().all(|word| !word.approximate());
+            let key = self.alias("key");
+            let text = if batch {
+                format!(
+                    "(SELECT text FROM core.search_text WHERE event_id={hits}.event_id AND part={hits}.part)"
+                )
+            } else {
+                format!("{hits}.text")
+            };
             from = SqlFragment::text(format!(
-                "(SELECT {visible}.*, {hits}.rank AS _search_rank, {hits}.text AS _search_text FROM ("
+                "(SELECT {visible}.*, {hits}.rank AS _search_rank, {text} AS _search_text FROM ("
             ));
-            from.push("SELECT * FROM (SELECT DISTINCT ON (event_id) event_id, text, ");
+            if batch {
+                from.push(format!(
+                    "WITH candidates AS MATERIALIZED (
+                    SELECT {hits}.*, {key}.source, {key}.event_type FROM ("
+                ));
+            }
+            from.push("SELECT * FROM (SELECT DISTINCT ON (event_id) event_id, ")
+                .push(if batch { "part, " } else { "text, " });
             if words.approximate() {
                 // Compare with a matching extent of each piece, so an
                 // unrelated paragraph does not dilute the word's score.
@@ -1140,25 +1188,32 @@ impl<'c> Compiler<'c> {
             // whole archived hit before opening its compressed event chunk.
             from.push(" ORDER BY event_id, rank DESC, part) pieces WHERE ")
                 .append(self.live_event_at("pieces.event_id"));
-            if search.order_candidates {
+            if search.order_candidates && !batch {
                 from.push(" ORDER BY rank DESC NULLS LAST");
             }
             // Compressed chunks are segmented by source and kind. A live
             // key gives both for this immutable ID. It is not a membership
             // test: unkeyed readings and historical hits may have no key.
             // Keep the two seeks separate so the planner can prune segments.
-            let key = self.alias("key");
-            let lookup = format!(
-                "SELECT {event}.* FROM core.visible_events {event}
-                 WHERE {event}.id={hits}.event_id AND core.class_visible({event}.class)"
-            );
             from.push(format!(
                 " OFFSET 0) {hits}
                  LEFT JOIN LATERAL (
                     SELECT source, event_type FROM core.live_equivalence
                     WHERE event_id={hits}.event_id LIMIT 1
-                 ) {key} ON true
-                 CROSS JOIN LATERAL (
+                 ) {key} ON true"
+            ));
+            let key = if batch {
+                Self::screen_word_groups(&mut from, &hits);
+                &hits
+            } else {
+                &key
+            };
+            let lookup = format!(
+                "SELECT {event}.* FROM core.visible_events {event}
+                 WHERE {event}.id={hits}.event_id AND core.class_visible({event}.class)"
+            );
+            from.push(format!(
+                " CROSS JOIN LATERAL (
                     {lookup} AND {key}.source IS NOT NULL
                       AND {event}.source={key}.source AND {event}.event_type={key}.event_type
                     UNION ALL

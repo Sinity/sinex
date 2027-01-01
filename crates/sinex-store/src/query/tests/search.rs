@@ -89,6 +89,29 @@ async fn word_phrase_and_prefix_obey_class_grants(db: devkit::pg::TestDatabase) 
     );
 }
 
+async fn search_plan(conn: &mut PgConnection, query: &str) -> serde_json::Value {
+    let context = ctx();
+    let declared = sinex_query::bind(query, &context).unwrap();
+    let position = current_seq(&mut *conn).await.unwrap();
+    let compiled = compile::Compiler::new(&context, position)
+        .compile(&declared)
+        .unwrap();
+    let (statement, values) = compiled.answer.render();
+    let explain = format!("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {statement}");
+    let plan: serde_json::Value = sql::bind_scalar(sqlx::query_scalar(&explain), values)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    plan
+}
+
+fn has_node(node: &serde_json::Value, matches: &impl Fn(&serde_json::Value) -> bool) -> bool {
+    matches(node)
+        || node["Plans"]
+            .as_array()
+            .is_some_and(|children| children.iter().any(|child| has_node(child, matches)))
+}
+
 async fn search_index(conn: &mut PgConnection, query: &str, index: &str) {
     sqlx::query(
         "WITH events AS (
@@ -103,29 +126,12 @@ async fn search_index(conn: &mut PgConnection, query: &str, index: &str) {
     .execute(&mut *conn)
     .await
     .unwrap();
-    let context = ctx();
-    let declared = sinex_query::bind(query, &context).unwrap();
-    let position = current_seq(&mut *conn).await.unwrap();
     // Vacuum makes the index usable at its normal cost after the bulk fixture insert.
     sqlx::query("VACUUM (ANALYZE) core.search_text")
         .execute(&mut *conn)
         .await
         .unwrap();
-    let compiled = compile::Compiler::new(&context, position)
-        .compile(&declared)
-        .unwrap();
-    let (statement, values) = compiled.answer.render();
-    let explain = format!("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {statement}");
-    let plan: serde_json::Value = sql::bind_scalar(sqlx::query_scalar(&explain), values)
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-    fn has_node(node: &serde_json::Value, matches: &impl Fn(&serde_json::Value) -> bool) -> bool {
-        matches(node)
-            || node["Plans"]
-                .as_array()
-                .is_some_and(|children| children.iter().any(|child| has_node(child, matches)))
-    }
+    let plan = search_plan(conn, query).await;
     assert!(
         has_node(&plan[0]["Plan"], &|node| node["Index Name"] == index),
         "{plan}"
@@ -318,19 +324,19 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
     sqlx::query("WITH inserted AS (
         INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,ts_quality,commit_seq,payload,reading_order,record_hash,class)
         SELECT ((CASE WHEN n<=128 THEN '01800000-0000-7000-8000-' ELSE '01810000-0000-7000-8000-' END)||lpad(to_hex(n),12,'0'))::uuid,
-          'command.imported','synthetic-search-reuse',uuidv7(),uuidv7(),n,'unknown',1,'{}',1,decode(repeat('01',32),'hex'),
+          'command.imported',CASE WHEN n BETWEEN 65 AND 72 THEN 'synthetic-sparse' ELSE 'synthetic-search-reuse' END,uuidv7(),uuidv7(),n,'unknown',1,'{}',1,decode(repeat('01',32),'hex'),
           CASE WHEN n<=128 AND n%4=0 THEN 'guarded' ELSE 'open' END
         FROM generate_series(1,8320)n RETURNING id,record_offset
       ) INSERT INTO core.search_text(event_id,text)
         SELECT id,CASE WHEN record_offset<=128 AND record_offset%4=0 THEN 'matchingreuse common words private example'
                        WHEN record_offset<=128 THEN 'matchingreuse common words' ELSE 'unrelated history' END FROM inserted")
         .execute(&mut conn).await.unwrap();
-    // Give half the hits a live key, including both open and guarded rows.
-    // The remaining hits must still be found by ID alone.
+    // Mix a dense segment (64), a sparse one (8) and unkeyed history
+    // (56). Each includes guarded rows.
     sqlx::query(
         "INSERT INTO core.live_equivalence
          SELECT source,event_type,core.encode_equivalence_key(id::text),id,reading_order,record_hash
-         FROM core.events WHERE record_offset<=64",
+         FROM core.events WHERE record_offset<=72",
     )
     .execute(&mut conn)
     .await
@@ -437,6 +443,37 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
     )
     .await;
     assert_eq!(guarded.total, 128);
+    for grants in ["guarded", ""] {
+        set_grants(&mut conn, grants).await.unwrap();
+        let query = "events where matchingreuse AND common | fields id,snippet";
+        let plan = search_plan(&mut conn, query).await;
+        // Only the dense hidden IDs can be dropped before hydration.
+        // Sparse and unkeyed hidden IDs must still fail final visibility.
+        let survivors = if grants.is_empty() { 112 } else { 128 };
+        assert!(
+            has_node(&plan[0]["Plan"], &|node| {
+                node["CTE Name"] == "screened"
+                    && node["Actual Rows"].as_f64() == Some(f64::from(survivors))
+            }),
+            "{plan}"
+        );
+        let page = ask_page(
+            &mut conn,
+            query,
+            Page {
+                total: true,
+                ..Page::default()
+            },
+        )
+        .await;
+        assert_eq!(page.total, if grants.is_empty() { 96 } else { 128 });
+        assert!(page.rows.iter().all(|row| {
+            let snippet = row["snippet"].as_str().unwrap();
+            snippet.contains("[matchingreuse]")
+                && snippet.contains("[common]")
+                && (!grants.is_empty() || !snippet.contains("private"))
+        }));
+    }
     // Every matching ID exists in a compressed chunk. None may contribute
     // to the page or its count once the grant is removed.
     for (grants, expected) in [("guarded", 32), ("", 0)] {
