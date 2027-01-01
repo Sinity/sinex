@@ -62,8 +62,8 @@ fn changed_declarations_come_with_a_schema_version() {
     assert_eq!(
         (VERSION, declaration_identity()),
         (
-            92,
-            "a6135e67be1ef5412250b2dc6ab5c0a3118d92144ff70c0a02239411ca9136cd"
+            93,
+            "0c893779b1e8e57cb267ced85da92a8bb67adaf5a561b928b3393eb996844e46"
         ),
         "the declarations changed: add an upgrade step, then record its version and identity here"
     );
@@ -837,12 +837,13 @@ async fn sparse_heads_upgrade_keeps_old_digest_head_and_confirmation_order(
 ) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     conn.execute(
-        "DROP FUNCTION core.head_hashes(uuid[]);
+        "ALTER TABLE core.blob_segments DROP COLUMN storage;
+         DROP FUNCTION core.head_hashes(uuid[]);
          ALTER TABLE core.live_equivalence RESET (fillfactor);
          ALTER TABLE core.live_equivalence ALTER COLUMN record_hash SET NOT NULL;
          INSERT INTO core.live_equivalence VALUES ('machine.journald','journal.entry',
               core.encode_equivalence_key(repeat('ab',32)),uuidv7(),700,decode(repeat('cd',32),'hex'));
-         UPDATE sinex_schema.applied SET version=92, declaration_hash='before'",
+         UPDATE sinex_schema.applied SET version=91, declaration_hash='before'",
     ).await.unwrap();
     let snapshot = "SELECT pg_relation_filenode('core.live_equivalence')::bigint, to_jsonb(h) FROM core.live_equivalence h";
     let before: (i64, serde_json::Value) =
@@ -850,7 +851,7 @@ async fn sparse_heads_upgrade_keeps_old_digest_head_and_confirmation_order(
     assert_eq!(
         apply(&mut conn).await.unwrap(),
         Applied::Upgraded {
-            from: 92,
+            from: 91,
             to: VERSION
         }
     );
@@ -861,6 +862,9 @@ async fn sparse_heads_upgrade_keeps_old_digest_head_and_confirmation_order(
             .unwrap(),
         before
     );
+    conn.execute("SELECT storage FROM core.blob_segments LIMIT 0")
+        .await
+        .unwrap();
     conn.execute(
         "INSERT INTO core.live_equivalence VALUES ('machine.journald','journal.entry',
               core.encode_equivalence_key(repeat('bc',32)),uuidv7(),701,NULL)",

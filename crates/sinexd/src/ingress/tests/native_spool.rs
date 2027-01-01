@@ -30,7 +30,7 @@ async fn journal_spool_upload_keeps_repeated_binary_fields_and_provider_time(
     db: devkit::pg::TestDatabase,
 ) {
     let readings = roundtrip(db, "node", "journald", "journal.entry", [
-        b"__CURSOR=first\n__REALTIME_TIMESTAMP=1600000000000000\nMESSAGE=first\nMESSAGE\n\x04\0\0\0\0\0\0\0\n\n\xff\0\n\n",
+        b"__CURSOR=s=0123456789abcdef0123456789abcdef;i=1;b=sample\n__REALTIME_TIMESTAMP=1600000000000000\nMESSAGE=first\nMESSAGE\n\x04\0\0\0\0\0\0\0\n\n\xff\0\n\n",
         b"__CURSOR=second\n__REALTIME_TIMESTAMP=1600000001000000\nMESSAGE=second\n\n",
     ]).await;
     assert_eq!(readings[0].0, 1_600_000_000);
@@ -114,6 +114,18 @@ async fn roundtrip(
     }
     let before = readings(&h, kind).await;
     assert_eq!(before.len(), 2);
+    if kind == "journal.entry" {
+        // A native sequence and an opaque cursor coexist after publication
+        // and replay. Only the native one has an ordered physical key.
+        let tags: Vec<i32> = sqlx::query_scalar(
+            "SELECT get_byte(equivalence_key,0) FROM core.live_equivalence
+             WHERE event_type='journal.entry' AND record_hash IS NULL ORDER BY 1",
+        )
+        .fetch_all(&h.reads)
+        .await
+        .unwrap();
+        assert_eq!(tags, [0, 4]);
+    }
     assert_ne!(before[0].1, before[1].1);
     for (line, (_, material, offset, _, _)) in lines.into_iter().zip(&before) {
         assert_eq!(h.stored(MaterialId(*material)).await, line);

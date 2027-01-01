@@ -15,7 +15,7 @@ BEGIN
     RAISE EXCEPTION 'stop the writer before reversing live heads';
   END IF;
   IF (SELECT version FROM sinex_schema.applied ORDER BY version DESC LIMIT 1) IS DISTINCT FROM 93
-     OR NOT EXISTS (SELECT FROM sinex_schema.applied WHERE version=93 AND declaration_hash='V93_HASH')
+     OR NOT EXISTS (SELECT FROM sinex_schema.applied WHERE version=93 AND declaration_hash='0c893779b1e8e57cb267ced85da92a8bb67adaf5a561b928b3393eb996844e46')
   THEN
     RAISE EXCEPTION 'expected the v93 declaration';
   END IF;
