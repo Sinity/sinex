@@ -984,6 +984,15 @@ fn a_part_cut_keeps_failures_of_files_not_yet_retried() {
         &mut state,
         BTreeMap::from([missing.clone()]),
     );
+    assert_eq!(
+        failed
+            .material
+            .as_ref()
+            .unwrap()
+            .manifest
+            .detail("scan_complete"),
+        false
+    );
     let cursor = final_cursor(&failed);
     std::fs::write(dir.path().join("a.md"), "a").unwrap();
     let facts = dir.path().join("a.md").metadata().unwrap();
@@ -1154,4 +1163,42 @@ fn sparse_member_reader_checks_packed_lengths_and_extent_order_before_reading() 
             .offset = offset;
         assert!(Sparse::at(&manifest, start, 4).is_err());
     }
+}
+
+#[devkit::test]
+fn a_link_replacing_a_known_subtree_cannot_withdraw_its_members() {
+    let root = tempfile::tempdir().unwrap();
+    let subtree = root.path().join("notes");
+    std::fs::create_dir(&subtree).unwrap();
+    std::fs::write(subtree.join("old.md"), "old").unwrap();
+    let mut d = driver(root.path().to_owned(), 1 << 20);
+    d.removed_at_source = true;
+    let mut state = DirState::default();
+    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let cursor = final_cursor(&first);
+    state.committed(&cursor);
+    let known = state.locations[Path::new("notes/old.md")];
+
+    std::fs::remove_dir_all(&subtree).unwrap();
+    std::os::unix::fs::symlink(".", &subtree).unwrap();
+    std::fs::write(root.path().join("sibling.md"), "new").unwrap();
+    let partial = d.poll(&cursor, &mut state).unwrap();
+    assert_eq!(paths(&partial), ["notes", "sibling.md"]);
+    let material = partial.material.as_ref().unwrap();
+    assert_eq!(material.manifest.detail("scan_complete"), false);
+    assert!(
+        material.manifest.members[0].details["read_error"]
+            .as_str()
+            .unwrap()
+            .contains("symbolic link")
+    );
+    assert!(material.removed.is_empty());
+    let cursor = final_cursor(&partial);
+    state.committed(&cursor);
+    assert_eq!(state.locations[Path::new("notes/old.md")], known);
+    assert!(d.poll(&cursor, &mut state).unwrap().material.is_none());
+
+    std::fs::remove_file(subtree).unwrap();
+    let complete = d.poll(&cursor, &mut state).unwrap();
+    assert_eq!(complete.material.unwrap().removed, [known]);
 }

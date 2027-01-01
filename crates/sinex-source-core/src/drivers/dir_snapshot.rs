@@ -374,6 +374,7 @@ impl DirSnapshot {
                         continue;
                     }
                     Ok(None) => {
+                        scan.failed.push(relative.clone());
                         next_retries.insert(relative.clone());
                         continue;
                     }
@@ -396,11 +397,13 @@ impl DirSnapshot {
             let captured = match captured {
                 Ok(Some(captured)) => captured,
                 Ok(None) => {
+                    scan.failed.push(relative.clone());
                     next_retries.insert(relative.clone());
                     tar::rewind(&mut bundle, length)?;
                     continue;
                 }
                 Err(reason) => {
+                    scan.failed.push(relative.clone());
                     tar::rewind(&mut bundle, length)?;
                     if state.failures.get(relative) == Some(&reason) {
                         next_failures.insert(relative.clone(), reason);
@@ -721,6 +724,13 @@ fn walk(
         };
         if kind.is_dir() {
             walk(access, root, &path, select, excluded, found);
+        } else if kind.is_symlink() {
+            // A link may have replaced a file or a whole subtree. Not
+            // following it gives no evidence that earlier files vanished.
+            found.insert(
+                relative,
+                Err("directory scan does not follow symbolic links".into()),
+            );
         } else if kind.is_file() && select(&paths::display(&relative)) {
             let facts = access
                 .metadata(&path)
