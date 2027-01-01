@@ -1,0 +1,60 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "file.changed",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "received_at": "2023-11-14T22:13:20Z",
+          "change": "renamed",
+          "path": "/notes/draft",
+          "path_hex": null,
+          "to": "/notes/final",
+          "is_dir": false,
+          "note": null
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 133,
+    "events": [
+      {
+        "type": "file.changed",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "received_at": "2023-11-14T22:13:20Z",
+          "change": "written",
+          "path": "/a",
+          "path_hex": null,
+          "to": null,
+          "is_dir": null,
+          "note": null
+        }
+      },
+      {
+        "type": "file.changed",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "received_at": "2023-11-14T22:13:20Z",
+          "change": "written",
+          "path": "/b",
+          "path_hex": null,
+          "to": null,
+          "is_dir": null,
+          "note": null
+        }
+      }
+    ]
+  }
+]

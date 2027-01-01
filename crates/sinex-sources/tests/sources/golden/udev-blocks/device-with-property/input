@@ -1,0 +1,1 @@
+{"received_ns":"1700000000000000000","line":"UDEV  [42] add /devices/test (usb)\nACTION=add\nDEVPATH=/devices/test\nSUBSYSTEM=usb\nSEQNUM=42\nCUSTOM=kept\n"}

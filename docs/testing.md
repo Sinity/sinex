@@ -50,6 +50,33 @@ check the event tuples read by a day query separately from the dependency
 spans it reports. When resolving a predecessor, PostgreSQL reads the first
 row of the previous timestamp to establish where a tie ends.
 
+### Source examples
+
+Put independently authored examples in
+`crates/sinex-sources/tests/sources/golden/<parser>/<case>/`. Keep the actual
+record bytes in `input`, the path or member metadata in `manifest.json` when
+needed, and one expected result per framed record in `expected.json`. Include
+the byte offset even for a header with no readings or a failed record.
+Within a record, event order determines the output ordinal.
+
+`golden_cases` checks the source framer, a fragmented read, accounting,
+record readback with carry, and the expected payload, clock, key and failure
+reason. The daemon test
+`golden_materials_keep_record_offsets_output_ordinals_and_failures_on_replay`
+submits the bytes to the writer and replays the stored material. The examples
+cover shell histories (bash, fish, zsh and untimed text), ActivityWatch,
+Atuin, Chromium visits and URLs, file watches, udev, Hyprland, journal
+entries, notes, mail, Raindrop and Spotify.
+
+Keep tests requiring more than one file or a live provider beside their
+readers. Examples include IMAP numbering and flags, Gmail history pages,
+repository ref changes, calendar zones, task revisions, Beads deletions,
+Outlook and Goodreads member headers, terminal escape state across chunks,
+and transcript or OCR sidecars. The unit tests for those formats exercise
+provider metadata, alternate encodings, restart and malformed input that
+a single row cannot establish. A directory walk, SQLite replacement or
+stream rotation also needs acquisition tests before its retained bytes exist.
+
 ## The test database
 
 The store's SQL is checked at compile time against a live database built from

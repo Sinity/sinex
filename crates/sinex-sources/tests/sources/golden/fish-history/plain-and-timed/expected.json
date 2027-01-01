@@ -1,0 +1,43 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "command.imported",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "command": "echo plain",
+          "hostname": "golden-host",
+          "started_at": null,
+          "header_elapsed": null,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 18,
+    "events": [
+      {
+        "type": "command.imported",
+        "ts": "2023-11-14T22:13:25Z",
+        "time": "Intrinsic",
+        "key": "5b4015922d25ffd6af20cd33b4ce084d8d72854d3513f80e77c425e14723a657",
+        "state": "Present",
+        "payload": {
+          "command": "cargo build",
+          "hostname": "golden-host",
+          "started_at": "2023-11-14T22:13:25Z",
+          "header_elapsed": null,
+          "n": 0,
+          "paths": [
+            "Cargo.toml"
+          ]
+        }
+      }
+    ]
+  }
+]

@@ -1,6 +1,6 @@
 //! Golden cases: real input shapes and their expected readings, as data.
 //!
-//! Each case is a directory `tests/sources/<parser>/<case>/` at the repository
+//! Each case is a directory `tests/sources/golden/<parser>/<case>/` at the crate
 //! root holding:
 //! - `input`: the material's bytes, exactly as the source stores them;
 //! - `manifest.json` (optional): the material's manifest, for parsers that
@@ -8,18 +8,16 @@
 //! - `expected.json`: one entry per framed record, its events or its failure.
 //!
 //! The input is framed with the source's own framer and read through the
-//! drain, the same path a backfill or a replay takes. `GOLDEN_BLESS=1`
-//! rewrites `expected.json` from the current output, for review in the diff.
+//! drain, the same path a backfill or a replay takes. Expectations are authored
+//! independently of the parser and the harness only reads them.
 use serde_json::{Value, json};
 use sinex_model::{MaterialId, ReadingOrder, RecordOutcome};
 use sinex_source_core::{DrainInput, Limits};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-const HOST: &str = "golden-host";
-
-fn cases_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/sources")
-}
+#[path = "../sources/cases.rs"]
+mod cases;
+use cases::{HOST, cases_root, entries, manifest_of};
 
 fn render(outcome: &RecordOutcome) -> Value {
     match outcome {
@@ -38,13 +36,6 @@ fn render(outcome: &RecordOutcome) -> Value {
             "record_offset": location.record_offset,
             "failure": reason,
         }),
-    }
-}
-
-fn manifest_of(dir: &Path) -> sinex_model::Manifest {
-    match std::fs::read(dir.join("manifest.json")) {
-        Ok(raw) => serde_json::from_slice(&raw).expect("manifest.json is JSON"),
-        Err(_) => sinex_model::Manifest::from_json(json!({ "path": "input" })),
     }
 }
 
@@ -249,11 +240,30 @@ fn native_capture_preserves_the_golden_readings_at_their_new_byte_offsets() {
 
 #[devkit::test]
 fn golden_cases() {
-    let root = cases_root();
-    let bless = std::env::var_os("GOLDEN_BLESS").is_some();
+    check_cases(&cases_root()).unwrap();
+}
+
+#[devkit::test]
+fn an_incorrect_authored_reading_fails_without_rewriting_the_example() {
+    let scratch = tempfile::tempdir().unwrap();
+    let case = "zsh-extended-history/plain-line";
+    let dir = scratch.path().join(case);
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = cases_root().join(case);
+    std::fs::copy(original.join("input"), dir.join("input")).unwrap();
+    let mut expected: Value =
+        serde_json::from_slice(&std::fs::read(original.join("expected.json")).unwrap()).unwrap();
+    expected[0]["events"][0]["payload"]["command"] = json!("a different command");
+    let changed = serde_json::to_vec(&expected).unwrap();
+    std::fs::write(dir.join("expected.json"), &changed).unwrap();
+    assert!(check_cases(scratch.path()).unwrap_err().contains(case));
+    assert_eq!(std::fs::read(dir.join("expected.json")).unwrap(), changed);
+}
+
+fn check_cases(root: &Path) -> Result<(), String> {
     let mut failures = Vec::new();
     let mut ran = 0;
-    let mut parsers = entries(&root).expect("golden case directory is readable");
+    let mut parsers = entries(root).expect("golden case directory is readable");
     parsers.sort_by_key(|e| e.file_name());
     for parser in parsers {
         let name = parser.file_name().to_string_lossy().into_owned();
@@ -272,11 +282,6 @@ fn golden_cases() {
             }
             let (got, totals) = run_case(&name, &dir, &manifest_of(&dir));
             let expected_path = dir.join("expected.json");
-            if bless {
-                let text = serde_json::to_string_pretty(&got).unwrap() + "\n";
-                std::fs::write(&expected_path, text).unwrap();
-                continue;
-            }
             let expected: Value = serde_json::from_slice(
                 &std::fs::read(&expected_path)
                     .unwrap_or_else(|_| panic!("{} has no expected.json", dir.display())),
@@ -319,12 +324,15 @@ fn golden_cases() {
         }
     }
     assert!(ran > 0, "no golden cases found");
-    assert!(
-        failures.is_empty(),
-        "{} of {ran} golden cases differ:\n{}",
-        failures.len(),
-        failures.join("\n\n")
-    );
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} of {ran} golden cases differ:\n{}",
+            failures.len(),
+            failures.join("\n\n")
+        ))
+    }
 }
 
 /// `got` with each failure written as its product reason when `expected`
@@ -346,17 +354,6 @@ fn failure_kinds(got: &Value, expected: &Value) -> Value {
         }
     }
     got
-}
-
-fn entries(root: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
-    let entries = std::fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()?;
-    if entries.is_empty() {
-        return Err(std::io::Error::other(format!(
-            "no golden cases in {}",
-            root.display()
-        )));
-    }
-    Ok(entries)
 }
 
 #[devkit::test]

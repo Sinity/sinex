@@ -1,0 +1,34 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "device.changed",
+        "ts": "2023-11-14T22:13:20Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "received_at": "2023-11-14T22:13:20Z",
+          "action": "add",
+          "device": "/devices/test",
+          "subsystem": "usb",
+          "device_type": null,
+          "node": null,
+          "driver": null,
+          "sequence": 42,
+          "vendor": null,
+          "model": null,
+          "serial": null,
+          "properties": {
+            "ACTION": "add",
+            "DEVPATH": "/devices/test",
+            "SUBSYSTEM": "usb",
+            "SEQNUM": "42",
+            "CUSTOM": "kept"
+          }
+        }
+      }
+    ]
+  }
+]

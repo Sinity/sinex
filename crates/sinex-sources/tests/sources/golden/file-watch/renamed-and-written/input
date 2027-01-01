@@ -1,0 +1,2 @@
+{"received_ns":"1700000000000000000","line":"{\"kind\":\"renamed\",\"paths\":[\"/notes/draft\",\"/notes/final\"],\"is_dir\":false}"}
+{"received_ns":"1700000000000000000","line":"{\"kind\":\"written\",\"paths\":[\"/a\",\"/b\"]}"}

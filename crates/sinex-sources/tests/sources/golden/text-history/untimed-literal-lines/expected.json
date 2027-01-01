@@ -1,0 +1,78 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "command.imported",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "command": "#123",
+          "hostname": "golden-host",
+          "started_at": null,
+          "header_elapsed": null,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 5,
+    "events": [
+      {
+        "type": "command.imported",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "command": "écho",
+          "hostname": "golden-host",
+          "started_at": null,
+          "header_elapsed": null,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 11,
+    "events": [
+      {
+        "type": "command.imported",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "command": "écho",
+          "hostname": "golden-host",
+          "started_at": null,
+          "header_elapsed": null,
+          "n": 0
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 17,
+    "events": [
+      {
+        "type": "command.imported",
+        "ts": null,
+        "time": "Unknown",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "command": "   pwd",
+          "hostname": "golden-host",
+          "started_at": null,
+          "header_elapsed": null,
+          "n": 0
+        }
+      }
+    ]
+  }
+]

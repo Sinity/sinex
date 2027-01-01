@@ -1,4 +1,5 @@
 //! Replay through the real writer and source drivers, on a real database.
+mod golden;
 mod preparation;
 mod session;
 use super::*;

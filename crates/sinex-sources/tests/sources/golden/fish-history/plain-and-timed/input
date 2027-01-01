@@ -1,0 +1,5 @@
+- cmd: echo plain
+- cmd: cargo build
+  when: 1700000005
+  paths:
+    - Cargo.toml
