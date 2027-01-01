@@ -258,7 +258,7 @@ pub const FORMAT: InputFormat = InputFormat {
         Location::new("declared", "telemetry"),
         Location::new("input", "machine-telemetry"),
     ]),
-    plan: Some(|i, s, walk| plan(i, s, walk)),
+    plan: Some(plan),
     reader: Some(|_, b| {
         Ok(sinex_source_core::binding::rows(driver(
             b.input.clone(),
