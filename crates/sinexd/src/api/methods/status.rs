@@ -687,6 +687,13 @@ impl Api {
                 problems.push(Problem::degraded(format!("telemetry sampler: {error}")));
             }
         }
+        let unavailable = self.capture_failures();
+        for failure in &unavailable {
+            problems.push(Problem::degraded(format!(
+                "{}: {} ({}): {}",
+                failure.producer, failure.source, failure.stream, failure.reason
+            )));
+        }
         let failures = self.source_status.lock().unwrap().failures.clone();
         let read_failures: Vec<_> = failures
             .iter()
@@ -790,6 +797,7 @@ impl Api {
            "failures_24h": row.failures_24h,
            // Inputs that cannot be read admit no records, so no record failure
            // counts them; each binding failing now is listed here instead.
+           "capture_unavailable": unavailable,
            "read_failures": read_failures,
            "request_budgets":crate::request_deadline::measure::snapshot(),
            "ingress_refusals_24h": refusals,

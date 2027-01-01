@@ -343,8 +343,7 @@ where
     let (failed, mut failures) = tokio::sync::mpsc::unbounded_channel();
     let state_positions = positions.to_owned();
     let plan = select()?;
-    // A stream this producer owns and cannot run is said so here: the
-    // daemon learns of it only from the stream's silence.
+    // Keep local health current even while disconnected.
     let mut unavailable = Default::default();
     note_unavailable(&plan, &mut unavailable);
     let mut select = move || {
@@ -474,6 +473,7 @@ fn note_unavailable(
 // Discovery retries it without reopening any of its healthy peers.
 #[derive(Default)]
 struct Captures {
+    status: sinex_protocol::nats::CaptureStatus,
     lives: Vec<Live>,
     inactive: Vec<(Binding, Counter)>,
 }
@@ -496,7 +496,16 @@ fn extend(
     context: &DiscoveryContext,
     backoff: Backoff,
 ) -> Result<bool, String> {
-    let Captures { lives, inactive } = captures;
+    let Captures {
+        lives,
+        inactive,
+        status,
+    } = captures;
+    status.unavailable = plan
+        .unavailable
+        .into_values()
+        .map(|stream| stream.report)
+        .collect();
     let before = lives.len() + inactive.len();
     lives.retain(|live| !plan.exclude.contains(&live.binding.source));
     inactive.retain(|(binding, _)| !plan.exclude.contains(&binding.source));
@@ -614,6 +623,7 @@ where
     F: FnMut() -> Result<CapturePlan, String>,
 {
     let mut selected_at = Instant::now();
+    let mut report_due = true;
     // Never publish or reclaim a segment without the matching backup
     // subscriber. Drop both together when the declaration changes.
     let mut session: Option<(Producer, sinex_transport::backup::BackupResponder)> = None;
@@ -628,6 +638,7 @@ where
             };
             match select() {
                 Ok(plan) => {
+                    report_due = true;
                     if extend(
                         captures,
                         plan,
@@ -681,6 +692,7 @@ where
             match setup {
                 Ok(connected) => {
                     session = Some(connected);
+                    report_due = true;
                     if let Some(reason) = setup_error.take() {
                         for live in lives.iter() {
                             let mut health = live.spool.health.lock().unwrap();
@@ -713,6 +725,12 @@ where
             }
         }
         let (connected, _) = session.as_mut().expect("connected above");
+        if report_due {
+            report_due = false;
+            if let Err(error) = connected.report_capture(&captures.status).await {
+                eprintln!("reporting capture health: {error}");
+            }
+        }
         for live in lives.iter() {
             connected.monitor(&live.binding.name, live.spool.health.clone());
         }

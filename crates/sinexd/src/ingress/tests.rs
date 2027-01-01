@@ -338,6 +338,7 @@ impl Harness {
             host: "test-host".into(),
         };
         let requests = Requests {
+            source_status: api.source_status.clone(),
             operations: Arc::new(crate::api::operation_table(api.clone())),
             client: client.clone(),
             consumer_admin: std::sync::Arc::new(tokio::sync::Mutex::new(())),

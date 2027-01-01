@@ -1271,6 +1271,7 @@ const REQUESTS_AT_ONCE: usize = 4;
 /// consumer from reading its stream.
 #[derive(Clone)]
 pub(crate) struct Requests {
+    pub source_status: crate::binding_runner::SourceStatus,
     pub operations: std::sync::Arc<command_surface::OperationTable>,
     pub client: async_nats::Client,
     pub consumer_admin: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -1297,6 +1298,63 @@ pub(crate) struct Producer {
 }
 
 impl Requests {
+    /// One-way snapshots share the producer's authenticated connect subject.
+    /// Apply them in arrival order, separate from concurrent request replies.
+    fn capture_status(&self, producer: &str, body: &[u8]) {
+        let Ok(write) = write_access::write(&self.read_grants, producer) else {
+            return;
+        };
+        if write.family != "sinex" || body.len() > 16 * 1024 {
+            return;
+        }
+        let Ok(status) = serde_json::from_slice::<sinex_protocol::nats::CaptureStatus>(body) else {
+            return;
+        };
+        let mut failures = Vec::new();
+        for report in status.unavailable {
+            let Some(format) = sinex_sources::sources::format(&report.format)
+                .filter(|format| format.capture.is_some())
+            else {
+                return;
+            };
+            let source = (format.specs)()[0].name;
+            let Some(stream) = format
+                .discovery
+                .streams
+                .iter()
+                .find(|stream| stream.spool == report.stream)
+            else {
+                return;
+            };
+            if !write_access::matches(&write.source_prefixes, source)
+                || report.missing.iter().any(|name| {
+                    !format.discovery.capabilities.contains(&name.as_str())
+                        && !stream.capabilities.contains(&name.as_str())
+                })
+            {
+                return;
+            }
+            failures.push(crate::binding_runner::CaptureFailure {
+                producer: producer.to_owned(),
+                source,
+                stream: stream.spool,
+                reason: if report.missing.is_empty() {
+                    "capture binding could not be planned".into()
+                } else {
+                    format!("capture requires {}", report.missing.join(", "))
+                },
+            });
+        }
+        let mut observed = self.source_status.lock().unwrap();
+        if failures.is_empty() {
+            observed.capture.remove(producer);
+        } else {
+            observed
+                .capture
+                .insert(producer.to_owned(), (std::time::Instant::now(), failures));
+        }
+    }
+
     fn producer_caller(&self, producer: String) -> command_surface::Caller {
         use command_surface::{Access, Caller};
         let access = if self
@@ -1715,10 +1773,13 @@ async fn serve(
         let Some(request) = request else {
             return Err(Error::internal("a producer request subscription ended"));
         };
-        let Some(reply) = request.reply.clone() else {
+        let Some(producer) = requests.subjects.producer_of(&request.subject) else {
             continue;
         };
-        let Some(producer) = requests.subjects.producer_of(&request.subject) else {
+        let Some(reply) = request.reply.clone() else {
+            if request.subject.as_str() == requests.subjects.connect(producer) {
+                requests.capture_status(producer, &request.payload);
+            }
             continue;
         };
         let prefix = format!("{}.", requests.subjects.inbox_prefix(producer));

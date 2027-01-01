@@ -257,19 +257,67 @@ impl Api {
         Ok(())
     }
 
+    fn capture_failures(&self) -> Vec<crate::binding_runner::CaptureFailure> {
+        // Discovery runs every minute. Allow a missed refresh and some jitter.
+        self.source_status
+            .lock()
+            .unwrap()
+            .capture
+            .values()
+            .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(150))
+            .flat_map(|(_, failures)| failures.iter())
+            .filter(|failure| {
+                !self
+                    .source_config
+                    .exclude
+                    .get(failure.source)
+                    .is_some_and(Option::is_some)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn apply_capture_failures(
+        failures: &[crate::binding_runner::CaptureFailure],
+        inputs: &mut [sinex_source_core::discovery::DiscoveredInput],
+    ) {
+        use sinex_source_core::discovery::{Availability, Cause};
+        for input in inputs {
+            if input.availability == Availability::ProducerReported
+                && let Some(failure) = failures.iter().find(|failure| {
+                    input.source == failure.source
+                        && input
+                            .input
+                            .as_ref()
+                            .is_some_and(|path| path.ends_with(failure.stream))
+                })
+            {
+                input.availability = Availability::Unavailable(Cause::Failed);
+                input.reason = Some(failure.reason.clone());
+            }
+        }
+    }
+
     /// Return the last discovery plan or inspect input metadata again.
     pub(super) async fn sources_discover(&self, last_plan: bool) -> Result<Value> {
+        let failures = self.capture_failures();
         if last_plan {
-            let plan = self.source_status.lock().unwrap().discovery.clone();
+            let mut plan = self.source_status.lock().unwrap().discovery.clone();
+            if !failures.is_empty()
+                && let Some(inputs) = &mut plan
+            {
+                Self::apply_capture_failures(&failures, std::sync::Arc::make_mut(inputs));
+            }
             return Ok(json!({"inputs": plan.as_deref()}));
         }
         let context = self.source_config.context(&self.host);
-        let (inputs, unimplemented) = tokio::task::spawn_blocking(move || {
+        let (mut inputs, unimplemented) = tokio::task::spawn_blocking(move || {
             sinex_sources::discovery::status(&context)
                 .map(|inputs| (inputs, sinex_sources::unimplemented::census(&context)))
         })
         .await?
         .map_err(Error::internal)?;
+        Self::apply_capture_failures(&failures, &mut inputs);
         Ok(json!({"inputs": inputs, "unimplemented": unimplemented}))
     }
 }

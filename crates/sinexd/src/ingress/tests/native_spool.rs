@@ -172,3 +172,136 @@ async fn roundtrip(
         .map(|(_, _, _, time, payload)| (time, payload))
         .collect()
 }
+
+#[devkit::test(multi_thread)]
+async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_sources::discovery::{self, CapturedBy, DiscoveryContext};
+    let root = tempfile::tempdir().unwrap();
+    let mut context = DiscoveryContext {
+        host: "test-host".into(),
+        spool: root.path().join("private-spool"),
+        ..Default::default()
+    };
+    context
+        .environment
+        .insert("PATH".into(), root.path().display().to_string());
+    let grants = serde_json::from_value(json!({
+        "node": {"kind_prefixes": [], "classes": [], "write": {
+            "family": "sinex", "host": "test-host", "source_prefixes": ["machine.journald"],
+            "kind_prefixes": ["journal.entry","capture.gap"], "classes": ["open","guarded"]
+        }}
+    }))
+    .unwrap();
+    let h = Harness::start_with_grants(db, grants).await;
+    let subject = h.subjects.connect("node");
+    let mut reports = h.observer.subscribe(subject.clone()).await.unwrap();
+    h.observer.flush().await.unwrap();
+    let connection = live::Connection {
+        url: h.nats.url().into(),
+        password_file: None,
+        subjects: h.subjects.clone(),
+        producer: "node".into(),
+        upload: true,
+        ack_wait: Duration::from_secs(10),
+        retry: live::Backoff::PUBLISHING,
+    };
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let state = root.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let positions = state.join("positions");
+    let producer = live::run(
+        connection,
+        &store,
+        &positions,
+        &context,
+        false,
+        || {
+            let mut plan = discovery::captures(&context, CapturedBy::System)?;
+            plan.bindings.clear();
+            plan.unavailable
+                .retain(|_, stream| stream.report.format == "journald");
+            Ok(plan)
+        },
+        Duration::from_secs(1),
+        None,
+    );
+    let received = async {
+        while let Some(message) = reports.next().await {
+            if message.reply.is_none() {
+                let body: Value = serde_json::from_slice(&message.payload).unwrap();
+                assert_eq!(
+                    body,
+                    json!({"unavailable":[{"format":"journald","stream":"journald","missing":["journalctl"]}]})
+                );
+                return;
+            }
+        }
+        panic!("report subscription closed")
+    };
+    tokio::select! {
+        result = producer => panic!("producer exited: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(15), received) => result.unwrap(),
+    }
+    // A reply on the same subscription fences preceding one-way updates.
+    let barrier = || async {
+        rpc(
+            &h.client,
+            subject.clone(),
+            serde_json::to_vec(&ProducerHello::default()).unwrap(),
+        )
+        .await
+        .unwrap();
+    };
+    barrier().await;
+    let status = h
+        .socket::<Value>("reader", "/v1/status", "status", json!({}))
+        .await;
+    assert_eq!(
+        status.value().unwrap()["capture_unavailable"],
+        json!([{"producer":"node","source":"machine.journald","stream":"journald","reason":"capture requires journalctl"}])
+    );
+    let journal = || async {
+        let answer = h
+            .socket::<Value>("reader", "/v1/discover", "discover", json!({}))
+            .await;
+        answer.value().unwrap()["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["source"] == "machine.journald" && row["capture"] == true)
+            .unwrap()
+            .clone()
+    };
+    let row = journal().await;
+    assert_eq!(row["availability"], json!({"unavailable":"failed"}));
+    assert_eq!(row["reason"], "capture requires journalctl");
+    let send = async |body: Value| {
+        h.client
+            .publish(subject.clone(), serde_json::to_vec(&body).unwrap().into())
+            .await
+            .unwrap();
+        barrier().await;
+    };
+    for (format, stream, missing) in [
+        ("hyprland", "hyprland", "hyprland"),
+        ("journald", "journald", "/private/path"),
+    ] {
+        send(json!({"unavailable":[{"format":format,"stream":stream,"missing":[missing]}]})).await;
+        assert_eq!(journal().await["reason"], "capture requires journalctl");
+    }
+    let previous = h.api.source_status.lock().unwrap().capture.clone();
+    h.api
+        .source_status
+        .lock()
+        .unwrap()
+        .capture
+        .get_mut("node")
+        .unwrap()
+        .0 -= Duration::from_secs(151);
+    assert_eq!(journal().await["availability"], "producer_reported");
+    h.api.source_status.lock().unwrap().capture = previous;
+    send(json!({"unavailable":[]})).await;
+    assert_eq!(journal().await["availability"], "producer_reported");
+}

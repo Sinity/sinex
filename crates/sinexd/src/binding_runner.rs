@@ -36,10 +36,20 @@ pub(crate) struct ReadFailure {
     pub since: String,
 }
 
+/// A short-lived producer observation; never a persisted source run.
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct CaptureFailure {
+    pub producer: String,
+    pub source: &'static str,
+    pub stream: &'static str,
+    pub reason: String,
+}
+
 /// The plan actually used by the binding runner and the failures that cannot
 /// appear in admitted records because the binding could not read them.
 #[derive(Clone, Default)]
 pub(crate) struct SourceObservation {
+    pub capture: BTreeMap<String, (std::time::Instant, Vec<CaptureFailure>)>,
     pub discovery: Option<Arc<[DiscoveredInput]>>,
     pub failures: BTreeMap<String, ReadFailure>,
 }

@@ -597,13 +597,14 @@ async fn serve(
             host,
             sources,
             BINDINGS_EVERY,
-            source_status,
+            source_status.clone(),
             s,
         ),
     );
 
     let producer_grants = Arc::new(o.producer_grants);
     let requests = ingress::Requests {
+        source_status,
         operations,
         client: client.clone(),
         consumer_admin: std::sync::Arc::new(tokio::sync::Mutex::new(())),

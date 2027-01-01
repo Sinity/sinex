@@ -329,6 +329,18 @@ impl Producer {
         self.publication.clone()
     }
 
+    /// Health is an ephemeral snapshot, never an admission or an acknowledgment.
+    pub async fn report_capture(
+        &self,
+        status: &sinex_protocol::nats::CaptureStatus,
+    ) -> Result<(), String> {
+        let bytes = serde_json::to_vec(status).map_err(|error| error.to_string())?;
+        self.client
+            .publish(self.subjects.connect(&self.name), bytes.into())
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn backup_responder(
         &self,
         capture: std::sync::Arc<

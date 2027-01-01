@@ -701,6 +701,24 @@ pub struct HelloKind {
     pub recall_class: sinex_model::event_types::RecallClass,
 }
 
+/// A one-way snapshot on the authenticated connect subject, without a
+/// reply inbox. Empty means the producer no longer reports any failures.
+/// Only registered names travel here, never local paths or error strings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureStatus {
+    pub unavailable: Vec<UnavailableStream>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnavailableStream {
+    pub format: String,
+    pub stream: String,
+    /// Missing declared capabilities. Empty for a binding planning error.
+    pub missing: Vec<String>,
+}
+
 /// Checked against registered kind versions before publication.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProducerHello {

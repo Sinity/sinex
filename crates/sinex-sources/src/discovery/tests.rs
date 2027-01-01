@@ -828,6 +828,11 @@ fn a_capture_stream_whose_program_is_missing_is_named_once_with_its_reason() {
     assert_eq!(
         plan.unavailable.get("machine.journald (journald)"),
         Some(&UnavailableStream {
+            report: sinex_protocol::nats::UnavailableStream {
+                format: "journald".into(),
+                stream: "journald".into(),
+                missing: vec!["journalctl".into()]
+            },
             spool: context.spool.join("journald"),
             reason: "capture requires journalctl".into()
         })

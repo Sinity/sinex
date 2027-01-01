@@ -260,6 +260,10 @@ async fn fake_ingress_controlled(
                     if recorded { timeout.notify_one(); }
                 }
                 Some(message) = declarations.next() => {
+                    if message.reply.is_none() {
+                        serde_json::from_slice::<sinex_protocol::nats::CaptureStatus>(&message.payload).unwrap();
+                        continue;
+                    }
                     if let Some(count) = &connections {
                         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
@@ -1843,6 +1847,11 @@ fn streams_a_plan_cannot_run_are_marked_until_they_run_or_leave_the_plan() {
         unavailable: [(
             "desktop.hyprland (hyprland)".to_owned(),
             UnavailableStream {
+                report: sinex_protocol::nats::UnavailableStream {
+                    format: "hyprland".into(),
+                    stream: "hyprland".into(),
+                    missing: vec!["hyprland".into()],
+                },
                 spool: spool.clone(),
                 reason: reason.to_owned(),
             },
