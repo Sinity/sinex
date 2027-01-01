@@ -48,6 +48,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sinex_model::Class;
 use sinex_model::{InputRef, MaterialId, ObservationFacts, RevisionChange, Timestamp};
+use sinex_source_core::InputFormat;
 use sinex_source_core::Stateless;
 use sinex_source_core::binding;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -926,19 +927,16 @@ fn read_memory(memory: &[u8]) -> Result<(Option<u32>, Vec<Remembered>), DriverEr
     Ok((validity, out))
 }
 
-input_format! {
-    /// `stage --parser imap CONFIG.json`: live mail from the account CONFIG describes,
-    /// the messages new since the last read.
-    pub FORMAT = "imap" {
-    specs: [SPEC],
-    parser: |_b| Stateless(ImapParser),
+/// `stage --parser imap CONFIG.json`: live mail from the account CONFIG describes,
+/// the messages new since the last read.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
         locations: &[Location::new("input", "imap")],
         credentials: &["token_file or password_file"],
         ..DiscoverySpec::DEFAULT
     },
-    discover: discover,
-    plan: |input, settings| {
+    discover,
+    plan: Some(|input, settings, _| {
         settings.inputs.require_local()?;
         let config = config(input)?;
         let mut b = binding::Binding::of(&SPEC, input, settings.clone());
@@ -947,8 +945,8 @@ input_format! {
             SPEC.name, config.username, config.host, config.mailbox, settings.host
         );
         Ok(vec![b])
-    },
-    reader: |b| {
+    }),
+    reader: Some(|_, b| {
         b.settings.inputs.require_local()?;
         Ok(binding::Reading::Polled(Box::new(ImapReader::new(
             ImapMail {
@@ -956,8 +954,13 @@ input_format! {
                 host: b.settings.host.clone(),
             },
         ))))
-    },
-} }
+    }),
+    ..crate::sources::declare(
+        "imap",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(ImapParser))),
+    )
+};
 
 fn discover(
     format: &sinex_source_core::InputFormat,

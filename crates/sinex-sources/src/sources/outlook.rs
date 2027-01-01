@@ -20,11 +20,11 @@
 use crate::sources::{fields, mail};
 use sinex_model::Class;
 use sinex_model::event_types::communication::MailMessage;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing};
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordError, Stateless};
-use std::path::PathBuf;
 
 pub const PST: SourceSpec = SourceSpec {
     name: "communication.outlook",
@@ -51,10 +51,6 @@ pub const CSV: SourceSpec = SourceSpec {
 };
 
 mod staging;
-
-pub fn pst_driver(mbox: PathBuf, host: String) -> ExportArchive {
-    mail::mbox_driver(mbox, host)
-}
 
 pub struct CsvParser;
 
@@ -152,30 +148,33 @@ impl Parser for CsvParser {
     }
 }
 
-super::input_format! {
-    /// `stage --parser outlook PATH`: each `.pst` under PATH, converted with `readpst`
-    /// to one mbox per folder, each folder its own stable binding of the PST.
-    pub FORMAT = "outlook" {
-    specs: [PST],
-    parser: |_b| Stateless(mail::MailParser::default()),
+/// `stage --parser outlook PATH`: each `.pst` under PATH, converted with `readpst`
+/// to one mbox per folder, each folder its own stable binding of the PST.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "outlook")]),
-    plan: |i, s, walk| staging::plan_with(walk, i, s, std::path::Path::new("readpst")),
-    reader: |b, clock| staging::reader(clock, b),
-} }
+    plan: Some(|i, s, walk| staging::plan_with(walk, i, s, std::path::Path::new("readpst"))),
+    reader: Some(staging::reader),
+    ..crate::sources::declare(
+        "outlook",
+        || vec![&PST],
+        |_b| Ok(PST.boxed(Stateless(mail::MailParser::default()))),
+    )
+};
 
-super::input_format! {
-    /// `stage --parser outlook-csv PATH`: each Outlook CSV export under PATH.
-    pub CSV_FORMAT = "outlook-csv" {
-    specs: [CSV],
-    parser: |_b| CsvParser,
+/// `stage --parser outlook-csv PATH`: each Outlook CSV export under PATH.
+pub const CSV_FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "outlook-csv")]),
-    plan: |input, settings, walk| {
+    plan: Some(|input, settings, walk| {
         walk.per_file(&CSV, input, settings, true, |p| {
             p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv"))
         })
-    },
-    reader: |b| CSV.framer.archive_reader(b, |m| m.to_ascii_lowercase().ends_with(".csv")),
-} }
+    }),
+    reader: Some(|_, b| {
+        CSV.framer
+            .archive_reader(b, |m| m.to_ascii_lowercase().ends_with(".csv"))
+    }),
+    ..crate::sources::declare("outlook-csv", || vec![&CSV], |_b| Ok(CSV.boxed(CsvParser)))
+};
 
 #[cfg(test)]
 mod tests;

@@ -24,6 +24,7 @@
 use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::desktop::{SampledWindow, WindowSampled};
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError, RecordResult};
@@ -258,19 +259,17 @@ pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
     (records, pos)
 }
 
-input_format! {
-    /// `stage --parser arbtt PATH`: each ARBTT `capture.log` under PATH.
-    pub FORMAT = "arbtt" {
-    specs: [SPEC],
-    parser: |_b| ArbttParser,
+/// `stage --parser arbtt PATH`: each ARBTT `capture.log` under PATH.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("home", ".arbtt/capture.log")]),
-    plan: |input, settings, walk| {
+    plan: Some(|input, settings, walk| {
         walk.per_file(&SPEC, input, settings, true, |p| {
             p.file_name().is_some_and(|n| n == "capture.log")
         })
-    },
-    reader: |b| Ok(SPEC.framer.append_reader(b)),
-} }
+    }),
+    reader: Some(|_, b| Ok(SPEC.framer.append_reader(b))),
+    ..crate::sources::declare("arbtt", || vec![&SPEC], |_b| Ok(SPEC.boxed(ArbttParser)))
+};
 
 #[cfg(test)]
 mod tests;

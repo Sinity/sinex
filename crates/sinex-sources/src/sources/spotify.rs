@@ -18,6 +18,7 @@ use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::media::MusicPlayed;
 use sinex_model::json::JsonExt;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -209,16 +210,18 @@ pub fn select(member: &str) -> bool {
         && (name.starts_with("Streaming_History_") || name.starts_with("StreamingHistory"))
 }
 
-super::input_format! {
-    /// `stage --parser spotify PATH`: each Spotify export archive in PATH.
-    pub FORMAT = "spotify" {
-    specs: [SPEC],
-    parser: |_b| SpotifyParser,
+/// `stage --parser spotify PATH`: each Spotify export archive in PATH.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "spotify")]),
-    accepts: [Structure::ArchiveLayout(select)],
-    plan: per_file,
-    reader: |b| SPEC.framer.archive_reader(b, select),
-} }
+    accepts: &[Structure::ArchiveLayout(select)],
+    plan: Some(|i, s, walk| walk.per_file(&SPEC, i, s, false, sinex_source_core::binding::any)),
+    reader: Some(|_, b| SPEC.framer.archive_reader(b, select)),
+    ..crate::sources::declare(
+        "spotify",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(SpotifyParser)),
+    )
+};
 
 #[cfg(test)]
 mod tests;

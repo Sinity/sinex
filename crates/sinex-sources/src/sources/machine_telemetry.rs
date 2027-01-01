@@ -22,12 +22,13 @@
 use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::telemetry::{HardwareState, ProcessKilled, ResourceSampled};
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::binding::{Binding, Settings};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::sqlite_rows::{Changes, DatabaseInput, SqliteRows};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::path::{Path, PathBuf};
 
@@ -251,32 +252,34 @@ fn tables(path: &Path) -> Option<Vec<String>> {
         .ok()
 }
 
-super::input_format! {
-    /// `stage --parser machine-telemetry PATH`: the collector's databases.
-    pub FORMAT = "machine-telemetry" {
-    specs: || SPECS.iter().collect(),
-    source: |b| {
-        let table = table_of(&b.parser)?;
-        let spec = SPECS
-            .iter()
-            .find(|s| s.parser.strip_prefix("machine-telemetry:") == Some(table))
-            .ok_or_else(|| format!("{table}: not a machine telemetry table"))?
-            .clone();
-        Ok(Box::new(DeclaredSource { spec, parser: Stateless(TelemetryParser { table }) }))
-    },
+/// `stage --parser machine-telemetry PATH`: the collector's databases.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[
         Location::new("declared", "telemetry"),
         Location::new("input", "machine-telemetry"),
     ]),
-    plan: |i, s, walk| plan(i, s, walk),
-    reader: |b| {
+    plan: Some(|i, s, walk| plan(i, s, walk)),
+    reader: Some(|_, b| {
         Ok(sinex_source_core::binding::rows(driver(
             b.input.clone(),
             b.settings.host.clone(),
             table_of(&b.parser)?,
         )))
-    },
-} }
+    }),
+    ..crate::sources::declare(
+        "machine-telemetry",
+        || SPECS.iter().collect(),
+        |b| {
+            let table = table_of(&b.parser)?;
+            let spec = SPECS
+                .iter()
+                .find(|s| s.parser.strip_prefix("machine-telemetry:") == Some(table))
+                .ok_or_else(|| format!("{table}: not a machine telemetry table"))?
+                .clone();
+            Ok(spec.boxed(Stateless(TelemetryParser { table })))
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

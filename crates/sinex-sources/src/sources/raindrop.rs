@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::media::BookmarkSaved;
 use sinex_model::json::JsonExt;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -227,23 +228,17 @@ pub fn bookmark_file(path: &std::path::Path) -> bool {
     name.ends_with(".csv") || (name.starts_with("raindrops-") && name.ends_with(".jsonl"))
 }
 
-super::input_format! {
-    /// `stage --parser raindrop PATH`: each Raindrop export in PATH.
-    pub FORMAT = "raindrop" {
-    specs: [SPEC],
-    parser: |_b| RaindropParser,
+/// `stage --parser raindrop PATH`: each Raindrop export in PATH.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "raindrop")]),
-    plan: |input, settings, walk| {
-        walk.per_file(
-            &SPEC,
-            input,
-            settings,
-            false,
-            bookmark_file,
-        )
-    },
-    reader: shared(driver),
-} }
+    plan: Some(|input, settings, walk| walk.per_file(&SPEC, input, settings, false, bookmark_file)),
+    reader: Some(|_, b| Ok(sinex_source_core::binding::shared(b.driver(driver)))),
+    ..crate::sources::declare(
+        "raindrop",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(RaindropParser)),
+    )
+};
 
 #[cfg(test)]
 mod tests;

@@ -13,6 +13,7 @@ use crate::sources::fields;
 use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::{event_types::work::AgentctlEvent, json::JsonExt};
+use sinex_source_core::InputFormat;
 use sinex_source_core::{
     Expectation, Framer, Intake, RecordContext, RecordError, Shape, SourceSpec, Stateless,
     StatelessParser,
@@ -92,13 +93,17 @@ impl StatelessParser for AgentctlParser {
     }
 }
 
-input_format! {
-    /// `stage --parser agentctl PATH`: AgentCTL's event log.
-    pub FORMAT = "agentctl" {
-    specs: [SPEC], parser: |_b| Stateless(AgentctlParser),
+/// `stage --parser agentctl PATH`: AgentCTL's event log.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "agentctl")]),
-    plan: single, reader: |b| Ok(SPEC.framer.append_reader(b)),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(SPEC.framer.append_reader(b))),
+    ..crate::sources::declare(
+        "agentctl",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(AgentctlParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

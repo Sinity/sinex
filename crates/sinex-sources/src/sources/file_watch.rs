@@ -25,13 +25,14 @@ use notify::event::{
 use notify::{RecursiveMode, Watcher};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sinex_model::Class;
 use sinex_model::event_types::machine::FileChanged;
 use sinex_model::json::JsonExt;
-use sinex_model::{Class, InputRef};
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
-use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
+use sinex_source_core::drivers::live_stream::{self, Rotation, SpoolWriter};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::collections::BTreeSet;
@@ -569,39 +570,41 @@ impl StatelessParser for FileWatchParser {
     }
 }
 
-pub fn driver(spool: PathBuf, host: String) -> LiveStream {
-    LiveStream::new(
-        spool,
-        InputRef {
-            kind: "inotify".into(),
-            locator: "file-watch".into(),
-            host,
-        },
-    )
-}
+pub const STREAM: live_stream::StreamInput = live_stream::StreamInput {
+    kind: "inotify",
+    locator: "file-watch",
+};
 
-super::input_format! {
-    /// `stage --parser file-watch SPOOL`: changes under the directories in the
-    /// `roots` option, outside `skip` directory names, `excluded_roots` and
-    /// the capture's own SPOOL.
-    pub FORMAT = "file-watch" {
-    specs: [SPEC],
-    parser: |b| {
-        Roots::from_settings(&b.settings)?;
-        Stateless(FileWatchParser)
-    },
+/// `stage --parser file-watch SPOOL`: changes under the directories in the
+/// `roots` option, outside `skip` directory names, `excluded_roots` and
+/// the capture's own SPOOL.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
         captured_by: CapturedBy::Session,
-        streams: &[CaptureStream { spool: "files", options: &[], capabilities: &["watch"] }],
+        streams: &[CaptureStream {
+            spool: "files",
+            options: &[],
+            capabilities: &["watch"],
+        }],
         ..DiscoverySpec::DEFAULT
     },
-    plan: single,
-    reader: polled(driver),
-    capture: |b, _context, stop| {
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(STREAM.reader(b))),
+    capture: Some(|b, _context, stop| {
         let roots = Roots::from_settings(&b.settings)?;
         capture_until(&roots, &b.input, stop).map_err(|e| e.to_string())
-    },
-} }
+    }),
+    ..crate::sources::declare(
+        "file-watch",
+        || vec![&SPEC],
+        |b| {
+            Ok(SPEC.boxed({
+                Roots::from_settings(&b.settings)?;
+                Stateless(FileWatchParser)
+            }))
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

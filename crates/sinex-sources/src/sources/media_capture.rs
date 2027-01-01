@@ -17,6 +17,7 @@ use sinex_model::json::JsonExt;
 use sinex_model::{Class, InputRef, Timestamp};
 #[cfg(test)]
 use sinex_source_core::DeclaredSource;
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{
     CaptureOption, CaptureStream, CaptureValue, CapturedBy, DiscoverySpec,
@@ -476,43 +477,46 @@ fn capture_interval(b: &sinex_source_core::binding::Binding) -> Result<Duration,
     }
 }
 
-super::input_format! {
-    /// `stage --parser media SPOOL`: screen stills (option `kind: screen`, every
-    /// `every` seconds, 60 by default) or audio segments (`kind: audio`,
-    /// `segment` seconds each, 300 by default), captured into SPOOL.
-    pub FORMAT = "media" {
-    specs: [SPEC],
-    parser: |_b| Stateless(MediaParser),
+/// `stage --parser media SPOOL`: screen stills (option `kind: screen`, every
+/// `every` seconds, 60 by default) or audio segments (`kind: audio`,
+/// `segment` seconds each, 300 by default), captured into SPOOL.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
         captured_by: CapturedBy::Session,
         streams: &[
             CaptureStream {
                 spool: "screen",
-                options: &[CaptureOption { name: "kind", value: CaptureValue::Text("screen") }],
+                options: &[CaptureOption {
+                    name: "kind",
+                    value: CaptureValue::Text("screen"),
+                }],
                 capabilities: &["wayland", "grim"],
             },
             CaptureStream {
                 spool: "audio",
-                options: &[CaptureOption { name: "kind", value: CaptureValue::Text("audio") }],
+                options: &[CaptureOption {
+                    name: "kind",
+                    value: CaptureValue::Text("audio"),
+                }],
                 capabilities: &["pipewire", "pw-record"],
             },
         ],
         ..DiscoverySpec::DEFAULT
     },
-    plan: |spool, settings| {
+    plan: Some(|spool, settings, _| {
         let b = sinex_source_core::binding::Binding::of(&SPEC, spool, settings.clone());
         let kind = media(&b)?;
         capture_interval(&b)?;
         Ok(vec![b.named(kind)])
-    },
-    reader: |b| {
+    }),
+    reader: Some(|_, b| {
         Ok(sinex_source_core::binding::polled(driver(
             b.input.clone(),
             b.settings.host.clone(),
             media(b)?,
         )))
-    },
-    capture: |b, _context, stop| {
+    }),
+    capture: Some(|b, _context, stop| {
         let every = capture_interval(b)?;
         match media(b)? {
             "screen" => capture_screen(
@@ -527,8 +531,13 @@ super::input_format! {
             _ => capture_audio(&b.input, every, stop),
         }
         .map_err(|e| e.to_string())
-    },
-} }
+    }),
+    ..crate::sources::declare(
+        "media",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(MediaParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

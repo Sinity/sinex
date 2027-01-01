@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use sinex_model::event_types::session::ClipboardCopied;
 use sinex_model::json::JsonExt;
 use sinex_model::{Class, InputRef};
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{
@@ -210,13 +211,10 @@ fn selection(b: &sinex_source_core::binding::Binding) -> &'static str {
     }
 }
 
-super::input_format! {
-    /// `stage --parser clipboard SPOOL`: the clipboard (or, with the option
-    /// `selection: primary`, the primary selection), captured into SPOOL. The
-    /// frame printer is this program's own `clipboard-frame` command.
-    pub FORMAT = "clipboard" {
-    specs: [SPEC],
-    parser: |_b| Stateless(ClipboardParser),
+/// `stage --parser clipboard SPOOL`: the clipboard (or, with the option
+/// `selection: primary`, the primary selection), captured into SPOOL. The
+/// frame printer is this program's own `clipboard-frame` command.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
         captured_by: CapturedBy::Session,
         capabilities: &["wayland", "wl-paste"],
@@ -240,7 +238,7 @@ super::input_format! {
         ],
         ..DiscoverySpec::DEFAULT
     },
-    plan: |spool, settings| {
+    plan: Some(|spool, settings, _| {
         Ok(sinex_source_core::binding::single(&SPEC, spool, settings)
             .into_iter()
             .map(|b| {
@@ -248,22 +246,31 @@ super::input_format! {
                 b.named(s)
             })
             .collect())
-    },
-    reader: |b| {
+    }),
+    reader: Some(|_, b| {
         Ok(sinex_source_core::binding::polled(driver(
             b.input.clone(),
             b.settings.host.clone(),
             selection(b),
         )))
-    },
-    capture: |b, _context, stop| {
+    }),
+    capture: Some(|b, _context, stop| {
         let s = selection(b);
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let helper: Vec<OsString> =
-            vec![exe.into(), "clipboard-frame".into(), "--selection".into(), s.into()];
+        let helper: Vec<OsString> = vec![
+            exe.into(),
+            "clipboard-frame".into(),
+            "--selection".into(),
+            s.into(),
+        ];
         capture(s, &helper, &b.input, stop).map_err(|e| e.to_string())
-    },
-} }
+    }),
+    ..crate::sources::declare(
+        "clipboard",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(ClipboardParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

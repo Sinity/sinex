@@ -353,15 +353,13 @@ fn discover(format: &InputFormat, context: &DiscoveryContext) -> Vec<DiscoveredI
     found
 }
 
-super::input_format! { pub FORMAT = "documents" {
-    specs: [SPEC],
-    parser: |_b| Stateless(DocumentParser),
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[
         Location::new("declared", "documents"),
         Location::new("declared", "downloads"),
     ]),
-    discover: discover,
-    plan: |input, settings| {
+    discover,
+    plan: Some(|input, settings, _| {
         let options = Options::from_settings(settings)?;
         if input.as_os_str().is_empty() {
             return Err("document acquisition needs a root".into());
@@ -370,26 +368,39 @@ super::input_format! { pub FORMAT = "documents" {
         let is_file = match settings.inputs.metadata(&input) {
             Ok(metadata) => metadata.is_file(),
             // A configured directory may be created after discovery.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound
-                && matches!(settings.inputs, sinex_source_core::input::InputAccess::Local) => false,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && matches!(
+                        settings.inputs,
+                        sinex_source_core::input::InputAccess::Local
+                    ) =>
+            {
+                false
+            }
             Err(error) => return Err(format!("{}: {error}", input.display())),
         };
         if is_file {
             return Err("document acquisition needs a directory root".into());
         }
-        Ok(vec![
-            Binding::of(&SPEC, &input, settings.clone()).named(if options.locate_media { "located" } else { "directory" }),
-        ])
-    },
-    reader: |binding| {
+        Ok(vec![Binding::of(&SPEC, &input, settings.clone()).named(
+            if options.locate_media {
+                "located"
+            } else {
+                "directory"
+            },
+        )])
+    }),
+    reader: Some(|_, binding| {
         let options = Options::from_settings(&binding.settings)?;
         let mut driver = driver(binding.input.clone(), binding.settings.host.clone());
         driver.locate = options.locate_media.then_some(locate_audio_video);
-        Ok(binding::walked_excluding(
-            driver,
-            options.excluded_roots,
-        ))
-    },
-} }
+        Ok(binding::walked_excluding(driver, options.excluded_roots))
+    }),
+    ..crate::sources::declare(
+        "documents",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(DocumentParser))),
+    )
+};
 #[cfg(test)]
 mod tests;

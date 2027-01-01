@@ -4,6 +4,15 @@ use sinex_model::{EventPayload, Member};
 
 const TRANSACTION: &[u8] = b"2030-01-05=2030-01-06 * Example|sample ; header\n  Assets:Example\n  Expenses:Example  -40.00000000000000000001 TEST ; posting\n\n";
 
+fn driver(path: &str) -> sinex_source_core::drivers::export_archive::ExportArchive {
+    let settings = sinex_source_core::Settings {
+        host: "example-host".into(),
+        ..Default::default()
+    };
+    let binding = sinex_source_core::Binding::of(&SPEC, std::path::Path::new(path), settings);
+    SPEC.framer.archive_driver(&binding, |_| true).unwrap()
+}
+
 fn parser() -> HledgerParser {
     HledgerParser {
         host: "example-host".into(),
@@ -239,11 +248,8 @@ fn shared_read_restart_and_replay_keep_duplicate_transactions_and_directives() {
     let input = [TRANSACTION, TRANSACTION, b"include other.journal\n"].concat();
     let events = shared_read::export_restart(
         &input,
-        driver("example.journal".into(), "example-host".into()),
-        &DeclaredSource {
-            spec: SPEC,
-            parser: parser(),
-        },
+        driver("example.journal"),
+        &SPEC.with_parser(parser()),
         3,
         0,
     );
@@ -271,18 +277,15 @@ fn archive(names: &[&str]) -> Vec<u8> {
 #[devkit::test]
 fn archived_members_reset_counts_and_reordering_preserves_keys() {
     let parse = |names: &[&str]| {
-        let mut driver = driver("example.tar".into(), "example-host".into());
+        let mut driver = driver("example.tar");
         driver.part_bytes = 8;
         shared_read::export_restart(
             &archive(names),
             driver,
-            &DeclaredSource {
-                spec: SPEC,
-                parser: HledgerParser {
-                    journal: "example.tar".into(),
-                    ..parser()
-                },
-            },
+            &SPEC.with_parser(HledgerParser {
+                journal: "example.tar".into(),
+                ..parser()
+            }),
             4,
             0,
         )
@@ -387,11 +390,8 @@ fn default_year_affects_identity_only_when_used_by_the_date() {
         );
         shared_read::export_restart(
             raw.as_bytes(),
-            driver("example.journal".into(), "example-host".into()),
-            &DeclaredSource {
-                spec: SPEC,
-                parser: parser(),
-            },
+            driver("example.journal"),
+            &SPEC.with_parser(parser()),
             3,
             0,
         )

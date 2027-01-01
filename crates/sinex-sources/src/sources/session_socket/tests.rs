@@ -291,7 +291,8 @@ fn a_burst_of_lines_is_synced_once() {
         (1..=2).contains(&syncs),
         "200 lines cost {syncs} syncs; one group (plus at most one timer tick) is expected"
     );
-    let material = driver(spool, "h".into())
+    let material = STREAM
+        .open(spool, "h".into())
         .poll(NOW, &Value::Null)
         .unwrap()
         .material
@@ -312,7 +313,8 @@ fn the_socket_skips_empty_lines_and_keeps_each_report_with_its_terminator() {
     drop(client);
     stop.send(()).unwrap();
     assert_eq!(handle.join().unwrap().unwrap(), 2);
-    let material = driver(spool, "h".into())
+    let material = STREAM
+        .open(spool, "h".into())
         .poll(NOW, &Value::Null)
         .unwrap()
         .material
@@ -335,7 +337,8 @@ fn shutdown_drains_sent_records_and_a_partial_line_with_idle_clients_open() {
         .unwrap();
     stop.send(()).unwrap();
     assert_eq!(handle.join().unwrap().unwrap(), 3);
-    let material = driver(spool, "h".into())
+    let material = STREAM
+        .open(spool, "h".into())
         .poll(NOW, &Value::Null)
         .unwrap()
         .material
@@ -435,7 +438,8 @@ fn continuously_writing_peer_cannot_extend_shutdown() {
     stop.send(()).unwrap();
     assert_eq!(handle.join().unwrap().unwrap(), 1);
     let sent = producer.join().unwrap();
-    let material = driver(spool, "h".into())
+    let material = STREAM
+        .open(spool, "h".into())
         .poll(NOW, &Value::Null)
         .unwrap()
         .material
@@ -490,7 +494,8 @@ fn stop_is_checked_between_accept_batches_with_more_clients_pending() {
         capture_connections(listener, writer, &socket.with_extension("pending"), || true).unwrap(),
         ACCEPT_BATCH as u64
     );
-    let material = driver(dir.join("spool"), "h".into())
+    let material = STREAM
+        .open(dir.join("spool"), "h".into())
         .poll(NOW, &Value::Null)
         .unwrap()
         .material
@@ -679,7 +684,8 @@ fn command_reported_while_listener_down_arrives_after_start() {
         capture(NOW, &socket, &spool, Some(Duration::ZERO)).unwrap(),
         1
     );
-    let material = driver(spool.clone(), "fixture".into())
+    let material = STREAM
+        .open(spool.clone(), "fixture".into())
         .poll(NOW, &Value::Null)
         .unwrap()
         .material
@@ -719,7 +725,8 @@ fn queue_keeps_a_complete_large_output_report() {
         SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap(),
     ));
     assert_eq!(drain_reports(&pending, &writer).unwrap(), 1);
-    let material = driver(spool, "fixture".into())
+    let material = STREAM
+        .open(spool, "fixture".into())
         .poll(NOW, &Value::Null)
         .unwrap()
         .material

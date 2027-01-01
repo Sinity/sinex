@@ -26,10 +26,11 @@ use sinex_model::event_types::desktop::{
     DesktopOther, MonitorFocused, WindowClosed, WindowFocused, WindowMoved, WindowOpened,
     WindowTitleChanged, WorkspaceSwitched,
 };
-use sinex_model::{Class, InputRef, Timestamp};
+use sinex_model::{Class, Timestamp};
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
-use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
+use sinex_source_core::drivers::live_stream::{self, Rotation, SpoolWriter};
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError};
 use std::collections::BTreeMap;
@@ -311,10 +312,7 @@ fn pending_time(p: &Pending) -> Option<Timestamp> {
 }
 
 pub fn source() -> DeclaredSource<HyprlandParser> {
-    DeclaredSource {
-        spec: SPEC,
-        parser: HyprlandParser,
-    }
+    SPEC.with_parser(HyprlandParser)
 }
 
 /// The event sockets of the Hyprland instances under the runtime directory
@@ -361,16 +359,10 @@ fn connect(sockets: &[PathBuf]) -> Result<UnixStream, String> {
     })
 }
 
-pub fn driver(spool: PathBuf, host: String) -> LiveStream {
-    LiveStream::new(
-        spool,
-        InputRef {
-            kind: "socket".into(),
-            locator: "hyprland:socket2".into(),
-            host,
-        },
-    )
-}
+pub const STREAM: live_stream::StreamInput = live_stream::StreamInput {
+    kind: "socket",
+    locator: "hyprland:socket2",
+};
 
 /// Capture the event socket of the running instance among `sockets` into
 /// `spool` until the socket closes (Hyprland exited) or `stop`. Returns the
@@ -394,21 +386,23 @@ fn capture(
         .map_err(io)
 }
 
-super::input_format! {
-    /// `stage --parser hyprland SPOOL`: Hyprland's event socket, captured into SPOOL.
-    pub FORMAT = "hyprland" {
-    specs: [SPEC],
-    parser: |_b| HyprlandParser,
+/// `stage --parser hyprland SPOOL`: Hyprland's event socket, captured into SPOOL.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
         captured_by: CapturedBy::Session,
         capabilities: &["hyprland"],
-        streams: &[CaptureStream { spool: "hyprland", options: &[], capabilities: &[] }],
+        streams: &[CaptureStream {
+            spool: "hyprland",
+            options: &[],
+            capabilities: &[],
+        }],
         ..DiscoverySpec::DEFAULT
     },
-    plan: single,
-    reader: polled(driver),
-    capture: |b, context, stop| capture(&event_sockets(context), &b.input, stop),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(STREAM.reader(b))),
+    capture: Some(|b, context, stop| capture(&event_sockets(context), &b.input, stop)),
+    ..crate::sources::declare("hyprland", || vec![&SPEC], |_b| Ok(Box::new(source())))
+};
 
 #[cfg(test)]
 mod tests;

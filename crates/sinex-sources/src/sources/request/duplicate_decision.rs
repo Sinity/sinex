@@ -6,6 +6,7 @@ use sinex_model::{Class, InputRef, Timestamp, event_types::duplicate::Duplicate,
 use sinex_source_core::{RecordContext, RecordError, RecordResult, SourceSpec, drivers::Acquired};
 
 use super::Request;
+use sinex_source_core::InputFormat;
 
 pub const REQUEST: Request<Duplicate> = Request {
     decode,
@@ -91,7 +92,11 @@ impl Request<Duplicate> {
     }
 }
 
-input_format! { pub FORMAT = "duplicate" { request: REQUEST } }
+pub const FORMAT: InputFormat = crate::sources::declare(
+    "duplicate",
+    || vec![&REQUEST.spec],
+    |_| Ok(Box::new(REQUEST.source())),
+);
 
 #[cfg(test)]
 mod tests;

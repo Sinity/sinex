@@ -10,6 +10,7 @@ use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
 use sinex_model::event_types::media::BookmarkSaved;
 use sinex_model::event_types::social::{PostPublished, VoteCast};
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -240,20 +241,18 @@ pub fn select(member: &str) -> bool {
     MEMBERS.contains(&name)
 }
 
-super::input_format! {
-    /// `stage --parser reddit PATH`: each Reddit export ZIP in PATH.
-    pub FORMAT = "reddit" {
-    specs: [SPEC],
-    parser: |_b| RedditParser,
+/// `stage --parser reddit PATH`: each Reddit export ZIP in PATH.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "reddit")]),
-    accepts: [Structure::ArchiveLayout(select)],
-    plan: |input, settings, walk| {
+    accepts: &[Structure::ArchiveLayout(select)],
+    plan: Some(|input, settings, walk| {
         walk.per_file(&SPEC, input, settings, false, |p| {
             p.extension().is_some_and(|e| e == "zip")
         })
-    },
-    reader: |b| SPEC.framer.archive_reader(b, select),
-} }
+    }),
+    reader: Some(|_, b| SPEC.framer.archive_reader(b, select)),
+    ..crate::sources::declare("reddit", || vec![&SPEC], |_b| Ok(SPEC.boxed(RedditParser)))
+};
 
 #[cfg(test)]
 mod tests;

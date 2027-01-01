@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use sinex_model::Class;
 use sinex_model::event_types::account::TaskRevised;
 use sinex_model::{InputRef, Timestamp, json::JsonExt};
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::DriverError;
 use sinex_source_core::drivers::api_cursor::{Api, ApiCursor, Page};
@@ -307,15 +308,17 @@ pub fn driver(path: PathBuf, host: String) -> ApiCursor<Export> {
     }
 }
 
-input_format! {
-    /// `stage --parser beads PATH`: a Beads JSONL export.
-    pub FORMAT = "beads" {
-    specs: [SPEC],
-    parser: |_b| Stateless(BeadsParser),
+/// `stage --parser beads PATH`: a Beads JSONL export.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "beads")]),
-    plan: single,
-    reader: polled(driver),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(sinex_source_core::binding::polled(b.driver(driver)))),
+    ..crate::sources::declare(
+        "beads",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(BeadsParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

@@ -49,7 +49,8 @@ fn session_batch(f: &Fixture) -> (sinex_model::Batch, Vec<String>) {
     }
     writer.sync().unwrap();
     drop(writer);
-    let acquired = session_socket::driver(spool, "fixture".into())
+    let acquired = session_socket::STREAM
+        .open(spool, "fixture".into())
         .poll(sinex_model::Timestamp::now, &Value::Null)
         .unwrap();
     let batches = drivers::batches(

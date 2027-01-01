@@ -4,6 +4,7 @@
 use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::desktop::DomainUsage;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -135,13 +136,16 @@ const FRAMING: Framing = Framing::Custom {
     frame: day_records,
 };
 
-super::input_format! { pub FORMAT = "freedom" {
-    specs: [SPEC],
-    parser: |_b| Stateless(FreedomParser),
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "freedom")]),
-    plan: single,
-    reader: |b| SPEC.framer.archive_reader(b, |_| true),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| SPEC.framer.archive_reader(b, |_| true)),
+    ..crate::sources::declare(
+        "freedom",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(FreedomParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

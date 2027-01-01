@@ -6,6 +6,7 @@ use crate::sources::fields;
 use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -104,21 +105,24 @@ fn sms_file(name: &str) -> bool {
     name.starts_with("SMS_") && name.ends_with(".csv")
 }
 
-super::input_format! {
-    /// `stage --parser samsung-sms PATH`: each Samsung SMS backup (`SMS_*.csv`) under PATH.
-    pub FORMAT = "samsung-sms" {
-    specs: [SPEC],
-    parser: |_b| SmsParser,
+/// `stage --parser samsung-sms PATH`: each Samsung SMS backup (`SMS_*.csv`) under PATH.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "samsung-sms")]),
-    plan: |input, settings, walk| {
+    plan: Some(|input, settings, walk| {
         walk.per_file(&SPEC, input, settings, true, |p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(sms_file)
+            p.file_name().and_then(|n| n.to_str()).is_some_and(sms_file)
         })
-    },
-    reader: |b| SPEC.framer.archive_reader(b, |m| sms_file(m.rsplit('/').next().unwrap_or(m))),
-} }
+    }),
+    reader: Some(|_, b| {
+        SPEC.framer
+            .archive_reader(b, |m| sms_file(m.rsplit('/').next().unwrap_or(m)))
+    }),
+    ..crate::sources::declare(
+        "samsung-sms",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(SmsParser)),
+    )
+};
 
 #[cfg(test)]
 mod tests;

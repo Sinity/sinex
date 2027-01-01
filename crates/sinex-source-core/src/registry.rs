@@ -83,6 +83,16 @@ pub struct SourceSpec {
 }
 
 impl SourceSpec {
+    /// Pair this declaration with the parser configured for one binding.
+    pub fn with_parser<P: Parser>(self, parser: P) -> DeclaredSource<P> {
+        DeclaredSource { spec: self, parser }
+    }
+
+    /// Erase the parser type for registration alongside unrelated readers.
+    pub fn boxed(self, parser: impl Parser) -> Box<dyn Source> {
+        Box::new(self.with_parser(parser))
+    }
+
     /// The base a declaration completes. The class has no default: every
     /// source states the lowest privacy level its events get, so a new source
     /// cannot silently publish private content at the lowest level.

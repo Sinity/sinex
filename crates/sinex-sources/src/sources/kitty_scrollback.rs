@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 use sinex_model::event_types::machine::{ScrollbackCaptured, ScrollbackWindow};
 use sinex_model::json::JsonExt;
 use sinex_model::{Class, Timestamp};
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
@@ -305,15 +306,17 @@ pub fn driver(root: PathBuf, host: String) -> DirSnapshot {
     }
 }
 
-super::input_format! {
-    /// `stage --parser kitty-scrollback DIR`: the lake's scrollback snapshots in DIR.
-    pub FORMAT = "kitty-scrollback" {
-    specs: [SPEC],
-    parser: |_b| ScrollbackParser,
+/// `stage --parser kitty-scrollback DIR`: the lake's scrollback snapshots in DIR.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("capture", "kitty-scrollback")]),
-    plan: single,
-    reader: walked(driver),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(sinex_source_core::binding::walked(b.driver(driver)))),
+    ..crate::sources::declare(
+        "kitty-scrollback",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(ScrollbackParser)),
+    )
+};
 
 #[cfg(test)]
 mod tests;

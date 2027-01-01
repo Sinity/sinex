@@ -1,5 +1,6 @@
 //! Explicit plain history. Every nonempty complete line is an untimed command.
 use sinex_model::{Class, event_types::CommandImported};
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordContext, RecordError, RecordResult, Stateless, StatelessParser};
@@ -51,17 +52,22 @@ impl StatelessParser for TextHistoryParser {
     }
 }
 
-input_format! { pub FORMAT = "text-history" {
-    specs: [SPEC],
-    parser: |b| {
-        Stateless(TextHistoryParser {
-            host: b.settings.host.clone(),
-        })
-    },
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "text-history")]),
-    plan: single,
-    reader: |b| Ok(SPEC.framer.append_reader(b)),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(SPEC.framer.append_reader(b))),
+    ..crate::sources::declare(
+        "text-history",
+        || vec![&SPEC],
+        |b| {
+            Ok(SPEC.boxed({
+                Stateless(TextHistoryParser {
+                    host: b.settings.host.clone(),
+                })
+            }))
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

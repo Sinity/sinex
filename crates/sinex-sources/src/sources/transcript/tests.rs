@@ -275,13 +275,16 @@ fn indexed_json_supports_sealed_routes_and_completed_cursor_restart() {
     let bytes = include_bytes!("../../../tests/sources/imported-text/whisper.json");
     let sink = Sink::default();
     let blob = sink.put(bytes).unwrap();
-    let driver = ExportArchive {
-        path: "/example/whisper.json".into(),
-        host: "example".into(),
-        select: |_| true,
-        framing: WHISPER_FRAMING,
-        part_bytes: 1,
-    };
+    let binding = sinex_source_core::Binding::of(
+        &WHISPER,
+        Path::new("/example/whisper.json"),
+        Settings {
+            host: "example".into(),
+            ..Default::default()
+        },
+    );
+    let mut driver = WHISPER.framer.archive_driver(&binding, |_| true).unwrap();
+    driver.part_bytes = 1;
     let mut cursor = Value::Null;
     let mut deliveries = 0;
     for _ in 0..2 {

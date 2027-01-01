@@ -117,12 +117,24 @@ impl Framer {
         binding: &crate::binding::Binding,
         select: fn(&str) -> bool,
     ) -> Result<crate::drivers::export_archive::ExportArchive, String> {
+        self.archive_at(binding, binding.input.clone(), select)
+    }
+
+    /// The file being opened may be a converted folder. Keep the original
+    /// binding as the authority for its source and host in either case.
+    #[cfg(feature = "archives")]
+    pub fn archive_at(
+        self,
+        binding: &crate::binding::Binding,
+        path: std::path::PathBuf,
+        select: fn(&str) -> bool,
+    ) -> Result<crate::drivers::export_archive::ExportArchive, String> {
         use crate::drivers::export_archive::{ExportArchive, PART_BYTES};
         let ReaderFraming::Export(framing) = self.reader else {
             return Err(format!("{} needs fixed export framing", binding.source));
         };
         Ok(ExportArchive {
-            path: binding.input.clone(),
+            path,
             host: binding.settings.host.clone(),
             select,
             framing,

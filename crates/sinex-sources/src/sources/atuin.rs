@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::json::JsonExt;
 use sinex_model::{Timestamp, event_types::CommandExecuted};
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -96,10 +97,7 @@ impl StatelessParser for AtuinParser {
 }
 
 pub fn source() -> DeclaredSource<Stateless<AtuinParser>> {
-    DeclaredSource {
-        spec: SPEC,
-        parser: Stateless(AtuinParser),
-    }
+    SPEC.with_parser(Stateless(AtuinParser))
 }
 
 pub fn driver(path: PathBuf, host: String) -> SqliteRows {
@@ -117,19 +115,17 @@ pub fn driver(path: PathBuf, host: String) -> SqliteRows {
     }
 }
 
-super::input_format! {
-    /// `stage --parser atuin PATH`: Atuin's history database.
-    pub FORMAT = "atuin" {
-    specs: [SPEC],
-    source: |_b| Ok(Box::new(source())),
+/// `stage --parser atuin PATH`: Atuin's history database.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("data", "atuin/history.db")]),
-    accepts: [sinex_source_core::stage::Structure::SqliteTable {
+    accepts: &[sinex_source_core::stage::Structure::SqliteTable {
         table: "history",
         columns: REQUIRED,
     }],
-    plan: single,
-    reader: rows(driver),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(sinex_source_core::binding::rows(b.driver(driver)))),
+    ..crate::sources::declare("atuin", || vec![&SPEC], |_b| Ok(Box::new(source())))
+};
 
 #[cfg(test)]
 mod tests;

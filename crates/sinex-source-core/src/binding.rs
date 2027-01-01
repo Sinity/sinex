@@ -174,6 +174,11 @@ pub fn stored_key_input(input: &str, key_input: Option<&str>) -> PathBuf {
 }
 
 impl Binding {
+    /// Build a path-based driver with the host captured in these settings.
+    pub fn driver<D>(&self, build: fn(PathBuf, String) -> D) -> D {
+        build(self.input.clone(), self.settings.host.clone())
+    }
+
     /// A binding of `spec` on `input`, named `spec:input@host`.
     pub fn of(spec: &SourceSpec, input: &Path, settings: Settings) -> Self {
         Self {
@@ -354,7 +359,7 @@ pub trait Reader: Send {
 /// How a format finds its inputs: the bindings for `input`.
 pub type Plan = fn(&Path, &Settings, &mut Walk) -> Result<Vec<Binding>, String>;
 /// The parser of one binding.
-type SourceFor = fn(&Binding) -> Result<Box<dyn Source>, String>;
+pub type SourceFor = fn(&Binding) -> Result<Box<dyn Source>, String>;
 /// How a binding is read: polled alone, or in a pass over a stored file
 /// shared with every compatible binding of that file.
 pub enum Reading {

@@ -4,6 +4,7 @@ use sinex_model::{Class, event_types::query::QueryRecord};
 use sinex_source_core::{RecordContext, RecordError, RecordResult, SourceSpec};
 
 use super::Request;
+use sinex_source_core::InputFormat;
 
 pub const REQUEST: Request<QueryRecord> = Request {
     decode,
@@ -51,7 +52,11 @@ impl super::Authored for QueryRecord {
     const PATH: &'static str = "query";
 }
 
-input_format! { pub FORMAT = "query" { request: REQUEST } }
+pub const FORMAT: InputFormat = crate::sources::declare(
+    "query",
+    || vec![&REQUEST.spec],
+    |_| Ok(Box::new(REQUEST.source())),
+);
 
 #[cfg(test)]
 mod tests;

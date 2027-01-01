@@ -18,6 +18,7 @@ use sinex_model::event_types::input::{
     InputLogger, KeyPressed, KeyReleased, PointerButton, PointerMoved, PointerScrolled,
 };
 use sinex_model::{Class, Timestamp};
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -297,17 +298,17 @@ pub fn is_day_file(path: &Path) -> bool {
             .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
-super::input_format! {
-    /// `stage --parser input-log DIR`: each day's log in DIR, or one log file.
-    pub FORMAT = "input-log" {
-    specs: [SPEC],
-    parser: |_b| InputLogParser,
+/// `stage --parser input-log DIR`: each day's log in DIR, or one log file.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("capture", "keylog")]),
-    plan: |input, settings, walk| {
-        walk.per_file(&SPEC, input, settings, false, is_day_file)
-    },
-    reader: |b| Ok(SPEC.framer.append_reader(b)),
-} }
+    plan: Some(|input, settings, walk| walk.per_file(&SPEC, input, settings, false, is_day_file)),
+    reader: Some(|_, b| Ok(SPEC.framer.append_reader(b))),
+    ..crate::sources::declare(
+        "input-log",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(InputLogParser)),
+    )
+};
 
 #[cfg(test)]
 mod tests;

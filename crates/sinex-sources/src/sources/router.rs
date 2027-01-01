@@ -17,8 +17,9 @@ use sinex_model::event_types::router::{
     DeviceTrafficSampled, DhcpLeaseSampled, Directions, RouterLogLine, WifiClientSampled,
 };
 use sinex_model::{Class, Timestamp};
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
 use std::path::Path;
 
@@ -437,38 +438,38 @@ fn lane(parser: &str) -> Result<&'static (SourceSpec, &'static str), String> {
         .ok_or_else(|| format!("{parser} is not a router lane"))
 }
 
-input_format! {
-    /// `stage --parser router PATH`: every lane day file under PATH (the router
-    /// directory, one lane's directory or one day file), read in the binding's
-    /// zone, recorded when it is planned.
-    pub FORMAT = "router" {
-    specs: || LANES.iter().map(|(spec, _)| spec).collect(),
-    source: |b| {
-        let (spec, lane) = lane(&b.parser)?;
-        Ok(Box::new(DeclaredSource {
-            spec: spec.clone(),
-            parser: Stateless(RouterParser {
-                lane,
-                zone: b.settings.zone()?,
-            }),
-        }))
-    },
+/// `stage --parser router PATH`: every lane day file under PATH (the router
+/// directory, one lane's directory or one day file), read in the binding's
+/// zone, recorded when it is planned.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[
         Location::new("declared", "router"),
         Location::new("input", "router"),
     ]),
-    plan: |input, settings, walk| {
+    plan: Some(|input, settings, walk| {
         let settings = settings.clone().with_zone(walk.local_zone.as_ref())?;
-        Ok(walk.files(input, true, |p| lane_of(p).is_some(),&settings.inputs)?
+        Ok(walk
+            .files(input, true, |p| lane_of(p).is_some(), &settings.inputs)?
             .into_iter()
             .filter_map(|file| {
                 lane_of(&file)
                     .map(|spec| sinex_source_core::Binding::of(spec, &file, settings.clone()))
             })
             .collect())
-    },
-    reader: |b| Ok(lane(&b.parser)?.0.framer.append_reader(b)),
-} }
+    }),
+    reader: Some(|_, b| Ok(lane(&b.parser)?.0.framer.append_reader(b))),
+    ..crate::sources::declare(
+        "router",
+        || LANES.iter().map(|(spec, _)| spec).collect(),
+        |b| {
+            let (spec, lane) = lane(&b.parser)?;
+            Ok(spec.clone().boxed(Stateless(RouterParser {
+                lane,
+                zone: b.settings.zone()?,
+            })))
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

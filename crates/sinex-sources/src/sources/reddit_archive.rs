@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::social::PostPublished;
 use sinex_model::json::JsonExt;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -104,24 +105,18 @@ fn archive_file(path: &std::path::Path) -> bool {
         .is_some_and(|n| n == "comments.jsonl" || n == "submissions.jsonl")
 }
 
-super::input_format! {
-    /// `stage --parser reddit-archive PATH`: an Arctic Shift pull of the operator's
-    /// items, a directory holding its two files.
-    pub FORMAT = "reddit-archive" {
-    specs: [SPEC],
-    parser: |_b| Stateless(RedditArchiveParser),
+/// `stage --parser reddit-archive PATH`: an Arctic Shift pull of the operator's
+/// items, a directory holding its two files.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "reddit-archive")]),
-    plan: |input, settings, walk| {
-        walk.per_file(
-            &SPEC,
-            input,
-            settings,
-            false,
-            archive_file,
-        )
-    },
-    reader: |b| SPEC.framer.archive_reader(b, |m| m.ends_with(".jsonl")),
-} }
+    plan: Some(|input, settings, walk| walk.per_file(&SPEC, input, settings, false, archive_file)),
+    reader: Some(|_, b| SPEC.framer.archive_reader(b, |m| m.ends_with(".jsonl"))),
+    ..crate::sources::declare(
+        "reddit-archive",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(RedditArchiveParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

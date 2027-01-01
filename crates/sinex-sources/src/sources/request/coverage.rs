@@ -7,6 +7,7 @@ use sinex_model::{
 use sinex_source_core::{RecordContext, RecordError, RecordResult, SourceSpec, drivers::Acquired};
 
 use super::Request;
+use sinex_source_core::InputFormat;
 
 pub const REQUEST: Request<SourceCoverage> = Request {
     decode,
@@ -58,7 +59,11 @@ impl Request<SourceCoverage> {
     }
 }
 
-input_format! { pub FORMAT = "source-observation" { request: REQUEST } }
+pub const FORMAT: InputFormat = crate::sources::declare(
+    "source-observation",
+    || vec![&REQUEST.spec],
+    |_| Ok(Box::new(REQUEST.source())),
+);
 
 #[cfg(test)]
 mod tests;

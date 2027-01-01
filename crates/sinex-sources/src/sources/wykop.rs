@@ -23,6 +23,7 @@ use sinex_model::event_types::social::{
     AccountSetting, NotificationReceived, PostPublished, VoteCast,
 };
 use sinex_model::json::JsonExt;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -465,15 +466,17 @@ fn is_own(path: &std::path::Path) -> bool {
     })
 }
 
-super::input_format! {
-    /// `stage --parser wykop PATH`: each of the account's own Wykop export files in PATH.
-    pub FORMAT = "wykop" {
-    specs: [SPEC],
-    parser: |_b| Stateless(WykopParser),
+/// `stage --parser wykop PATH`: each of the account's own Wykop export files in PATH.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "wykop")]),
-    plan: |input, settings, walk| walk.per_file(&SPEC, input, settings, false, is_own),
-    reader: |b| SPEC.framer.archive_reader(b, |m| m.ends_with(".jsonl")),
-} }
+    plan: Some(|input, settings, walk| walk.per_file(&SPEC, input, settings, false, is_own)),
+    reader: Some(|_, b| SPEC.framer.archive_reader(b, |m| m.ends_with(".jsonl"))),
+    ..crate::sources::declare(
+        "wykop",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(WykopParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

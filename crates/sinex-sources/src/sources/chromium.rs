@@ -13,11 +13,12 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::browser::{BrowserUrl, BrowserVisit};
 use sinex_model::json::JsonExt;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
 use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows};
 use sinex_source_core::input::InputAccess;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser, binding};
 use std::path::{Path, PathBuf};
 
@@ -260,18 +261,9 @@ fn profiles(user_data: &Path, inputs: &InputAccess) -> Result<Vec<(String, PathB
     Ok(out)
 }
 
-input_format! {
-    /// `stage --parser chromium PATH`: every profile under a browser's user-data
-    /// directory, its visits and its URLs each a binding.
-    pub FORMAT = "chromium" {
-    specs: [VISITS, URLS],
-    source: |b| {
-        if b.source == VISITS.name {
-            Ok(Box::new(DeclaredSource { spec: VISITS, parser: Stateless(VisitParser) }))
-        } else {
-            Ok(Box::new(DeclaredSource { spec: URLS, parser: Stateless(UrlParser) }))
-        }
-    },
+/// `stage --parser chromium PATH`: every profile under a browser's user-data
+/// directory, its visits and its URLs each a binding.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[
         Location::new("config", "chromium"),
         Location::new("config", "google-chrome"),
@@ -279,7 +271,7 @@ input_format! {
         Location::new("config", "BraveSoftware/Brave-Browser"),
         Location::new("input", "chromium"),
     ]),
-    plan: |input, settings| {
+    plan: Some(|input, settings, _| {
         Ok(profiles(input, &settings.inputs)?
             .into_iter()
             .flat_map(|(profile, history)| {
@@ -288,14 +280,17 @@ input_format! {
                 })
             })
             .collect())
-    },
-    reader: |b| {
+    }),
+    reader: Some(|_, b| {
         let (input, host) = (b.input.clone(), b.settings.host.clone());
         // Chrome can keep an exclusive lock between transactions. Use the
         // confined snapshot reader, keeping any existing stage restrictions.
         let access = match &b.settings.inputs {
             InputAccess::Local => InputAccess::within(vec![
-                input.parent().ok_or("History needs a profile directory")?.to_owned(),
+                input
+                    .parent()
+                    .ok_or("History needs a profile directory")?
+                    .to_owned(),
             ]),
             access => access.clone(),
         };
@@ -305,8 +300,19 @@ input_format! {
             urls_driver(input, host)
         };
         Ok(binding::rows_with_access(driver, access))
-    },
-} }
+    }),
+    ..crate::sources::declare(
+        "chromium",
+        || vec![&VISITS, &URLS],
+        |b| {
+            if b.source == VISITS.name {
+                Ok(VISITS.boxed(Stateless(VisitParser)))
+            } else {
+                Ok(URLS.boxed(Stateless(UrlParser)))
+            }
+        },
+    )
+};
 
 /// A preview never emits the URLs it compares.
 pub struct WaitingVisits(std::collections::HashMap<i64, (sinex_model::Timestamp, Option<String>)>);

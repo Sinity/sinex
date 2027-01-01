@@ -12,11 +12,11 @@ use sinex_model::{
         IncludedFrom, JournalDirective, JournalImported, JournalRecord, Posting, TransactionPosted,
     },
 };
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::drivers::export_archive::Framing;
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordContext, RecordError, RecordResult};
-use std::path::PathBuf;
 
 const TRANSACTIONS: Framing = Framing::Custom {
     name: "hledger-transactions",
@@ -360,62 +360,7 @@ fn split_comment(raw: &str) -> (&str, Option<String>) {
     (raw, None)
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |_| true,
-        framing: TRANSACTIONS,
-        part_bytes: PART_BYTES,
-    }
-}
-
-input_format! { pub FORMAT = "hledger" {
-    specs: [SPEC],
-    source: |b| {
-        let mut parser = HledgerParser {
-            host: b.settings.host.clone(),
-            journal: b
-                .settings
-                .option("journal")
-                .unwrap_or(&b.input.display().to_string())
-                .into(),
-            initial_year: None,
-            input_format: "journal".into(),
-            included_from: None,
-            includes: Default::default(),
-        };
-        let input_format = b.settings.option("journal_format").unwrap_or("journal");
-        if !matches!(input_format, "journal" | "timeclock" | "timedot") {
-            return Err("unknown journal format".into());
-        }
-        parser.input_format = input_format.into();
-        parser.initial_year = match b.settings.options.get("initial_year") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(year) => Some(
-                year.as_i64()
-                    .and_then(|n| i16::try_from(n).ok())
-                    .ok_or_else(|| format!("initial_year {year} is not a journal year"))?,
-            ),
-        };
-        parser.included_from = b
-            .settings
-            .options
-            .get("included_from")
-            .filter(|v| !v.is_null())
-            .map(|v| serde_json::from_value(v.clone()))
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        parser.includes = b
-            .settings
-            .options
-            .get("includes")
-            .map(|v| serde_json::from_value(v.clone()))
-            .transpose()
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
-        Ok(Box::new(DeclaredSource { spec: SPEC, parser }))
-    },
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[
         Location::new("environment", "LEDGER_FILE"),
         Location::new("home", ".hledger.journal"),
@@ -429,9 +374,57 @@ input_format! { pub FORMAT = "hledger" {
         config.options = options.into();
         crate::discovery::discover_format(format, &context)
     },
-    plan: |input, settings, walk| includes::plan(input, settings, walk),
-    reader: shared(driver),
-} }
+    plan: Some(includes::plan),
+    reader: Some(|_, b| SPEC.framer.archive_reader(b, |_| true)),
+    ..crate::sources::declare(
+        "hledger",
+        || vec![&SPEC],
+        |b| {
+            let mut parser = HledgerParser {
+                host: b.settings.host.clone(),
+                journal: b
+                    .settings
+                    .option("journal")
+                    .unwrap_or(&b.input.display().to_string())
+                    .into(),
+                initial_year: None,
+                input_format: "journal".into(),
+                included_from: None,
+                includes: Default::default(),
+            };
+            let input_format = b.settings.option("journal_format").unwrap_or("journal");
+            if !matches!(input_format, "journal" | "timeclock" | "timedot") {
+                return Err("unknown journal format".into());
+            }
+            parser.input_format = input_format.into();
+            parser.initial_year = match b.settings.options.get("initial_year") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(year) => Some(
+                    year.as_i64()
+                        .and_then(|n| i16::try_from(n).ok())
+                        .ok_or_else(|| format!("initial_year {year} is not a journal year"))?,
+                ),
+            };
+            parser.included_from = b
+                .settings
+                .options
+                .get("included_from")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            parser.includes = b
+                .settings
+                .options
+                .get("includes")
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default();
+            Ok(SPEC.boxed(parser))
+        },
+    )
+};
 
 #[cfg(test)]
 pub(crate) mod tests;

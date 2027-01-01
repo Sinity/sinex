@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::health::HealthRecord;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -266,15 +267,17 @@ fn event(raw: &str) -> Result<Value, RecordError> {
     Ok(json!({"kind": kind, "at": at, "value": value}))
 }
 
-super::input_format! {
-    /// `stage --parser sleep-as-android PATH`: each Sleep as Android export in PATH.
-    pub FORMAT = "sleep-as-android" {
-    specs: [SPEC],
-    parser: |_b| SleepParser,
+/// `stage --parser sleep-as-android PATH`: each Sleep as Android export in PATH.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "sleep-as-android")]),
-    plan: per_file,
-    reader: |b| SPEC.framer.archive_reader(b, |m| m.ends_with(".csv")),
-} }
+    plan: Some(|i, s, walk| walk.per_file(&SPEC, i, s, false, sinex_source_core::binding::any)),
+    reader: Some(|_, b| SPEC.framer.archive_reader(b, |m| m.ends_with(".csv"))),
+    ..crate::sources::declare(
+        "sleep-as-android",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(SleepParser)),
+    )
+};
 
 #[cfg(test)]
 mod tests;

@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
 use sinex_model::json::JsonExt;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::sqlite_rows::SqliteRows;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -85,15 +86,17 @@ pub fn driver(path: PathBuf, host: String) -> SqliteRows {
     }
 }
 
-super::input_format! {
-    /// `stage --parser messenger-sqlite PATH`: an `fbmessengerexport` database.
-    pub FORMAT = "messenger-sqlite" {
-    specs: [SPEC],
-    parser: |_b| Stateless(MessengerSqliteParser),
+/// `stage --parser messenger-sqlite PATH`: an `fbmessengerexport` database.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "messenger-sqlite")]),
-    plan: single,
-    reader: rows(driver),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(sinex_source_core::binding::rows(b.driver(driver)))),
+    ..crate::sources::declare(
+        "messenger-sqlite",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(MessengerSqliteParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

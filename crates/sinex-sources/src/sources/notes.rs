@@ -11,6 +11,7 @@ use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::media::NoteDocument;
 use sinex_model::json::JsonExt;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
 use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
@@ -111,10 +112,7 @@ impl StatelessParser for NotesParser {
 }
 
 pub fn source() -> DeclaredSource<Stateless<NotesParser>> {
-    DeclaredSource {
-        spec: SPEC,
-        parser: Stateless(NotesParser),
-    }
+    SPEC.with_parser(Stateless(NotesParser))
 }
 
 pub fn select(path: &str) -> bool {
@@ -135,15 +133,13 @@ pub fn driver(root: PathBuf, host: String) -> DirSnapshot {
     }
 }
 
-super::input_format! {
-    /// `stage --parser notes PATH`: the note vault at PATH, walked as one directory.
-    pub FORMAT = "notes" {
-    specs: [SPEC],
-    source: |_b| Ok(Box::new(source())),
+/// `stage --parser notes PATH`: the note vault at PATH, walked as one directory.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("declared", "notes")]),
-    plan: single,
-    reader: walked(driver),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(sinex_source_core::binding::walked(b.driver(driver)))),
+    ..crate::sources::declare("notes", || vec![&SPEC], |_b| Ok(Box::new(source())))
+};
 
 #[cfg(test)]
 mod tests;

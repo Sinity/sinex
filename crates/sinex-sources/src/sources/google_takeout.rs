@@ -9,12 +9,13 @@ pub mod keep;
 pub mod location;
 pub mod purchases;
 pub mod tasks;
+use sinex_source_core::InputFormat;
 use sinex_source_core::binding::{Binding, shared};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::ExportArchive;
 use sinex_source_core::registry::SourceSpec;
 use sinex_source_core::stage::Structure;
-use sinex_source_core::{DeclaredSource, Parser, Source, Stateless, binding};
+use sinex_source_core::{Source, Stateless, binding};
 
 /// Each product read from a Takeout archive: its spec, its parser and its
 /// member selector.
@@ -24,59 +25,55 @@ type Product = (
     fn(&str) -> bool,
 );
 
-fn declared(spec: SourceSpec, parser: impl Parser) -> Box<dyn Source> {
-    Box::new(DeclaredSource { spec, parser })
-}
-
 const PRODUCTS: &[Product] = &[
     (
         &access::SPEC,
-        |spec| declared(spec, access::AccessParser),
+        |spec| spec.boxed(access::AccessParser),
         access::select,
     ),
     (
         &activity::MY_ACTIVITY,
-        |spec| declared(spec, Stateless(activity::MyActivityParser)),
+        |spec| spec.boxed(Stateless(activity::MyActivityParser)),
         activity::select_my_activity,
     ),
     (
         &activity::YOUTUBE,
-        |spec| declared(spec, Stateless(activity::YouTubeParser)),
+        |spec| spec.boxed(Stateless(activity::YouTubeParser)),
         activity::select_youtube,
     ),
     (
         &keep::SPEC,
-        |spec| declared(spec, Stateless(keep::KeepParser)),
+        |spec| spec.boxed(Stateless(keep::KeepParser)),
         keep::select,
     ),
     (
         &assistant::SPEC,
-        |spec| declared(spec, Stateless(assistant::AssistantParser)),
+        |spec| spec.boxed(Stateless(assistant::AssistantParser)),
         assistant::select,
     ),
     (
         &tasks::SPEC,
-        |spec| declared(spec, tasks::TasksParser),
+        |spec| spec.boxed(tasks::TasksParser),
         tasks::select,
     ),
     (
         &purchases::PLAY_STORE,
-        |spec| declared(spec, Stateless(purchases::PurchasesParser)),
+        |spec| spec.boxed(Stateless(purchases::PurchasesParser)),
         purchases::select_play_store,
     ),
     (
         &purchases::PURCHASES,
-        |spec| declared(spec, Stateless(purchases::PurchasesParser)),
+        |spec| spec.boxed(Stateless(purchases::PurchasesParser)),
         purchases::select_purchases,
     ),
     (
         &location::SPEC,
-        |spec| declared(spec, Stateless(location::LocationParser)),
+        |spec| spec.boxed(Stateless(location::LocationParser)),
         location::select,
     ),
     (
         &fit::SPEC,
-        |spec| declared(spec, Stateless(fit::FitParser)),
+        |spec| spec.boxed(Stateless(fit::FitParser)),
         fit::select,
     ),
 ];
@@ -100,22 +97,13 @@ pub fn takeout_member(member: &str) -> bool {
     member.starts_with("Takeout/")
 }
 
-super::input_format! {
-    /// `stage --parser takeout PATH`: every product of each Takeout archive in PATH,
-    /// plus the calendars in it; each product its own binding, so each keeps its
-    /// own cursor.
-    pub FORMAT = "takeout" {
-    specs: || PRODUCTS.iter().map(|p| p.0).collect(),
-    source: |b| {
-        if b.source == super::calendar::SPEC.name {
-            return (super::calendar::FORMAT.source)(b);
-        }
-        let (spec, source, _) = *product(b)?;
-        Ok(source(spec.clone()))
-    },
+/// `stage --parser takeout PATH`: every product of each Takeout archive in PATH,
+/// plus the calendars in it; each product its own binding, so each keeps its
+/// own cursor.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "takeout")]),
-    accepts: [Structure::ArchiveLayout(takeout_member)],
-    plan: |input, settings, walk| {
+    accepts: &[Structure::ArchiveLayout(takeout_member)],
+    plan: Some(|input, settings, walk| {
         let zoned = settings.clone().with_zone(walk.local_zone.as_ref())?;
         let mut out = Vec::new();
         for file in walk.files(input, false, binding::any, &settings.inputs)? {
@@ -127,11 +115,22 @@ super::input_format! {
             );
         }
         Ok(out)
-    },
-    reader: |b, clock| {
+    }),
+    reader: Some(|clock, b| {
         if b.source == super::calendar::SPEC.name {
             return (super::calendar::FORMAT.reader.expect("calendar reads"))(clock, b);
         }
         driver(b).map(shared)
-    },
-} }
+    }),
+    ..crate::sources::declare(
+        "takeout",
+        || PRODUCTS.iter().map(|p| p.0).collect(),
+        |b| {
+            if b.source == super::calendar::SPEC.name {
+                return (super::calendar::FORMAT.source)(b);
+            }
+            let (spec, source, _) = *product(b)?;
+            Ok(source(spec.clone()))
+        },
+    )
+};

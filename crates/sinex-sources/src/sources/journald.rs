@@ -47,6 +47,7 @@ use sinex_model::event_types::system::{
     BootStarted, ShutdownStarted, SleepEnded, SleepStarted, UnitReloaded, UnitStarted, UnitStopped,
 };
 use sinex_model::{Class, InputRef, Timestamp};
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{
@@ -470,13 +471,10 @@ impl StatelessParser for JournalExportParser {
 }
 
 #[cfg(feature = "full")]
-super::input_format! {
-    /// Raw JSON-lines exports, including a final record without a newline.
-    pub EXPORT_FORMAT = "journal-json" {
-    specs: [EXPORT_SPEC],
-    parser: |_b| Stateless(JournalExportParser),
+/// Raw JSON-lines exports, including a final record without a newline.
+pub const EXPORT_FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "journal-json")]),
-    plan: |input, settings, walk| {
+    plan: Some(|input, settings, walk| {
         walk.per_file(
             &EXPORT_SPEC,
             input,
@@ -484,19 +482,14 @@ super::input_format! {
             true,
             sinex_source_core::binding::any,
         )
-    },
-    reader: |binding| {
-        Ok(sinex_source_core::binding::shared(
-            sinex_source_core::drivers::export_archive::ExportArchive {
-                path: binding.input.clone(),
-                host: binding.settings.host.clone(),
-                select: |_| true,
-                framing: sinex_source_core::drivers::export_archive::Framing::Lines,
-                part_bytes: sinex_source_core::drivers::export_archive::PART_BYTES,
-            },
-        ))
-    },
-} }
+    }),
+    reader: Some(|_, b| EXPORT_SPEC.framer.archive_reader(b, |_| true)),
+    ..crate::sources::declare(
+        "journal-json",
+        || vec![&EXPORT_SPEC],
+        |_b| Ok(EXPORT_SPEC.boxed(Stateless(JournalExportParser))),
+    )
+};
 
 /// The spool reader of the live journal, or of the archive in `directory`.
 pub fn driver(spool: PathBuf, host: String, directory: Option<&str>) -> LiveStream {
@@ -731,46 +724,53 @@ fn spool_entries(
     )
 }
 
-super::input_format! {
-    /// `stage --parser journald SPOOL`: the journal, captured into SPOOL. Options:
-    /// `directory` (archived journal files to read instead of the live journal),
-    /// `since` (where a first capture starts, a `journalctl --since` expression;
-    /// the whole journal otherwise), `until` (the final journal timestamp of
-    /// a finite capture) and `follow` (must be false with `until`).
-    pub FORMAT = "journald" {
-    specs: [SPEC],
-    parser: |b| {
-        CaptureSettings::of(&b.settings)?;
-        Stateless(JournaldParser)
-    },
+/// `stage --parser journald SPOOL`: the journal, captured into SPOOL. Options:
+/// `directory` (archived journal files to read instead of the live journal),
+/// `since` (where a first capture starts, a `journalctl --since` expression;
+/// the whole journal otherwise), `until` (the final journal timestamp of
+/// a finite capture) and `follow` (must be false with `until`).
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
         captured_by: CapturedBy::System,
         locations: &[Location::new("spool", "journald")],
         capabilities: &["journalctl"],
         streams: &[CaptureStream {
             spool: "journald",
-            options: &[CaptureOption { name: "follow", value: CaptureValue::Boolean(true) }],
+            options: &[CaptureOption {
+                name: "follow",
+                value: CaptureValue::Boolean(true),
+            }],
             capabilities: &[],
         }],
         ..DiscoverySpec::DEFAULT
     },
-    plan: |input, settings| {
+    plan: Some(|input, settings, _| {
         CaptureSettings::of(settings)?;
         Ok(sinex_source_core::binding::single(&SPEC, input, settings))
-    },
-    reader: |b| {
+    }),
+    reader: Some(|_, b| {
         let settings = CaptureSettings::of(&b.settings)?;
         Ok(sinex_source_core::binding::polled(driver(
             b.input.clone(),
             b.settings.host.clone(),
             settings.directory.as_deref(),
         )))
-    },
-    capture: |b, _context, stop| {
+    }),
+    capture: Some(|b, _context, stop| {
         capture(&b.input, CaptureSettings::of(&b.settings)?, stop).map_err(|e| e.to_string())
-    },
+    }),
     catches_up: true,
-} }
+    ..crate::sources::declare(
+        "journald",
+        || vec![&SPEC],
+        |b| {
+            Ok(SPEC.boxed({
+                CaptureSettings::of(&b.settings)?;
+                Stateless(JournaldParser)
+            }))
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

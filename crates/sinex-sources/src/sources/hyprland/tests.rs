@@ -148,7 +148,10 @@ fn spooled_capture_drains_to_typed_events() {
         Duration::ZERO,
     )
     .unwrap();
-    let acquired = driver(spool, "h".into()).poll(NOW, &Value::Null).unwrap();
+    let acquired = STREAM
+        .open(spool, "h".into())
+        .poll(NOW, &Value::Null)
+        .unwrap();
     let m = acquired.material.unwrap();
     let chunks = DeclaredSource {
         spec: SPEC,

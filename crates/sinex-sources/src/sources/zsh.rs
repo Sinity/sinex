@@ -10,6 +10,7 @@
 use crate::sources::shell_history::Seen;
 use sinex_model::Class;
 use sinex_model::{Timestamp, event_types::CommandImported};
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
@@ -127,10 +128,7 @@ pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
 }
 
 pub fn source(host: String) -> DeclaredSource<ZshParser> {
-    DeclaredSource {
-        spec: SPEC,
-        parser: ZshParser { host },
-    }
+    SPEC.with_parser(ZshParser { host })
 }
 
 /// Whether `line` is an extended zsh history record's header line
@@ -150,16 +148,20 @@ pub fn extended_line(line: &[u8]) -> bool {
     colon < semicolon && digits(&header[..colon]) && digits(&header[colon + 1..semicolon])
 }
 
-super::input_format! {
-    /// `stage --parser zsh PATH`: a zsh history file.
-    pub FORMAT = "zsh" {
-    specs: [SPEC],
-    source: |b| Ok(Box::new(source(b.settings.host.clone()))),
+/// `stage --parser zsh PATH`: a zsh history file.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("environment", "ZSH_HISTFILE")]),
-    accepts: [sinex_source_core::stage::Structure::FirstLine(extended_line)],
-    plan: single,
-    reader: |b| Ok(SPEC.framer.append_reader(b)),
-} }
+    accepts: &[sinex_source_core::stage::Structure::FirstLine(
+        extended_line,
+    )],
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(SPEC.framer.append_reader(b))),
+    ..crate::sources::declare(
+        "zsh",
+        || vec![&SPEC],
+        |b| Ok(Box::new(source(b.settings.host.clone()))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

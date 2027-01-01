@@ -25,10 +25,11 @@ use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::communication::{MailAttachment, MailMessage};
 use sinex_model::json::JsonExt;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
 use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
 use std::path::PathBuf;
@@ -340,14 +341,8 @@ impl StatelessParser for MaildirParser {
     }
 }
 
-pub fn mbox_driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: |m| m.ends_with(".mbox"),
-        framing: Framing::Mbox,
-        part_bytes: PART_BYTES,
-    }
+pub(super) fn is_mbox(member: &str) -> bool {
+    member.ends_with(".mbox")
 }
 
 pub fn maildir_driver(root: PathBuf, host: String) -> DirSnapshot {
@@ -366,27 +361,33 @@ pub fn maildir_driver(root: PathBuf, host: String) -> DirSnapshot {
     }
 }
 
-input_format! {
-    /// `stage --parser mbox PATH`: each mbox file in PATH.
-    pub MBOX_FORMAT = "mbox" {
-    specs: [MBOX],
-    parser: |b| Stateless(MailParser {
-        account:b.settings.option("account").map(str::to_owned),
-    }),
+/// `stage --parser mbox PATH`: each mbox file in PATH.
+pub const MBOX_FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "mbox")]),
-    plan: per_file,
-    reader: shared(mbox_driver),
-} }
+    plan: Some(|i, s, walk| walk.per_file(&MBOX, i, s, false, sinex_source_core::binding::any)),
+    reader: Some(|_, b| MBOX.framer.archive_reader(b, is_mbox)),
+    ..crate::sources::declare(
+        "mbox",
+        || vec![&MBOX],
+        |b| {
+            Ok(MBOX.boxed(Stateless(MailParser {
+                account: b.settings.option("account").map(str::to_owned),
+            })))
+        },
+    )
+};
 
-input_format! {
-    /// `stage --parser maildir PATH`: the Maildir at PATH, walked as one directory.
-    pub MAILDIR_FORMAT = "maildir" {
-    specs: [MAILDIR],
-    parser: |_b| Stateless(MaildirParser),
+/// `stage --parser maildir PATH`: the Maildir at PATH, walked as one directory.
+pub const MAILDIR_FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "maildir")]),
-    plan: single,
-    reader: walked(maildir_driver),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&MAILDIR, i, s))),
+    reader: Some(|_, b| Ok(sinex_source_core::binding::walked(b.driver(maildir_driver)))),
+    ..crate::sources::declare(
+        "maildir",
+        || vec![&MAILDIR],
+        |_b| Ok(MAILDIR.boxed(Stateless(MaildirParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

@@ -15,6 +15,7 @@ use sinex_model::event_types::session::PageFetched;
 use sinex_model::{
     Class, InputRef, MaterialId, ObservationFacts, RevisionChange, Timestamp, json::JsonExt,
 };
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::DiscoverySpec;
 use sinex_source_core::drivers::{Acquired, DriverError, NewMaterial};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -525,15 +526,15 @@ impl StatelessParser for PageParser {
     }
 }
 
-input_format! {
-    /// Crawl materials are replayed with the parser; URLs reach the command's reader in memory.
-    pub FORMAT = "page-crawl" {
-    specs: [SPEC],
-    parser: |_b| Stateless(PageParser),
+/// Crawl materials are replayed with the parser; URLs reach the command's reader in memory.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[]),
-    plan: none,
-    reader: none,
-} }
+    ..crate::sources::declare(
+        "page-crawl",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(PageParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

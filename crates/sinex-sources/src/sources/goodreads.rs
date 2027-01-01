@@ -6,6 +6,7 @@
 use crate::sources::fields;
 use sinex_model::Class;
 use sinex_model::event_types::media::BookStatus;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -111,13 +112,10 @@ fn unwrap_formula(cell: &str) -> String {
         .to_owned()
 }
 
-super::input_format! {
-    /// `stage --parser goodreads PATH`: each Goodreads export in PATH.
-    pub FORMAT = "goodreads" {
-    specs: [SPEC],
-    parser: |b| GoodreadsParser { zone: b.settings.zone()? },
+/// `stage --parser goodreads PATH`: each Goodreads export in PATH.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "goodreads")]),
-    plan: |input, settings, walk| {
+    plan: Some(|input, settings, walk| {
         walk.per_file(
             &SPEC,
             input,
@@ -125,9 +123,18 @@ super::input_format! {
             false,
             sinex_source_core::binding::any,
         )
-    },
-    reader: |b| SPEC.framer.archive_reader(b, |m| m.ends_with(".csv")),
-} }
+    }),
+    reader: Some(|_, b| SPEC.framer.archive_reader(b, |m| m.ends_with(".csv"))),
+    ..crate::sources::declare(
+        "goodreads",
+        || vec![&SPEC],
+        |b| {
+            Ok(SPEC.boxed(GoodreadsParser {
+                zone: b.settings.zone()?,
+            }))
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

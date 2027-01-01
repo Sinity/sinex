@@ -11,6 +11,7 @@ use sinex_model::event_types::gmail::{
     HistoryGap, MailChanged, MessageChange, MessageReference, ProviderMessage, ProviderMissing,
 };
 use sinex_model::{Class, Timestamp, json::JsonExt};
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::api_cursor::ApiCursor;
 use sinex_source_core::drivers::held::HeldMaterial;
@@ -240,10 +241,7 @@ fn parse_record(record: &Map<String, Value>) -> Result<Vec<GmailRecord>, RecordE
 }
 
 pub fn source() -> DeclaredSource<Stateless<GmailParser>> {
-    DeclaredSource {
-        spec: SPEC,
-        parser: Stateless(GmailParser),
-    }
+    SPEC.with_parser(Stateless(GmailParser))
 }
 
 pub struct GmailReader<T> {
@@ -314,40 +312,36 @@ impl<T: api::Transport + 'static> Reader for GmailReader<T> {
     }
 }
 
-input_format! { pub FORMAT = "gmail" {
-    specs: [SPEC],
-    parser: |_b| Stateless(GmailParser),
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
         locations: &[Location::new("input", "gmail")],
         credentials: &["client_id_file", "client_secret_file", "refresh_token_file"],
         ..DiscoverySpec::DEFAULT
     },
-    discover: discover,
-    plan: |input, settings| {
+    discover,
+    plan: Some(|input, settings, _| {
         settings.inputs.require_local()?;
         let config = Config::load(input)?;
         let mut settings = settings.clone();
         settings.options = json!({"account": config.account, "include_spam_trash": true});
         Ok(binding::single(&SPEC, input, &settings))
-    },
-    reader: |binding, clock| {
+    }),
+    reader: Some(|clock, binding| {
         binding.settings.inputs.require_local()?;
         let config = Config::load(&binding.input)?;
         if binding.settings.option("account") != Some(&config.account) {
             return Err("Gmail account configuration changed; plan the binding again".into());
         }
-        let tokens = oauth::TokenProvider::new(
-            config.credentials,
-            oauth::GoogleExchange::default(),
-            clock,
-        );
+        let tokens =
+            oauth::TokenProvider::new(config.credentials, oauth::GoogleExchange::default(), clock);
         Ok(binding::polled(GmailReader::new(
             api::Http::new(tokens, &config.account),
             config.account,
             binding.settings.host.clone(),
         )))
-    },
-} }
+    }),
+    ..crate::sources::declare("gmail", || vec![&SPEC], |_b| Ok(Box::new(source())))
+};
 
 fn discover(
     format: &sinex_source_core::InputFormat,

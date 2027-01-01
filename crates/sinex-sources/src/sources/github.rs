@@ -26,6 +26,7 @@ use sinex_model::event_types::code::{
     GithubCheck, GithubIssue, GithubPullRequest, GithubRecord, GithubReview, GithubWorkflowRun,
 };
 use sinex_model::{InputRef, Timestamp, json::JsonExt};
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::DriverError;
 use sinex_source_core::drivers::api_cursor::{Api, ApiCursor, Page};
@@ -1177,24 +1178,26 @@ fn reader(binding: &sinex_source_core::binding::Binding) -> Result<ApiCursor<Git
     Ok(ApiCursor { api: github })
 }
 
-input_format! {
-    /// `stage --parser github PATH`: the GitHub repository of the local repository at
-    /// PATH.
-    pub FORMAT = "github" {
-    specs: [SPEC],
-    parser: |_b| Stateless(GithubParser),
+/// `stage --parser github PATH`: the GitHub repository of the local repository at
+/// PATH.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
         locations: &[Location::new("projects", "")],
         credentials: &["token_file"],
         ..DiscoverySpec::DEFAULT
     },
-    discover: discover,
-    plan: |input, settings| {
+    discover,
+    plan: Some(|input, settings, _| {
         settings.inputs.require_local()?;
-        Ok(sinex_source_core::binding::single(&SPEC,input,settings))
-    },
-    reader: |b| Ok(binding::polled(reader(b)?)),
-} }
+        Ok(sinex_source_core::binding::single(&SPEC, input, settings))
+    }),
+    reader: Some(|_, b| Ok(binding::polled(reader(b)?))),
+    ..crate::sources::declare(
+        "github",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(GithubParser))),
+    )
+};
 
 fn discover(
     format: &sinex_source_core::InputFormat,

@@ -4,6 +4,7 @@ use sinex_model::{Class, event_types::analysis::AnalysisRequest, json::JsonExt};
 use sinex_source_core::{RecordContext, RecordError, RecordResult, SourceSpec};
 
 use super::Request;
+use sinex_source_core::InputFormat;
 
 pub const REQUEST: Request<AnalysisRequest> = Request {
     decode,
@@ -36,7 +37,11 @@ impl super::Authored for AnalysisRequest {
     const PATH: &'static str = "analysis";
 }
 
-input_format! { pub FORMAT = "analysis" { request: REQUEST } }
+pub const FORMAT: InputFormat = crate::sources::declare(
+    "analysis",
+    || vec![&REQUEST.spec],
+    |_| Ok(Box::new(REQUEST.source())),
+);
 
 #[cfg(test)]
 mod tests;

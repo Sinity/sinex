@@ -11,6 +11,7 @@ use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::account::TaskRevised;
 use sinex_model::json::JsonExt;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -104,19 +105,21 @@ impl StatelessParser for TaskwarriorParser {
     }
 }
 
-input_format! {
-    /// `stage --parser taskwarrior PATH`: each `task export` file in PATH.
-    pub FORMAT = "taskwarrior" {
-    specs: [SPEC],
-    parser: |_b| Stateless(TaskwarriorParser),
+/// `stage --parser taskwarrior PATH`: each `task export` file in PATH.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "taskwarrior")]),
-    plan: |input, settings, walk| {
+    plan: Some(|input, settings, walk| {
         walk.per_file(&SPEC, input, settings, false, |path| {
             path.extension().is_some_and(|e| e == "json")
         })
-    },
-    reader: |b| SPEC.framer.archive_reader(b, |m| m.ends_with(".json")),
-} }
+    }),
+    reader: Some(|_, b| SPEC.framer.archive_reader(b, |m| m.ends_with(".json"))),
+    ..crate::sources::declare(
+        "taskwarrior",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(TaskwarriorParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

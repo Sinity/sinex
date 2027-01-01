@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, value::RawValue};
 use sinex_model::event_types::imported_text::TranscriptCue;
 use sinex_model::{Class, Timestamp};
-use sinex_source_core::binding::{Binding, Settings};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::InputFormat;
+use sinex_source_core::binding::Settings;
+use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordContext, RecordError, RecordResult};
 
@@ -382,59 +383,90 @@ fn cue_time(text: &str, srt: bool) -> Result<u64, RecordError> {
     Ok(total)
 }
 
-pub fn archive(binding: &Binding, framing: Framing) -> sinex_source_core::binding::Reading {
-    sinex_source_core::binding::shared(ExportArchive {
-        path: binding.input.clone(),
-        host: binding.settings.host.clone(),
-        select: |_| true,
-        framing,
-        part_bytes: PART_BYTES,
-    })
-}
-input_format! { pub JSON_FORMAT = "transcript-json" {
-    specs: [JSON],
-    parser: |b| TranscriptParser { format: Format::Json, input: b.input.display().to_string() },
+pub const JSON_FORMAT: InputFormat = InputFormat {
     discovery: discovery::spec(true),
     discover: discovery::discover,
-    plan: |input, settings, walk| discovery::plan(&JSON, input, settings, walk),
-    reader: |b| Ok(archive(b, JSON_FRAMING)),
-} }
+    plan: Some(|input, settings, walk| discovery::plan(&JSON, input, settings, walk)),
+    reader: Some(|_, b| JSON.framer.archive_reader(b, |_| true)),
+    ..crate::sources::declare(
+        "transcript-json",
+        || vec![&JSON],
+        |b| {
+            Ok(JSON.boxed(TranscriptParser {
+                format: Format::Json,
+                input: b.input.display().to_string(),
+            }))
+        },
+    )
+};
 
-input_format! { pub WHISPER_FORMAT = "whisper-json" {
-    specs: [WHISPER],
-    parser: |b| TranscriptParser { format: Format::Whisper, input: b.input.display().to_string() },
+pub const WHISPER_FORMAT: InputFormat = InputFormat {
     discovery: discovery::spec(true),
     discover: discovery::discover,
-    plan: |input, settings, walk| discovery::plan(&WHISPER, input, settings, walk),
-    reader: |b| Ok(archive(b, WHISPER_FRAMING)),
-} }
+    plan: Some(|input, settings, walk| discovery::plan(&WHISPER, input, settings, walk)),
+    reader: Some(|_, b| WHISPER.framer.archive_reader(b, |_| true)),
+    ..crate::sources::declare(
+        "whisper-json",
+        || vec![&WHISPER],
+        |b| {
+            Ok(WHISPER.boxed(TranscriptParser {
+                format: Format::Whisper,
+                input: b.input.display().to_string(),
+            }))
+        },
+    )
+};
 
-input_format! { pub TEXT_FORMAT = "transcript-text" {
-    specs: [TEXT],
-    parser: |b| TranscriptParser { format: Format::Text, input: b.input.display().to_string() },
+pub const TEXT_FORMAT: InputFormat = InputFormat {
     discovery: discovery::spec(true),
     discover: discovery::discover,
-    plan: |input, settings, walk| discovery::plan(&TEXT, input, settings, walk),
-    reader: |b| Ok(archive(b, Framing::Lines)),
-} }
+    plan: Some(|input, settings, walk| discovery::plan(&TEXT, input, settings, walk)),
+    reader: Some(|_, b| TEXT.framer.archive_reader(b, |_| true)),
+    ..crate::sources::declare(
+        "transcript-text",
+        || vec![&TEXT],
+        |b| {
+            Ok(TEXT.boxed(TranscriptParser {
+                format: Format::Text,
+                input: b.input.display().to_string(),
+            }))
+        },
+    )
+};
 
-input_format! { pub WEBVTT_FORMAT = "webvtt" {
-    specs: [WEBVTT],
-    parser: |b| TranscriptParser { format: Format::WebVtt, input: b.input.display().to_string() },
+pub const WEBVTT_FORMAT: InputFormat = InputFormat {
     discovery: discovery::spec(true),
     discover: discovery::discover,
-    plan: |input, settings, walk| discovery::plan(&WEBVTT, input, settings, walk),
-    reader: |b| Ok(archive(b, CUE_FRAMING)),
-} }
+    plan: Some(|input, settings, walk| discovery::plan(&WEBVTT, input, settings, walk)),
+    reader: Some(|_, b| WEBVTT.framer.archive_reader(b, |_| true)),
+    ..crate::sources::declare(
+        "webvtt",
+        || vec![&WEBVTT],
+        |b| {
+            Ok(WEBVTT.boxed(TranscriptParser {
+                format: Format::WebVtt,
+                input: b.input.display().to_string(),
+            }))
+        },
+    )
+};
 
-input_format! { pub SRT_FORMAT = "srt" {
-    specs: [SRT],
-    parser: |b| TranscriptParser { format: Format::Srt, input: b.input.display().to_string() },
+pub const SRT_FORMAT: InputFormat = InputFormat {
     discovery: discovery::spec(true),
     discover: discovery::discover,
-    plan: |input, settings, walk| discovery::plan(&SRT, input, settings, walk),
-    reader: |b| Ok(archive(b, CUE_FRAMING)),
-} }
+    plan: Some(|input, settings, walk| discovery::plan(&SRT, input, settings, walk)),
+    reader: Some(|_, b| SRT.framer.archive_reader(b, |_| true)),
+    ..crate::sources::declare(
+        "srt",
+        || vec![&SRT],
+        |b| {
+            Ok(SRT.boxed(TranscriptParser {
+                format: Format::Srt,
+                input: b.input.display().to_string(),
+            }))
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

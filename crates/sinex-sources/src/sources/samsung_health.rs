@@ -23,14 +23,14 @@ use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::health::HealthRecord;
 use sinex_model::json::JsonExt;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::drivers::export_archive::Framing;
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::stage::Structure;
 use sinex_source_core::{
-    Framer, Parser, RecordContext, RecordError, RecordResult, Stateless, StatelessParser, binding,
+    Framer, Parser, RecordContext, RecordError, RecordResult, Stateless, StatelessParser,
 };
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "health.samsung-export",
@@ -305,51 +305,16 @@ pub fn select_attachments(member: &str) -> bool {
     member.contains("jsons/") && member.ends_with(".json")
 }
 
-pub fn attachments_driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select: select_attachments,
-        framing: Framing::Whole,
-        part_bytes: PART_BYTES,
-    }
-}
-
 pub fn select(member: &str) -> bool {
     let name = member.rsplit('/').next().unwrap_or(member);
     name.starts_with("com.samsung.") && name.ends_with(".csv") && !member.contains("/jsons/")
 }
 
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    ExportArchive {
-        path,
-        host,
-        select,
-        framing: Framing::Csv,
-        part_bytes: PART_BYTES,
-    }
-}
-
-super::input_format! {
-    /// `stage --parser samsung-health PATH`: each Samsung Health export ZIP under PATH.
-    pub FORMAT = "samsung-health" {
-    specs: [SPEC, ATTACHMENTS],
-    source: |b| {
-        if b.parser == ATTACHMENTS.parser {
-            Ok(Box::new(DeclaredSource {
-                spec: ATTACHMENTS,
-                parser: Stateless(AttachmentParser),
-            }))
-        } else {
-            Ok(Box::new(DeclaredSource {
-                spec: SPEC,
-                parser: SamsungParser,
-            }))
-        }
-    },
+/// `stage --parser samsung-health PATH`: each Samsung Health export ZIP under PATH.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "samsung-health")]),
-    accepts: [Structure::ArchiveLayout(select)],
-    plan: |input, settings, walk| {
+    accepts: &[Structure::ArchiveLayout(select)],
+    plan: Some(|input, settings, walk| {
         let zip = |p: &std::path::Path| p.extension().is_some_and(|e| e == "zip");
         let mut out = walk.per_file(&SPEC, input, settings, true, zip)?;
         out.extend(
@@ -358,19 +323,26 @@ super::input_format! {
                 .map(|b| b.named("attachments")),
         );
         Ok(out)
-    },
-    reader: |b| {
-        let read = if b.parser == ATTACHMENTS.parser {
-            attachments_driver
+    }),
+    reader: Some(|_, b| {
+        if b.parser == ATTACHMENTS.parser {
+            ATTACHMENTS.framer.archive_reader(b, select_attachments)
         } else {
-            driver
-        };
-        Ok(binding::shared(read(
-            b.input.clone(),
-            b.settings.host.clone(),
-        )))
-    },
-} }
+            SPEC.framer.archive_reader(b, select)
+        }
+    }),
+    ..crate::sources::declare(
+        "samsung-health",
+        || vec![&SPEC, &ATTACHMENTS],
+        |b| {
+            if b.parser == ATTACHMENTS.parser {
+                Ok(ATTACHMENTS.boxed(Stateless(AttachmentParser)))
+            } else {
+                Ok(SPEC.boxed(SamsungParser))
+            }
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

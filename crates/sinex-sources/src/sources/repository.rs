@@ -26,6 +26,7 @@ use sinex_model::event_types::code::{
     FileChange, GitCommit, GitFileChange, GitRecord, GitRefUpdated, RefChange,
 };
 use sinex_model::{InputRef, Timestamp, json::JsonExt};
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::DriverError;
 use sinex_source_core::drivers::api_cursor::{Api, ApiCursor, Page};
@@ -469,18 +470,20 @@ pub fn driver(path: PathBuf, host: String) -> ApiCursor<Repository> {
     }
 }
 
-input_format! {
-    /// `stage --parser repository PATH`: a local repository's commits and ref updates.
-    pub FORMAT = "repository" {
-    specs: [SPEC],
-    parser: |_b| Stateless(GitParser),
+/// `stage --parser repository PATH`: a local repository's commits and ref updates.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("projects", "")]),
-    plan: |input, settings| {
+    plan: Some(|input, settings, _| {
         settings.inputs.require_local()?;
-        Ok(sinex_source_core::binding::single(&SPEC,input,settings))
-    },
-    reader: polled(driver),
-} }
+        Ok(sinex_source_core::binding::single(&SPEC, input, settings))
+    }),
+    reader: Some(|_, b| Ok(sinex_source_core::binding::polled(b.driver(driver)))),
+    ..crate::sources::declare(
+        "repository",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(GitParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

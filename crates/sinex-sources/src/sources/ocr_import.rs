@@ -3,6 +3,7 @@ use super::transcript::{Carry, identifier, optional_number, optional_string, req
 use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::imported_text::{BoundingBox, OcrText};
+use sinex_source_core::InputFormat;
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordContext, RecordError, RecordResult};
@@ -233,32 +234,62 @@ fn tsv_unsigned(object: &mut Map<String, Value>, key: &str) -> Result<u64, Recor
         .parse()
         .record_with(|| format!("invalid TSV {key}"))
 }
-input_format! { pub JSON_FORMAT = "ocr-json" {
-    specs: [JSON],
-    parser: |b| OcrParser { format: Format::Json, input: b.input.display().to_string() },
+pub const JSON_FORMAT: InputFormat = InputFormat {
     discovery: super::transcript::discovery::spec(false),
     discover: super::transcript::discovery::discover,
-    plan: |input, settings, walk| super::transcript::discovery::plan(&JSON, input, settings, walk),
-    reader: |b| Ok(super::transcript::archive(b, Framing::Whole)),
-} }
+    plan: Some(|input, settings, walk| {
+        super::transcript::discovery::plan(&JSON, input, settings, walk)
+    }),
+    reader: Some(|_, b| JSON.framer.archive_reader(b, |_| true)),
+    ..crate::sources::declare(
+        "ocr-json",
+        || vec![&JSON],
+        |b| {
+            Ok(JSON.boxed(OcrParser {
+                format: Format::Json,
+                input: b.input.display().to_string(),
+            }))
+        },
+    )
+};
 
-input_format! { pub TSV_FORMAT = "ocr-tsv" {
-    specs: [TSV],
-    parser: |b| OcrParser { format: Format::Tsv, input: b.input.display().to_string() },
+pub const TSV_FORMAT: InputFormat = InputFormat {
     discovery: super::transcript::discovery::spec(false),
     discover: super::transcript::discovery::discover,
-    plan: |input, settings, walk| super::transcript::discovery::plan(&TSV, input, settings, walk),
-    reader: |b| Ok(super::transcript::archive(b, Framing::Lines)),
-} }
+    plan: Some(|input, settings, walk| {
+        super::transcript::discovery::plan(&TSV, input, settings, walk)
+    }),
+    reader: Some(|_, b| TSV.framer.archive_reader(b, |_| true)),
+    ..crate::sources::declare(
+        "ocr-tsv",
+        || vec![&TSV],
+        |b| {
+            Ok(TSV.boxed(OcrParser {
+                format: Format::Tsv,
+                input: b.input.display().to_string(),
+            }))
+        },
+    )
+};
 
-input_format! { pub TEXT_FORMAT = "ocr-text" {
-    specs: [TEXT],
-    parser: |b| OcrParser { format: Format::Text, input: b.input.display().to_string() },
+pub const TEXT_FORMAT: InputFormat = InputFormat {
     discovery: super::transcript::discovery::spec(false),
     discover: super::transcript::discovery::discover,
-    plan: |input, settings, walk| super::transcript::discovery::plan(&TEXT, input, settings, walk),
-    reader: |b| Ok(super::transcript::archive(b, Framing::Lines)),
-} }
+    plan: Some(|input, settings, walk| {
+        super::transcript::discovery::plan(&TEXT, input, settings, walk)
+    }),
+    reader: Some(|_, b| TEXT.framer.archive_reader(b, |_| true)),
+    ..crate::sources::declare(
+        "ocr-text",
+        || vec![&TEXT],
+        |b| {
+            Ok(TEXT.boxed(OcrParser {
+                format: Format::Text,
+                input: b.input.display().to_string(),
+            }))
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

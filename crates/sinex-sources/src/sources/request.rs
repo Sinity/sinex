@@ -44,10 +44,7 @@ impl<P: sinex_model::Payloads> StatelessParser for Request<P> {
 
 impl<P: sinex_model::Payloads> Request<P> {
     pub fn source(self) -> DeclaredSource<Stateless<Self>> {
-        DeclaredSource {
-            spec: self.spec.clone(),
-            parser: Stateless(self),
-        }
+        self.spec.clone().with_parser(Stateless(self))
     }
 }
 

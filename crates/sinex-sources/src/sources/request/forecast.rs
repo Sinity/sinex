@@ -4,6 +4,7 @@ use sinex_model::{Class, event_types::forecast::ForecastRecord};
 use sinex_source_core::{RecordContext, RecordError, RecordResult, SourceSpec};
 
 use super::Request;
+use sinex_source_core::InputFormat;
 
 pub const REQUEST: Request<ForecastRecord> = Request {
     decode,
@@ -52,7 +53,11 @@ impl super::Authored for ForecastRecord {
     const PATH: &'static str = "forecast";
 }
 
-input_format! { pub FORMAT = "forecast" { request: REQUEST } }
+pub const FORMAT: InputFormat = crate::sources::declare(
+    "forecast",
+    || vec![&REQUEST.spec],
+    |_| Ok(Box::new(REQUEST.source())),
+);
 
 #[cfg(test)]
 mod tests;

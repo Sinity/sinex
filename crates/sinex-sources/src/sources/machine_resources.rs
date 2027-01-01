@@ -3,16 +3,17 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sinex_model::Class;
 use sinex_model::event_types::telemetry::ResourceCounter;
-use sinex_model::{Class, InputRef};
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec, Location};
-use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
+use sinex_source_core::drivers::live_stream::{self, Rotation, SpoolWriter};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub const SPEC: SourceSpec = SourceSpec {
@@ -303,24 +304,17 @@ fn capture(spool: &Path, stop: &sinex_source_core::capture::CaptureStop) -> io::
     Ok(collector.count)
 }
 
-pub fn driver(spool: PathBuf, host: String) -> LiveStream {
-    LiveStream::new(
-        spool,
-        InputRef {
-            kind: "linux".into(),
-            locator: "resources".into(),
-            host,
-        },
-    )
-}
+pub const STREAM: live_stream::StreamInput = live_stream::StreamInput {
+    kind: "linux",
+    locator: "resources",
+};
 
-super::input_format! {
-    /// Linux kernel resource samples read from the capture spool.
-    pub FORMAT = "linux-resources" {
-    specs: [SPEC],
-    parser: |b| Stateless(Resources { host: b.settings.host.clone() }),
+/// Linux kernel resource samples read from the capture spool.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
-        default_exclusion: Some("Process and control group sampling requires an explicit selection"),
+        default_exclusion: Some(
+            "Process and control group sampling requires an explicit selection",
+        ),
         captured_by: CapturedBy::System,
         locations: &[Location::new("spool", "resources")],
         streams: &[CaptureStream {
@@ -330,10 +324,19 @@ super::input_format! {
         }],
         ..DiscoverySpec::DEFAULT
     },
-    plan: single,
-    reader: polled(driver),
-    capture: |b, _context, stop| capture(&b.input, stop).map_err(|e|e.to_string()),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(STREAM.reader(b))),
+    capture: Some(|b, _context, stop| capture(&b.input, stop).map_err(|e| e.to_string())),
+    ..crate::sources::declare(
+        "linux-resources",
+        || vec![&SPEC],
+        |b| {
+            Ok(SPEC.boxed(Stateless(Resources {
+                host: b.settings.host.clone(),
+            })))
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

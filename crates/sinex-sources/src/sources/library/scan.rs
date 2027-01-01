@@ -226,10 +226,7 @@ impl StatelessParser for ScanParser {
 }
 
 pub fn scan_source() -> DeclaredSource<Stateless<ScanParser>> {
-    DeclaredSource {
-        spec: SCAN,
-        parser: Stateless(ScanParser),
-    }
+    SCAN.with_parser(Stateless(ScanParser))
 }
 
 /// A library root and how to read it.

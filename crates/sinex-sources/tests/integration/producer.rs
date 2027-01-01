@@ -29,7 +29,7 @@ async fn a_spool_is_produced_once_material_first() {
     .unwrap();
     let store = Store::open(&dir.join("store")).unwrap();
     let positions = dir.join("positions");
-    let mut driver = hyprland::driver(spool, "h".into());
+    let mut driver = hyprland::STREAM.open(spool, "h".into());
     let source = hyprland::source();
     let mut producer = Producer::connect(
         nats.url(),
@@ -194,7 +194,7 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     let binding = &bindings.iter().find(|(_, b)| b.name == name).unwrap().1;
     let (position, recovered) = producer.position(&name, &positions, &store).await.unwrap();
     assert!(!recovered);
-    let mut driver = sinex_sources::sources::hyprland::driver(spool.clone(), "h".into());
+    let mut driver = sinex_sources::sources::hyprland::STREAM.open(spool.clone(), "h".into());
     let first_started = Timestamp::now().unix_ns();
     let acquired = driver
         .poll(sinex_model::Timestamp::now, &position.cursor)

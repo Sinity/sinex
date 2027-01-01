@@ -1,5 +1,5 @@
 //! Converted folders live in private managed directories owned by their readers.
-use super::{PST, pst_driver};
+use super::PST;
 use serde_json::Value;
 use sinex_model::{Class, ObservationFacts};
 use sinex_source_core::DriverError;
@@ -249,7 +249,9 @@ fn build_folder(
     };
     Ok(Folder {
         clock,
-        driver: pst_driver(mbox, binding.settings.host.clone()),
+        driver: PST
+            .framer
+            .archive_at(binding, mbox, crate::sources::mail::is_mbox)?,
         acquisition,
         binding: binding.clone(),
         converter: converter.to_owned(),

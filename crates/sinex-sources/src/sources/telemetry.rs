@@ -4,16 +4,16 @@
 //! live capture. Samples use the same event admission and replay as other sources.
 use serde::{Deserialize, Serialize};
 use sinex_model::Class;
-use sinex_model::InputRef;
+
 use sinex_model::event_types::telemetry::SinexTelemetry;
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
-use sinex_source_core::drivers::live_stream::{self, LiveStream};
+use sinex_source_core::drivers::live_stream;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "sinex.telemetry",
@@ -59,31 +59,31 @@ impl StatelessParser for TelemetryParser {
     }
 }
 
-pub fn driver(spool: PathBuf, host: String) -> LiveStream {
-    LiveStream::new(
-        spool,
-        InputRef {
-            kind: "spool".into(),
-            locator: "sinexd:telemetry".into(),
-            host,
-        },
-    )
-}
+pub const STREAM: live_stream::StreamInput = live_stream::StreamInput {
+    kind: "spool",
+    locator: "sinexd:telemetry",
+};
 
-super::input_format! {
-    /// `stage --parser sinex-telemetry SPOOL`: the samples a daemon spooled into SPOOL.
-    /// The daemon reads its own spool without configuration.
-    pub FORMAT = "sinex-telemetry" {
-    specs: [SPEC],
-    parser: |_b| Stateless(TelemetryParser),
+/// `stage --parser sinex-telemetry SPOOL`: the samples a daemon spooled into SPOOL.
+/// The daemon reads its own spool without configuration.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
         captured_by: CapturedBy::System,
-        streams: &[CaptureStream { spool: "telemetry", options: &[], capabilities: &[] }],
+        streams: &[CaptureStream {
+            spool: "telemetry",
+            options: &[],
+            capabilities: &[],
+        }],
         ..DiscoverySpec::DEFAULT
     },
-    plan: single,
-    reader: polled(driver),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(STREAM.reader(b))),
+    ..crate::sources::declare(
+        "sinex-telemetry",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(TelemetryParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

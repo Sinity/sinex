@@ -13,6 +13,7 @@
 use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::operator::{LogEntry, SteeringRow};
+use sinex_source_core::InputFormat;
 use sinex_source_core::{
     Binding, DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     Shape, Source, SourceSpec, Stateless, StatelessParser, binding,
@@ -159,21 +160,31 @@ pub fn steering(table: &'static str) -> Option<DeclaredSource<Stateless<Steering
         .iter()
         .find(|s| s.parser.strip_prefix("steering-") == Some(table))?
         .clone();
-    Some(DeclaredSource {
-        spec,
-        parser: Stateless(SteeringParser { table }),
-    })
+    Some(spec.with_parser(Stateless(SteeringParser { table })))
 }
 
-input_format! {
-    /// `stage --parser raw-log PATH`: the operator's raw log, read in the binding's
-    /// zone, recorded when it is planned.
-    pub RAW_LOG_FORMAT = "raw-log" {
-    specs: [RAW_LOG], parser: |b| Stateless(RawLogParser { zone: b.settings.zone()? }),
+/// `stage --parser raw-log PATH`: the operator's raw log, read in the binding's
+/// zone, recorded when it is planned.
+pub const RAW_LOG_FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("declared", "raw-log")]),
-    plan: |input, settings, walk| Ok(binding::single(&RAW_LOG, input, &settings.clone().with_zone(walk.local_zone.as_ref())?)),
-    reader: |b| Ok(RAW_LOG.framer.append_reader(b)),
-} }
+    plan: Some(|input, settings, walk| {
+        Ok(binding::single(
+            &RAW_LOG,
+            input,
+            &settings.clone().with_zone(walk.local_zone.as_ref())?,
+        ))
+    }),
+    reader: Some(|_, b| Ok(RAW_LOG.framer.append_reader(b))),
+    ..crate::sources::declare(
+        "raw-log",
+        || vec![&RAW_LOG],
+        |b| {
+            Ok(RAW_LOG.boxed(Stateless(RawLogParser {
+                zone: b.settings.zone()?,
+            })))
+        },
+    )
+};
 
 /// The steering table a binding reads, from its spec name.
 fn steering_table(b: &Binding) -> Result<&'static str, String> {
@@ -183,25 +194,42 @@ fn steering_table(b: &Binding) -> Result<&'static str, String> {
         .ok_or_else(|| format!("{}: not a steering table", b.parser))
 }
 
-input_format! {
-    /// `stage --parser steering PATH`: the steering store's three tables.
-    pub STEERING_FORMAT = "steering" {
-    specs: || STEERING.iter().collect(), source: |b| {
-        let table = steering_table(b)?;
-        steering(table).map(|s| Box::new(s) as Box<dyn Source>)
-            .ok_or_else(|| format!("{table}: not a steering table"))
-    },
+/// `stage --parser steering PATH`: the steering store's three tables.
+pub const STEERING_FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("declared", "steering")]),
-    plan: |input, settings| Ok(STEERING.iter().map(|spec| {
-        let table = spec.parser.strip_prefix("steering-").unwrap_or(spec.parser);
-        Binding::of(spec, input, settings.clone()).named(table)
-    }).collect()),
-    reader: |b| Ok(binding::rows(SqliteRows {
-        path: b.input.clone(), host: b.settings.host.clone(), table: steering_table(b)?,
-        from: None, required: &["id"],
-        changes: Changes::InPlace { mutable: "1 = 1", full_pass_secs: 3600 },
-    })),
-} }
+    plan: Some(|input, settings, _| {
+        Ok(STEERING
+            .iter()
+            .map(|spec| {
+                let table = spec.parser.strip_prefix("steering-").unwrap_or(spec.parser);
+                Binding::of(spec, input, settings.clone()).named(table)
+            })
+            .collect())
+    }),
+    reader: Some(|_, b| {
+        Ok(binding::rows(SqliteRows {
+            path: b.input.clone(),
+            host: b.settings.host.clone(),
+            table: steering_table(b)?,
+            from: None,
+            required: &["id"],
+            changes: Changes::InPlace {
+                mutable: "1 = 1",
+                full_pass_secs: 3600,
+            },
+        }))
+    }),
+    ..crate::sources::declare(
+        "steering",
+        || STEERING.iter().collect(),
+        |b| {
+            let table = steering_table(b)?;
+            steering(table)
+                .map(|s| Box::new(s) as Box<dyn Source>)
+                .ok_or_else(|| format!("{table}: not a steering table"))
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

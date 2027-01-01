@@ -25,6 +25,7 @@
 //! stored bytes; disappearance is recorded without deleting earlier facts.
 use serde_json::{Value, json};
 use sinex_model::Class;
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::input::InputAccess;
@@ -72,28 +73,22 @@ pub const SCAN: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Open)
 };
 
-super::input_format! {
-    /// Library roots are bindings like any other; library requests are supplied by the API.
-    pub FORMAT = "library" {
-    specs: [SCAN, REQUEST.spec],
-    source: |b| {
-        if b.source == SCAN.name {
-            Ok(Box::new(scan_source()))
-        } else {
-            Ok(Box::new(REQUEST.source()))
-        }
-    },
+/// Library roots are bindings like any other; library requests are supplied by the API.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("declared", "library")]),
-    plan: |path, settings| {
+    plan: Some(|path, settings, _| {
         let resolve = |path: &Path| {
             match &settings.inputs {
                 InputAccess::Local => std::fs::canonicalize(path),
                 InputAccess::Within(_) => settings.inputs.metadata(path).map(|_| path.to_owned()),
-            }.map_err(|e| format!("{}: {e}", path.display()))
+            }
+            .map_err(|e| format!("{}: {e}", path.display()))
         };
         let path = resolve(path)?;
         if path.to_str().is_none() {
-            return Err(format!("library selection cannot be represented as UTF-8: {path:?}"));
+            return Err(format!(
+                "library selection cannot be represented as UTF-8: {path:?}"
+            ));
         }
         let mut settings = settings.clone();
         let root = if let Some(root) = settings.option("root") {
@@ -115,16 +110,23 @@ super::input_format! {
             settings.options["only"] = json!(selection.to_str().expect("checked library path"));
         }
         Ok(binding::single(&SCAN, &root, &settings))
-    },
-    reader: |b| {
+    }),
+    reader: Some(|_, b| {
         if b.source != SCAN.name {
             return Err("library requests are supplied by the API".into());
         }
         // A malformed selection must never turn into a whole-root walk.
-        let only = b.settings.options.get("only").map(|value| {
-            value.as_str().filter(|path| member_path(Path::new(path)))
-                .ok_or("only must be a nonempty root-relative library path")
-        }).transpose()?;
+        let only = b
+            .settings
+            .options
+            .get("only")
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|path| member_path(Path::new(path)))
+                    .ok_or("only must be a nonempty root-relative library path")
+            })
+            .transpose()?;
         Ok(binding::polled(LibraryReader::new(LibraryScan {
             root: b.input.clone(),
             host: b.settings.host.clone(),
@@ -135,8 +137,19 @@ super::input_format! {
             ollama_blobs_metadata: metadata_paths(&b.settings.options, "ollama_blobs_metadata")?,
             metadata_only_roots: metadata_paths(&b.settings.options, "metadata_only_roots")?,
         })))
-    },
-} }
+    }),
+    ..crate::sources::declare(
+        "library",
+        || vec![&SCAN, &REQUEST.spec],
+        |b| {
+            if b.source == SCAN.name {
+                Ok(Box::new(scan_source()))
+            } else {
+                Ok(Box::new(REQUEST.source()))
+            }
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

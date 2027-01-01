@@ -21,11 +21,12 @@ use sinex_model::event_types::records::{
     BackupChecked, BackupDrilled, ConfigDriftChecked, ExperimentRun, ExperimentStarted,
     GenerationActivated, SandboxAuditFinding, TaskStoreDrilled, UsageAssessed, UsageCensusTaken,
 };
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Binding, Settings, Stateless, StatelessParser};
 use std::path::{Path, PathBuf};
 
@@ -433,10 +434,7 @@ fn lines_source<P: Payloads>(
     spec: &SourceSpec,
     read: fn(FieldReader) -> Result<Vec<P>, RecordError>,
 ) -> Box<dyn sinex_source_core::Source> {
-    Box::new(DeclaredSource {
-        spec: spec.clone(),
-        parser: Stateless(JsonLines { read }),
-    })
+    spec.clone().boxed(Stateless(JsonLines { read }))
 }
 
 /// The parser of the source declared by `spec`.
@@ -449,10 +447,7 @@ pub fn source(spec: &SourceSpec) -> Result<Box<dyn sinex_source_core::Source>, S
         p if p == SANDBOX_AUDIT.parser => lines_source(spec, sandbox_finding),
         p if p == USAGE_CENSUS.parser => lines_source(spec, census),
         p if p == CONFIG_DRIFT.parser => lines_source(spec, config_drift),
-        p if p == EXPERIMENTS.parser => Box::new(DeclaredSource {
-            spec: spec.clone(),
-            parser: Stateless(ExperimentParser),
-        }),
+        p if p == EXPERIMENTS.parser => spec.clone().boxed(Stateless(ExperimentParser)),
         other => return Err(format!("{other}: not a machine record")),
     })
 }
@@ -503,18 +498,15 @@ pub fn experiment_driver(root: PathBuf, host: String) -> DirSnapshot {
     }
 }
 
-super::input_format! {
-    /// `stage --parser machine-records PATH`: the machine root's record files and
-    /// experiment runs, one binding each.
-    pub FORMAT = "machine-records" {
-    specs: || FILES.iter().map(|(spec, _)| *spec).collect(),
-    source: |b| source(spec_of(&b.parser)?),
+/// `stage --parser machine-records PATH`: the machine root's record files and
+/// experiment runs, one binding each.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[
         Location::new("declared", "machine"),
         Location::new("input", "machine-records"),
     ]),
-    plan: |input, settings| plan(input, settings),
-    reader: |b| {
+    plan: Some(|input, settings, _| plan(input, settings)),
+    reader: Some(|_, b| {
         let spec = spec_of(&b.parser)?;
         Ok(if spec.parser == EXPERIMENTS.parser {
             sinex_source_core::binding::walked(experiment_driver(
@@ -524,8 +516,13 @@ super::input_format! {
         } else {
             spec.framer.append_reader(b)
         })
-    },
-} }
+    }),
+    ..crate::sources::declare(
+        "machine-records",
+        || FILES.iter().map(|(spec, _)| *spec).collect(),
+        |b| source(spec_of(&b.parser)?),
+    )
+};
 
 #[cfg(test)]
 mod tests;

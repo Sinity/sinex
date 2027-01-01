@@ -1,104 +1,26 @@
 //! Every source, one module per family, registered in one list.
-macro_rules! input_format {
-    ($vis:vis $name:ident = $format:literal { request: $request:expr }) => {
-        input_format! { $vis $name = $format {
-            specs: [$request.spec], source: |_| Ok(Box::new($request.source())),
-            discovery: ::sinex_source_core::discovery::DiscoverySpec::DEFAULT,
-            plan: none, reader: none,
-        } }
-    };
-    ($(#[$attr:meta])* $vis:vis $name:ident = $format:literal {
-        specs: [$first:expr $(, $spec:expr)* $(,)?], parser: |$b:ident| $parser:expr,
-        $($fields:tt)*
-    }) => {
-        input_format!(@fields [$($attr),*] $vis $name = $format;
-            (|| vec![&$first $(, &$spec)*]);
-            (|$b| Ok(Box::new(::sinex_source_core::DeclaredSource { spec: $first, parser: $parser })));
-            $($fields)*
-        );
-    };
-    ($(#[$attr:meta])* $vis:vis $name:ident = $format:literal {
-        specs: [$($spec:expr),+ $(,)?], source: $source:expr,
-        $($fields:tt)*
-    }) => {
-        input_format!(@fields [$($attr),*] $vis $name = $format;
-            (|| vec![$(&$spec),+]); ($source); $($fields)*
-        );
-    };
-    ($(#[$attr:meta])* $vis:vis $name:ident = $format:literal {
-        specs: $specs:expr, source: $source:expr,
-        $($fields:tt)*
-    }) => {
-        input_format!(@fields [$($attr),*] $vis $name = $format; ($specs); ($source); $($fields)*);
-    };
-    (@fields [$($attr:meta),*] $vis:vis $name:ident = $format:literal; ($specs:expr); ($source:expr);
-        discovery: $discovery:expr,
-        $(accepts: [$($accept:expr),* $(,)?],)?
-        $(discover: $discover:expr,)?
-        plan: $plan:ident, $($reader:tt)*
-    ) => {
-        input_format!(@reading [$($attr),*] $vis $name = $format; ($specs); ($source);
-            $discovery; [$($($accept),*)?]; [$($discover)?];
-            input_format!(@plan ($specs) $plan); $($reader)*
-        );
-    };
-    (@fields [$($attr:meta),*] $vis:vis $name:ident = $format:literal; ($specs:expr); ($source:expr);
-        discovery: $discovery:expr,
-        $(accepts: [$($accept:expr),* $(,)?],)?
-        $(discover: $discover:expr,)?
-        plan: |$i:ident, $s:ident $(, $walk:ident)?| $body:expr, $($reader:tt)*
-    ) => {
-        input_format!(@reading [$($attr),*] $vis $name = $format; ($specs); ($source);
-            $discovery; [$($($accept),*)?]; [$($discover)?];
-            Some(|$i, $s, _walk| { $(let $walk = _walk;)? $body }); $($reader)*
-        );
-    };
-    (@reading [$($attr:meta),*] $vis:vis $name:ident = $format:literal; ($specs:expr); ($source:expr);
-        $discovery:expr; [$($accept:expr),*]; [$($discover:expr)?]; $plan:expr;
-        reader: $kind:ident $(($driver:path))?, $(capture: $capture:expr,)? $(catches_up: $catches_up:expr,)?
-    ) => {
-        input_format!(@build [$($attr),*] $vis $name = $format; ($specs); ($source);
-            $discovery; [$($accept),*]; [$($discover)?]; $plan;
-            input_format!(@reader $kind $(($driver))?); [$($capture)?]; [$($catches_up)?]
-        );
-    };
-    (@reading [$($attr:meta),*] $vis:vis $name:ident = $format:literal; ($specs:expr); ($source:expr);
-        $discovery:expr; [$($accept:expr),*]; [$($discover:expr)?]; $plan:expr;
-        reader: |$b:ident $(, $clock:ident)?| $body:expr, $(capture: $capture:expr,)? $(catches_up: $catches_up:expr,)?
-    ) => {
-        input_format!(@build [$($attr),*] $vis $name = $format; ($specs); ($source);
-            $discovery; [$($accept),*]; [$($discover)?]; $plan;
-            Some(|_clock, $b| { $(let $clock = _clock;)? $body }); [$($capture)?]; [$($catches_up)?]
-        );
-    };
-    (@build [$($attr:meta),*] $vis:vis $name:ident = $format:literal; ($specs:expr); ($source:expr);
-        $discovery:expr; [$($accept:expr),*]; [$($discover:expr)?]; $plan:expr;
-        $reader:expr; [$($capture:expr)?]; [$($catches_up:expr)?]
-    ) => {
-        $(#[$attr])*
-        $vis const $name: ::sinex_source_core::InputFormat = ::sinex_source_core::InputFormat {
-            name: $format, specs: $specs, source: $source, discovery: $discovery,
-            accepts: &[$($accept),*],
-            discover: input_format!(@discover $($discover)?),
-            plan: $plan,
-            reader: $reader, capture: input_format!(@capture $($capture)?),
-            catches_up: input_format!(@catches_up $($catches_up)?),
-        };
-    };
-    (@discover) => { $crate::discovery::discover_format };
-    (@discover $discover:expr) => { $discover };
-    (@catches_up) => { false };
-    (@catches_up $catches_up:expr) => { $catches_up };
-    (@capture) => { None };
-    (@capture $capture:expr) => { Some($capture) };
-    (@reader none) => { None };
-    (@reader $kind:ident($driver:path)) => { Some(|_, b| Ok(::sinex_source_core::binding::$kind($driver(b.input.clone(), b.settings.host.clone())))) };
-    (@plan ($specs:expr) single) => { Some(|i, s, _| Ok(::sinex_source_core::binding::single(($specs)()[0], i, s))) };
-    (@plan ($specs:expr) per_file) => { Some(|i, s, walk| walk.per_file(($specs)()[0], i, s, false, ::sinex_source_core::binding::any)) };
-    (@plan ($specs:expr) none) => { None };
-    (@plan ($specs:expr) $plan:expr) => { Some($plan) };
+
+/// Required identity and replay parser for every registration. Ordinary
+/// declarations opt into discovery, planning, reading and capture below.
+/// Request-only formats need no filesystem or capture operations.
+const fn declare(
+    name: &'static str,
+    specs: fn() -> Vec<&'static SourceSpec>,
+    source: sinex_source_core::binding::SourceFor,
+) -> InputFormat {
+    InputFormat {
+        name,
+        specs,
+        source,
+        discovery: sinex_source_core::discovery::DiscoverySpec::DEFAULT,
+        accepts: &[],
+        discover: crate::discovery::discover_format,
+        plan: None,
+        reader: None,
+        capture: None,
+        catches_up: false,
+    }
 }
-pub(crate) use input_format;
 
 #[cfg(feature = "full")]
 pub mod activitywatch;

@@ -15,9 +15,10 @@
 //! included, defaults to false and is stored in binding settings for replay.
 use serde_json::{Map, Value};
 use sinex_model::{Class, Timestamp, json::JsonExt};
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::input::InputAccess;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError, RecordResult, binding};
 use std::path::{Path, PathBuf};
 
@@ -433,25 +434,16 @@ fn lake_source_of(b: &sinex_source_core::binding::Binding) -> Result<&'static La
         .ok_or_else(|| format!("{}: not a lake source", b.parser))
 }
 
-input_format! {
-    /// `stage --parser sinnix-lake ROOT`: every lane's day files under the lake root;
-    /// each lane's directories are its configuration.
-    pub FORMAT = "sinnix-lake" {
-    specs: || LAKE_SOURCES.iter().map(|l| &l.spec).collect(),
-    source: |b| {
-        let lake_source = lake_source_of(b)?;
-        Ok(Box::new(DeclaredSource {
-            spec: lake_source.spec.clone(),
-            parser: EnvelopeParser {
-                lake_source,
-                material_only: material_only(&b.settings)?,
-            },
-        }))
-    },
+/// `stage --parser sinnix-lake ROOT`: every lane's day files under the lake root;
+/// each lane's directories are its configuration.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("declared", "realm")]),
-    plan: |input, settings| {
+    plan: Some(|input, settings, _| {
         material_only(settings)?;
-        settings.inputs.entries(input).map_err(|error| format!("{}: {error}", input.display()))?;
+        settings
+            .inputs
+            .entries(input)
+            .map_err(|error| format!("{}: {error}", input.display()))?;
         let mut bindings = Vec::new();
         for source in LAKE_SOURCES {
             bindings.extend(
@@ -461,9 +453,20 @@ input_format! {
             );
         }
         Ok(bindings)
-    },
-    reader: |b| Ok(lake_source_of(b)?.spec.framer.append_reader(b)),
-} }
+    }),
+    reader: Some(|_, b| Ok(lake_source_of(b)?.spec.framer.append_reader(b))),
+    ..crate::sources::declare(
+        "sinnix-lake",
+        || LAKE_SOURCES.iter().map(|l| &l.spec).collect(),
+        |b| {
+            let lake_source = lake_source_of(b)?;
+            Ok(lake_source.spec.clone().boxed(EnvelopeParser {
+                lake_source,
+                material_only: material_only(&b.settings)?,
+            }))
+        },
+    )
+};
 
 mod lanes;
 

@@ -12,17 +12,18 @@
 //! `N: <node>` and `E: KEY=value` lines.
 use serde_json::{Map, Value};
 use sinex_model::Class;
+use sinex_model::Timestamp;
 use sinex_model::event_types::system::DeviceChanged;
 use sinex_model::json::JsonExt;
-use sinex_model::{InputRef, Timestamp};
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec, Location};
-use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
+use sinex_source_core::drivers::live_stream::{self, Rotation, SpoolWriter};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -119,16 +120,10 @@ impl StatelessParser for UdevParser {
     }
 }
 
-pub fn driver(spool: PathBuf, host: String) -> LiveStream {
-    LiveStream::new(
-        spool,
-        InputRef {
-            kind: "netlink".into(),
-            locator: "udev".into(),
-            host,
-        },
-    )
-}
+pub const STREAM: live_stream::StreamInput = live_stream::StreamInput {
+    kind: "netlink",
+    locator: "udev",
+};
 
 /// Copy `reader`'s blocks into the spool, one record each, syncing at least
 /// every `sync_every`. A last block without its empty line is complete when
@@ -199,22 +194,28 @@ pub fn capture(
     Ok(count)
 }
 
-super::input_format! {
-    /// `stage --parser udev SPOOL`: device events from udev, captured into SPOOL.
-    pub FORMAT = "udev" {
-    specs: [SPEC],
-    parser: |_b| Stateless(UdevParser),
+/// `stage --parser udev SPOOL`: device events from udev, captured into SPOOL.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
         captured_by: CapturedBy::System,
         locations: &[Location::new("spool", "udev")],
         capabilities: &["udevadm"],
-        streams: &[CaptureStream { spool: "udev", options: &[], capabilities: &[] }],
+        streams: &[CaptureStream {
+            spool: "udev",
+            options: &[],
+            capabilities: &[],
+        }],
         ..DiscoverySpec::DEFAULT
     },
-    plan: single,
-    reader: polled(driver),
-    capture: |b, _context, stop| capture(&b.input, stop).map_err(|e| e.to_string()),
-} }
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(STREAM.reader(b))),
+    capture: Some(|b, _context, stop| capture(&b.input, stop).map_err(|e| e.to_string())),
+    ..crate::sources::declare(
+        "udev",
+        || vec![&SPEC],
+        |_b| Ok(SPEC.boxed(Stateless(UdevParser))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

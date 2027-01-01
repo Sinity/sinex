@@ -91,7 +91,7 @@ fn capture_sees_changes_including_in_new_directories() {
     let capture_stop = stop.clone();
     let capture_spool = spool.clone();
     let capture = std::thread::spawn(move || capture_until(&roots, &capture_spool, &capture_stop));
-    let mut reader = driver(spool.clone(), "fixture".into());
+    let mut reader = STREAM.open(spool.clone(), "fixture".into());
     let mut seen = Vec::new();
     let names = |seen: &[Value]| -> Vec<String> {
         seen.iter()
@@ -185,7 +185,8 @@ fn capture_ignores_only_confirmed_sqlite_shared_memory_updates() {
     }
     writer.sync().unwrap();
 
-    let material = driver(spool, "host".into())
+    let material = STREAM
+        .open(spool, "host".into())
         .poll(NOW, &Value::Null)
         .unwrap()
         .material
@@ -239,7 +240,8 @@ fn inotify_overflow_records_unknown_gap_and_rescans_each_root() {
     writer.sync().unwrap();
     assert_eq!(count, 1);
     assert_eq!(rescanned, roots.roots);
-    let material = driver(spool, "host".into())
+    let material = STREAM
+        .open(spool, "host".into())
         .poll(NOW, &Value::Null)
         .unwrap()
         .material
@@ -263,7 +265,7 @@ fn inotify_overflow_records_unknown_gap_and_rescans_each_root() {
     assert_eq!(gap.reason, "inotify_overflow");
 }
 
-fn captured_changes(reader: &mut LiveStream) -> Vec<Value> {
+fn captured_changes(reader: &mut live_stream::LiveStream) -> Vec<Value> {
     let Some(material) = reader.poll(NOW, &Value::Null).unwrap().material else {
         return vec![];
     };
@@ -374,7 +376,7 @@ fn emitted_changes_obey_scope_and_keep_visible_rename_sides() {
         .unwrap();
     }
     writer.sync().unwrap();
-    let changes = captured_changes(&mut driver(spool, "fixture".into()));
+    let changes = captured_changes(&mut STREAM.open(spool, "fixture".into()));
     let actual: Vec<_> = changes
         .iter()
         .map(|line| (&line["kind"], &line["paths"]))
@@ -421,7 +423,7 @@ fn directory_name_exclusions_do_not_hide_same_named_files_or_explicit_roots() {
     )
     .unwrap();
     writer.sync().unwrap();
-    let changes = captured_changes(&mut driver(spool, "fixture".into()));
+    let changes = captured_changes(&mut STREAM.open(spool, "fixture".into()));
     assert_eq!(changes[0]["paths"], json!([root.join("target")]));
 
     let explicit = Roots {
@@ -450,7 +452,7 @@ fn capture_excludes_its_own_writer_inside_a_watched_root() {
     let capture_stop = stop.clone();
     let capture_spool = spool.clone();
     let capture = std::thread::spawn(move || capture_until(&roots, &capture_spool, &capture_stop));
-    let mut reader = driver(spool.clone(), "fixture".into());
+    let mut reader = STREAM.open(spool.clone(), "fixture".into());
     let mut seen = Vec::new();
     for name in ["ready", "after-capture-writes"] {
         let path = root.join(name);
@@ -520,7 +522,7 @@ fn moving_a_watched_root_stops_watching_its_old_subtree() {
     let capture_stop = stop.clone();
     let capture_spool = spool.clone();
     let capture = std::thread::spawn(move || capture_until(&roots, &capture_spool, &capture_stop));
-    let mut reader = driver(spool, "fixture".into());
+    let mut reader = STREAM.open(spool, "fixture".into());
     let mut observe = |path: &Path, kind: Option<&str>, write: bool| {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

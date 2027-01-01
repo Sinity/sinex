@@ -19,11 +19,12 @@ use sinex_model::event_types::CommandReported;
 use sinex_model::event_types::machine::ScrollbackCaptured;
 use sinex_model::event_types::session::{EditorReport, TerminalReport};
 use sinex_model::event_types::work::{GitIdentity, TerminalIdentity};
-use sinex_model::{Class, InputRef, Timestamp};
+use sinex_model::{Class, Timestamp};
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoveryContext, DiscoverySpec};
-use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
+use sinex_source_core::drivers::live_stream::{self, Rotation, SpoolWriter};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{DrainInput, DrainOutput, Drainer, Source, Stateless, StatelessParser};
 use std::io::{BufRead, BufReader};
@@ -356,16 +357,10 @@ fn capture_connection(stream: UnixStream, writer: &Mutex<SpoolWriter>) -> std::i
     }
 }
 
-pub fn driver(spool: PathBuf, host: String) -> LiveStream {
-    LiveStream::new(
-        spool,
-        InputRef {
-            kind: "socket".into(),
-            locator: "sinex-session:integrations".into(),
-            host,
-        },
-    )
-}
+pub const STREAM: live_stream::StreamInput = live_stream::StreamInput {
+    kind: "socket",
+    locator: "sinex-session:integrations",
+};
 
 pub struct SessionSocketParser;
 
@@ -794,32 +789,42 @@ fn scrollback(
     })
 }
 
-super::input_format! {
-    /// `stage --parser integration-socket SPOOL`: lines the editor and terminal
-    /// integrations write to the integration socket (the `socket` option, or the default path),
-    /// captured into SPOOL.
-    pub FORMAT = "integration-socket" {
-    specs: [SPEC],
-    source: |_b| Ok(Box::new(SessionSocket(Stateless(SessionSocketParser)))),
+/// `stage --parser integration-socket SPOOL`: lines the editor and terminal
+/// integrations write to the integration socket (the `socket` option, or the default path),
+/// captured into SPOOL.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec {
         captured_by: CapturedBy::Session,
         capabilities: &["runtime"],
-        streams: &[CaptureStream { spool: "integrations", options: &[], capabilities: &[] }],
+        streams: &[CaptureStream {
+            spool: "integrations",
+            options: &[],
+            capabilities: &[],
+        }],
         ..DiscoverySpec::DEFAULT
     },
-    plan: single,
-    reader: polled(driver),
-    capture: |b, context, stop| {
+    plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
+    reader: Some(|_, b| Ok(STREAM.reader(b))),
+    capture: Some(|b, context, stop| {
         let (socket, pending) = match b.settings.option("socket") {
-            Some(path) => (PathBuf::from(path), Path::new(path).with_extension("pending")),
+            Some(path) => (
+                PathBuf::from(path),
+                Path::new(path).with_extension("pending"),
+            ),
             None => (
-                default_path(context).ok_or("no integration socket path (XDG_RUNTIME_DIR unset)")?,
+                default_path(context)
+                    .ok_or("no integration socket path (XDG_RUNTIME_DIR unset)")?,
                 pending_path(context).ok_or("no integration queue path")?,
             ),
         };
         capture_until(&socket, &pending, &b.input, stop).map_err(|e| e.to_string())
-    },
-} }
+    }),
+    ..crate::sources::declare(
+        "integration-socket",
+        || vec![&SPEC],
+        |_b| Ok(Box::new(SessionSocket(Stateless(SessionSocketParser)))),
+    )
+};
 
 #[cfg(test)]
 mod tests;

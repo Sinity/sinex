@@ -10,6 +10,7 @@
 use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::communication::{ChatLineKind, ChatMessage};
+use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
@@ -115,18 +116,11 @@ impl WeeChatParser {
     }
 }
 
-super::input_format! {
-    /// `stage --parser weechat PATH`: each WeeChat log under PATH, read in the
-    /// binding's zone (WeeChat writes local times), recorded when it is planned.
-    pub FORMAT = "weechat" {
-    specs: [SPEC],
-    parser: |b| {
-        Stateless(WeeChatParser {
-            zone: b.settings.zone()?,
-        })
-    },
+/// `stage --parser weechat PATH`: each WeeChat log under PATH, read in the
+/// binding's zone (WeeChat writes local times), recorded when it is planned.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("data", "weechat/logs")]),
-    plan: |input, settings, walk| {
+    plan: Some(|input, settings, walk| {
         walk.per_file(
             &SPEC,
             input,
@@ -137,9 +131,20 @@ super::input_format! {
                     .is_some_and(|e| e == "log" || e == "weechatlog")
             },
         )
-    },
-    reader: |b| Ok(SPEC.framer.append_reader(b)),
-} }
+    }),
+    reader: Some(|_, b| Ok(SPEC.framer.append_reader(b))),
+    ..crate::sources::declare(
+        "weechat",
+        || vec![&SPEC],
+        |b| {
+            Ok(SPEC.boxed({
+                Stateless(WeeChatParser {
+                    zone: b.settings.zone()?,
+                })
+            }))
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

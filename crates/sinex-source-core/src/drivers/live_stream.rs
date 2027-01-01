@@ -905,6 +905,31 @@ fn closed_lines(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
     (records, bytes.len())
 }
 
+/// A live input whose origin is fixed across all bindings. The spool path
+/// and host belong to each binding, including on resume.
+#[derive(Clone, Copy)]
+pub struct StreamInput {
+    pub kind: &'static str,
+    pub locator: &'static str,
+}
+
+impl StreamInput {
+    pub fn open(self, spool: PathBuf, host: String) -> LiveStream {
+        LiveStream::new(
+            spool,
+            InputRef {
+                kind: self.kind.into(),
+                locator: self.locator.into(),
+                host,
+            },
+        )
+    }
+
+    pub fn reader(self, binding: &crate::Binding) -> crate::Reading {
+        crate::binding::polled(self.open(binding.input.clone(), binding.settings.host.clone()))
+    }
+}
+
 /// The acquisition side.
 pub struct LiveStream {
     pub spool: PathBuf,

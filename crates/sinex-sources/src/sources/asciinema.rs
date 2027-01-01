@@ -24,9 +24,10 @@ use sinex_model::Timestamp;
 use sinex_model::event_types::machine::{TerminalOutput, TerminalSession};
 use sinex_model::event_types::session::TerminalReport;
 use sinex_model::json::JsonExt;
+use sinex_source_core::InputFormat;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordContext, RecordError};
 use sinex_source_core::{Stateless, StatelessParser};
 
@@ -312,36 +313,48 @@ impl StatelessParser for EventsParser {
     }
 }
 
-super::input_format! {
-    /// `stage --parser asciinema PATH`: each recording directory under PATH, its cast
-    /// and the capture's events beside it.
-    pub FORMAT = "asciinema" {
-    specs: [CAST, EVENTS],
-    source: |b| {
-        if b.source == CAST.name {
-            Ok(Box::new(DeclaredSource { spec: CAST, parser: CastParser }))
-        } else {
-            Ok(Box::new(DeclaredSource { spec: EVENTS, parser: Stateless(EventsParser) }))
-        }
-    },
+/// `stage --parser asciinema PATH`: each recording directory under PATH, its cast
+/// and the capture's events beside it.
+pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("capture", "asciinema")]),
-    plan: |input, settings, walk| {
-        Ok(walk.files(input, true, |p| {
-            p.file_name().is_some_and(|n| n == "session.cast" || n == "events.jsonl")
-        },&settings.inputs)?
-        .into_iter()
-        .map(|f| {
-            let spec =
-                if f.file_name().is_some_and(|n| n == "session.cast") { &CAST } else { &EVENTS };
-            sinex_source_core::binding::Binding::of(spec, &f, settings.clone())
-        })
-        .collect())
-    },
-    reader: |b| {
+    plan: Some(|input, settings, walk| {
+        Ok(walk
+            .files(
+                input,
+                true,
+                |p| {
+                    p.file_name()
+                        .is_some_and(|n| n == "session.cast" || n == "events.jsonl")
+                },
+                &settings.inputs,
+            )?
+            .into_iter()
+            .map(|f| {
+                let spec = if f.file_name().is_some_and(|n| n == "session.cast") {
+                    &CAST
+                } else {
+                    &EVENTS
+                };
+                sinex_source_core::binding::Binding::of(spec, &f, settings.clone())
+            })
+            .collect())
+    }),
+    reader: Some(|_, b| {
         let spec = if b.source == CAST.name { CAST } else { EVENTS };
         Ok(spec.framer.append_reader(b))
-    },
-} }
+    }),
+    ..crate::sources::declare(
+        "asciinema",
+        || vec![&CAST, &EVENTS],
+        |b| {
+            if b.source == CAST.name {
+                Ok(CAST.boxed(CastParser))
+            } else {
+                Ok(EVENTS.boxed(Stateless(EventsParser)))
+            }
+        },
+    )
+};
 
 #[cfg(test)]
 mod tests;

@@ -12,6 +12,7 @@ use sinex_source_core::{
 };
 
 use super::Request;
+use sinex_source_core::InputFormat;
 
 pub const REQUEST: Request<SignalRecord> = Request {
     decode,
@@ -228,7 +229,11 @@ impl Request<SignalRecord> {
     }
 }
 
-input_format! { pub FORMAT = "signals" { request: REQUEST } }
+pub const FORMAT: InputFormat = crate::sources::declare(
+    "signals",
+    || vec![&REQUEST.spec],
+    |_| Ok(Box::new(REQUEST.source())),
+);
 
 #[cfg(test)]
 mod tests;
