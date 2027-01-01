@@ -1030,3 +1030,92 @@ async fn one_record_can_emit_two_readings_and_another_none(db: devkit::pg::TestD
     assert_eq!(report.counts.as_ref().unwrap().accounting, product);
     product.balanced().unwrap();
 }
+
+#[devkit::test]
+async fn notification_words_and_pixel_material_survive_replay_once(db: devkit::pg::TestDatabase) {
+    use crate::{reader_context::ReaderContext, replay};
+    use sinex_store::query;
+    let dir = tempfile::tempdir().unwrap();
+    let lake = dir.path().join("lake");
+    let lane = lake.join("activity/desktop/notification");
+    std::fs::create_dir_all(&lane).unwrap();
+    let pixels = vec![237u8; 64 * 64 * 4];
+    let mut bytes=serde_json::to_vec(&json!({
+        "schema":"sinnix-capture-v1","schema_version":1,"lane":"notifications",
+        "ts":1760000000.0,"host":"fixture-host","seq":1,
+        "payload":{"summary":"Kingfisher arrived","hints":{"image-data":[64,64,256,true,8,4,pixels]}}
+    })).unwrap();
+    bytes.push(b'\n');
+    std::fs::write(lane.join("notifications-20251009.jsonl"), &bytes).unwrap();
+    let store = dir.path().join("store");
+    stage(&db, &store, vec![named(&lake, "sinnix-lake")]).await;
+    let mut ctx = ReaderContext::open(&db.url(None), &store, time_settings())
+        .await
+        .unwrap();
+    let conn = &mut ctx.read_conn;
+    let (material, blob): (uuid::Uuid, String) = sqlx::query_as(
+        "SELECT id,blob FROM raw.materials WHERE parser='sinnix-lake:desktop.notifications'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    let stored = ctx
+        .blobs
+        .read(&ctx.blobs.locate(conn, &blob).await.unwrap())
+        .unwrap();
+    assert_eq!(stored, bytes);
+    let mut location = None;
+    for replayed in [false, true] {
+        if replayed {
+            let report = replay::run(
+                conn,
+                &ctx.blobs,
+                &ctx.writer,
+                replay::Options {
+                    scope: replay::Scope {
+                        materials: vec![material],
+                        ..Default::default()
+                    },
+                    compare: false,
+                    resume: None,
+                    actor: "operator".into(),
+                    unlock: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!((report.archived, report.admitted), (1, 1));
+        }
+        let context = sinex_query::Context::utc("2026-01-01T00:00:00Z".parse().unwrap());
+        query::set_grants(conn, "guarded").await.unwrap();
+        let hits = query::run(
+            conn,
+            "events where event_type = lake.observed AND source = desktop.notifications | fields id",
+            None,
+            &context,
+            &query::Page::default(),
+        )
+        .await
+        .unwrap()
+        .rows;
+        assert_eq!(hits.len(), 1);
+        let reference =
+            sinex_query::Reference::Event(serde_json::from_value(hits[0]["id"].clone()).unwrap());
+        let event = query::read_live_event(conn, &reference)
+            .await
+            .unwrap()
+            .unwrap();
+        let sinex_model::Origin::Record { location: at, .. } = event.origin else {
+            panic!("expected a source reading")
+        };
+        assert_eq!(*location.get_or_insert(at), at);
+        assert_eq!(at.material, sinex_model::MaterialId(material));
+        assert_eq!(at.record_offset, 0);
+        let hint = &event.payload["payload"]["hints"]["image-data"];
+        assert_eq!(hint["pixel_bytes"], pixels.len());
+        let words = sinex_model::search_text::text(&event.payload, &[]);
+        assert!(words.contains("kingfisher arrived"));
+        assert!(!words.contains("237"));
+    }
+    ctx.close().await.unwrap();
+}
