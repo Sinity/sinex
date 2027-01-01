@@ -218,10 +218,32 @@ async fn contract_upgrade_keeps_versions_and_documents_through_rollback(
         initialize(&mut conn, &KindPrefixes::default()).await,
         Err(crate::Error::UpgradeNeeded { found: 94 })
     ));
+    let mut changed = 0i64;
     for (sqlx::types::Json(d), hash) in stored(&mut conn, None).await.unwrap() {
         assert_eq!(d.document_hash(), hash);
         assert_eq!(d, original[&d.kind]);
+        changed += i64::from(hash != d.definition_hash());
     }
+    assert!(changed >= 2);
+    // Inspect just the data step, before the schema ledger records it.
+    // These are this transaction's writes, independent of global counters.
+    let mut tx = conn.begin().await.unwrap();
+    crate::upgrades::Step::KindContracts
+        .run(&mut tx)
+        .await
+        .unwrap();
+    let writes: Vec<(String, String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT schemaname::text,relname::text,n_tup_ins,n_tup_upd,n_tup_del
+         FROM pg_stat_xact_user_tables WHERE n_tup_ins+n_tup_upd+n_tup_del > 0",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        writes,
+        vec![("registry".into(), "event_types".into(), 0, changed, 0)]
+    );
+    tx.rollback().await.unwrap();
     assert_eq!(
         apply(&mut conn).await.unwrap(),
         Applied::Upgraded {
