@@ -90,12 +90,43 @@ fn cast_records_keep_exact_citations_and_order_across_every_split() {
 
 #[devkit::test]
 fn exact_offsets_survive_comments_and_missing_start() {
-    let (out,_) = read(&[b"{\"version\":3}\n[0.000000001,\"o\",\"before\"]\n# comment\n[0.000000002,\"o\",\"after\"]\n"]);
-    assert_eq!(out.len(), 3);
-    let CastEvent::Output(last) = &out[2] else {
-        panic!()
-    };
-    assert_eq!((last.started_at, last.elapsed_ns), (None, Some(3)));
+    let first = r#"[0.000000001,"o","before"]"#;
+    let last = r#"[0.000000002,"o","after"]"#;
+    for (header, comment, elapsed) in [
+        (r#"{"version":2,"width":80,"height":24}"#, "", 2),
+        (
+            r#"{"version":3,"term":{"cols":80,"rows":24}}"#,
+            "# comment\n",
+            3,
+        ),
+    ] {
+        let input = format!("{header}\n{first}\n{comment}{last}");
+        let bytes = input.as_bytes();
+        let whole = read(&[bytes]);
+        assert_eq!(whole.1, [header, first, last].map(|s| s.as_bytes()));
+        let [
+            CastEvent::Session(session),
+            CastEvent::Output(before),
+            CastEvent::Output(after),
+        ] = whole.0.as_slice()
+        else {
+            panic!("expected header and two outputs");
+        };
+        assert_eq!((session.cols, session.rows), (Some(80), Some(24)));
+        assert_eq!(
+            (session.started_at, before.started_at, after.started_at),
+            (None, None, None)
+        );
+        assert_eq!((before.sequence, after.sequence), (1, 2));
+        assert_eq!(
+            (before.elapsed_ns, after.elapsed_ns),
+            (Some(1), Some(elapsed))
+        );
+        assert_eq!(after.time, "0.000000002");
+        for at in 0..=bytes.len() {
+            assert_eq!(read(&[&bytes[..at], &bytes[at..]]), whole, "split at {at}");
+        }
+    }
 }
 
 #[devkit::test]
