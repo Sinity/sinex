@@ -300,7 +300,10 @@ impl Api {
 
     /// Return the last discovery plan or inspect input metadata again.
     pub(super) async fn sources_discover(&self, last_plan: bool) -> Result<Value> {
-        let failures = self.capture_failures();
+        // A remote capture unit has its own status. It cannot change
+        // discovery of a same-named input on this machine.
+        let mut failures = self.capture_failures();
+        failures.retain(|failure| failure.host.as_deref() == Some(self.host.as_str()));
         if last_plan {
             let mut plan = self.source_status.lock().unwrap().discovery.clone();
             if !failures.is_empty()

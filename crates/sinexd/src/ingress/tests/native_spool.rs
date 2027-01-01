@@ -187,13 +187,15 @@ async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
     context
         .environment
         .insert("PATH".into(), root.path().display().to_string());
-    let grants = serde_json::from_value(json!({
-        "node": {"kind_prefixes": [], "classes": [], "write": {
-            "family": "sinex", "host": "test-host", "source_prefixes": ["machine.journald"],
+    let grant = |host: &str| {
+        json!({"kind_prefixes": [], "classes": [], "write": {
+            "family": "sinex", "host": host, "source_prefixes": ["machine.journald"],
             "kind_prefixes": ["journal.entry","capture.gap"], "classes": ["guarded"]
-        }}
-    }))
-    .unwrap();
+        }})
+    };
+    let grants =
+        serde_json::from_value(json!({"node":grant("test-host"),"elsewhere":grant("other-host")}))
+            .unwrap();
     let h = Harness::start_with_grants(db, grants).await;
     let subject = h.subjects.connect("node");
     let mut reports = h.observer.subscribe(subject.clone()).await.unwrap();
@@ -315,5 +317,18 @@ async fn unavailable_capture_reaches_status_without_an_event_and_recovers(
     assert_eq!(journal(true).await["availability"], "producer_reported");
     h.api.source_status.lock().unwrap().capture = previous;
     send(json!({"unavailable":[]})).await;
+    assert_eq!(journal(true).await["availability"], "producer_reported");
+    h.requests.capture_status(
+        "elsewhere",
+        br#"{"unavailable":[{"format":"journald","stream":"journald","missing":["journalctl"]}]}"#,
+    );
+    assert!(
+        h.api
+            .source_status
+            .lock()
+            .unwrap()
+            .capture
+            .contains_key("elsewhere")
+    );
     assert_eq!(journal(true).await["availability"], "producer_reported");
 }

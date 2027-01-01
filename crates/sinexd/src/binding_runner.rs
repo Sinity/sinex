@@ -39,6 +39,8 @@ pub(crate) struct ReadFailure {
 /// A short-lived producer observation; never a persisted source run.
 #[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct CaptureFailure {
+    #[serde(skip)]
+    pub host: Option<String>,
     pub producer: String,
     pub source: &'static str,
     pub stream: &'static str,

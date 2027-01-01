@@ -28,6 +28,14 @@ Each answer is a visible event, an erasure or a refusal. The `execution`
 operation joins shell observations by exact execution ID. It requires
 guarded access to both command and terminal observations.
 
+A built-in capture producer also sends a one-way health snapshot on
+`<root>.connect.<producer>` without a reply inbox. Its `unavailable` list
+contains the declared format, stream and missing capabilities. An empty
+list clears that producer’s earlier reports. This snapshot records no
+events and acknowledges no bytes. Status identifies the producer, while
+local discovery uses only the credential bound to this host. See
+[capture health](sources.md) for the refresh and expiry rules.
+
 ### Frames
 
 A producer sends typed frames on its own ingress subject and receives typed replies.

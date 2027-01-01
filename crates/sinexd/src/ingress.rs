@@ -1337,6 +1337,7 @@ impl Requests {
                 return;
             }
             failures.push(crate::binding_runner::CaptureFailure {
+                host: write.host.clone(),
                 producer: producer.to_owned(),
                 source,
                 stream: stream.spool,
