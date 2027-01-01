@@ -684,6 +684,7 @@ fn failed_replacement_retires_the_live_reader_and_retries_the_saved_name() {
     symlink(&repo, &alias).unwrap();
     let format = sources::format("github").unwrap();
     let mut settings = Settings::new("h");
+    settings.class = Some(sinex_model::Class::Guarded);
     settings.options = json!({"token_file": root.path().join("fixture")});
     let original = format.plan(&alias, &settings).unwrap().remove(0);
     let name = original.name.clone();
@@ -703,14 +704,21 @@ fn failed_replacement_retires_the_live_reader_and_retries_the_saved_name() {
     assert_eq!(bindings.readers[0].binding.input, alias);
     std::fs::remove_file(&alias).unwrap();
     // The provider cannot initialise without its token_file option.
-    bindings.install(proposal(&Settings::new("h")), &first, &mut coverage);
+    let mut invalid = settings.clone();
+    invalid.options = Value::Null;
+    bindings.install(proposal(&invalid), &first, &mut coverage);
     assert!(bindings.readers.is_empty());
     assert!(coverage.has_reading(&name, "h"));
-    assert!(bindings.status.lock().unwrap().failures.contains_key(&name));
+    let error = bindings.status.lock().unwrap().failures[&name]
+        .error
+        .clone();
+    assert!(!error.contains("token_file"));
+    assert!(!error.contains(&repo.display().to_string()));
     bindings.install(proposal(&settings), &first, &mut coverage);
     assert_eq!(bindings.readers.len(), 1);
     assert_eq!(bindings.readers[0].binding.name, name);
     assert_eq!(bindings.readers[0].binding.input, repo);
+    assert_eq!(bindings.readers[0].binding.settings.class, settings.class);
     assert!(!bindings.status.lock().unwrap().failures.contains_key(&name));
 }
 

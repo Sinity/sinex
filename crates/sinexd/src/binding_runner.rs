@@ -607,25 +607,25 @@ impl Bindings {
         let mut remaining: BTreeMap<_, _> = planned
             .bindings
             .iter()
-            .map(|(format, b)| ((b.name.as_str(), b.parser.as_str()), (*format, b)))
+            .enumerate()
+            .map(|(index, (_, b))| ((b.name.as_str(), b.parser.as_str()), index))
             .collect();
         let mut readers = std::mem::take(&mut self.readers);
         readers.retain_mut(|old| {
             let key = (old.binding.name.as_str(), old.binding.parser.as_str());
-            let Some((format, binding)) = remaining.remove(&key) else {
+            let Some(&index) = remaining.get(&key) else {
                 return false;
             };
-            if old.binding == *binding {
-                return true;
-            }
-            if old.binding.key() != binding.key() {
+            let (format, binding) = &planned.bindings[index];
+            let unchanged = old.binding == *binding;
+            if !unchanged && old.binding.key() != binding.key() {
                 // A reader not yet recorded may have no saved name to protect
                 // its start boundary. Decide the new input from first sight.
-                remaining.insert(
-                    (binding.name.as_str(), binding.parser.as_str()),
-                    (format, binding),
-                );
                 return false;
+            }
+            remaining.remove(&(binding.name.as_str(), binding.parser.as_str()));
+            if unchanged {
+                return true;
             }
             // Never keep polling a superseded input if opening its replacement
             // fails. The next plan can retry from the persisted position.
