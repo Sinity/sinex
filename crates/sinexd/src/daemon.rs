@@ -252,7 +252,7 @@ fn gathered(mut commits: watch::Receiver<u64>) -> watch::Receiver<u64> {
     gathered
 }
 
-pub(crate) async fn run(mut o: Options) -> Result<()> {
+pub(crate) async fn run(o: Options) -> Result<()> {
     let blobs = Blobs::open_with_segment_bytes(
         &o.store,
         o.segment_bytes.unwrap_or(std::num::NonZeroU64::MAX),
@@ -281,7 +281,7 @@ pub(crate) async fn run(mut o: Options) -> Result<()> {
 }
 
 async fn serve(
-    o: Options,
+    mut o: Options,
     blobs: Blobs,
     stop: watch::Receiver<bool>,
     tasks: &mut Tasks,

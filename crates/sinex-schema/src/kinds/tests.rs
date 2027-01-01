@@ -90,10 +90,12 @@ async fn already_versioned_compressed_readings_keep_known_schemas_and_references
             .await
             .unwrap();
     assert_eq!(compressed, 1);
+    restore_v94(&mut conn).await;
     assert_eq!(
         crate::apply(&mut conn).await.unwrap(),
-        crate::Applied::Current {
-            version: crate::VERSION
+        crate::Applied::Upgraded {
+            from: 94,
+            to: crate::VERSION
         }
     );
     let after: Value = sqlx::query_scalar(reference_sql)
@@ -109,10 +111,13 @@ async fn already_versioned_compressed_readings_keep_known_schemas_and_references
     let still_compressed:i64=sqlx::query_scalar("SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema='core' AND hypertable_name='events' AND is_compressed").fetch_one(&mut conn).await.unwrap();
     assert_eq!(still_compressed, compressed);
     let mut conflict = known_one.clone();
-    conflict.payload_schema.as_mut().unwrap()["description"] =
-        json!("a conflicting known definition");
+    conflict.payload_schema.as_mut().unwrap()["description"] = json!("An updated explanation");
     let mut newer = current.clone();
     newer.kind.version = 3;
+    register_checked(&mut conn, "sinex", std::slice::from_ref(&conflict))
+        .await
+        .unwrap();
+    conflict.payload_schema.as_mut().unwrap()["minProperties"] = json!(1);
     let error = register_checked(&mut conn, "sinex", &[newer.clone(), conflict])
         .await
         .unwrap_err();

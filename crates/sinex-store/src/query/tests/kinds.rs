@@ -847,7 +847,7 @@ async fn nested_match_outputs_keep_inner_payload_and_projection_types(
 }
 
 #[devkit::test]
-async fn accepted_templates_and_cursors_reopen_only_the_original_versions(
+async fn accepted_templates_and_cursors_reopen_only_the_original_registry_contracts(
     db: devkit::pg::TestDatabase,
 ) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
@@ -895,13 +895,25 @@ async fn accepted_templates_and_cursors_reopen_only_the_original_versions(
         [json!({"score":3}), json!({"score":4}), json!({"score":5})]
     );
 
-    // A valid, different body and hash cannot replace a pinned extension.
+    // A prose edit preserves the pinned extension. A new constraint does not.
     let mut changed = d;
     changed.payload_schema.as_mut().unwrap()["description"] = json!("changed");
     sqlx::query("ALTER TABLE registry.event_types DISABLE TRIGGER keep_definition")
         .execute(&mut *conn)
         .await
         .unwrap();
+    sqlx::query("UPDATE registry.event_types SET payload_schema=$1,definition_hash=$2 WHERE name='example.point' AND version=9")
+        .bind(&changed.payload_schema).bind(changed.definition_hash()).execute(&mut *conn).await.unwrap();
+    assert_eq!(
+        question
+            .read(&mut conn, &Page::after(&first))
+            .await
+            .unwrap()
+            .answer
+            .rows,
+        next.rows
+    );
+    changed.payload_schema.as_mut().unwrap()["minProperties"] = json!(1);
     sqlx::query("UPDATE registry.event_types SET payload_schema=$1,definition_hash=$2 WHERE name='example.point' AND version=9")
         .bind(&changed.payload_schema).bind(changed.definition_hash()).execute(&mut *conn).await.unwrap();
     assert!(
