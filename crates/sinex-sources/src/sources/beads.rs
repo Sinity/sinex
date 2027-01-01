@@ -19,7 +19,7 @@ use sinex_model::{InputRef, json::JsonExt};
 use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::DriverError;
-use sinex_source_core::drivers::api_cursor::{Api, ApiCursor, Page};
+use sinex_source_core::drivers::api_cursor::{Api, Page};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
 use std::collections::BTreeMap;
@@ -286,17 +286,11 @@ impl Api for Export {
     }
 }
 
-pub fn driver(path: PathBuf, host: String) -> ApiCursor<Export> {
-    ApiCursor {
-        api: Export::new(path, host),
-    }
-}
-
 /// `stage --parser beads PATH`: a Beads JSONL export.
 pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "beads")]),
     plan: Some(|i, s, _| Ok(sinex_source_core::binding::single(&SPEC, i, s))),
-    reader: Some(|_, b| Ok(sinex_source_core::binding::polled(b.driver(driver)))),
+    reader: Some(|_, b| Ok(b.api(Export::new))),
     ..crate::sources::declare(
         "beads",
         || vec![&SPEC],

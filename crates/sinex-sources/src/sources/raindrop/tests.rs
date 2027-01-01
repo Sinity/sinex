@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use sinex_source_core::drivers::export_archive::PART_BYTES;
 
 #[devkit::test]
 fn csv_header_is_carried_then_rows_read() {
@@ -128,6 +129,13 @@ fn every_export_file_name_is_planned_and_nothing_else() {
     let plan = FORMAT
         .plan(dir.path(), &sinex_source_core::binding::Settings::default())
         .unwrap();
+    for binding in &plan {
+        let reader = archive(binding).unwrap();
+        let lines = binding.input.extension().unwrap() == "jsonl";
+        assert_eq!((reader.select)("item.jsonl"), lines);
+        assert_eq!((reader.select)("item.csv"), !lines);
+        assert_eq!(matches!(reader.framing, Framing::Lines), lines);
+    }
     let mut names: Vec<String> = plan
         .iter()
         .map(|b| b.input.file_name().unwrap().to_string_lossy().into_owned())
@@ -162,7 +170,12 @@ fn repeated_csv_member_names_keep_their_own_headers_across_parts_restart_and_rep
     }
     let bytes = archive.into_inner().unwrap();
     for budget in [16, PART_BYTES] {
-        let mut driver = driver("bookmarks.tar".into(), "fixture".into());
+        let binding = Binding::of(
+            &SPEC,
+            std::path::Path::new("bookmarks.tar"),
+            sinex_source_core::Settings::new("fixture"),
+        );
+        let mut driver = super::archive(&binding).unwrap();
         driver.part_bytes = budget;
         let events = crate::sources::tests::shared_read::export_restart(
             &bytes,

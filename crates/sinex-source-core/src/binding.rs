@@ -5,6 +5,7 @@
 //! `sinex-session`, replay and the NixOS catalog all work from the formats, so
 //! adding a source touches only its own module (and one line in the registry
 //! list).
+use crate::drivers::api_cursor::{Api, ApiCursor};
 use crate::drivers::append_file::{AppendFile, AppendState};
 use crate::drivers::dir_snapshot::{DirSnapshot, DirState, Directory};
 #[cfg(feature = "sqlite")]
@@ -174,9 +175,11 @@ pub fn stored_key_input(input: &str, key_input: Option<&str>) -> PathBuf {
 }
 
 impl Binding {
-    /// Build a path-based driver with the host captured in these settings.
-    pub fn driver<D>(&self, build: fn(PathBuf, String) -> D) -> D {
-        build(self.input.clone(), self.settings.host.clone())
+    /// Poll a local API at this binding's input with its captured host.
+    pub fn api<A: Api + Send + 'static>(&self, build: fn(PathBuf, String) -> A) -> Reading {
+        polled(ApiCursor {
+            api: build(self.input.clone(), self.settings.host.clone()),
+        })
     }
 
     pub fn directory(&self, directory: Directory) -> DirSnapshot {

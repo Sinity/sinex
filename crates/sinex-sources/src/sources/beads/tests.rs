@@ -1,6 +1,6 @@
 use super::*;
+use crate::sources::tests::polled_input;
 use sinex_model::{EventPayload, RecordState};
-use sinex_source_core::Reader;
 use sinex_source_core::test_support::NOW;
 use std::path::Path;
 
@@ -100,8 +100,10 @@ fn a_changed_issue_is_read_again_and_a_missing_one_is_removed() {
         &path,
         &[line("demo-a", "A", "open"), line("demo-b", "B", "open")],
     );
-    let mut d = driver(path.clone(), "h".into());
+    let mut d = polled_input(&FORMAT, &path);
     let first = d.poll(NOW, &Value::Null).unwrap();
+    assert_eq!(first.input.host, "h");
+    assert_eq!(first.input.locator, path.display().to_string());
     assert_eq!(ids(&records(&first)), ["demo-a", "demo-b"]);
     let at_first = cursor(&first);
     assert!(
@@ -142,12 +144,12 @@ fn after_a_restart_an_unchanged_file_is_only_remembered() {
         &path,
         &[line("demo-a", "A", "open"), line("demo-b", "B", "open")],
     );
-    let first = driver(path.clone(), "h".into())
+    let first = polled_input(&FORMAT, &path)
         .poll(NOW, &Value::Null)
         .unwrap();
     let at_first = cursor(&first);
 
-    let mut restarted = driver(path.clone(), "h".into());
+    let mut restarted = polled_input(&FORMAT, &path);
     let again = restarted.poll(NOW, &at_first).unwrap();
     assert!(records(&again).is_empty());
     export(&path, &[line("demo-a", "A", "open")]);
@@ -163,7 +165,7 @@ fn asked_again_from_an_older_cursor_every_issue_is_read() {
     // it cannot tell what changed since then and reads everything.
     let path = file();
     export(&path, &[line("demo-a", "A", "open")]);
-    let mut d = driver(path.clone(), "h".into());
+    let mut d = polled_input(&FORMAT, &path);
     let at_first = cursor(&d.poll(NOW, &Value::Null).unwrap());
     export(
         &path,
@@ -187,14 +189,14 @@ fn removal_survives_a_failed_admission_and_a_restart() {
         &path,
         &[line("demo-a", "A", "open"), line("demo-b", "B", "open")],
     );
-    let mut reader = driver(path.clone(), "h".into());
+    let mut reader = polled_input(&FORMAT, &path);
     let admitted = cursor(&reader.poll(NOW, &Value::Null).unwrap());
     assert!(
         !admitted.to_string().contains("what to do"),
         "cursor holds no issue text"
     );
     export(&path, &[line("demo-a", "A", "open")]);
-    for mut reader in [reader, driver(path.clone(), "h".into())] {
+    for mut reader in [reader, polled_input(&FORMAT, &path)] {
         for _ in 0..2 {
             let acquired = reader.poll(NOW, &admitted).unwrap();
             let records = records(&acquired);
@@ -218,7 +220,7 @@ fn a_damaged_export_does_not_claim_missing_issues_were_deleted() {
         &path,
         &[line("demo-a", "A", "open"), line("demo-b", "B", "open")],
     );
-    let mut reader = driver(path.clone(), "h".into());
+    let mut reader = polled_input(&FORMAT, &path);
     let admitted = cursor(&reader.poll(NOW, &Value::Null).unwrap());
     export(&path, &[line("demo-a", "A", "open"), "{damaged".into()]);
     let damaged = reader.poll(NOW, &admitted).unwrap();

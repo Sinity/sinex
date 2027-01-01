@@ -29,7 +29,7 @@ use sinex_model::{InputRef, Timestamp, json::JsonExt};
 use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::DriverError;
-use sinex_source_core::drivers::api_cursor::{Api, ApiCursor, Page};
+use sinex_source_core::drivers::api_cursor::{Api, Page};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
 use std::collections::{BTreeMap, BTreeSet};
@@ -464,12 +464,6 @@ impl Api for Repository {
     }
 }
 
-pub fn driver(path: PathBuf, host: String) -> ApiCursor<Repository> {
-    ApiCursor {
-        api: Repository { path, host },
-    }
-}
-
 /// `stage --parser repository PATH`: a local repository's commits and ref updates.
 pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("projects", "")]),
@@ -477,7 +471,7 @@ pub const FORMAT: InputFormat = InputFormat {
         settings.inputs.require_local()?;
         Ok(sinex_source_core::binding::single(&SPEC, input, settings))
     }),
-    reader: Some(|_, b| Ok(sinex_source_core::binding::polled(b.driver(driver)))),
+    reader: Some(|_, b| Ok(b.api(|path, host| Repository { path, host }))),
     ..crate::sources::declare(
         "repository",
         || vec![&SPEC],

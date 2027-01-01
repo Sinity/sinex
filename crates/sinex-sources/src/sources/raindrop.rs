@@ -9,12 +9,12 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::media::BookmarkSaved;
 use sinex_model::json::JsonExt;
+use sinex_source_core::Binding;
 use sinex_source_core::InputFormat;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
+use sinex_source_core::drivers::export_archive::{ExportArchive, Framing};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordError, RecordResult};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "reading.raindrop",
@@ -182,18 +182,11 @@ fn framing(bytes: &[u8]) -> Framing {
 }
 
 /// A CSV export (`.csv`) or an API export (`.jsonl`), by the file's name.
-pub fn driver(path: PathBuf, host: String) -> ExportArchive {
-    let jsonl = path.extension().is_some_and(|e| e == "jsonl");
-    ExportArchive {
-        path,
-        host,
-        select: if jsonl {
-            |m| m.ends_with(".jsonl")
-        } else {
-            |m| m.ends_with(".csv")
-        },
-        framing: if jsonl { Framing::Lines } else { Framing::Csv },
-        part_bytes: PART_BYTES,
+fn archive(binding: &Binding) -> Result<ExportArchive, String> {
+    if binding.input.extension().is_some_and(|e| e == "jsonl") {
+        Framer::export(Framing::Lines).archive_driver(binding, |m| m.ends_with(".jsonl"))
+    } else {
+        Framer::export(Framing::Csv).archive_driver(binding, |m| m.ends_with(".csv"))
     }
 }
 
@@ -213,7 +206,7 @@ pub fn bookmark_file(path: &std::path::Path) -> bool {
 pub const FORMAT: InputFormat = InputFormat {
     discovery: DiscoverySpec::system(&[Location::new("input", "raindrop")]),
     plan: Some(|input, settings, walk| walk.per_file(&SPEC, input, settings, false, bookmark_file)),
-    reader: Some(|_, b| Ok(sinex_source_core::binding::shared(b.driver(driver)))),
+    reader: Some(|_, b| archive(b).map(sinex_source_core::binding::shared)),
     ..crate::sources::declare(
         "raindrop",
         || vec![&SPEC],

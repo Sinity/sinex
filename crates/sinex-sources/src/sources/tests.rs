@@ -1,6 +1,21 @@
 pub(super) mod shared_read;
 use super::*;
 
+pub(super) fn polled_input(
+    format: &InputFormat,
+    path: &std::path::Path,
+) -> Box<dyn sinex_source_core::Reader> {
+    let [binding]: [_; 1] = format
+        .plan(path, &sinex_source_core::Settings::new("h"))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    (format.reader.unwrap())(sinex_source_core::test_support::NOW, &binding)
+        .unwrap()
+        .into_polled()
+        .unwrap()
+}
+
 #[devkit::test]
 fn every_source_belongs_to_exactly_one_format() {
     for spec in specs() {

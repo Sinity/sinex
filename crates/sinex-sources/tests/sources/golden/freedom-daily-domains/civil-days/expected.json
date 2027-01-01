@@ -1,0 +1,72 @@
+[
+  {
+    "record_offset": 4,
+    "events": [
+      {
+        "type": "domain.usage",
+        "ts": null,
+        "time": "Unknown",
+        "key": "e9bd0e791118e526fb9200cffec6190003905c120d709778fc3b6101bdeb0c0c",
+        "state": "Present",
+        "payload": {
+          "day": "2025-02-01",
+          "domain": "example.org",
+          "seconds": 0
+        }
+      },
+      {
+        "type": "domain.usage",
+        "ts": null,
+        "time": "Unknown",
+        "key": "7fcb8dd29ce11f2b05e2f3e3ee3f15f2dae4e41dd12219996ba5aa9b0bb4aa71",
+        "state": "Present",
+        "payload": {
+          "day": "2025-02-01",
+          "domain": "other.example",
+          "seconds": 123
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 63,
+    "failure": "Freedom day must start with stat_"
+  },
+  {
+    "record_offset": 97,
+    "failure": "Freedom seconds is not an unsigned integer"
+  },
+  {
+    "record_offset": 137,
+    "failure": "Freedom seconds is not an unsigned integer"
+  },
+  {
+    "record_offset": 179,
+    "failure": "Freedom seconds is not an unsigned integer"
+  },
+  {
+    "record_offset": 220,
+    "failure": "Freedom domain is empty"
+  },
+  {
+    "record_offset": 248,
+    "failure": "Freedom day is not a domain-seconds object"
+  },
+  {
+    "record_offset": 272,
+    "events": [
+      {
+        "type": "domain.usage",
+        "ts": null,
+        "time": "Unknown",
+        "key": "2fdc6a38364488a9c09e44445d94fda1f1f05f78883a72068145fffd9768df4c",
+        "state": "Present",
+        "payload": {
+          "day": "2025-02-08",
+          "domain": "example.org",
+          "seconds": 7
+        }
+      }
+    ]
+  }
+]

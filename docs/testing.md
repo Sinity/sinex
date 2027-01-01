@@ -79,6 +79,12 @@ location history and Taskwarrior exports exercise borrowed JSON rows,
 including deleted items and fields excluded from a revision hash.
 AgentCTL, Beads and Reddit archive cases distinguish fields that belong
 in the reading from evidence that stays only in the stored material.
+The Freedom case pairs a zero and a positive duration on the same civil
+day. Neither has a known instant. The next valid day must survive malformed
+keys, days and durations with its own offset and domain key.
+Beads and Git cursor tests use each format's plan and registered reader,
+including after restart. Raindrop selects CSV or JSONL by the input suffix
+during acquisition and recognizes the retained bytes during replay.
 The Wykop examples keep sibling columns out of posts and votes while
 preserving ambiguous local times and the first required field failure.
 The kitty sidecar case checks filename fallbacks, strict numeric fields

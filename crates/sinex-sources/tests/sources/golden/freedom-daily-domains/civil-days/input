@@ -1,0 +1,10 @@
+{
+  "stat_2025-02-01":{"example.org":0,"other.example":123},
+  "2025-02-02":{"example.org":1},
+  "stat_2025-02-03":{"example.org":-1},
+  "stat_2025-02-04":{"example.org":null},
+  "stat_2025-02-05":{"example.org":"7"},
+  "stat_2025-02-06":{"":3},
+  "stat_2025-02-07":[],
+  "stat_2025-02-08":{"example.org":7}
+}
