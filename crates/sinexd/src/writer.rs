@@ -767,6 +767,9 @@ pub(crate) async fn run_notifying(
             if let Err(error) = lifecycle::remove_unreferenced(&mut connection, store).await {
                 tracing_punch_error(&error);
             }
+            if let Err(error) = store.finish_retired(&mut connection).await {
+                tracing_punch_error(&error);
+            }
             released_punches = false;
         }
         let service_started = std::time::Instant::now();

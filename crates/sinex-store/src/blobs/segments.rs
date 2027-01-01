@@ -30,12 +30,17 @@ pub(super) fn position(base: u64, length: u64) -> Result<u64> {
 /// after it, including when a later segment is shorter than its predecessor.
 pub(super) async fn active(conn: &mut sqlx::PgConnection) -> Result<Option<(u64, u64)>> {
     let row = sqlx::query!(
-        r#"SELECT segment,committed_end FROM core.blob_segments
+        r#"SELECT segment,committed_end,storage FROM core.blob_segments
            ORDER BY segment COLLATE "C" DESC LIMIT 1"#
     )
     .fetch_optional(conn)
     .await?;
     row.map(|r| {
+        if r.storage != "present" {
+            return Err(crate::Error::Invalid(
+                "active segment has been retired".into(),
+            ));
+        }
         let start = base(&r.segment)?;
         let len = u64::try_from(r.committed_end)
             .map_err(|_| crate::Error::Invalid("negative committed segment end".into()))?;
@@ -61,7 +66,7 @@ impl Blobs {
         }
         let mut next = 0;
         for row in sqlx::query!(
-            r#"SELECT segment,committed_end FROM core.blob_segments
+            r#"SELECT segment,committed_end,storage FROM core.blob_segments
                WHERE segment <> $1 ORDER BY segment COLLATE "C""#,
             name(active)
         )
@@ -71,7 +76,8 @@ impl Blobs {
             let path = self.root().join(&row.segment);
             if base(&row.segment)? != next
                 || row.committed_end <= 0
-                || path.symlink_metadata()?.len() != row.committed_end as u64
+                || (row.storage == "present"
+                    && path.symlink_metadata()?.len() != row.committed_end as u64)
             {
                 return Err(crate::Error::Invalid(
                     "sealed segment boundary mismatch".into(),

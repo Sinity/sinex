@@ -27,6 +27,16 @@ pub(crate) enum Admin {
         #[arg(long = "kind-prefix")]
         kind_prefixes: Vec<String>,
     },
+    /// With the daemon stopped, copy a sealed segment's surviving
+    /// extents into the active file. Open backups keep the old file.
+    CompactSegment {
+        #[arg(long)]
+        database: String,
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        segment: String,
+    },
     /// Upgrade an older schema to this build's version in one transaction,
     /// with sinexd stopped; refuses while a writer holds the database.
     Upgrade {
@@ -170,6 +180,21 @@ pub(crate) async fn run(
             kind_prefixes,
         } => schema(&database, kind_prefixes, true).await,
         Admin::DrainSpool(args) => args.run(class_recipient, report_timings).await,
+        Admin::CompactSegment {
+            database,
+            root,
+            segment,
+        } => {
+            use sqlx::Connection;
+            let mut writer =
+                crate::writer::claim(sqlx::PgConnection::connect(&database).await?).await?;
+            let copied = sinex_store::blobs::compact_segment(&mut writer, &root, &segment).await?;
+            emit(&format!(
+                "{}\n",
+                serde_json::json!({"copied_bytes": copied})
+            ));
+            Ok(())
+        }
         Admin::AcceptWholeHistory {
             database,
             binding,

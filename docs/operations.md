@@ -251,7 +251,23 @@ hold and SQL snapshot in a new output directory.
 
 Where the filesystem supports cloning, the segment artifact shares extents with the source, truncated to the held end, and later appends or punches cannot change it; otherwise it is an ordinary copy with the same manifest and restore contract.
 
-With `sinexd run --segment-bytes N` (NixOS `services.sinex.segmentBytes`), the next independent append after a file reaches N bytes starts a new file. An admission and its pending retries can exceed the target. Omitting the option continues the latest file without scheduling further rotation. Existing bytes stay in place. Keep every file named by the database together on restore, including `current.hb`. Before enabling rotation, ensure the rollback writer understands schema 91 and numbered segments.
+With `sinexd run --segment-bytes N` (NixOS `services.sinex.segmentBytes`), the next independent append after a file reaches N bytes starts a new file. An admission and its pending retries can exceed the target. Omitting the option continues the latest file without scheduling further rotation. Existing bytes stay in place. Restore the files named by the backup manifest together, including `current.hb` when listed. Before enabling rotation, ensure the rollback writer understands schema 91 and numbered segments.
+
+To reclaim unused ranges in **one sealed file**, stop the daemon and any
+offline readers. Use a recovered schema 92 store and allow free space for
+another copy of its surviving encoded bytes. For example, after the first
+rotation you can compact the original file with
+
+```sh
+sinexd admin compact-segment --database "$DATABASE_URL" --root "$STORE" --segment segments/current.hb
+```
+
+Use the main blob directory containing `segments/` for `STORE`. The command
+reports bytes copied. Open backup holds can delay any space saving. Do not
+remove the source by hand. If the command is interrupted, restart the writer
+to recover the committed state before deciding whether to retry. An already
+retired segment needs no second copy. Use the matching database and files
+from the recovery cut if rolling back across the schema upgrade.
 
 The first writer opening an older catalog marks uncited extents and detaches ownerless chunk lists once. After the marks commit, the segment owner records `citations 1` alongside the database identity and committed end. Normal starts replay outstanding deletion marks. A restore without the matching owner, an older writer that replaced it, or a lagging end requires discovery again. An interrupted discovery can safely repeat. None of these checks relaxes the guard against truncating another database's tail.
 

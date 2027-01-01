@@ -33,6 +33,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+mod compact;
+pub use compact::compact_segment;
 mod database;
 mod located;
 pub(crate) use located::decode_extent;

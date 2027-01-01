@@ -66,7 +66,7 @@ impl Restore {
         }
         let held = segments(conn, boundary.id).await?;
         let current =
-            sqlx::query!("SELECT segment, committed_end FROM core.blob_segments ORDER BY segment")
+            sqlx::query!("SELECT segment, committed_end FROM core.blob_segments WHERE storage='present' ORDER BY segment")
                 .fetch_all(&mut *conn)
                 .await?;
         if current.len() != held.len()
@@ -278,7 +278,7 @@ pub async fn hold(conn: &mut PgConnection, id: OperationId, actor: &str) -> Resu
     }
     sqlx::query!("INSERT INTO core.backup_holds(operation_id,commit_position,schema_version) VALUES($1,$2,$3)",id.0,position,sinex_schema::VERSION).execute(&mut *tx).await?;
     // Whole prefixes are protected, including existing holes and deleting extents.
-    sqlx::query!("INSERT INTO core.backup_segments(hold_id,segment,committed_end) SELECT $1,segment,committed_end FROM core.blob_segments",id.0).execute(&mut *tx).await?;
+    sqlx::query!("INSERT INTO core.backup_segments(hold_id,segment,committed_end) SELECT $1,segment,committed_end FROM core.blob_segments WHERE storage='present'",id.0).execute(&mut *tx).await?;
 
     // A readback failure must still be able to roll back this hold.
     let hold = get(&mut tx, id).await?.expect("hold just inserted");

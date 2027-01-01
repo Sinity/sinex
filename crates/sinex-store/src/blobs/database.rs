@@ -108,6 +108,7 @@ impl Blobs {
             self.replace_owner(&state)?;
         }
         crate::lifecycle::remove_unreferenced(conn, self).await?;
+        self.finish_retired(conn).await?;
         Ok(())
     }
     /// The caller owns the database writer claim. Its serialized admissions

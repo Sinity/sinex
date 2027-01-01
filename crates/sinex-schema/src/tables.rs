@@ -816,7 +816,8 @@ fn kind_columns() -> String {
 
 const BLOB_SEGMENTS: &str = "CREATE TABLE core.blob_segments (
   segment text PRIMARY KEY,
-  committed_end bigint NOT NULL CHECK (committed_end >= 0)
+  committed_end bigint NOT NULL CHECK (committed_end >= 0),
+  storage text NOT NULL DEFAULT 'present' CHECK (storage IN ('present','retiring','removed'))
 )";
 const BLOB_EXTENTS: &str = "CREATE TABLE core.blob_extents (
   hash text PRIMARY KEY CHECK (hash ~ '^blake3:[0-9a-f]{64}$'),

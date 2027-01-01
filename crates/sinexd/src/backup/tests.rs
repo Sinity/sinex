@@ -533,10 +533,30 @@ async fn legacy_restore_refuses_a_cursor_from_a_divergent_history(db: devkit::pg
     create(&artifact).unwrap();
     let blobs = sinex_store::Blobs::open(source.path()).unwrap();
     let mut conn = PgConnection::connect(&url).await.unwrap();
-    blobs.load(&mut conn).await.unwrap();
+    blobs.recover(&mut conn).await.unwrap();
     admit(&url, &blobs, "a common command").await;
+    let obsolete = blobs.put(b"unused range beside the original").unwrap();
+    sinex_store::blobs::commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&obsolete))
+        .await
+        .unwrap();
+    assert_eq!(
+        sinex_store::blobs::delete_unreferenced_extents(&mut conn, &blobs)
+            .await
+            .unwrap(),
+        [obsolete]
+    );
+    drop(blobs);
+    let blobs =
+        sinex_store::Blobs::open_with_segment_bytes(source.path(), std::num::NonZeroU64::MIN)
+            .unwrap();
+    blobs.recover(&mut conn).await.unwrap();
     key(&mut conn, "original-key", b"original wrapped key").await;
     let (hold, _) = backup::hold(&mut conn, OperationId::new(), "operator")
+        .await
+        .unwrap();
+    let held = hold.id;
+    let original: String = sqlx::query_scalar("SELECT hash FROM core.blobs")
+        .fetch_one(&mut conn)
         .await
         .unwrap();
     let identity = StreamStart::establish(&mut conn).await.unwrap();
@@ -622,6 +642,30 @@ async fn legacy_restore_refuses_a_cursor_from_a_divergent_history(db: devkit::pg
             .await
             .unwrap()
     );
+    // The second admission sealed the file named in the paired backup.
+    // Replace its live bytes while the old snapshot remains outstanding.
+    drop(blobs);
+    let sealed = source.path().join("segments/current.hb");
+    let bytes = std::fs::read(&sealed).unwrap();
+    let copied =
+        sinex_store::blobs::compact_segment(&mut conn, source.path(), "segments/current.hb")
+            .await
+            .unwrap();
+    assert!(copied > 0);
+    assert_eq!(std::fs::read(&sealed).unwrap(), bytes);
+    backup::release(&mut conn, held, OperationId::new(), "operator")
+        .await
+        .unwrap();
+    let current = sinex_store::Blobs::open(source.path()).unwrap();
+    current.recover(&mut conn).await.unwrap();
+    assert!(!sealed.exists());
+    assert_eq!(
+        current
+            .read(&current.locate(&mut conn, &original).await.unwrap())
+            .unwrap(),
+        b"a common command"
+    );
+    drop(current);
     let busy = restore_database(&url, &artifact, None).await.unwrap_err();
     assert!(busy.to_string().contains("stop the Sinex writer"), "{busy}");
     // Closing a client can return before PostgreSQL has torn down its
@@ -653,6 +697,12 @@ async fn legacy_restore_refuses_a_cursor_from_a_divergent_history(db: devkit::pg
 
     let blobs = sinex_store::Blobs::open(copied_store.path()).unwrap();
     blobs.load(&mut conn).await.unwrap();
+    assert_eq!(
+        blobs
+            .read(&blobs.locate(&mut conn, &original).await.unwrap())
+            .unwrap(),
+        b"a common command"
+    );
     admit(&url, &blobs, "z restored branch").await;
     let after = run(&mut conn, selection, None, &context, &first)
         .await

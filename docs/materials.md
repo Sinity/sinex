@@ -91,6 +91,14 @@ Raw bytes go into the shared append-only **segment log** ([`hashed-blobs`](https
 
 A segment keeps its name when the writer moves on. The first file is `segments/current.hb`. Each successor is named for the cumulative byte position where it starts. Extent offsets and backup holds are local to the named file. The durable acknowledgement covers the cumulative position, so a short new file cannot appear to have been acknowledged by a longer predecessor. A chunk list can refer to several files.
 
+Offline compaction verifies each surviving encoded range as it copies it
+to the active file. Locked material stays locked. One transaction publishes
+the new descriptors and active end and retires the source. Before commit,
+recovery truncates the new tail. After commit, new backups omit the source
+and older holds keep their exact prefixes until release. The writer unlinks
+the file and syncs its directory before marking it removed. Its length stays
+in the catalog so later files keep their cumulative positions.
+
 - **An event cites only stored bytes.** A material row names extents already appended and synced. An open part is flushed before any event citing it commits, and admission refuses a record offset beyond the part's synced length.
 - **Held material.** The newest part of a growing input is held until its final cursor is admitted, so a failed admission retries the same bytes. After process loss, a driver may capture input again into a new linked part whose manifest records `previous_through`, the admitted end of the previous part; replay reads the previous part only to that end, even when the replay's scope leaves out the later part.
 - **Cancelled acquisition.** Abandoning a submission stops its storage at the next read or seek, for plain and sealed material alike. No cursor advances for an unadmitted material, and the original stays available for the next attempt.

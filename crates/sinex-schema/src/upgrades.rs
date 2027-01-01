@@ -297,6 +297,12 @@ pub(crate) const STEPS: &[Step] = &[
             vec!["ALTER TABLE core.blob_extents ADD COLUMN IF NOT EXISTS segment text NOT NULL DEFAULT 'segments/current.hb'".into()]
         },
     },
+    Step::Sql {
+        name: "segment_storage",
+        statements: || {
+            vec!["ALTER TABLE core.blob_segments ADD COLUMN IF NOT EXISTS storage text NOT NULL DEFAULT 'present' CHECK (storage IN ('present','retiring','removed'))".into()]
+        },
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and

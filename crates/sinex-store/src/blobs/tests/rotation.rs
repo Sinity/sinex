@@ -174,3 +174,114 @@ async fn stale_catalog_must_not_truncate_a_committed_successor(db: devkit::pg::T
     refused_without_change(&mut conn, dir.path()).await;
     assert_eq!(std::fs::read(path).unwrap(), intact);
 }
+
+#[devkit::test]
+async fn sealed_relocation_preserves_the_old_hold_across_both_commit_boundaries(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = Blobs::open(root).unwrap();
+    store.recover(&mut conn).await.unwrap();
+    // A later commit crosses this synced, unregistered group. There is
+    // no catalog row left to punch, so most of this file stays allocated.
+    use std::os::unix::fs::MetadataExt;
+    let mut abandoned = vec![0; 256 * 1024];
+    blake3::Hasher::new().finalize_xof().fill(&mut abandoned);
+    let tail = store.put(&abandoned).unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    drop(store.commit_extents(&mut tx, &[tail]).await.unwrap());
+    tx.rollback().await.unwrap();
+    let dead = publish(&mut conn, &store, b"obsolete").await;
+    let live = publish(&mut conn, &store, b"surviving bytes").await;
+    sqlx::query("UPDATE core.blobs SET status='deleting' WHERE hash=$1")
+        .bind(&dead)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    crate::lifecycle::remove_unreferenced(&mut conn, &store)
+        .await
+        .unwrap();
+    drop(store);
+    let sealed = root.join(SEGMENT);
+    let original = std::fs::read(&sealed).unwrap();
+    let active = root.join(segments::name(original.len() as u64));
+    let store = Blobs::open_with_segment_bytes(root, std::num::NonZeroU64::MIN).unwrap();
+    store.recover(&mut conn).await.unwrap();
+    let next = publish(&mut conn, &store, b"next").await;
+    let boundary = active.metadata().unwrap().len();
+    let allocated = sealed.metadata().unwrap().blocks() + active.metadata().unwrap().blocks();
+    let hold = sinex_model::OperationId::new();
+    crate::backup::hold(&mut conn, hold, "test").await.unwrap();
+    drop(store);
+
+    sqlx::query(
+        "ALTER TABLE core.blob_segments ADD CONSTRAINT refuse_swap CHECK (storage='present')",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert!(compact_segment(&mut conn, root, SEGMENT).await.is_err());
+    assert!(active.metadata().unwrap().len() > boundary);
+    sqlx::query("ALTER TABLE core.blob_segments DROP CONSTRAINT refuse_swap")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let store = Blobs::open(root).unwrap();
+    store.recover(&mut conn).await.unwrap();
+    assert_eq!(active.metadata().unwrap().len(), boundary);
+    assert_eq!(
+        store
+            .read(&store.locate(&mut conn, &live).await.unwrap())
+            .unwrap(),
+        b"surviving bytes"
+    );
+    drop(store);
+
+    faults::FAIL_OWNER_SYNC.store(true, std::sync::atomic::Ordering::Release);
+    assert!(
+        compact_segment(&mut conn, root, SEGMENT)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("commit is in the database")
+    );
+    let store = Blobs::open(root).unwrap();
+    store.recover(&mut conn).await.unwrap();
+    assert_eq!(std::fs::read(&sealed).unwrap(), original);
+    assert_eq!(
+        crate::backup::segments(&mut conn, hold)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let newer = sinex_model::OperationId::new();
+    crate::backup::hold(&mut conn, newer, "test").await.unwrap();
+    assert_eq!(
+        crate::backup::segments(&mut conn, newer)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    crate::backup::release(&mut conn, hold, sinex_model::OperationId::new(), "test")
+        .await
+        .unwrap();
+    store.finish_retired(&mut conn).await.unwrap();
+    assert!(!sealed.exists());
+    assert!(active.metadata().unwrap().blocks() * 2 < allocated);
+    drop(store);
+    let store = Blobs::open(root).unwrap();
+    store.recover(&mut conn).await.unwrap();
+    for (name, bytes) in [(live, b"surviving bytes".as_slice()), (next, b"next")] {
+        assert_eq!(
+            store
+                .read(&store.locate(&mut conn, &name).await.unwrap())
+                .unwrap(),
+            bytes
+        );
+    }
+    publish(&mut conn, &store, b"later").await;
+}
