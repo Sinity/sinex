@@ -267,6 +267,10 @@ async fn contract_upgrade_keeps_versions_and_documents_through_rollback(
             .unwrap(),
         vec![(first.kind.clone(), first.definition_hash())]
     );
+    let mut invalid = edit.clone();
+    invalid.payload_schema.as_mut().unwrap()["title"] = json!(17);
+    assert_eq!(edit.definition_hash(), invalid.definition_hash());
+    assert!(validator(&invalid).is_err());
     edit.payload_schema.as_mut().unwrap()["properties"]["description"]["type"] = json!("integer");
     assert!(register(&mut conn, "fixture", &[edit]).await.is_err());
     next.kind.version += 1;

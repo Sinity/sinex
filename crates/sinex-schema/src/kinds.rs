@@ -604,7 +604,9 @@ pub fn validator(d: &KindDeclaration) -> Result<Option<Arc<jsonschema::Validator
         .get_or_init(Default::default)
         .lock()
         .map_err(|e| format!("validator cache unavailable: {e}"))?;
-    let hash = d.definition_hash();
+    // A proposed document still has to compile, including any constraints
+    // on the form of its annotations. Only reuse that exact validator.
+    let hash = d.document_hash();
     if let Some(v) = cache.get(&hash) {
         return Ok(Some(v.clone()));
     }
