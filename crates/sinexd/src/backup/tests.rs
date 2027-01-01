@@ -624,6 +624,14 @@ async fn legacy_restore_refuses_a_cursor_from_a_divergent_history(db: devkit::pg
     );
     let busy = restore_database(&url, &artifact, None).await.unwrap_err();
     assert!(busy.to_string().contains("stop the Sinex writer"), "{busy}");
+    // Closing a client can return before PostgreSQL has torn down its
+    // session. Confirm the lock is free before testing the next refusal.
+    let released: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+        .bind(sinex_schema::WRITER_LOCK)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert!(released);
     conn.close().await.unwrap();
 
     let populated = restore_database(&url, &artifact, None).await.unwrap_err();
