@@ -505,12 +505,11 @@ impl Bindings {
         first: &FirstSight,
         coverage: &mut Coverage,
     ) -> Vec<(&'static InputFormat, Binding)> {
-        let mut unseen = Vec::new();
         let (inputs, planned) = match plan_with_saved(config, host, saved) {
             Ok(plan) => plan,
             Err(error) => {
                 self.say("plan", format!("sinexd: sources: {error}"));
-                return unseen;
+                return Vec::new();
             }
         };
         self.status.lock().unwrap().discovery = Some(inputs.clone());
@@ -583,22 +582,15 @@ impl Bindings {
             .collect();
         let sources: BTreeSet<&str> = inputs.iter().map(|input| input.source.as_str()).collect();
         coverage.retire_unplanned(host, &sources, &named);
-        // A binding whose parser changed gets a new reader below; keeping the
-        // old one as well would read the input twice.
-        let planned_keys: BTreeSet<_> = planned
-            .bindings
-            .iter()
-            .map(|(_, b)| (b.name.as_str(), b.parser.as_str()))
-            .collect();
-        self.readers.retain(|r| {
-            planned_keys.contains(&(r.binding.name.as_str(), r.binding.parser.as_str()))
-        });
-        let mut positions: BTreeMap<_, _> = self
-            .readers
-            .iter()
-            .enumerate()
-            .map(|(i, r)| ((r.binding.name.clone(), r.binding.parser.clone()), i))
-            .collect();
+        self.install(planned, first, coverage)
+    }
+
+    fn install(
+        &mut self,
+        planned: discovery::BindingPlan,
+        first: &FirstSight,
+        coverage: &mut Coverage,
+    ) -> Vec<(&'static InputFormat, Binding)> {
         let away: BTreeSet<&str> = self.away.iter().map(|b| b.name.as_str()).collect();
         for (binding, error) in planned.unavailable {
             if away.contains(binding.name.as_str()) {
@@ -610,25 +602,53 @@ impl Bindings {
                 format!("sinexd: {}: unavailable: {error}", binding.input.display()),
             );
         }
-        for (format, binding) in planned.bindings {
-            if away.contains(binding.name.as_str()) {
-                continue;
+        // Name and parser locate a running reader, but the path it opens
+        // belongs to the whole binding. A saved alias may now point elsewhere.
+        let mut remaining: BTreeMap<_, _> = planned
+            .bindings
+            .iter()
+            .map(|(format, b)| ((b.name.as_str(), b.parser.as_str()), (*format, b)))
+            .collect();
+        let mut readers = std::mem::take(&mut self.readers);
+        readers.retain_mut(|old| {
+            let key = (old.binding.name.as_str(), old.binding.parser.as_str());
+            let Some((format, binding)) = remaining.remove(&key) else {
+                return false;
+            };
+            if old.binding == *binding {
+                return true;
             }
-            let key = (binding.name.clone(), binding.parser.clone());
-            if let Some(&i) = positions.get(&key) {
-                let old = &mut self.readers[i];
-                if old.binding.settings == binding.settings {
-                    continue;
-                }
-                let start = old.start().cloned();
-                match BindingReader::new(format, binding) {
-                    Ok(mut reader) => {
-                        reader.pending_provider = old.pending_provider;
-                        reader.start_from(start);
-                        *old = reader;
-                    }
-                    Err(error) => self.say("plan", format!("sinexd: {error}")),
-                }
+            if old.binding.key() != binding.key() {
+                // A reader not yet recorded may have no saved name to protect
+                // its start boundary. Decide the new input from first sight.
+                remaining.insert(
+                    (binding.name.as_str(), binding.parser.as_str()),
+                    (format, binding),
+                );
+                return false;
+            }
+            // Never keep polling a superseded input if opening its replacement
+            // fails. The next plan can retry from the persisted position.
+            let Some(mut reader) = self.reader(format, binding, coverage) else {
+                return false;
+            };
+            reader.pending_provider = old.pending_provider;
+            reader.start_from(old.start().cloned());
+            *old = reader;
+            true
+        });
+        self.readers = readers;
+        let mut unseen = Vec::new();
+        // Preserve proposal order for inputs seen for the first time.
+        for (format, binding) in &planned.bindings {
+            if remaining.is_empty() {
+                break;
+            }
+            if remaining
+                .remove(&(binding.name.as_str(), binding.parser.as_str()))
+                .is_none()
+                || away.contains(binding.name.as_str())
+            {
                 continue;
             }
             let start = match first.waiting.get(&binding.name) {
@@ -639,13 +659,12 @@ impl Bindings {
                 },
                 None if first.recorded.contains(&binding.name) => None,
                 None => {
-                    unseen.push((format, binding));
+                    unseen.push((*format, binding.clone()));
                     continue;
                 }
             };
             if let Some(mut reader) = self.reader(format, binding, coverage) {
                 reader.start_from(start);
-                positions.insert(key, self.readers.len());
                 self.readers.push(reader);
             }
         }
@@ -657,17 +676,17 @@ impl Bindings {
     fn reader(
         &self,
         format: &InputFormat,
-        binding: Binding,
+        binding: &Binding,
         coverage: &mut Coverage,
     ) -> Option<BindingReader> {
-        let name = binding.name.clone();
+        let name = &binding.name;
         match BindingReader::new(format, binding.clone()) {
             Ok(reader) => {
-                self.said.outcome(&self.status, &name, None);
+                self.said.outcome(&self.status, name, None);
                 Some(reader)
             }
             Err(error) => {
-                self.unreadable(&binding, error, coverage);
+                self.unreadable(binding, error, coverage);
                 None
             }
         }
@@ -715,7 +734,7 @@ impl Bindings {
                     .zip(first.followed_since.get(&binding.source))
                     .is_some_and(|(created, since)| created >= *since);
             let name = binding.name.clone();
-            let Some(mut reader) = self.reader(format, binding.clone(), coverage) else {
+            let Some(mut reader) = self.reader(format, &binding, coverage) else {
                 continue;
             };
             if reader.provider_history() {
