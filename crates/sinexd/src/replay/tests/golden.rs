@@ -20,7 +20,29 @@ async fn golden_materials_keep_record_offsets_output_ordinals_and_failures_on_re
             let dir = case.path();
             let key = format!("{name}/{}", case.file_name().to_string_lossy());
             let manifest = manifest_of(&dir);
-            let bytes = std::fs::read(dir.join("input")).unwrap();
+            let mut bytes = std::fs::read(dir.join("input")).unwrap();
+            let mut offsets = BTreeMap::new();
+            if drivers::sqlite_rows::generation(&manifest).is_some() {
+                // Older parser examples contain the provider columns alone.
+                // A captured SQLite line also includes the driver's _rowid.
+                // Preserve the supplied bytes and translate the authored offsets
+                // only by the length of these prefixes.
+                let mut stored = Vec::new();
+                let mut original = 0;
+                for line in bytes.split_inclusive(|b| *b == b'\n') {
+                    offsets.insert(original, stored.len() as i64);
+                    let row: Value = serde_json::from_slice(line).unwrap();
+                    if row.get("_rowid").is_none() {
+                        let id = row.get("rowid").unwrap_or(&row["id"]).as_i64().unwrap();
+                        stored.extend_from_slice(format!("{{\"_rowid\":{id},").as_bytes());
+                        stored.extend_from_slice(line.strip_prefix(b"{").unwrap());
+                    } else {
+                        stored.extend_from_slice(line);
+                    }
+                    original += line.len() as i64;
+                }
+                bytes = stored;
+            }
             let (records, _) = source.spec().framer.frame(&bytes);
             let id = MaterialId::new();
             let acquired = drivers::Acquired {
@@ -70,6 +92,7 @@ async fn golden_materials_keep_record_offsets_output_ordinals_and_failures_on_re
             let mut failures = Vec::new();
             for row in expected {
                 let offset = row["record_offset"].as_i64().unwrap();
+                let offset = offsets.get(&offset).copied().unwrap_or(offset);
                 if row["failure"].is_string() {
                     failures.push(offset);
                 } else {
