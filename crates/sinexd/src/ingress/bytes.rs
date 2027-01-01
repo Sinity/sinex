@@ -122,7 +122,7 @@ impl Ingest {
             .await?;
         if self
             .blobs
-            .contains(&mut self.conn, &material.blob)
+            .retain_existing(&mut self.conn, &material.blob)
             .await
             .map_err(|e| Check::Unavailable(e.to_string()))?
         {

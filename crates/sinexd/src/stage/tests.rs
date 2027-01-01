@@ -590,12 +590,14 @@ async fn frozen_sqlite_resume_keeps_the_image_before_rows_commit(db: devkit::pg:
         .unwrap();
     assert_eq!(saved.inventory.inventory.files[0].material, Some(material));
     assert!(saved.inventory.checkpoints.is_empty());
+    // Coverage records the interrupted read independently. The attempted
+    // conversation row and its checkpoint must both roll back.
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core.events")
-            .fetch_one(&mut observer)
+        sqlx::query_scalar::<_, String>("SELECT event_type FROM core.events")
+            .fetch_all(&mut observer)
             .await
             .unwrap(),
-        0
+        ["source.coverage"]
     );
     assert!(!before.finished());
     running.send(false).unwrap();

@@ -450,12 +450,23 @@ impl Blobs {
                     self.prepare(prepared)?;
                     None
                 }
-                ChunkBytes::Located(located) => Some(located),
+                ChunkBytes::Located(located) => {
+                    // A capture can abandon its claim between lookup and
+                    // verification. The verified handle still owns these bytes.
+                    if let [located::Part::Prepared(value)] = located.values.as_slice() {
+                        self.prepare(value.try_clone()?)?;
+                        None
+                    } else {
+                        Some(located)
+                    }
+                }
             };
             pending.push(PendingChunk { hash, held });
         }
         let mut state = self.state()?;
-        if state.pending_extent(&hash).is_none() && !state.prepared.contains_key(&hash) {
+        if let Some(whole) = state.prepared.get_mut(&hash) {
+            whole.owner = None;
+        } else if state.pending_extent(&hash).is_none() {
             state.unrecorded_chunk_lists.entry(hash).or_insert(pending);
         }
         Ok(hash.to_string())

@@ -642,3 +642,43 @@ async fn a_prepared_chunk_reclaims_the_same_marked_extent_under_a_hold(
     assert_eq!(restored.extents().unwrap()[..1], old);
     assert_eq!(blobs.read(&restored).unwrap(), whole);
 }
+
+#[devkit::test]
+async fn producer_keeps_verified_bytes_after_capture_abandons_them(db: devkit::pg::TestDatabase) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let blobs = Blobs::open(dir.path()).unwrap();
+    let capture = blobs.preparations();
+    let prepare = |bytes: &[u8]| blobs.prepare_seekable(std::io::Cursor::new(bytes)).unwrap();
+    let prefix = capture.put_prepared(prepare(b"prefix")).unwrap();
+    let whole = capture.put_prepared(prepare(b"standalone")).unwrap();
+    let located = blobs.locate(&mut conn, &prefix).await.unwrap();
+    assert!(blobs.retain_existing(&mut conn, &whole).await.unwrap());
+    drop(capture);
+    let joined = name(b"prefix-suffix");
+    blobs
+        .put_chunks(
+            &joined,
+            13,
+            vec![
+                (prefix, ChunkBytes::Located(located)),
+                (name(b"-suffix"), ChunkBytes::Prepared(prepare(b"-suffix"))),
+            ],
+        )
+        .unwrap();
+    commit_pending_extents(&mut conn, &blobs, &[whole.clone(), joined.clone()])
+        .await
+        .unwrap();
+    assert_eq!(
+        blobs
+            .read(&blobs.locate(&mut conn, &whole).await.unwrap())
+            .unwrap(),
+        b"standalone"
+    );
+    assert_eq!(
+        blobs
+            .read(&blobs.locate(&mut conn, &joined).await.unwrap())
+            .unwrap(),
+        b"prefix-suffix"
+    );
+}

@@ -139,6 +139,23 @@ impl Blobs {
             crate::Error::Invalid(format!("blob {name} has no committed or pending extent"))
         })
     }
+    /// Reusing bytes for a producer frame transfers its own pending claim.
+    /// A concurrent capture may abandon even after this lookup returned.
+    pub async fn retain_existing(&self, conn: &mut sqlx::PgConnection, name: &str) -> Result<bool> {
+        let Some(located) = self.find(conn, name).await? else {
+            return Ok(false);
+        };
+        if !self.available(&located)? {
+            return Ok(false);
+        }
+        for part in located.values {
+            if let Part::Prepared(bytes) = part {
+                self.prepare(bytes)?;
+            }
+        }
+        Ok(true)
+    }
+
     pub async fn contains(&self, conn: &mut sqlx::PgConnection, name: &str) -> Result<bool> {
         match self.find(conn, name).await? {
             Some(located) => self.available(&located),
