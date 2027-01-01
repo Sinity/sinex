@@ -31,6 +31,68 @@ fn hashes_ignore_object_order_at_every_level() {
 }
 
 #[test]
+fn schema_annotations_do_not_hide_validation_data_or_change_a_kind() {
+    let mut before = KindDeclaration::schemaless(
+        KindRef {
+            name: "test.value".into(),
+            version: 1,
+        },
+        "test".into(),
+        None,
+    );
+    before.payload_schema = Some(json!({
+        "title":"First", "type":"object", "description":"Old help",
+        "properties":{
+            "description":{"type":"string","description":"The written field"},
+            "title":{"$ref":"#/$defs/label"},
+            "examples":{"const":{"title":"literal", "description":"data"}}
+        },
+        "$defs":{"label":{"oneOf":[{"type":"string","examples":["text"]}]}},
+        "required":["description"]
+    }));
+    let mut after = before.clone();
+    let schema = after.payload_schema.as_mut().unwrap();
+    schema["title"] = json!("Second");
+    schema["description"] = json!("New help");
+    schema["properties"]["description"]["description"] = json!("A useful explanation");
+    schema["$defs"]["label"]["oneOf"][0]["examples"] = json!(["updated"]);
+    assert_eq!(before.definition_hash(), after.definition_hash());
+    assert_ne!(before.document_hash(), after.document_hash());
+    assert_eq!(
+        after.payload_schema.as_ref().unwrap()["description"],
+        "New help"
+    );
+    for pointer in [
+        "/properties/description/type",
+        "/properties/examples/const/title",
+        "/properties/examples/const/description",
+        "/$defs/label/oneOf/0/type",
+    ] {
+        let mut changed = after.clone();
+        *changed
+            .payload_schema
+            .as_mut()
+            .unwrap()
+            .pointer_mut(pointer)
+            .unwrap() = json!("integer");
+        assert_ne!(
+            before.definition_hash(),
+            changed.definition_hash(),
+            "{pointer}"
+        );
+    }
+    after.key_rule = Some(KeyRule::Fields {
+        fields: vec!["description".into()],
+    });
+    assert_ne!(before.definition_hash(), after.definition_hash());
+
+    before.payload_schema = Some(json!({"$ref":"#/examples/0","examples":[{"type":"string"}]}));
+    let mut changed = before.clone();
+    changed.payload_schema.as_mut().unwrap()["examples"][0]["type"] = json!("integer");
+    assert_ne!(before.definition_hash(), changed.definition_hash());
+}
+
+#[test]
 fn version_is_a_positive_bigint() {
     for version in [0, u64::MAX, i64::MAX as u64 + 1] {
         assert!(

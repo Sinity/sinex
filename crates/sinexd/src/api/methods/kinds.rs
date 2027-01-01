@@ -83,7 +83,7 @@ impl Api {
         }
         let mut rows = vec![];
         for definition in &declarations {
-            let declaration = definition.body();
+            let declaration = definition.documented_body();
             let kind = &declaration.kind;
             let prefix = format!("{}@{:020}/", kind.name, kind.version);
             if fields {

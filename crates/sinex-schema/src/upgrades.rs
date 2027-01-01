@@ -18,6 +18,7 @@ pub(crate) enum Step {
     ProducerOrders,
     SignalCheckpoints,
     CursorChanges,
+    KindContracts,
 }
 
 impl Step {
@@ -41,6 +42,7 @@ impl Step {
             Self::Lifecycle => crate::lifecycle::upgrade(connection).await,
             Self::ProducerOrders => crate::producer_orders::upgrade(connection).await,
             Self::SignalCheckpoints => crate::signal_checkpoints::upgrade(connection).await,
+            Self::KindContracts => crate::kinds::upgrade_hashes(connection).await,
             Self::CursorChanges => crate::cursor_changes::upgrade(connection).await,
         }
     }
@@ -318,6 +320,7 @@ pub(crate) const STEPS: &[Step] = &[
         name: "discovery_is_not_a_read",
         statements: || vec![crate::status_readings::DISCOVERY_BOUNDARIES.into()],
     },
+    Step::KindContracts,
 ];
 
 /// Keys record the spans they read, which replace output coverage and

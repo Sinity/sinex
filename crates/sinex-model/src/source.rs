@@ -14,11 +14,25 @@ pub struct SourceDeclaration {
 }
 
 impl SourceDeclaration {
+    /// Immutable evidence attached to recorded materials and events.
     pub fn fingerprint(&self) -> String {
-        let mut normalized = self.clone();
-        normalized.kinds.sort_by(|a, b| a.kind.cmp(&b.kind));
+        self.clone().sorted_hash()
+    }
+
+    /// Compare a proposed source with its installed contract without
+    /// replacing the exact declaration that attests older observations.
+    pub fn contract_hash(&self) -> String {
+        let mut contract = self.clone();
+        for (kind, original) in contract.kinds.iter_mut().zip(&self.kinds) {
+            kind.strip_prose(original);
+        }
+        contract.sorted_hash()
+    }
+
+    fn sorted_hash(mut self) -> String {
+        self.kinds.sort_by(|a, b| a.kind.cmp(&b.kind));
         let canonical =
-            canonical_json::canonical_json(&normalized).expect("source declarations serialize");
+            canonical_json::canonical_json(&self).expect("source declarations serialize");
         blake3::hash(&canonical).to_hex().to_string()
     }
 

@@ -229,6 +229,67 @@ pub struct KindDeclaration {
     pub search: Search,
 }
 
+/// A JSON pointer into an annotation (for example `#/examples/0`) can
+/// turn documentation into an active validation rule. Keep the whole
+/// document in that case, and for references we cannot resolve locally.
+fn references_resolve(value: &Value, stripped: &Value) -> bool {
+    match value {
+        Value::Object(object) => object.iter().all(|(key, value)| {
+            if matches!(key.as_str(), "$ref" | "$dynamicRef" | "$recursiveRef") {
+                value
+                    .as_str()
+                    .and_then(|s| s.strip_prefix('#'))
+                    .is_some_and(|pointer| {
+                        !pointer.contains('%') && stripped.pointer(pointer).is_some()
+                    })
+            } else {
+                references_resolve(value, stripped)
+            }
+        }),
+        Value::Array(values) => values.iter().all(|v| references_resolve(v, stripped)),
+        _ => true,
+    }
+}
+
+/// Visit only schema positions. Property names, literal objects in enum
+/// and const, and extension data can themselves contain annotation names.
+fn strip_schema_prose(schema: &mut Value) {
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    for key in ["description", "title", "examples"] {
+        object.remove(key);
+    }
+    for (keyword, value) in object {
+        match keyword.as_str() {
+            "properties" | "patternProperties" | "dependentSchemas" | "dependencies"
+            | "definitions" | "$defs" => {
+                if let Some(fields) = value.as_object_mut() {
+                    fields.values_mut().for_each(strip_schema_prose);
+                }
+            }
+            "allOf" | "anyOf" | "oneOf" | "prefixItems" | "items" if value.is_array() => {
+                for item in value.as_array_mut().expect("array") {
+                    strip_schema_prose(item);
+                }
+            }
+            "not"
+            | "if"
+            | "then"
+            | "else"
+            | "items"
+            | "additionalItems"
+            | "contains"
+            | "additionalProperties"
+            | "propertyNames"
+            | "unevaluatedItems"
+            | "unevaluatedProperties"
+            | "contentSchema" => strip_schema_prose(value),
+            _ => {}
+        }
+    }
+}
+
 /// An immutable declaration paired with its computed identity. Only an
 /// exact match of the entire body can reuse a bundled hash.
 #[derive(Debug)]
@@ -246,6 +307,15 @@ impl Definition {
     pub fn body(&self) -> &KindDeclaration {
         &self.0
     }
+    /// Display current bundled documentation only for a verified match.
+    /// The original registered body remains available for provenance.
+    pub fn documented_body(&self) -> &KindDeclaration {
+        match crate::event_types::definitions().get(&self.0.kind) {
+            Some((compiled, hash)) if *hash == self.1 => compiled,
+            _ => self.body(),
+        }
+    }
+
     pub fn hash(&self) -> &str {
         &self.1
     }
@@ -310,7 +380,32 @@ impl KindDeclaration {
         }
     }
 
+    /// The contract that controls validation, storage and interpretation.
+    /// Readers still receive the full annotated schema.
     pub fn definition_hash(&self) -> String {
+        if self.payload_schema.is_none() {
+            return self.document_hash();
+        }
+        let mut contract = self.clone();
+        contract.strip_prose(self);
+        contract.document_hash()
+    }
+
+    pub(crate) fn strip_prose(&mut self, original: &Self) {
+        if let Some(schema) = &mut self.payload_schema {
+            strip_schema_prose(schema);
+            if !references_resolve(schema, schema) {
+                self.payload_schema.clone_from(&original.payload_schema);
+            }
+        }
+    }
+
+    pub fn same_contract(&self, other: &Self) -> bool {
+        self == other || self.definition_hash() == other.definition_hash()
+    }
+
+    /// The exact declaration attested by producers before schema 95.
+    pub fn document_hash(&self) -> String {
         let canonical = canonical_json::canonical_json(self).expect("declarations serialize");
         blake3::hash(&canonical).to_hex().to_string()
     }

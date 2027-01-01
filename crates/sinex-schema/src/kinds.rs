@@ -96,13 +96,33 @@ pub async fn definitions(
     conn: &mut PgConnection,
     refs: Option<&[KindRef]>,
 ) -> Result<Vec<Definition>, Error> {
+    let rows = stored(conn, refs).await?;
+    rows.into_iter()
+        .map(|(sqlx::types::Json(d), hash)| {
+            let definition = Definition::new(d);
+            if definition.hash() != hash {
+                let d = definition.body();
+                return Err(invalid(format!(
+                    "definition_conflict: stored hash of {} version {} differs",
+                    d.kind.name, d.kind.version
+                )));
+            }
+            Ok(definition)
+        })
+        .collect()
+}
+
+async fn stored(
+    conn: &mut PgConnection,
+    refs: Option<&[KindRef]>,
+) -> Result<Vec<(sqlx::types::Json<KindDeclaration>, String)>, Error> {
     const SELECT: &str = "SELECT json_build_object('kind', json_build_object('name', e.name, 'version', e.version),
           'recall_class', e.recall_class, 'declaring_producer', e.declaring_producer, 'payload_schema', e.payload_schema,
           'normalization', e.normalization, 'key_rule', e.key_rule, 'replace_rule', e.replace_rule,
           'time_rule', e.time_rule, 'field_hints', e.field_hints, 'removed_rule', e.removed_rule,
           'keep_known', e.keep_known, 'owned_blobs', e.owned_blobs, 'search', e.search), e.definition_hash
          FROM registry.event_types e";
-    let rows: Vec<(sqlx::types::Json<KindDeclaration>, String)> = if let Some(refs) = refs {
+    let rows = if let Some(refs) = refs {
         if refs.is_empty() {
             return Ok(Vec::new());
         }
@@ -125,19 +145,53 @@ pub async fn definitions(
     } else {
         sqlx::query_as(SELECT).fetch_all(conn).await?
     };
-    rows.into_iter()
-        .map(|(sqlx::types::Json(d), hash)| {
-            let definition = Definition::new(d);
-            if definition.hash() != hash {
-                let d = definition.body();
-                return Err(invalid(format!(
-                    "definition_conflict: stored hash of {} version {} differs",
-                    d.kind.name, d.kind.version
-                )));
-            }
-            Ok(definition)
-        })
-        .collect()
+    Ok(rows)
+}
+
+/// Schema 95 changes only the identity column. Validate the existing
+/// attestation before replacing it. The table lock and trigger change are
+/// held by the schema transaction, including on failure.
+pub(crate) async fn upgrade_hashes(conn: &mut PgConnection) -> Result<(), Error> {
+    sqlx::query("LOCK TABLE registry.event_types IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *conn)
+        .await?;
+    let mut names = Vec::new();
+    let mut versions = Vec::new();
+    let mut hashes = Vec::new();
+    for (sqlx::types::Json(kind), stored_hash) in stored(conn, None).await? {
+        let hash = kind.definition_hash();
+        if stored_hash == hash {
+            continue;
+        }
+        if stored_hash != kind.document_hash() {
+            return Err(invalid(format!(
+                "definition_conflict: stored hash of {} version {} differs before upgrade",
+                kind.kind.name, kind.kind.version
+            )));
+        }
+        versions.push(kind.kind.database_version().map_err(invalid)?);
+        names.push(kind.kind.name);
+        hashes.push(hash);
+    }
+    if !names.is_empty() {
+        sqlx::query("ALTER TABLE registry.event_types DISABLE TRIGGER keep_definition")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "UPDATE registry.event_types e SET definition_hash=r.hash
+            FROM unnest($1::text[], $2::bigint[], $3::text[]) r(name,version,hash)
+            WHERE (e.name,e.version)=(r.name,r.version)",
+        )
+        .bind(names)
+        .bind(versions)
+        .bind(hashes)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("ALTER TABLE registry.event_types ENABLE TRIGGER keep_definition")
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn installed_prefix(conn: &mut PgConnection, name: &str) -> Result<Option<String>, Error> {
@@ -256,7 +310,7 @@ async fn register_checked(
 
         check(d).map_err(invalid)?;
         if let Some(prior) = checked.insert(d.kind.clone(), d)
-            && prior != d
+            && !prior.same_contract(d)
         {
             return Err(invalid(format!(
                 "definition_conflict: {} version {}",
@@ -268,7 +322,7 @@ async fn register_checked(
     let saved = load(conn, &refs).await?;
     for (reference, d) in &checked {
         if let Some(prior) = saved.get(reference)
-            && prior != *d
+            && !prior.same_contract(d)
         {
             return Err(invalid(format!(
                 "definition_conflict: {} version {}",
@@ -563,7 +617,10 @@ pub async fn require_bundled(conn: &mut PgConnection) -> Result<(), Error> {
         .collect();
     let saved = load(conn, &references).await?;
     for declaration in expected {
-        if saved.get(&declaration.kind) != Some(declaration) {
+        if !saved
+            .get(&declaration.kind)
+            .is_some_and(|prior| prior.same_contract(declaration))
+        {
             return Err(invalid(format!(
                 "definition_conflict: {} version {}; apply this build's schema before starting the writer",
                 declaration.kind.name, declaration.kind.version
