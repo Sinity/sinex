@@ -43,35 +43,75 @@ pub async fn items_at(conn: &mut Conn, keys: &[String]) -> Result<Vec<Item>> {
 pub async fn copies(conn: &mut Conn, host: &str, root: &str) -> Result<Vec<FileCopy>> {
     let rows =
         payloads::live_where(conn, COPY, &["root"], &[root.to_owned()], RecordStates::Any).await?;
-    Ok(FileCopy::current(decode(COPY, rows)?)
+    Ok(FileCopy::current(decode::<FileCopy>(COPY, rows)?)
         .into_iter()
         .filter(|a| a.host == host)
         .collect())
 }
 
-/// Live copies at these `host:path` keys.
-pub async fn copies_at(conn: &mut Conn, keys: &[String]) -> Result<Vec<FileCopy>> {
+/// The release applies to this record, never to every copy of its digest.
+pub struct CopyReading {
+    pub event: sinex_model::EventId,
+    pub copy: FileCopy,
+    pub release_operation: Option<sinex_model::OperationId>,
+}
+
+impl std::borrow::Borrow<FileCopy> for CopyReading {
+    fn borrow(&self) -> &FileCopy {
+        &self.copy
+    }
+}
+
+async fn copy_readings(
+    conn: &mut Conn,
+    field: CopyField,
+    values: &[String],
+) -> Result<Vec<CopyReading>> {
+    payloads::live_copies(conn, field, values)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(CopyReading {
+                event: row.event.into(),
+                copy: serde_json::from_value(row.payload)
+                    .map_err(|e| Error::Decode(COPY, e.to_string()))?,
+                release_operation: row.release_operation.map(Into::into),
+            })
+        })
+        .collect()
+}
+
+async fn readings_at(conn: &mut Conn, keys: &[String]) -> Result<Vec<CopyReading>> {
     let paths: Vec<String> = keys
         .iter()
         .filter_map(|k| k.split_once(':').map(|(_, p)| p.to_owned()))
         .collect();
-    let rows = payloads::live_copies(conn, CopyField::Path, &paths).await?;
-    Ok(FileCopy::current(decode(COPY, rows)?)
-        .into_iter()
-        .filter(|a| keys.contains(&format!("{}:{}", a.host, a.path)))
-        .collect())
+    let mut rows = copy_readings(conn, CopyField::Path, &paths).await?;
+    rows.retain(|row| keys.contains(&format!("{}:{}", row.copy.host, row.copy.path)));
+    Ok(rows)
+}
+
+/// Current readings at these `host:path` keys, with their custody evidence.
+pub async fn copies_at(conn: &mut Conn, keys: &[String]) -> Result<Vec<CopyReading>> {
+    Ok(FileCopy::current(readings_at(conn, keys).await?))
 }
 
 /// Live copies of these bytes anywhere, present ones first.
 pub async fn copies_of(conn: &mut Conn, content: &str) -> Result<Vec<FileCopy>> {
-    let rows = payloads::live_copies(conn, CopyField::Content, &[content.to_owned()]).await?;
-    let keys: Vec<_> = decode::<FileCopy>(COPY, rows)?
+    let keys: Vec<_> = copy_readings(conn, CopyField::Content, &[content.to_owned()])
+        .await?
         .into_iter()
-        .map(|copy| format!("{}:{}", copy.host, copy.path))
+        .map(|row| format!("{}:{}", row.copy.host, row.copy.path))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    Ok(FileCopy::holding(copies_at(conn, &keys).await?, content))
+    Ok(FileCopy::holding(
+        readings_at(conn, &keys)
+            .await?
+            .into_iter()
+            .map(|row| row.copy),
+        content,
+    ))
 }
 
 /// The current revision of an item, withdrawn or not.

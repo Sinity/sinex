@@ -24,17 +24,25 @@ pub enum CopyField {
     Path,
 }
 
+/// Original capture evidence alongside any subsequent release of its bytes.
+pub struct CopyReading {
+    pub event: uuid::Uuid,
+    pub payload: Value,
+    pub release_operation: Option<uuid::Uuid>,
+}
+
 /// Live copy payloads matching a content name or path, in commit order.
 pub async fn live_copies(
     conn: &mut PgConnection,
     field: CopyField,
     values: &[String],
-) -> Result<Vec<Value>> {
+) -> Result<Vec<CopyReading>> {
     let field = match field {
         CopyField::Content => "content",
         CopyField::Path => "path",
     };
-    Ok(sqlx::query_file_scalar!(
+    Ok(sqlx::query_file_as!(
+        CopyReading,
         "src/payloads/live_copies.sql",
         field,
         values,

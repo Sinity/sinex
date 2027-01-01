@@ -71,15 +71,16 @@ impl FileCopy {
     /// The current copy at each path of each root, from live copies in commit
     /// order: a scan names its parts in capture order, so replaying an older
     /// scan does not replace what a newer one found.
-    pub fn current(copies: impl IntoIterator<Item = Self>) -> Vec<Self> {
+    pub fn current<T: std::borrow::Borrow<Self>>(copies: impl IntoIterator<Item = T>) -> Vec<T> {
         let mut latest = std::collections::BTreeMap::new();
-        for copy in copies {
+        for row in copies {
+            let copy = row.borrow();
             let key = (copy.host.clone(), copy.root.clone(), copy.path.clone());
             if latest
                 .get(&key)
-                .is_none_or(|old: &Self| copy.part_index >= old.part_index)
+                .is_none_or(|old: &T| copy.part_index >= old.borrow().part_index)
             {
-                latest.insert(key, copy);
+                latest.insert(key, row);
             }
         }
         latest.into_values().collect()

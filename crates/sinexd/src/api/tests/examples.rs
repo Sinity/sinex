@@ -35,15 +35,8 @@ async fn command_examples_run_on_fixture(db: devkit::pg::TestDatabase) {
     )
     .await
     .unwrap();
-    let item = copies[0].item.clone();
-    let copy_event: uuid::Uuid = sqlx::query_scalar(
-        "SELECT id FROM core.events WHERE event_type = 'library.copy' AND payload->>'path' = $1",
-    )
-    .bind(image.display().to_string())
-    .fetch_one(&world.reads)
-    .await
-    .unwrap();
-    let copy_id = copy_event.to_string();
+    let item = copies[0].copy.item.clone();
+    let copy_id = copies[0].event.to_string();
     let a = "sinex:ev/00000000-0000-7000-8000-000000000001";
     let b = "sinex:ev/00000000-0000-7000-8000-000000000002";
     let examples: &[&[&str]] = &[
@@ -108,7 +101,7 @@ async fn command_examples_run_on_fixture(db: devkit::pg::TestDatabase) {
         ],
         &["analysis-why", "shell.commands", "2026-09-14"],
         &["library-add", image.to_str().unwrap()],
-        &["library-release-copy", &copy_id, &copies[0].content],
+        &["library-release-copy", &copy_id, &copies[0].copy.content],
         &["library-item", &item],
         &[
             "library-curate",

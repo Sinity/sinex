@@ -79,12 +79,15 @@ pub(crate) async fn item_view(conn: &mut PgConnection, item: &str) -> R<Value> {
 
     let available: Vec<Value> = copies
         .iter()
-        .map(|a| {
+        .map(|reading| {
+            let a = &reading.copy;
             json!({
+                "event": reading.event,
                 "path": a.path,
                 "present": a.vanished_at.is_none(),
                 "same_bytes_as_item": a.content == it.content,
-                "stored": a.stored,
+                "stored": a.stored && reading.release_operation.is_none(),
+                "release_operation": reading.release_operation,
                 "move_candidates": a.move_candidates,
             })
         })

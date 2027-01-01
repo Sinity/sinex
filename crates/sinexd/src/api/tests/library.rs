@@ -21,14 +21,12 @@ async fn library_open_finds_verified_reference_and_released_copies(db: devkit::p
         .await;
         assert_eq!(added["outcome"], "ok", "{added}");
     }
-    let (event,): (uuid::Uuid,) = sqlx::query_as(
-        "SELECT id FROM core.events
-        WHERE event_type='library.copy' AND payload->>'path'=$1 AND (payload->>'stored')::bool",
-    )
-    .bind(released.join("file.txt").to_str().unwrap())
-    .fetch_one(&w.reads)
-    .await
-    .unwrap();
+    let request = |root: &std::path::Path| json!({"item": item_id(&item_key("h", root.to_str().unwrap(), "file.txt"))});
+    let (_, held) = domain(&w, Some(READ), "library_item", request(&released)).await;
+    let copy = &held["value"]["copies"][0];
+    assert_eq!(copy["stored"], true, "{held}");
+    assert!(copy["release_operation"].is_null());
+    let event = &copy["event"];
     let release = json!({"event":event, "content":content});
     let (status, _) = domain(&w, Some(READ), "library_release_copy", release.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -45,8 +43,20 @@ async fn library_open_finds_verified_reference_and_released_copies(db: devkit::p
         .unwrap()
     );
 
-    let item = item_id(&item_key("h", released.to_str().unwrap(), "file.txt"));
-    let request = json!({"item":item});
+    // Equal content at a different location has never been released.
+    let (_, located) = domain(&w, Some(READ), "library_item", request(&referenced)).await;
+    let reference = &located["value"]["copies"][0];
+    assert_eq!(reference["stored"], false, "{located}");
+    assert!(reference["release_operation"].is_null());
+    let request = request(&released);
+    let (_, shown) = domain(&w, Some(READ), "library_item", request.clone()).await;
+    let released_copy = &shown["value"]["copies"][0];
+    assert_eq!(&released_copy["event"], event);
+    assert_eq!(released_copy["stored"], false, "{shown}");
+    assert_eq!(
+        released_copy["release_operation"],
+        retired["value"]["operation"]
+    );
     let (status, _) = domain(&w, None, "library_open", request.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (_, opened) = domain(&w, Some(READ), "library_open", request.clone()).await;

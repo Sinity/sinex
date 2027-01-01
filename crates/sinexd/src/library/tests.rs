@@ -669,6 +669,11 @@ async fn released_library_copy_keeps_its_reading_across_reopen_and_replay(
     ))
     .await
     .unwrap();
+    let shown = item_view(&mut reopened.read_conn, &item).await.unwrap();
+    let current = &shown["copies"][0];
+    assert_eq!(current["release_operation"], released["operation"]);
+    assert_eq!(current["stored"], false);
+    assert_eq!(old["stored"], true);
     let library = Library {
         writer: &reopened.writer,
         blobs: &reopened.blobs,
@@ -699,6 +704,22 @@ async fn released_library_copy_keeps_its_reading_across_reopen_and_replay(
             .unwrap();
     assert_eq!(owners, [other_event]);
     assert!(has_extent(&mut reopened.read_conn, &content).await);
+    // Reacquiring identical bytes elsewhere cannot undo this release.
+    let original_copy = item_view(&mut reopened.read_conn, &item).await.unwrap();
+    assert_eq!(original_copy["copies"][0]["stored"], false);
+    assert_eq!(
+        original_copy["copies"][0]["release_operation"],
+        released["operation"]
+    );
+    let other_copy = sinex_library::reads::copies_at(
+        &mut reopened.read_conn,
+        &[format!("h:{}", other.display())],
+    )
+    .await
+    .unwrap();
+    assert_eq!(other_copy[0].event.0, other_event);
+    assert!(other_copy[0].copy.stored);
+    assert!(other_copy[0].release_operation.is_none());
     reopened.close().await.unwrap();
     std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }

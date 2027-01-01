@@ -49,7 +49,10 @@ async fn lookup_cost(
     let found = live_copies(&mut tx, field, values).await.unwrap();
     let after: i64 = sqlx::query_scalar(reads).fetch_one(&mut *tx).await.unwrap();
     tx.rollback().await.unwrap();
-    (found, after - before)
+    (
+        found.into_iter().map(|row| row.payload).collect(),
+        after - before,
+    )
 }
 
 /// A copy lookup reads only the candidates its hashes select: what it reads
