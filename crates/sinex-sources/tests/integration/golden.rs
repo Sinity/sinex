@@ -437,7 +437,7 @@ fn record_offsets_read_back(parser: &str, dir: &Path) -> Result<(), String> {
         {
             let RecordOutcome::Events {
                 location: Some(location),
-                ..
+                events: readings,
             } = &outcome
             else {
                 continue;
@@ -451,6 +451,11 @@ fn record_offsets_read_back(parser: &str, dir: &Path) -> Result<(), String> {
             };
             let alone = &bytes[start..end];
             let (again, _) = source.spec().framer.frame(alone);
+            // A blank line in detected JSONL has no event citation. Alone
+            // it can select CSV, which frames no record for that blank.
+            if again.is_empty() && readings.is_empty() && alone.trim_ascii().is_empty() {
+                continue;
+            }
             if again != [(0, alone.len())] {
                 return Err(format!(
                     "{variant}: the record at {record_offset} frames as {again:?} on its own"
