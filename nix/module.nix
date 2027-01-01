@@ -154,6 +154,16 @@ in
         files or directories with other ownership or modes are refused.
       '';
     };
+    segmentBytes = mkOption {
+      type = types.nullOr types.ints.positive;
+      default = null;
+      description = ''
+        Start a new segment before the next independent append after this
+        many stored bytes. A pending group can exceed the target. Null keeps
+        appending to the latest file. Enable only when the rollback writer
+        also understands numbered segments.
+      '';
+    };
     noCow = mkOption {
       type = types.bool;
       default = true;
@@ -829,6 +839,7 @@ in
           exec ${cfg.package}/bin/sinexd run \
             --database ${escapeShellArg dbUrl} \
             --store ${escapeShellArg cfg.storeDir} \
+            ${optionalString (cfg.segmentBytes != null) "--segment-bytes ${toString cfg.segmentBytes}"} \
             ${natsArgs { user = "sinexd"; passwordFile = "$CREDENTIALS_DIRECTORY/nats"; address = natsListen; }} \
             --subject-root ${escapeShellArg cfg.nats.subjectRoot} \
             --producer-grants /etc/sinex/producer-grants.json \
