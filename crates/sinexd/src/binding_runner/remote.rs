@@ -149,8 +149,48 @@ impl Round {
             };
         }
         if let Some(conn) = &mut kept.conn {
+            let mut index = 0;
+            while index < self.readers.len() {
+                let reader = &mut self.readers[index];
+                if let Err(error) = start_provider(conn, reader).await {
+                    reads
+                        .said
+                        .outcome(&reads.status, &reader.binding.name, Some(&error));
+                    kept.rounds.coverage.observe(
+                        coverage::outcome(
+                            &reader.binding,
+                            sinex_model::Timestamp::now(),
+                            &Err(error),
+                        ),
+                        None,
+                    );
+                    // Rediscover on the next plan. Never poll from the beginning.
+                    self.readers.remove(index);
+                } else {
+                    index += 1;
+                }
+            }
             reads.round(conn, &mut kept.rounds, &mut self.readers).await;
         }
         self
     }
+}
+
+/// Keep network I/O off the local discovery and reading path.
+pub(super) async fn start_provider(
+    conn: &mut PgConnection,
+    reader: &mut BindingReader,
+) -> Result<()> {
+    let Some(bytes) = reader.pending_provider else {
+        return Ok(());
+    };
+    let stored = super::waiting_binding(&reader.binding)?;
+    let cursor = reader
+        .follow_from()
+        .await?
+        .ok_or_else(|| Error::internal("no provider position"))?;
+    sinex_store::waiting_histories::hold(conn, &stored, bytes, Ok(cursor.clone())).await?;
+    reader.start_from(Some(cursor));
+    reader.pending_provider = None;
+    Ok(())
 }

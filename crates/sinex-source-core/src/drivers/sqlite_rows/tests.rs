@@ -1211,3 +1211,38 @@ fn a_changed_table_is_read_with_its_new_columns_or_reported() {
     let back = d.poll(&cursor, &mut state).unwrap();
     assert!(lines(&back).iter().any(|r| r["id"] == "d"));
 }
+
+#[devkit::test]
+fn an_appended_table_follows_only_rows_committed_after_first_sight() {
+    let path = db();
+    let mut d = driver(path.clone());
+    let mut state = RowState::default();
+    assert!(d.follow_from(&state.access).unwrap().is_none());
+    d.changes = Changes::Appended;
+    let c = Connection::open(&path).unwrap();
+    c.execute_batch("PRAGMA journal_mode=WAL; INSERT INTO t VALUES ('c',3,NULL); BEGIN; INSERT INTO t VALUES ('d',4,NULL)").unwrap();
+    let start = d.follow_from(&state.access).unwrap().unwrap();
+    assert_eq!(start["max_rowid"], 3);
+    c.execute_batch("COMMIT").unwrap();
+    drop(c);
+    let next = d.poll(&start, &mut state).unwrap();
+    let rows = lines(&next);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "d");
+    let material = next.material.unwrap();
+    let admitted = (material.cursor_at)(material_bytes(&material).len()).unwrap();
+    assert_eq!(
+        admitted["database_generation"],
+        start["database_generation"]
+    );
+    assert!(
+        d.poll(&admitted, &mut RowState::default())
+            .unwrap()
+            .material
+            .is_none()
+    );
+    d.path = db();
+    let replaced = d.poll(&admitted, &mut RowState::default()).unwrap();
+    assert!(replaced.material.is_none());
+    assert_eq!(replaced.cursor_without_material, admitted);
+}

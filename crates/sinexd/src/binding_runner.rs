@@ -570,6 +570,7 @@ impl Bindings {
                 let start = old.start().cloned();
                 match BindingReader::new(format, binding) {
                     Ok(mut reader) => {
+                        reader.pending_provider = old.pending_provider;
                         reader.start_from(start);
                         *old = reader;
                     }
@@ -631,7 +632,8 @@ impl Bindings {
     /// Decide how each binding seen for the first time starts. A spool Sinex
     /// writes, an input that holds nothing yet, or one whose file was created
     /// after Sinex began following its source on this host, is new activity
-    /// and is read whole.
+    /// and is read whole. A mailbox can predate its local configuration,
+    /// so the remote round takes its position from the provider.
     /// Any other input's existing bytes wait for acceptance: the binding is
     /// recorded with them, and follows from their end when its format can
     /// make that cut, or reads nothing until they are accepted.
@@ -660,30 +662,25 @@ impl Bindings {
                     .zip(first.followed_since.get(&binding.source))
                     .is_some_and(|(created, since)| created >= *since);
             let name = binding.name.clone();
-            let stored = sinex_store::bindings::Stored {
-                binding: name.clone(),
-                source: binding.source.clone(),
-                input: binding.input.display().to_string(),
-                key_input: Some(binding.key_input.display().to_string()),
-                part: binding.part.clone(),
-                settings: match serde_json::to_value(&binding.settings) {
-                    Ok(settings) => settings,
-                    Err(error) => {
-                        self.say(
-                            &format!("binding {name}"),
-                            format!("sinexd: binding {name}: {error}"),
-                        );
-                        continue;
-                    }
-                },
-            };
             let Some(mut reader) = self.reader(format, binding.clone(), coverage) else {
                 continue;
             };
+            if reader.provider_history() {
+                reader.pending_provider = Some(existing_bytes);
+                self.readers.push(reader);
+                continue;
+            }
             if reader.reads_spool() || new_input {
                 self.readers.push(reader);
                 continue;
             }
+            let stored = match waiting_binding(&binding) {
+                Ok(stored) => stored,
+                Err(error) => {
+                    self.unreadable(&binding, error, coverage);
+                    continue;
+                }
+            };
             let follow_from = match reader.follow_from().await {
                 Ok(Some(cursor)) => Ok(cursor),
                 Ok(None) => Err(format!(
@@ -910,3 +907,14 @@ use remote::RemoteReads;
 
 #[cfg(test)]
 mod tests;
+
+fn waiting_binding(binding: &Binding) -> Result<sinex_store::bindings::Stored> {
+    Ok(sinex_store::bindings::Stored {
+        binding: binding.name.clone(),
+        source: binding.source.clone(),
+        input: binding.input.display().to_string(),
+        key_input: Some(binding.key_input.display().to_string()),
+        part: binding.part.clone(),
+        settings: serde_json::to_value(&binding.settings).map_err(Error::bad_value)?,
+    })
+}

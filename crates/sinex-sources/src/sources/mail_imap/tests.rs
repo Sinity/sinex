@@ -1025,3 +1025,45 @@ fn a_literal_longer_than_the_connection_sends_fails_without_allocating_its_claim
     let line = connection.read_line().unwrap();
     assert_eq!(line.literals, vec![b"hello".to_vec()]);
 }
+
+#[devkit::test]
+fn first_sight_takes_only_the_mailbox_position_and_never_opens_earlier_messages() {
+    use sinex_source_core::Reader;
+    for next in [None, Some(0), Some(5)] {
+        let (port, handle) = scripted(vec![
+            ("LOGIN \"me@x\" \"secret\"", "{tag} OK login\r\n".into()),
+            ("SELECT \"INBOX\"", selected(next, 99)),
+            ("LOGOUT", "{tag} OK bye\r\n".into()),
+        ]);
+        let mut reader = ImapReader::new(mail(port, Some("secret"), None));
+        let result = reader.follow_from();
+        handle.join().unwrap();
+        if next != Some(5) {
+            assert!(result.unwrap_err().to_string().contains("UIDNEXT"));
+            continue;
+        }
+        let start = result.unwrap().unwrap();
+        assert_eq!(start["uid_validity"], 99);
+        assert_eq!(start["uid_next"], 5);
+        let poll = |validity, cursor: &Value| {
+            mail(
+                server(vec![(4, M1), (7, M2)], validity, false),
+                Some("secret"),
+                None,
+            )
+            .poll_fresh(cursor)
+        };
+        let first = poll(99, &start).unwrap().material.unwrap();
+        assert_eq!(first.manifest.detail("uids"), &json!([7]));
+        let cursor = (first.cursor_at)(first.bytes.len()).unwrap();
+        assert_eq!(cursor["follow_from_uid"], 5);
+        assert!(poll(99, &cursor).unwrap().material.is_none());
+        assert!(
+            poll(100, &cursor)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("UIDVALIDITY changed")
+        );
+    }
+}

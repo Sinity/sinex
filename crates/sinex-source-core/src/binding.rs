@@ -297,6 +297,12 @@ pub trait Reader: Send {
         Ok(())
     }
 
+    /// The input configures a provider whose history can predate the file.
+    /// A new configuration file does not establish a new, empty provider.
+    fn provider_history(&self) -> bool {
+        false
+    }
+
     /// The cursor from which only what the input gains after now is read,
     /// for a binding seen for the first time while its input already holds
     /// bytes. `None` when the format cannot cut existing records from new
@@ -696,6 +702,10 @@ impl Reader for Rows {
     fn stage_from(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
         self.state.access = access;
         Ok(())
+    }
+
+    fn follow_from(&mut self) -> Result<Option<Value>, DriverError> {
+        self.driver.follow_from(&self.state.access)
     }
 
     /// An appended table needs only its cursor, so it reads no history.

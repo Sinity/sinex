@@ -120,6 +120,9 @@ fn default_idle() -> u64 {
 pub struct Cursor {
     pub uid_validity: Option<u32>,
     pub uid_next: u32,
+    /// First UID after the waiting history, in this numbering only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_from_uid: Option<u32>,
     pub material: Option<MaterialId>,
     pub part_index: u32,
     /// How many bytes of `material` were admitted.
@@ -389,6 +392,13 @@ impl ImapMail {
         Ok(())
     }
 
+    fn select(&self) -> Result<(Connection, Vec<Line>), DriverError> {
+        let mut c = Connection::open(&self.config)?;
+        self.login(&mut c)?;
+        let selected = c.run(&format!("SELECT {}", quote(&self.config.mailbox)), "select")?;
+        Ok((c, selected))
+    }
+
     /// Fetch the next batch of messages after the cursor, and find which of
     /// the `known` messages were expunged; when nothing changed, wait with
     /// IDLE for `idle_seconds` (when set) and look once more.
@@ -405,9 +415,7 @@ impl ImapMail {
             serde_json::from_value(cursor.clone())
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
-        let mut c = Connection::open(&self.config)?;
-        self.login(&mut c)?;
-        let mut selected = c.run(&format!("SELECT {}", quote(&self.config.mailbox)), "select")?;
+        let (mut c, mut selected) = self.select()?;
         let server_next = selected
             .iter()
             .find_map(|l| number_after(&l.text, "UIDNEXT"));
@@ -460,12 +468,20 @@ impl ImapMail {
             c.run("LOGOUT", "logout").ok();
             return Err(io("select", "the server gave no UIDVALIDITY"));
         }
+        if renumbered && previous.follow_from_uid.is_some() {
+            c.run("LOGOUT", "logout").ok();
+            return Err(io(
+                "select",
+                "UIDVALIDITY changed while mailbox history waits",
+            ));
+        }
         // Read messages whose flags are no longer the ones last seen.
         let mut changed: Vec<u32> = Vec::new();
         let expunged: Vec<u32> = match known.keys().next_back() {
             Some(highest) if !renumbered => {
-                let present = search(&mut c, *highest)?;
-                for line in c.run(&format!("UID FETCH 1:{highest} (UID FLAGS)"), "flags")? {
+                let first = previous.follow_from_uid.unwrap_or(1);
+                let present = search(&mut c, first, *highest)?;
+                for line in c.run(&format!("UID FETCH {first}:{highest} (UID FLAGS)"), "flags")? {
                     let (Some(uid), Some(now)) =
                         (number_after(&line.text, "UID"), flags_in(&line.text))
                     else {
@@ -661,6 +677,7 @@ impl ImapMail {
         );
         let next = Cursor {
             uid_validity,
+            follow_from_uid: previous.follow_from_uid,
             uid_next: last_uid.map_or(examined_next, |last| {
                 examined_next.max(last.saturating_add(1))
             }),
@@ -722,10 +739,10 @@ impl ImapMail {
 /// which stored messages are gone, so it has to be there and whole: without a
 /// `SEARCH` response, or with one that holds anything but UIDs, nothing is
 /// known and the poll fails.
-fn search(c: &mut Connection, highest: u32) -> Result<HashSet<u32>, DriverError> {
+fn search(c: &mut Connection, first: u32, highest: u32) -> Result<HashSet<u32>, DriverError> {
     let mut present = HashSet::new();
     let mut answered = false;
-    for line in c.run(&format!("UID SEARCH UID 1:{highest}"), "search")? {
+    for line in c.run(&format!("UID SEARCH UID {first}:{highest}"), "search")? {
         if let Some(rest) = line.text.strip_prefix("* SEARCH") {
             answered = true;
             for uid in rest.split_whitespace() {
@@ -1007,6 +1024,32 @@ impl ImapReader {
 impl sinex_source_core::binding::Reader for ImapReader {
     fn remote(&self) -> bool {
         true
+    }
+
+    fn provider_history(&self) -> bool {
+        true
+    }
+
+    fn follow_from(&mut self) -> Result<Option<Value>, DriverError> {
+        let (mut c, selected) = self.mail.select()?;
+        c.run("LOGOUT", "logout").ok();
+        let position = |name| {
+            selected
+                .iter()
+                .find_map(|line| number_after(&line.text, name))
+                .filter(|value| *value > 0)
+                .ok_or_else(|| io("select", format!("the server gave no usable {name}")))
+        };
+        let uid_next = position("UIDNEXT")?;
+        let cursor = Cursor {
+            uid_validity: Some(position("UIDVALIDITY")?),
+            uid_next,
+            follow_from_uid: Some(uid_next),
+            ..Default::default()
+        };
+        Ok(Some(
+            serde_json::to_value(cursor).expect("cursor serializes"),
+        ))
     }
 
     fn history_from(&self, cursor: &Value) -> Option<MaterialId> {

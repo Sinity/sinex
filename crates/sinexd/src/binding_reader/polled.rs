@@ -8,6 +8,7 @@ pub(crate) struct PolledReader {
     reader: Arc<Mutex<Box<dyn Reader>>>,
     /// The reader's [`Reader::remote`], known without waiting for a poll.
     pub(crate) remote: bool,
+    pub(crate) provider_history: bool,
     /// Where a binding with no committed position starts: after the history
     /// its input held when first seen, which waits for acceptance.
     pub(crate) start: Option<Value>,
@@ -16,7 +17,8 @@ pub(crate) struct PolledReader {
 impl PolledReader {
     pub(super) fn new(reader: Box<dyn Reader>) -> Self {
         Self {
-            remote: reader.remote(),
+            remote: reader.remote() || reader.provider_history(),
+            provider_history: reader.provider_history(),
             reader: Arc::new(Mutex::new(reader)),
             start: None,
         }

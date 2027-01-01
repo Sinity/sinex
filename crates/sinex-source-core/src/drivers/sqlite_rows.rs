@@ -115,6 +115,9 @@ pub struct Cursor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_file: Option<String>,
     pub max_rowid: i64,
+    /// The waiting prefix must never be read under a replacement generation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub following: bool,
     pub last_full_pass_ns: i64,
     /// The highest reading order given out, so every later reading is newer:
     /// a row read again in a later poll, or later in the same poll, replaces
@@ -554,6 +557,89 @@ impl SqliteRows {
         }
     }
 
+    fn invalid_schema(&self, connection: &Connection) -> Result<Option<String>, DriverError> {
+        let columns: Vec<String> = {
+            let mut stmt = connection.prepare(&format!(
+                "SELECT name FROM pragma_table_info('{}')",
+                self.table
+            ))?;
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .and_then(|rows| rows.collect::<Result<_, _>>())?
+        };
+        if let Some(missing) = self
+            .required
+            .iter()
+            .find(|c| !columns.iter().any(|have| have == *c))
+        {
+            return Ok(Some(format!(
+                "table {} has no column {missing}",
+                self.table
+            )));
+        }
+        Ok(None)
+    }
+
+    fn finish_read(
+        &self,
+        connection: Connection,
+        input: &DatabaseInput,
+        private_index: Option<&LogFacts>,
+        access: &crate::input::InputAccess,
+        facts: &ObservationFacts,
+    ) -> Result<(), String> {
+        connection
+            .execute_batch("COMMIT")
+            .map_err(|error| format!("cannot finish database snapshot: {error}"))?;
+        drop(connection);
+        if let Some(before) = private_index {
+            let after = LogFacts::of(&input.path)
+                .map_err(|error| format!("cannot verify database log: {error}"))?;
+            if &after != before {
+                return Err("provider changed the log during a private-index read".into());
+            }
+        }
+        match access.facts(&self.path) {
+            Ok(after) if after.device == facts.device && after.inode == facts.inode => Ok(()),
+            _ => Err("database generation changed during the read".into()),
+        }
+    }
+
+    /// Take the cut on the same committed SQLite snapshot used for reading.
+    /// No row contents or derived records belong to the waiting history.
+    pub(crate) fn follow_from(
+        &self,
+        access: &crate::input::InputAccess,
+    ) -> Result<Option<Value>, DriverError> {
+        if !matches!(self.changes, Changes::Appended) {
+            return Ok(None);
+        }
+        let facts = access.facts(&self.path)?;
+        let input = DatabaseInput::open(&self.path, access)?;
+        let (connection, private_index) = open_for_read(&input.path).map_err(DriverError::Read)?;
+        if let Some(reason) = self.invalid_schema(&connection)? {
+            return Err(DriverError::Read(reason));
+        }
+        let max_rowid = connection
+            .query_row(
+                &format!("SELECT max(rowid) FROM {}", self.table),
+                [],
+                |row| row.get::<_, Option<i64>>(0),
+            )?
+            .unwrap_or_default();
+        self.finish_read(connection, &input, private_index.as_ref(), access, &facts)
+            .map_err(DriverError::Read)?;
+        let cursor = Cursor {
+            database_generation: Some(format!("{}:{}", self.host, uuid::Uuid::now_v7())),
+            database_file: Some(DatabaseFile::of(&facts).to_string()),
+            max_rowid,
+            following: true,
+            ..Default::default()
+        };
+        Ok(Some(
+            serde_json::to_value(cursor).expect("cursor serializes"),
+        ))
+    }
+
     pub fn poll(&self, cursor: &Value, state: &mut RowState) -> Result<Acquired, DriverError> {
         let mut previous: Cursor = super::decode_cursor(cursor)?;
         state.release_admitted(cursor);
@@ -567,6 +653,11 @@ impl SqliteRows {
         };
         let file = DatabaseFile::of(&facts);
         if !file.continues(&previous) {
+            if previous.following {
+                return Ok(unavailable(
+                    "database generation changed while history waits".into(),
+                ));
+            }
             state.hashes.clear();
             state.polled = false;
             previous = Cursor {
@@ -626,23 +717,8 @@ impl SqliteRows {
             Ok(opened) => opened,
             Err(e) => return Ok(unavailable(e)),
         };
-        let columns: Vec<String> = {
-            let mut stmt = connection.prepare(&format!(
-                "SELECT name FROM pragma_table_info('{}')",
-                self.table
-            ))?;
-            stmt.query_map([], |r| r.get::<_, String>(0))
-                .and_then(|rows| rows.collect::<Result<_, _>>())?
-        };
-        if let Some(missing) = self
-            .required
-            .iter()
-            .find(|c| !columns.iter().any(|have| have == *c))
-        {
-            return Ok(unavailable(format!(
-                "table {} has no column {missing}",
-                self.table
-            )));
+        if let Some(reason) = self.invalid_schema(&connection)? {
+            return Ok(unavailable(reason));
         }
         let mut open: std::collections::BTreeSet<i64> = previous.open.iter().copied().collect();
         let reopen = if open.is_empty() {
@@ -741,32 +817,14 @@ impl SqliteRows {
             }
         }
         drop(stmt);
-        if let Err(error) = connection.execute_batch("COMMIT") {
-            return Ok(unavailable(format!(
-                "cannot finish database snapshot: {error}"
-            )));
-        }
-        drop(connection);
-        if let Some(before) = &private_index {
-            let after = match LogFacts::of(&input_database.path) {
-                Ok(after) => after,
-                Err(error) => {
-                    return Ok(unavailable(format!("cannot verify database log: {error}")));
-                }
-            };
-            if &after != before {
-                return Ok(unavailable(
-                    "provider changed the log during a private-index read".into(),
-                ));
-            }
-        }
-        match state.access.facts(&self.path) {
-            Ok(after) if after.device == facts.device && after.inode == facts.inode => {}
-            _ => {
-                return Ok(unavailable(
-                    "database generation changed during the read".into(),
-                ));
-            }
+        if let Err(reason) = self.finish_read(
+            connection,
+            &input_database,
+            private_index.as_ref(),
+            &state.access,
+            &facts,
+        ) {
+            return Ok(unavailable(reason));
         }
 
         let last_full = if full {
@@ -871,6 +929,7 @@ impl SqliteRows {
             );
         let memory = due.then(|| state.memory_with(id, &hashes, &gone));
         let scanned = Cursor {
+            following: previous.following,
             database_generation: Some(generation),
             database_file: previous.database_file.clone(),
             max_rowid,

@@ -1286,3 +1286,88 @@ async fn accepting_one_whole_history_reads_existing_and_later_visits_once(
         }
     }
 }
+
+#[devkit::test]
+async fn first_sight_persists_the_table_and_mailbox_positions_across_rediscovery(
+    db: devkit::pg::TestDatabase,
+) {
+    use std::io::{BufRead, BufReader};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("samples.sqlite");
+    let table = rusqlite::Connection::open(&path).unwrap();
+    table.execute_batch("CREATE TABLE metric_sample(id INTEGER PRIMARY KEY); INSERT INTO metric_sample VALUES(21)").unwrap();
+    let mail = root.path().join("account.json");
+    let password = root.path().join("password");
+    std::fs::write(&password, "synthetic").unwrap();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std::fs::write(&mail,json!({"host":"127.0.0.1","username":"fixture","password_file":password,"tls":false,"port":server.local_addr().unwrap().port()}).to_string()).unwrap();
+    let configuration =
+        config(json!({"discovery":{"inputs":{"machine-telemetry":[path],"imap":[mail]}}}));
+    let url = db.url(None);
+    let mut context = open_context(&url, &root.path().join("store")).await;
+    let mut bindings = Bindings::default();
+    let mut first = FirstSight::default();
+    first.followed_since.insert(
+        "communication.imap".into(),
+        sinex_model::Timestamp::from_unix_ns(0).unwrap(),
+    );
+    let mut coverage = Coverage::default();
+    let unseen = bindings.extend(&configuration, "h", &[], &first, &mut coverage);
+    bindings
+        .first_seen(&mut context.read_conn, &first, unseen, &mut coverage)
+        .await;
+    let remote = bindings.readers.iter_mut().find(|r| r.remote()).unwrap();
+    assert!(remote.pending_provider.is_some());
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+        write!(stream, "* OK ready\r\n").unwrap();
+        for command in ["LOGIN", "SELECT", "LOGOUT"] {
+            let line = lines.next().unwrap().unwrap();
+            let (tag, request) = line.split_once(' ').unwrap();
+            assert!(request.starts_with(command));
+            if command == "SELECT" {
+                write!(
+                    stream,
+                    "* 3 EXISTS\r\n* OK [UIDNEXT 81] ok\r\n* OK [UIDVALIDITY 72] ok\r\n"
+                )
+                .unwrap();
+            }
+            write!(stream, "{tag} OK finished\r\n").unwrap();
+        }
+    });
+    super::remote::start_provider(&mut context.read_conn, remote)
+        .await
+        .unwrap();
+    handle.join().unwrap();
+    table
+        .execute_batch("INSERT INTO metric_sample VALUES(22)")
+        .unwrap();
+    let mut restarted = Bindings::default();
+    plan_pass(&mut context, &url, &mut restarted, &configuration).await;
+    let waiting = sinex_store::waiting_histories::all(&mut context.read_conn)
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 2);
+    for reader in &restarted.readers {
+        let start = reader.start().unwrap();
+        assert_eq!(
+            Some(start),
+            waiting
+                .iter()
+                .find(|w| w.binding == reader.binding.name)
+                .unwrap()
+                .follow_from
+                .as_ref()
+        );
+        if reader.remote() {
+            assert!(reader.pending_provider.is_none());
+            assert_eq!(start["uid_next"], 81);
+            assert_eq!(start["uid_validity"], 72);
+        } else {
+            assert_eq!(start["max_rowid"], 21);
+            assert!(start["database_generation"].is_string());
+        }
+    }
+    assert_eq!(restarted.readers.len(), 2);
+}

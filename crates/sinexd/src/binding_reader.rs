@@ -24,6 +24,9 @@ pub(crate) struct BindingReader {
     pub source: Arc<dyn Source>,
     reading: Reading,
     remembered: bool,
+    /// Configuration bytes at first sight. The remote round must save a
+    /// provider position before polling this newly found binding.
+    pub(crate) pending_provider: Option<u64>,
     history_minimum_class: Class,
     /// An append-only file's facts when a poll last read it to its end: while
     /// they hold, nothing was appended and the poll is skipped.
@@ -76,6 +79,7 @@ impl BindingReader {
             },
             binding,
             remembered: false,
+            pending_provider: None,
             history_minimum_class: Class::Open,
             facts_at_end: None,
             committed: None,
@@ -93,6 +97,10 @@ impl BindingReader {
             Reading::Polled(reader) => reader.follow_from().await,
             Reading::Shared(_) => Ok(None),
         }
+    }
+
+    pub(crate) fn provider_history(&self) -> bool {
+        matches!(&self.reading, Reading::Polled(reader) if reader.provider_history)
     }
 
     pub(crate) fn reads_spool(&self) -> bool {
