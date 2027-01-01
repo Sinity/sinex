@@ -92,17 +92,18 @@ const CATALOG: &str = "nix/catalog.json";
 
 // The daemon's catalog test compares the rendered bytes in the test build.
 pub fn inputs(base: Option<&str>) -> Result {
-    devkit::cli::tools::operations("sinex-commands")?;
     let current = fs::read_to_string(CATALOG).map_err(|e| e.to_string())?;
     let problems = changed_registrations(
         &registrations(&earlier_catalog(base)?)?,
         &registrations(&current)?,
     );
-    if problems.is_empty() {
-        Ok(())
-    } else {
-        Err(problems.join("\n"))
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
     }
+    // The client example exports the commands directly, resolving the same
+    // dependency features as the schema tool and integration binaries.
+    devkit::cli::tools::operations("sinex-client")?;
+    Ok(())
 }
 
 pub fn generate(check: bool) -> Result {

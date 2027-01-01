@@ -144,6 +144,10 @@ selections could each build their own Tokio, Serde and everything above them.
 `crates/sinex-features` lists one set of features, and the crates with a
 large test build depend on it for development. Their selections and the schema
 tool then share one build of those packages. Shipped binaries do not see it.
+The merge check rejects incompatible registrations before compiling the
+operation export. The client example reads the command declarations directly,
+so the export uses these same features without adding them to a small
+command-only test build.
 The pure crates (`sinex-model`, `sinex-query`, `sinex-protocol`,
 `sinex-commands`, `sinex-derivations`, `sinex-analysis`) leave it out to keep
 their small test builds. After changing a dependency or its features, run
