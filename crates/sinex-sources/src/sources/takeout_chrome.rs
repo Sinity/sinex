@@ -23,15 +23,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Guarded)
 };
 
-const KNOWN: &[&str] = &[
-    "url",
-    "title",
-    "time_usec",
-    "page_transition",
-    "client_id",
-    "favicon_url",
-];
-
 pub struct TakeoutChromeParser;
 
 impl StatelessParser for TakeoutChromeParser {
@@ -43,14 +34,15 @@ impl StatelessParser for TakeoutChromeParser {
         row: &Map<String, Value>,
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<BrowserHistoryEntry>, RecordError> {
+        let mut row = fields::BorrowedRow::new(row);
         let payload = BrowserHistoryEntry {
-            url: fields::text(row, "url")?,
-            title: fields::optional_text(row, "title"),
-            visited_at: fields::from_unix_us(fields::int(row, "time_usec")?)?,
-            page_transition: fields::optional_text(row, "page_transition"),
-            client_id: fields::optional_text(row, "client_id"),
-            favicon_url: fields::optional_text(row, "favicon_url"),
-            extra: fields::extra(row, KNOWN),
+            url: row.read("url", fields::text)?,
+            title: row.read("title", fields::optional_text),
+            visited_at: fields::from_unix_us(row.read("time_usec", fields::int)?)?,
+            page_transition: row.read("page_transition", fields::optional_text),
+            client_id: row.read("client_id", fields::optional_text),
+            favicon_url: row.read("favicon_url", fields::optional_text),
+            extra: row.rest(),
         };
         Ok(vec![payload])
     }

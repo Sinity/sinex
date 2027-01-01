@@ -70,7 +70,9 @@ The examples
 cover shell histories (bash, fish, zsh and untimed text), ActivityWatch,
 Atuin, Chromium visits and URLs, file watches, udev, Hyprland, journal
 entries, notes, mail, Raindrop, Spotify, indexed Google Tasks lists and
-Samsung Reminder CSV exports.
+Samsung Reminder CSV exports. Takeout browser history, Keep checklists,
+location history and Taskwarrior exports exercise borrowed JSON rows,
+including deleted items and fields excluded from a revision hash.
 
 The daemon’s `ingress::tests::native_spool` tests start from rotated native
 Hyprland and journal export records. Each restarts the stopped publisher,

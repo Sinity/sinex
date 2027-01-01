@@ -23,20 +23,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Guarded)
 };
 
-const KNOWN: &[&str] = &[
-    "title",
-    "textContent",
-    "listContent",
-    "labels",
-    "color",
-    "isPinned",
-    "isArchived",
-    "isTrashed",
-    "createdTimestampUsec",
-    "userEditedTimestampUsec",
-    "attachments",
-];
-
 pub struct KeepParser;
 
 impl StatelessParser for KeepParser {
@@ -48,13 +34,14 @@ impl StatelessParser for KeepParser {
         note: &Map<String, Value>,
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<NoteObserved>, RecordError> {
-        let created_at = fields::from_unix_us(fields::int(note, "createdTimestampUsec")?)?;
+        let mut note = fields::BorrowedRow::new(note);
+        let created_at = fields::from_unix_us(note.read("createdTimestampUsec", fields::int)?)?;
         let edited_at = note
-            .i64("userEditedTimestampUsec")
+            .read("userEditedTimestampUsec", JsonExt::i64)
             .map(fields::from_unix_us)
             .transpose()?;
         let items = note
-            .array("listContent")
+            .read("listContent", JsonExt::array)
             .map(|items| {
                 items
                     .iter()
@@ -65,8 +52,8 @@ impl StatelessParser for KeepParser {
                     .collect()
             })
             .unwrap_or_default();
-        let names = |field: &str, key: &str| -> Vec<String> {
-            note.array(field)
+        let names = |values: Option<&Vec<Value>>, key: &str| -> Vec<String> {
+            values
                 .map(|a| {
                     a.iter()
                         .filter_map(|v| v.str(key).map(str::to_owned))
@@ -74,25 +61,25 @@ impl StatelessParser for KeepParser {
                 })
                 .unwrap_or_default()
         };
-        let trashed = fields::optional_bool(note, "isTrashed") == Some(true);
+        let trashed = note.read("isTrashed", fields::optional_bool) == Some(true);
         Ok(vec![NoteObserved {
             service: "google-keep".into(),
             created_at,
             edited_at,
-            title: fields::optional_text(note, "title"),
-            text: fields::optional_text(note, "textContent"),
+            title: note.read("title", fields::optional_text),
+            text: note.read("textContent", fields::optional_text),
             items,
-            labels: names("labels", "name"),
-            color: fields::optional_text(note, "color"),
-            pinned: fields::optional_bool(note, "isPinned"),
-            archived: fields::optional_bool(note, "isArchived"),
+            labels: names(note.read("labels", JsonExt::array), "name"),
+            color: note.read("color", fields::optional_text),
+            pinned: note.read("isPinned", fields::optional_bool),
+            archived: note.read("isArchived", fields::optional_bool),
             trashed,
             // The export says a note is in the trash, not when it went there.
             trashed_at: None,
-            attachments: names("attachments", "filePath"),
+            attachments: names(note.read("attachments", JsonExt::array), "filePath"),
             // `textContentHtml` restates `textContent`; it is kept here,
             // with any field this parser does not know.
-            extra: fields::extra(note, KNOWN),
+            extra: note.rest(),
         }])
     }
 }
@@ -100,6 +87,3 @@ impl StatelessParser for KeepParser {
 pub fn select(member: &str) -> bool {
     member.contains("/Keep/") && member.ends_with(".json")
 }
-
-#[cfg(test)]
-mod tests;

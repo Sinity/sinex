@@ -1,0 +1,29 @@
+[
+  {
+    "record_offset": 21,
+    "failure": "time_usec is not an integer: None"
+  },
+  {
+    "record_offset": 61,
+    "events": [
+      {
+        "type": "browser.history_entry",
+        "ts": "2024-01-01T00:00:00.123456Z",
+        "time": "Intrinsic",
+        "key": "f02ef32c2cf92fdec169f997e9ccb1277360b93881b85dd75b3607fc6172a0d3",
+        "state": "Present",
+        "payload": {
+          "url": "https://example.test/page",
+          "title": null,
+          "visited_at": "2024-01-01T00:00:00.123456Z",
+          "page_transition": "LINK",
+          "client_id": "client",
+          "favicon_url": "https://example.test/icon",
+          "extra": {
+            "page_transition_qualifier": "CLIENT_REDIRECT"
+          }
+        }
+      }
+    ]
+  }
+]

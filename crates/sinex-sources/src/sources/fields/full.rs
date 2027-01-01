@@ -53,6 +53,35 @@ pub(crate) fn csv_cells(record: &[u8]) -> Result<Vec<String>, RecordError> {
     Ok(cells)
 }
 
+/// A JSON record borrowed until the drain computes its revision. Read through
+/// the usual field decoders and copy only the unclaimed fields into `extra`.
+pub(crate) struct BorrowedRow<'a> {
+    row: &'a Map<String, Value>,
+    read: Vec<&'static str>,
+}
+
+impl<'a> BorrowedRow<'a> {
+    pub(crate) fn new(row: &'a Map<String, Value>) -> Self {
+        Self {
+            row,
+            read: Vec::new(),
+        }
+    }
+
+    pub(crate) fn read<T>(
+        &mut self,
+        name: &'static str,
+        get: impl FnOnce(&'a Map<String, Value>, &'static str) -> T,
+    ) -> T {
+        self.read.push(name);
+        get(self.row, name)
+    }
+
+    pub(crate) fn rest(self) -> Map<String, Value> {
+        extra(self.row, &self.read)
+    }
+}
+
 pub(crate) struct FieldReader(Map<String, Value>);
 
 impl FieldReader {

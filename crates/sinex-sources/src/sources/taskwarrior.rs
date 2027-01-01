@@ -29,20 +29,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Guarded)
 };
 
-const KNOWN: &[&str] = &[
-    "uuid",
-    "description",
-    "status",
-    "project",
-    "parent",
-    "entry",
-    "modified",
-    "due",
-    "end",
-    "priority",
-    "tags",
-];
-
 /// Taskwarrior's time format, `20260101T120000Z`.
 fn time(raw: &str) -> Result<Timestamp, RecordError> {
     let civil = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", raw)
@@ -67,40 +53,43 @@ impl StatelessParser for TaskwarriorParser {
         task: &Map<String, Value>,
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<TaskRevised>, RecordError> {
-        let at = |name: &str| -> Result<Option<Timestamp>, RecordError> {
-            fields::optional_text(task, name)
-                .map(|t| time(&t))
-                .transpose()
+        let mut task = fields::BorrowedRow::new(task);
+        let at = |value: Option<String>| -> Result<Option<Timestamp>, RecordError> {
+            value.map(|t| time(&t)).transpose()
         };
-        let status = fields::optional_text(task, "status");
-        let end = at("end")?;
+        let status = task.read("status", fields::optional_text);
+        let end = at(task.read("end", fields::optional_text))?;
         Ok(vec![TaskRevised {
             service: "taskwarrior".into(),
-            task_id: fields::text(task, "uuid")?,
-            list_id: fields::optional_text(task, "project").unwrap_or_default(),
+            task_id: task.read("uuid", fields::text)?,
+            list_id: task
+                .read("project", fields::optional_text)
+                .unwrap_or_default(),
             list_title: None,
-            title: fields::optional_text(task, "description"),
+            title: task.read("description", fields::optional_text),
             notes: None,
-            parent: fields::optional_text(task, "parent"),
-            created_at: at("entry")?,
-            updated_at: at("modified")?,
-            due: at("due")?.and_then(|due| match serde_json::to_value(due) {
-                Ok(Value::String(text)) => Some(text),
-                _ => None,
+            parent: task.read("parent", fields::optional_text),
+            created_at: at(task.read("entry", fields::optional_text))?,
+            updated_at: at(task.read("modified", fields::optional_text))?,
+            due: at(task.read("due", fields::optional_text))?.and_then(|due| {
+                match serde_json::to_value(due) {
+                    Ok(Value::String(text)) => Some(text),
+                    _ => None,
+                }
             }),
             completed_at: end.filter(|_| status.as_deref() == Some("completed")),
             deleted: status.as_deref() == Some("deleted"),
             deleted_at: end.filter(|_| status.as_deref() == Some("deleted")),
             status,
-            priority: fields::optional_text(task, "priority"),
+            priority: task.read("priority", fields::optional_text),
             labels: task
-                .array("tags")
+                .read("tags", JsonExt::array)
                 .into_iter()
                 .flatten()
                 .filter_map(|t| t.as_str().map(str::to_owned))
                 .collect(),
             assignee: None,
-            extra: fields::extra(task, KNOWN),
+            extra: task.rest(),
         }])
     }
 }

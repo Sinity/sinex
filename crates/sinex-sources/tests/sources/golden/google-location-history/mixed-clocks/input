@@ -1,0 +1,4 @@
+{"locations":[
+{"timestampMs":"1704067200787","timestamp":"invalid","latitudeE7":12512345,"longitudeE7":-25000000,"accuracy":3,"activity":null},
+{"timestamp":"2024-01-02T00:00:00.678Z","latitudeE7":1,"longitudeE7":2,"deviceTag":12345,"source":"WIFI"}
+]}

@@ -1,0 +1,37 @@
+[
+  {
+    "record_offset": 2,
+    "events": [
+      {
+        "type": "task.revised",
+        "ts": "2024-01-01T00:00:00Z",
+        "time": "Intrinsic",
+        "key": "6135cf48f51767f06ac0b46a16df95c5ca8442fec2239b25657b03514431f97b",
+        "state": "Removed",
+        "payload": {
+          "service": "taskwarrior",
+          "task_id": "11111111-2222-4333-8444-555555555555",
+          "list_id": "demo",
+          "list_title": null,
+          "title": "Reserve room",
+          "notes": null,
+          "status": "deleted",
+          "parent": null,
+          "created_at": "2024-01-01T00:00:00Z",
+          "updated_at": null,
+          "due": null,
+          "completed_at": null,
+          "deleted": true,
+          "deleted_at": "2024-01-02T00:00:00Z",
+          "labels": [
+            "sample"
+          ],
+          "extra": {
+            "id": 9,
+            "urgency": 1.5
+          }
+        }
+      }
+    ]
+  }
+]

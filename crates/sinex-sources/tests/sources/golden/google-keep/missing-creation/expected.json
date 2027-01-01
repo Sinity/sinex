@@ -1,0 +1,6 @@
+[
+  {
+    "record_offset": 0,
+    "failure": "createdTimestampUsec is not an integer: None"
+  }
+]

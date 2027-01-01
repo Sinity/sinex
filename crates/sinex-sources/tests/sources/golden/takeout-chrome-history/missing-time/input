@@ -1,0 +1,4 @@
+{"Browser History":[
+{"url":"https://example.test/no-time"},
+{"url":"https://example.test/page","title":4,"time_usec":1704067200123456,"page_transition":"LINK","client_id":"client","favicon_url":"https://example.test/icon","page_transition_qualifier":"CLIENT_REDIRECT"}
+]}

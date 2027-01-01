@@ -1,0 +1,52 @@
+[
+  {
+    "record_offset": 15,
+    "events": [
+      {
+        "type": "location.sample",
+        "ts": "2024-01-01T00:00:00.787Z",
+        "time": "Intrinsic",
+        "key": "d17eb718b1cac4fa3bff22544529cbea1c7b51016357755c2b49e35fe55eb17c",
+        "state": "Present",
+        "payload": {
+          "provider": "google",
+          "device": null,
+          "at": "2024-01-01T00:00:00.787Z",
+          "latitude": 1.2512345,
+          "longitude": -2.5,
+          "accuracy_m": 3.0,
+          "altitude_m": null,
+          "velocity_mps": null,
+          "heading_deg": null,
+          "activity": null
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 145,
+    "events": [
+      {
+        "type": "location.sample",
+        "ts": "2024-01-02T00:00:00.678Z",
+        "time": "Intrinsic",
+        "key": "59af8ee134f149daf09c2a455488c101084929909a65cf902306cd7be581d315",
+        "state": "Present",
+        "payload": {
+          "provider": "google",
+          "device": "12345",
+          "at": "2024-01-02T00:00:00.678Z",
+          "latitude": 1e-07,
+          "longitude": 2e-07,
+          "accuracy_m": null,
+          "altitude_m": null,
+          "velocity_mps": null,
+          "heading_deg": null,
+          "extra": {
+            "source": "WIFI"
+          }
+        }
+      }
+    ]
+  }
+]

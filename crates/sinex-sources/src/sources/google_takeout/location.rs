@@ -24,19 +24,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Guarded)
 };
 
-const KNOWN: &[&str] = &[
-    "timestampMs",
-    "timestamp",
-    "latitudeE7",
-    "longitudeE7",
-    "accuracy",
-    "altitude",
-    "velocity",
-    "heading",
-    "activity",
-    "deviceTag",
-];
-
 pub struct LocationParser;
 
 impl StatelessParser for LocationParser {
@@ -48,22 +35,24 @@ impl StatelessParser for LocationParser {
         fix: &Map<String, Value>,
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<Vec<LocationSample>, RecordError> {
-        let at = match fix.get("timestampMs") {
+        let mut fix = fields::BorrowedRow::new(fix);
+        // Both clock names belong to the format, even when the older one wins.
+        let ms = fix.read("timestampMs", Map::get);
+        let at = fix.read("timestamp", |row, name| match ms {
             Some(Value::String(ms)) => {
-                fields::from_unix_ms(ms.parse().record_with(|| format!("timestampMs {ms:?}"))?)?
+                fields::from_unix_ms(ms.parse().record_with(|| format!("timestampMs {ms:?}"))?)
             }
             Some(Value::Number(n)) => {
-                fields::from_unix_ms(n.as_i64().record("timestampMs out of range")?)?
+                fields::from_unix_ms(n.as_i64().record("timestampMs out of range")?)
             }
-            _ => fields::rfc3339(&fields::text(fix, "timestamp")?)?,
-        };
-        let e7 = |name: &str| -> Result<f64, RecordError> {
-            fix.i64(name)
+            _ => fields::rfc3339(&fields::text(row, name)?),
+        })?;
+        let e7 = |row: &Map<String, Value>, name: &str| -> Result<f64, RecordError> {
+            row.i64(name)
                 .map(|v| v as f64 / 1e7)
                 .record_with(|| format!("fix without {name}"))
         };
-        let num = |name: &str| fix.f64(name);
-        let device = fix.get("deviceTag").map(|d| match d {
+        let device = fix.read("deviceTag", Map::get).map(|d| match d {
             Value::String(s) => s.clone(),
             other => other.to_string(),
         });
@@ -71,14 +60,14 @@ impl StatelessParser for LocationParser {
             provider: "google".into(),
             device,
             at,
-            latitude: e7("latitudeE7")?,
-            longitude: e7("longitudeE7")?,
-            accuracy_m: num("accuracy"),
-            altitude_m: num("altitude"),
-            velocity_mps: num("velocity"),
-            heading_deg: num("heading"),
-            activity: fix.get("activity").cloned(),
-            extra: fields::extra(fix, KNOWN),
+            latitude: fix.read("latitudeE7", e7)?,
+            longitude: fix.read("longitudeE7", e7)?,
+            accuracy_m: fix.read("accuracy", JsonExt::f64),
+            altitude_m: fix.read("altitude", JsonExt::f64),
+            velocity_mps: fix.read("velocity", JsonExt::f64),
+            heading_deg: fix.read("heading", JsonExt::f64),
+            activity: fix.read("activity", Map::get).cloned(),
+            extra: fix.rest(),
         }])
     }
 }
@@ -87,6 +76,3 @@ pub fn select(m: &str) -> bool {
     m.contains("Location History")
         && (m.ends_with("/Records.json") || m.ends_with("/Location History.json"))
 }
-
-#[cfg(test)]
-mod tests;

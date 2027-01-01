@@ -1,0 +1,45 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "note.observed",
+        "ts": "2024-01-01T00:00:00Z",
+        "time": "Intrinsic",
+        "key": "c186d783d1215ed68bc94927441e42160eb688953e53970962b366dee411d805",
+        "state": "Removed",
+        "payload": {
+          "service": "google-keep",
+          "created_at": "2024-01-01T00:00:00Z",
+          "edited_at": "2024-01-02T00:00:00Z",
+          "title": "Supplies",
+          "text": null,
+          "items": [
+            {
+              "text": "paper",
+              "checked": true
+            },
+            {
+              "text": "ink",
+              "checked": false
+            }
+          ],
+          "labels": [
+            "office"
+          ],
+          "color": "DEFAULT",
+          "pinned": false,
+          "archived": false,
+          "trashed": true,
+          "trashed_at": null,
+          "attachments": [
+            "page.png"
+          ],
+          "extra": {
+            "textContentHtml": "<p>paper</p>"
+          }
+        }
+      }
+    ]
+  }
+]
