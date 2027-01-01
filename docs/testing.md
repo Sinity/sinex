@@ -75,6 +75,8 @@ location history and Taskwarrior exports exercise borrowed JSON rows,
 including deleted items and fields excluded from a revision hash.
 AgentCTL, Beads and Reddit archive cases distinguish fields that belong
 in the reading from evidence that stays only in the stored material.
+The iCalendar case checks repeated properties, original order and normalized
+recurrence exceptions.
 
 The daemon’s `ingress::tests::native_spool` tests start from rotated native
 Hyprland and journal export records. Each restarts the stopped publisher,

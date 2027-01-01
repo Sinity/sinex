@@ -1,0 +1,57 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "calendar.event",
+        "ts": "2024-01-01T00:00:00Z",
+        "time": "Intrinsic",
+        "key": "b6be1d9d5ef50bb480b127db1b372fa146026fecbcaba24758af9772fbe38200",
+        "state": "Present",
+        "payload": {
+          "calendar": "sample",
+          "calendar_name": "Demo",
+          "uid": "meeting",
+          "recurrence_id": null,
+          "summary": "First",
+          "description": null,
+          "location": null,
+          "start": "2024-01-01T00:00:00Z",
+          "end": "2024-01-01T01:00:00Z",
+          "all_day": false,
+          "zone": "UTC",
+          "local_zone": "UTC",
+          "status": null,
+          "rrule": "FREQ=DAILY;COUNT=7",
+          "exdates": [
+            "20240103T000000Z",
+            "20240102T000000Z,20240103T000000Z"
+          ],
+          "recurrence_start": null,
+          "excluded_starts": [
+            "2024-01-02T00:00:00Z",
+            "2024-01-03T00:00:00Z"
+          ],
+          "added_starts": [
+            "2024-01-09T00:00:00Z"
+          ],
+          "organizer": null,
+          "attendees": [
+            "mailto:one@example.test",
+            "mailto:two@example.test"
+          ],
+          "created_at": null,
+          "last_modified": null,
+          "sequence": null,
+          "cancelled_at": null,
+          "extra": {
+            "X-EXAMPLE": [
+              "A",
+              "B"
+            ]
+          }
+        }
+      }
+    ]
+  }
+]

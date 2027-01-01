@@ -537,28 +537,6 @@ impl Times<'_> {
     }
 }
 
-/// Properties read into fields; the rest go to `extra`, as written.
-const KNOWN: &[&str] = &[
-    "UID",
-    "RECURRENCE-ID",
-    "SUMMARY",
-    "DESCRIPTION",
-    "LOCATION",
-    "DTSTART",
-    "DTEND",
-    "DURATION",
-    "STATUS",
-    "RRULE",
-    "EXDATE",
-    "RDATE",
-    "ORGANIZER",
-    "ATTENDEE",
-    "CREATED",
-    "LAST-MODIFIED",
-    "SEQUENCE",
-    "DTSTAMP",
-];
-
 impl Parser for CalendarParser {
     type Record<'a> = VEvent;
     type Carry = Carry;
@@ -619,43 +597,34 @@ impl Parser for CalendarParser {
                 })
                 .unwrap_or_else(|| "calendar".into())
         });
-        let get = |name: &str| ev.props.iter().find(|p| p.name == name);
-        let all = |name: &'static str| ev.props.iter().filter(move |p| p.name == name);
-        let text = |name: &str| {
-            get(name)
-                .map(|p| unescape(&p.value))
-                .filter(|v| !v.is_empty())
+        // A scalar takes the first occurrence, repeated properties take
+        // every occurrence in order. DTSTAMP stays only in the export.
+        let mut read = vec!["DTSTAMP"];
+        let mut all = |name: &'static str| {
+            read.push(name);
+            ev.props.iter().filter(move |p| p.name == name)
         };
-        let uid = text("UID").record("VEVENT without a UID")?;
-        let start = get("DTSTART").map(|p| times.moment(p)).transpose()?;
-        let end = match (get("DTEND"), get("DURATION"), get("DTSTART")) {
+        let text = |p: Option<&Prop>| p.map(|p| unescape(&p.value)).filter(|v| !v.is_empty());
+        let uid = text(all("UID").next()).record("VEVENT without a UID")?;
+        let start_prop = all("DTSTART").next();
+        let start = start_prop.map(|p| times.moment(p)).transpose()?;
+        let end = match (all("DTEND").next(), all("DURATION").next(), start_prop) {
             (Some(p), _, _) => Some(times.moment(p)?.0),
             (None, Some(d), Some(s)) => Some(times.after(s, d.value.trim())?),
             _ => None,
         };
-        let status = text("STATUS");
-        let last_modified = times.stamp(get("LAST-MODIFIED"))?;
-        let mut extra = Map::new();
-        for p in ev
-            .props
-            .iter()
-            .filter(|p| !KNOWN.contains(&p.name.as_str()))
-        {
-            let entry = extra
-                .entry(p.name.clone())
-                .or_insert_with(|| Value::Array(vec![]));
-            if let Value::Array(a) = entry {
-                a.push(Value::String(p.value.clone()));
-            }
-        }
-        let event = CalendarEvent {
+        let status = text(all("STATUS").next());
+        let last_modified = times.stamp(all("LAST-MODIFIED").next())?;
+        let recurrence = all("RECURRENCE-ID").next();
+        let exdates = all("EXDATE");
+        let mut event = CalendarEvent {
             calendar,
             calendar_name: next.calendar_name.clone(),
             uid,
-            recurrence_id: get("RECURRENCE-ID").map(|p| p.value.clone()),
-            summary: text("SUMMARY"),
-            description: text("DESCRIPTION"),
-            location: text("LOCATION"),
+            recurrence_id: recurrence.map(|p| p.value.clone()),
+            summary: text(all("SUMMARY").next()),
+            description: text(all("DESCRIPTION").next()),
+            location: text(all("LOCATION").next()),
             start: start.as_ref().map(|(t, _, _)| *t),
             end,
             all_day: start.as_ref().is_some_and(|(_, _, d)| *d),
@@ -666,21 +635,32 @@ impl Parser for CalendarParser {
             cancelled_at: None,
             local_zone: self.zone.iana_name().map(str::to_owned),
             status,
-            rrule: get("RRULE").map(|p| p.value.clone()),
-            exdates: all("EXDATE").map(|p| p.value.clone()).collect(),
-            recurrence_start: get("RECURRENCE-ID")
+            rrule: all("RRULE").next().map(|p| p.value.clone()),
+            exdates: exdates.clone().map(|p| p.value.clone()).collect(),
+            recurrence_start: recurrence
                 .map(|p| times.moment(p))
                 .transpose()?
                 .map(|(t, _, _)| t),
-            excluded_starts: times.starts(all("EXDATE"))?,
+            excluded_starts: times.starts(exdates)?,
             added_starts: times.starts(all("RDATE"))?,
-            organizer: get("ORGANIZER").map(|p| p.value.clone()),
+            organizer: all("ORGANIZER").next().map(|p| p.value.clone()),
             attendees: all("ATTENDEE").map(|p| p.value.clone()).collect(),
-            created_at: times.stamp(get("CREATED"))?,
+            created_at: times.stamp(all("CREATED").next())?,
             last_modified,
-            sequence: get("SEQUENCE").and_then(|p| p.value.trim().parse().ok()),
-            extra,
+            sequence: all("SEQUENCE")
+                .next()
+                .and_then(|p| p.value.trim().parse().ok()),
+            extra: Map::new(),
         };
+        for p in ev.props.iter().filter(|p| !read.contains(&p.name.as_str())) {
+            let entry = event
+                .extra
+                .entry(p.name.clone())
+                .or_insert_with(|| Value::Array(vec![]));
+            if let Value::Array(a) = entry {
+                a.push(Value::String(p.value.clone()));
+            }
+        }
         Ok((vec![event], next))
     }
 }
