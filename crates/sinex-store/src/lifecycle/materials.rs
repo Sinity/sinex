@@ -159,9 +159,7 @@ pub(super) async fn finish_phase(
         .execute(&mut *conn)
         .await?;
         let (remove, kept) = unshared(conn, &ids).await?;
-        for blob in &remove {
-            super::bytes::mark_removing(conn, blob).await?;
-        }
+        super::bytes::mark_removing(conn, &remove).await?;
         moved.remove = remove;
         moved.kept = kept;
     }
@@ -209,11 +207,12 @@ async fn unshared(conn: &mut PgConnection, materials: &[Uuid]) -> Result<(Vec<St
     )
     .fetch_all(&mut *conn)
     .await?;
-    let mut remove: Vec<String> = Vec::new();
+    let mut remove = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut kept = Vec::new();
     for r in rows {
         if r.unshared {
-            if !remove.contains(&r.blob) {
+            if seen.insert(r.blob.clone()) {
                 remove.push(r.blob);
             }
         } else {

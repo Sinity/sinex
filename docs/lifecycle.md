@@ -155,7 +155,8 @@ A material is `live`, `archived` or `tombstoned`, and its status cascades to eve
 
 - **A material moves after its readings.** An archive refuses if a reading of the material is still live after its last batch; a tombstone refuses if any reading would keep more than its skeleton. A replay or restore accepted after the operation began can cause this. The operation keeps its accepted population and committed batches; clear the blocking reading, or accept a fresh selection that includes it.
 - **An archived material accepts no new readings.** Restore it before replaying it or sending a new producer reading. A new stage of identical bytes is a new, live material.
-- **Tombstoning a material** (it must be archived) removes its bytes, as a hole punch over its extents in the segment log, **only when nothing else is read from those bytes**: no other material of any status shares them. Otherwise the bytes stay, and the answer says which materials keep them.
+- **Tombstoning an archived material** releases its claim on the bytes. A surviving material or event keeps the logical blob present. The writer locks the names marked for deletion and checks those claims again before detaching chunks.
+- **Physical removal can finish later.** Another blob can use the same extent as a chunk, even during preparation. A library copy release reports `bytes_removed` only once the logical name is removed and the direct extent is gone. Retrying the release returns the original operation and checks storage again.
 - **A tombstoned material is never replayed.** A punch that was marked but not yet done is completed at the writer's next group, or when the segment opens after a crash, and never while an open backup hold covers the extent ([backup and restore](operations.md#backup-and-restore)).
 
 ## Tombstone

@@ -11,7 +11,6 @@
 use crate::{Error, Result};
 use sinex_model::OperationId;
 use sqlx::{Connection, PgConnection};
-use std::collections::BTreeSet;
 use uuid::Uuid;
 
 /// Tombstone `members`, all archived. Returns the stored bytes they owned that
@@ -100,21 +99,14 @@ pub(super) async fn tombstone_events(
     )
     .execute(&mut *conn)
     .await?;
-    let owned: BTreeSet<String> = sqlx::query_scalar!(
+    let owned = sqlx::query_scalar!(
         "DELETE FROM core.event_blobs WHERE event_id = ANY($1) RETURNING blob",
         events
     )
     .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .collect();
-    let mut remove = Vec::new();
-    for blob in owned {
-        if unreferenced(conn, &blob).await? {
-            mark_removing(conn, &blob).await?;
-            remove.push(blob);
-        }
-    }
+    .await?;
+    let remove = unreferenced(conn, &owned).await?;
+    mark_removing(conn, &remove).await?;
     Ok(remove)
 }
 
@@ -172,29 +164,38 @@ async fn move_to_skeletons(
     Ok(runs)
 }
 
-pub(super) async fn mark_removing(conn: &mut PgConnection, blob: &str) -> Result<()> {
+pub(super) async fn mark_removing(conn: &mut PgConnection, names: &[String]) -> Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
     sqlx::query!(
         "WITH marked AS (
-           UPDATE core.blobs SET status='deleting' WHERE hash=$1 AND status='present' RETURNING hash
-         ) UPDATE core.blob_extents SET deleting=true
-           WHERE hash IN (SELECT hash FROM marked) AND NOT deleting
+           UPDATE core.blobs SET status='deleting' WHERE hash=ANY($1) AND status='present' RETURNING hash
+         ) UPDATE core.blob_extents e SET deleting=true
+           WHERE e.hash IN (SELECT hash FROM marked) AND NOT e.deleting
              AND NOT EXISTS (SELECT 1 FROM core.blob_chunks c JOIN core.blobs b ON b.hash=c.blob
-                             WHERE c.chunk=$1 AND c.blob<>$1 AND b.status<>'removed')",
-        blob
+                             WHERE c.chunk=e.hash AND c.blob<>e.hash AND b.status<>'removed')",
+        names
     )
     .execute(conn)
     .await?;
     Ok(())
 }
 
-/// Whether no material that is not tombstoned and no event holds `blob`.
-pub(super) async fn unreferenced(conn: &mut PgConnection, blob: &str) -> Result<bool> {
+/// Logical names without a surviving material or event. A shared physical
+/// chunk may still be needed after its logical name retires.
+pub(super) async fn unreferenced(conn: &mut PgConnection, names: &[String]) -> Result<Vec<String>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
     Ok(sqlx::query_scalar!(
-        r#"SELECT NOT EXISTS (SELECT 1 FROM raw.material_state WHERE blob = $1 AND status <> 'tombstoned')
-             AND NOT EXISTS (SELECT 1 FROM core.event_blobs WHERE blob = $1) AS "gone!""#,
-        blob
+        r#"SELECT DISTINCT n.hash COLLATE "C" AS "hash!" FROM unnest($1::text[]) n(hash)
+           WHERE NOT EXISTS (SELECT 1 FROM raw.material_state m WHERE m.blob=n.hash AND m.status<>'tombstoned')
+             AND NOT EXISTS (SELECT 1 FROM core.event_blobs b WHERE b.blob=n.hash)
+           ORDER BY 1"#,
+        names
     )
-    .fetch_one(&mut *conn)
+    .fetch_all(conn)
     .await?)
 }
 
@@ -214,23 +215,21 @@ pub async fn remove_unreferenced(
     )
     .fetch_all(&mut *tx)
     .await?;
-    let mut retire = Vec::new();
-    for name in waiting {
-        // Check after taking the catalog locks so references committed while
-        // waiting for a lock are visible.
-        if unreferenced(&mut tx, &name).await? {
-            retire.push(name);
-        } else {
-            sqlx::query!(
-                "WITH restored AS (
-                   UPDATE core.blobs SET status='present' WHERE hash=$1 RETURNING hash
-                 ) UPDATE core.blob_extents SET deleting=false
-                   WHERE hash IN (SELECT hash FROM restored) AND deleting",
-                name
-            )
-            .execute(&mut *tx)
-            .await?;
-        }
+    // A separate statement after acquiring the catalog locks sees any
+    // references committed while waiting, even under READ COMMITTED.
+    let retire = unreferenced(&mut tx, &waiting).await?;
+    if retire.len() != waiting.len() {
+        sqlx::query!(
+            "WITH restored AS (
+               UPDATE core.blobs SET status='present' WHERE hash=ANY($1) AND NOT (hash=ANY($2))
+               RETURNING hash
+             ) UPDATE core.blob_extents SET deleting=false
+               WHERE hash IN (SELECT hash FROM restored) AND deleting",
+            &waiting,
+            &retire
+        )
+        .execute(&mut *tx)
+        .await?;
     }
     if !retire.is_empty() {
         crate::blobs::mark_detached_extents(&mut tx, &retire).await?;

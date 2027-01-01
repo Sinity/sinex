@@ -58,8 +58,10 @@ pub async fn release_owned_blob(
             "the verified copy is no longer a live reading".into(),
         ));
     }
-    let descriptor = sqlx::query_scalar!(
-        r#"SELECT e.descriptor FROM core.blobs b JOIN core.blob_extents e ON e.hash = b.hash
+    let row_extent = sqlx::query!(
+        r#"SELECT e.descriptor, e.segment, s.committed_end AS "end?"
+           FROM core.blobs b JOIN core.blob_extents e ON e.hash = b.hash
+           LEFT JOIN core.blob_segments s ON s.segment=e.segment
              WHERE b.hash = $1 AND b.status = 'present' AND NOT e.deleting
                AND NOT EXISTS (SELECT 1 FROM core.blob_chunks x WHERE x.blob = b.hash OR x.chunk = b.hash)"#,
         release.blob,
@@ -67,7 +69,12 @@ pub async fn release_owned_blob(
     .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| Error::Invalid("the copy does not hold a directly stored blob".into()))?;
-    let extent = hashed_blobs::Extent::decode(&descriptor)?;
+    let extent = crate::blobs::decode_extent(
+        crate::blobs::parse(release.blob)?,
+        &row_extent.descriptor,
+        &row_extent.segment,
+        row_extent.end,
+    )?;
     if crate::backup::covers(conn, &extent.segment, extent.offset).await? {
         return Err(Error::Invalid(
             "a backup hold covers these bytes. Retry after the hold is released".into(),
@@ -81,7 +88,8 @@ pub async fn release_owned_blob(
     .execute(&mut *conn)
     .await?
     .rows_affected();
-    if removed != 1 || !unreferenced(conn, release.blob).await? {
+    let names = [release.blob.to_owned()];
+    if removed != 1 || unreferenced(conn, &names).await?.is_empty() {
         return Err(Error::Invalid(
             "the reading is not the sole owner of these stored bytes".into(),
         ));
@@ -111,7 +119,7 @@ pub async fn release_owned_blob(
     )
     .execute(&mut *conn)
     .await?;
-    mark_removing(conn, release.blob).await?;
+    mark_removing(conn, &names).await?;
     Ok(operation)
 }
 
@@ -119,7 +127,9 @@ pub async fn release_owned_blob(
 /// receipt for physical storage.
 pub async fn owned_blob_removed(conn: &mut PgConnection, content: &str) -> Result<bool> {
     Ok(sqlx::query_scalar!(
-        r#"SELECT status = 'removed' AS "removed!" FROM core.blobs WHERE hash = $1"#,
+        r#"SELECT status = 'removed' AND NOT EXISTS (
+               SELECT 1 FROM core.blob_extents WHERE hash=$1
+           ) AS "removed!" FROM core.blobs WHERE hash = $1"#,
         content,
     )
     .fetch_one(conn)

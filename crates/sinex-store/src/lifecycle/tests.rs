@@ -1976,7 +1976,9 @@ async fn deletion_marker_is_atomic_with_catalog_transition_and_material_readmiss
         .await
         .unwrap();
     let mut tx = conn.begin().await.unwrap();
-    bytes::mark_removing(&mut tx, &name).await.unwrap();
+    bytes::mark_removing(&mut tx, std::slice::from_ref(&name))
+        .await
+        .unwrap();
     let marked: bool = sqlx::query_scalar("SELECT deleting FROM core.blob_extents WHERE hash=$1")
         .bind(&name)
         .fetch_one(&mut *tx)
@@ -1991,7 +1993,9 @@ async fn deletion_marker_is_atomic_with_catalog_transition_and_material_readmiss
         .unwrap();
     assert!(!marked);
     let mut tx = conn.begin().await.unwrap();
-    bytes::mark_removing(&mut tx, &name).await.unwrap();
+    bytes::mark_removing(&mut tx, std::slice::from_ref(&name))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     let (removed, left) = remove_unreferenced(&mut conn, &blobs).await.unwrap();
     assert!(
@@ -2005,7 +2009,9 @@ async fn deletion_marker_is_atomic_with_catalog_transition_and_material_readmiss
         .unwrap();
     assert!(!marked, "cancelling deletion clears its marker immediately");
     let mut tx = conn.begin().await.unwrap();
-    bytes::mark_removing(&mut tx, &name).await.unwrap();
+    bytes::mark_removing(&mut tx, std::slice::from_ref(&name))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     // Admission restores an existing descriptor even when no new bytes were prepared.
     let id = MaterialId::new();
@@ -2052,7 +2058,9 @@ async fn deleting_a_direct_blob_preserves_its_bytes_as_a_held_chunk_then_reclaim
     // First mark the directly stored blob. Later admission of the chunked blob
     // must clear the marker without appending those bytes again.
     let mut tx = conn.begin().await.unwrap();
-    bytes::mark_removing(&mut tx, &direct).await.unwrap();
+    bytes::mark_removing(&mut tx, std::slice::from_ref(&direct))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     let parent = format!("blake3:{}", blake3::hash(b"abcxyz").to_hex());
     let other = hashed_blobs::Preparation::new(scratch.path())
@@ -2076,6 +2084,10 @@ async fn deleting_a_direct_blob_preserves_its_bytes_as_a_held_chunk_then_reclaim
         )
         .unwrap();
     let (removed, left) = remove_unreferenced(&mut conn, &blobs).await.unwrap();
+    assert!(
+        !owned_blob_removed(&mut conn, &direct).await.unwrap(),
+        "pending chunk still holds the direct extent"
+    );
     assert_eq!(removed, std::slice::from_ref(&direct));
     assert!(left.is_empty());
     assert_eq!(
@@ -2107,7 +2119,9 @@ async fn deleting_a_direct_blob_preserves_its_bytes_as_a_held_chunk_then_reclaim
         .await
         .unwrap();
     let mut tx = conn.begin().await.unwrap();
-    bytes::mark_removing(&mut tx, &direct).await.unwrap();
+    bytes::mark_removing(&mut tx, std::slice::from_ref(&direct))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     drop(blobs);
     let blobs = crate::Blobs::open(dir.path()).unwrap();
@@ -2134,9 +2148,12 @@ async fn deleting_a_direct_blob_preserves_its_bytes_as_a_held_chunk_then_reclaim
         b"abcxyz"
     );
     let mut tx = conn.begin().await.unwrap();
-    bytes::mark_removing(&mut tx, &parent).await.unwrap();
+    bytes::mark_removing(&mut tx, std::slice::from_ref(&parent))
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     let (removed, left) = remove_unreferenced(&mut conn, &blobs).await.unwrap();
+    assert!(owned_blob_removed(&mut conn, &direct).await.unwrap());
     assert_eq!(removed, [parent]);
     assert!(left.is_empty());
     let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM core.blob_extents")

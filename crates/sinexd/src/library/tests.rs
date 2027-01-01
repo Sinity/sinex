@@ -563,6 +563,29 @@ async fn released_library_copy_keeps_its_reading_across_reopen_and_replay(
     );
     assert!(has_extent(&mut w.conn, &content).await);
     std::fs::write(&original, bytes).unwrap();
+    // A valid descriptor for a different file cannot authorize releasing
+    // this reading, even if neither range is currently held.
+    let descriptor: Vec<u8> =
+        sqlx::query_scalar("SELECT descriptor FROM core.blob_extents WHERE hash=$1")
+            .bind(&content)
+            .fetch_one(&mut w.conn)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE core.blob_extents SET descriptor=(SELECT descriptor FROM core.blob_extents WHERE hash=$2) WHERE hash=$1")
+        .bind(&content).bind(&neighbour_hash).execute(&mut w.conn).await.unwrap();
+    assert!(
+        w.release(event, &content)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("catalog name")
+    );
+    sqlx::query("UPDATE core.blob_extents SET descriptor=$2 WHERE hash=$1")
+        .bind(&content)
+        .bind(descriptor)
+        .execute(&mut w.conn)
+        .await
+        .unwrap();
     let hold = w.writer.backup_hold("operator").await.unwrap();
     assert!(
         w.release(event, &content)
