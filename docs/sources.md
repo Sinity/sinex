@@ -142,7 +142,8 @@ A database Sinex polls is captured as rows read in one committed read transactio
 A file, archive or package the operator hands to Sinex (`stage`, `import`, a file drop) is stored byte-for-byte as received.
 
 - An account archive is stored as the archive, not as extracted files.
-- A SQLite file staged once (an export, a browser's history file) is stored as received, and its rows are also read in one read transaction into a rows part; events point into the rows part.
+- A standalone SQLite file staged with a declared export format (for example, `messenger-sqlite`) is kept as received. The stage commits the image before it reads the rows from that same private copy. Events cite the rows part, whose `acquisition_material` names the image. A retry verifies the input against that image and reuses its material ID. A new stage gets a new ID even when it shares stored bytes with the first. The provider's message ID identifies a repeated record.
+- A nonempty write-ahead log makes the main file alone insufficient as a standalone export. Supply a closed, consolidated export. Live bindings and continuously watched formats such as Chromium and Atuin read committed rows, including WAL entries, without saving a database image.
 - A vendor package with a SQLite member is stored whole, and the member's rows are read into a rows part the same way.
 - Rows-not-images applies to databases Sinex polls live. It never removes an original input the operator supplied.
 

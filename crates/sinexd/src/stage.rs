@@ -26,7 +26,9 @@ use sinex_model::stage::{
 use sinex_model::{
     Accounting, Class, InputRef, Manifest, MaterialId, ObservationFacts, OperationId, RunId,
 };
+use sinex_source_core::drivers::sqlite_rows::{DatabaseExport, DatabaseInput};
 use sinex_source_core::input::InputAccess;
+use sinex_source_core::registry::{Expectation, Shape};
 use sinex_source_core::{Binding, Settings, Source, drivers};
 use sinex_sources::sources;
 use sinex_sources::stage::{Item, StagePlan};
@@ -35,6 +37,7 @@ use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File as InputFile;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -344,7 +347,7 @@ impl Progress {
             checkpoints: BTreeMap::new(),
         };
         for file in plan.files {
-            progress.schedule(file, BTreeMap::new());
+            progress.schedule(file, BTreeMap::new(), None);
         }
         progress
     }
@@ -353,6 +356,7 @@ impl Progress {
         &mut self,
         mut file: sinex_sources::stage::StagedFile,
         mut products: BTreeMap<String, Product>,
+        material: Option<MaterialId>,
     ) {
         products.retain(|_, product| product.state == ProductState::Read);
         file.bindings
@@ -374,7 +378,7 @@ impl Progress {
             reading: file.reading,
             members: file.members,
             products,
-            material: None,
+            material,
         });
     }
 
@@ -412,10 +416,11 @@ impl Progress {
             let file = current.ok_or_else(|| {
                 Error::conflict("an unfinished staged input is no longer available")
             })?;
-            let committed = before
-                .products
-                .values()
-                .any(|product| product.state == ProductState::Read)
+            let committed = before.material.is_some()
+                || before
+                    .products
+                    .values()
+                    .any(|product| product.state == ProductState::Read)
                 || file
                     .bindings
                     .iter()
@@ -455,7 +460,7 @@ impl Progress {
                     ));
                 }
             }
-            progress.schedule(file, before.products);
+            progress.schedule(file, before.products, before.material);
         }
         Ok(progress)
     }
@@ -473,7 +478,9 @@ impl Progress {
                 .inventory
                 .files
                 .iter()
-                .filter(|file| file.material.is_some())
+                .filter(|file| {
+                    matches!(file.reading, FileReading::Unparsed { .. }) && file.material.is_some()
+                })
                 .count(),
             accounting,
         }
@@ -606,15 +613,57 @@ impl Staging<'_> {
                     failures.push(format!("{}: {error}", path.display()));
                     continue;
                 }
+                let inputs = self.confine.as_ref().map_or(InputAccess::Local, |roots| {
+                    InputAccess::within(roots.clone())
+                });
+                let export = if planned.iter().all(|(_, binding)| {
+                    binding.input == path
+                        && sources::spec(&binding.source).is_some_and(|spec| {
+                            spec.intake.shape() == Some(Shape::SqliteRows)
+                                && spec.expect == Expectation::Export
+                        })
+                }) {
+                    let file = &progress.inventory.files[index];
+                    let (export, original) = match self
+                        .database_export(request, file, inputs.clone(), &planned)
+                        .await
+                    {
+                        Ok(result) => result,
+                        Err(error) => {
+                            for (_, binding) in &planned {
+                                fail(
+                                    &mut progress,
+                                    index,
+                                    &binding.source,
+                                    (&error.category(), &error.to_string()),
+                                    &mut failures,
+                                );
+                            }
+                            continue;
+                        }
+                    };
+                    if let Some(original) = original {
+                        // A committed rows part must never point to a missing image.
+                        progress.inventory.files[index].material = Some(original.id);
+                        self.writer
+                            .stage(StageWrite::Progress {
+                                operation,
+                                inventory: progress.inventory.clone(),
+                                unparsed: Some(Box::new(original)),
+                            })
+                            .await?;
+                    }
+                    Some(Arc::new(export))
+                } else {
+                    None
+                };
                 let mut readers = Vec::new();
                 for (format, binding) in planned {
-                    let inputs = self.confine.as_ref().map_or(InputAccess::Local, |roots| {
-                        InputAccess::within(roots.clone())
-                    });
                     match crate::binding_reader::BindingReader::reading_from(
                         format,
                         binding.clone(),
-                        Some(inputs),
+                        Some(inputs.clone()),
+                        export.clone(),
                     ) {
                         Ok(mut reader) => {
                             reader.batch_events = request.batch_events;
@@ -777,6 +826,74 @@ impl Staging<'_> {
         })
     }
 
+    /// A declared export is one standalone image. A retry must reacquire
+    /// exactly the same bytes under the current grant before resuming.
+    async fn database_export(
+        &mut self,
+        request: &Request,
+        file: &File,
+        inputs: InputAccess,
+        bindings: &[(&sinex_source_core::InputFormat, Binding)],
+    ) -> Result<(DatabaseExport, Option<sinex_store::stages::Unparsed>)> {
+        let policy = sinex_store::privacy::load(
+            self.read_conn,
+            bindings.iter().map(|(_, b)| b.source.as_str()),
+        )
+        .await?;
+        for (_, binding) in bindings {
+            if binding.settings.class == Some(Class::Sealed)
+                || sources::spec(&binding.source).is_some_and(|s| s.class == Class::Sealed)
+                || policy.minimum_classes.get(binding.source.as_str()) == Some(&Class::Sealed)
+                || positions::has_sealed_material(self.read_conn, &binding.name).await?
+            {
+                return Err(Error::bad_request(
+                    "cannot retain a sealed SQLite export as a plain original",
+                ));
+            }
+        }
+        let path = file.path.clone();
+        let blobs = self.blobs.clone();
+        let (image, observation, prepared) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let observation = inputs.facts(&path).map_err(|e| Error::file(&path, e))?;
+            let image = DatabaseInput::export(&path, &inputs).map_err(|e| Error::file(&path, e))?;
+            let after = inputs.facts(&path).map_err(|e| Error::file(&path, e))?;
+            if !drivers::same_file(&observation, &after) {
+                return Err(Error::conflict("SQLite export changed during capture"));
+            }
+            let input = InputFile::open(&image.path).map_err(|e| Error::file(&path, e))?;
+            let prepared = blobs.prepare_seekable(std::io::BufReader::new(input))?;
+            Ok((image, observation, prepared))
+        })
+        .await??;
+        if let Some(material) = file.material {
+            let held = sinex_store::material_bytes::material_blob(self.read_conn, material).await?;
+            if held.as_deref() != Some(prepared.hash().to_string().as_str()) {
+                return Err(Error::conflict(
+                    "SQLite export differs from its retained image",
+                ));
+            }
+            return Ok((
+                DatabaseExport {
+                    material,
+                    image,
+                    observation,
+                },
+                None,
+            ));
+        }
+        let length = prepared.decoded_len();
+        let blob = self.blobs.put_prepared(prepared)?;
+        let original = Self::original(request, file, blob, length, observation.clone());
+        Ok((
+            DatabaseExport {
+                material: original.id,
+                image,
+                observation,
+            },
+            Some(original),
+        ))
+    }
+
     /// Prepare the exact bytes of an unparsed file for this stage. A file
     /// a sealed source would read needs its parser named when staged.
     async fn prepare_unparsed(
@@ -810,10 +927,27 @@ impl Staging<'_> {
             prepare_unparsed_file(&blobs, &path, &input)
         })
         .await??;
+        Ok(Self::original(request, file, blob, length, observation))
+    }
+
+    fn original(
+        request: &Request,
+        file: &File,
+        blob: String,
+        length: u64,
+        observation: ObservationFacts,
+    ) -> sinex_store::stages::Unparsed {
         let locator = file.path.display().to_string();
         let mut details = serde_json::Map::new();
         details.insert("host".into(), json!(request.host));
-        details.insert("candidates".into(), json!(candidates));
+        match &file.reading {
+            FileReading::Unparsed { candidates } => {
+                details.insert("candidates".into(), json!(candidates));
+            }
+            FileReading::Parsed { .. } => {
+                details.insert("role".into(), json!("original-database"));
+            }
+        }
         if let Some(account) = &request.account {
             details.insert("account".into(), json!(account));
         }
@@ -829,7 +963,7 @@ impl Staging<'_> {
             details,
             ..Manifest::default()
         };
-        Ok(sinex_store::stages::Unparsed {
+        sinex_store::stages::Unparsed {
             id: MaterialId::new(),
             binding: format!("stage:{locator}@{}", request.host),
             input: InputRef {
@@ -841,7 +975,7 @@ impl Staging<'_> {
             observation,
             blob,
             manifest,
-        })
+        }
     }
 }
 

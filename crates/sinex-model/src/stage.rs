@@ -103,12 +103,16 @@ pub struct File {
 impl File {
     /// An unparsed file is complete only once its material is committed.
     pub fn finished(&self) -> bool {
-        self.material.is_some()
-            || (!self.products.is_empty()
-                && self
-                    .products
-                    .values()
-                    .all(|product| product.state == ProductState::Read))
+        match self.reading {
+            FileReading::Unparsed { .. } => self.material.is_some(),
+            FileReading::Parsed { .. } => {
+                !self.products.is_empty()
+                    && self
+                        .products
+                        .values()
+                        .all(|product| product.state == ProductState::Read)
+            }
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -412,6 +412,244 @@ async fn a_file_no_parser_recognises_is_kept_byte_for_byte(db: devkit::pg::TestD
     );
 }
 
+fn messenger_export(path: &Path) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE threads (uid TEXT PRIMARY KEY, name TEXT);
+         CREATE TABLE messages (uid TEXT PRIMARY KEY, thread_id TEXT, timestamp INTEGER, data JSON, author TEXT, text TEXT);
+         INSERT INTO threads VALUES ('100', 'Book club');
+         INSERT INTO messages VALUES ('mid.1', '100', 1700000000123, '{}', '200', 'hello');",
+    ).unwrap();
+    db
+}
+
+#[devkit::test]
+async fn frozen_sqlite_copies_retain_each_original_and_replay_one_native_message(
+    db: devkit::pg::TestDatabase,
+) {
+    const SOURCE: &str = "communication.messenger-sqlite";
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    let path = dir.path().join("export.sqlite");
+    let copy = dir.path().join("renamed.sqlite");
+    drop(messenger_export(&path));
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::copy(&path, &copy).unwrap();
+    let mut originals = Vec::new();
+    for file in [&path, &copy] {
+        let outcome = stage(&db, &store, vec![named(file, "messenger-sqlite")]).await;
+        assert_eq!(outcome.counts.unwrap().stored_without_parser, 0);
+        let inventory = &outcome.inventory.files[0];
+        let original = inventory.material.unwrap();
+        assert!(inventory.finished());
+        let counts = &inventory.products[SOURCE].accounting;
+        assert_eq!(
+            (counts.read, counts.new, counts.same),
+            if originals.is_empty() {
+                (1, 1, 0)
+            } else {
+                (1, 0, 1)
+            }
+        );
+        let parts = manifests(&db, file).await;
+        assert!(
+            parts
+                .iter()
+                .any(|m| m["role"] == "records" && m["acquisition_material"] == json!(original)),
+            "{parts:?}"
+        );
+        originals.push(original);
+        std::fs::remove_file(file).unwrap();
+    }
+    assert_ne!(originals[0], originals[1]);
+    let mut ctx =
+        crate::reader_context::ReaderContext::open(&db.url(None), &store, time_settings())
+            .await
+            .unwrap();
+    let mut names = Vec::new();
+    for id in originals {
+        let blob = sinex_store::material_bytes::material_blob(&mut ctx.read_conn, id)
+            .await
+            .unwrap()
+            .unwrap();
+        let located = ctx.blobs.locate(&mut ctx.read_conn, &blob).await.unwrap();
+        assert_eq!(ctx.blobs.read(&located).unwrap(), bytes);
+        names.push(blob);
+    }
+    assert_eq!(names[0], names[1]);
+    let extents: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.blob_extents WHERE hash=$1 AND NOT deleting")
+            .bind(&names[0])
+            .fetch_one(&mut ctx.read_conn)
+            .await
+            .unwrap();
+    assert_eq!(extents, 1);
+    let replayed = crate::replay::run(
+        &mut ctx.read_conn,
+        &ctx.blobs,
+        &ctx.writer,
+        crate::replay::Options {
+            scope: crate::replay::Scope {
+                event_types: Some(vec!["conversation.message".into()]),
+                ..Default::default()
+            },
+            compare: false,
+            resume: None,
+            actor: "test".into(),
+            unlock: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (replayed.archived, replayed.admitted, replayed.failures),
+        (1, 1, 0),
+        "{replayed:?}"
+    );
+    let live: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.live_equivalence WHERE source=$1")
+            .bind(SOURCE)
+            .fetch_one(&mut ctx.read_conn)
+            .await
+            .unwrap();
+    assert_eq!(live, 1);
+    ctx.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn frozen_sqlite_resume_keeps_the_image_before_rows_commit(db: devkit::pg::TestDatabase) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("export.db");
+    drop(messenger_export(&path));
+    let request = request(vec![named(&path, "messenger-sqlite")]);
+    let mut ctx = crate::reader_context::ReaderContext::open(
+        &db.url(None),
+        &dir.path().join("store"),
+        time_settings(),
+    )
+    .await
+    .unwrap();
+    let operation = OperationId::new();
+    let (running, stop) = watch::channel(true);
+    let mut stage = Staging {
+        confine: Some(vec![dir.path().to_owned()]),
+        read_conn: &mut ctx.read_conn,
+        blobs: &ctx.blobs,
+        writer: &ctx.writer,
+        access: Access::default(),
+        stop,
+    };
+    let stopped = stage
+        .run(
+            operation,
+            "operator",
+            &request,
+            request.plan().unwrap(),
+            tokio::sync::oneshot::channel().0,
+        )
+        .await
+        .unwrap();
+    let before = &stopped.inventory.files[0];
+    let material = before.material.unwrap();
+    assert!(!before.finished());
+    running.send(false).unwrap();
+    // Matching file size and parser do not authorize a different image.
+    let bytes = std::fs::read(&path).unwrap();
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer
+        .execute_batch("UPDATE messages SET text='other'")
+        .unwrap();
+    drop(writer);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), bytes.len() as u64);
+    let changed = stage
+        .resume(
+            operation,
+            &request,
+            request.plan().unwrap(),
+            tokio::sync::oneshot::channel().0,
+        )
+        .await
+        .unwrap();
+    assert!(
+        changed
+            .failures
+            .iter()
+            .any(|e| e.contains("differs from its retained image")),
+        "{changed:?}"
+    );
+    assert_eq!(changed.inventory.files[0].material, Some(material));
+    std::fs::write(&path, bytes).unwrap();
+    let resumed = stage
+        .resume(
+            operation,
+            &request,
+            request.plan().unwrap(),
+            tokio::sync::oneshot::channel().0,
+        )
+        .await
+        .unwrap();
+    assert!(resumed.failures.is_empty(), "{:?}", resumed.failures);
+    assert_eq!(resumed.inventory.files[0].material, Some(material));
+    assert_eq!(resumed.counts.unwrap().accounting.new, 1);
+    ctx.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn live_sqlite_binding_keeps_committed_wal_rows_without_an_image(
+    db: devkit::pg::TestDatabase,
+) {
+    use crate::binding_reader::{BindingReader, Rounds, read};
+    use sinex_sources::sources::messenger_sqlite;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.sqlite");
+    let store = dir.path().join("store");
+    let writer = messenger_export(&path);
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+         INSERT INTO messages VALUES ('mid.2', '100', 1700000000124, '{}', '200', 'second');
+         BEGIN;
+         INSERT INTO messages VALUES ('mid.3', '100', 1700000000125, '{}', '200', 'uncommitted');",
+        )
+        .unwrap();
+    assert!(
+        DatabaseInput::export(&path, &InputAccess::Local)
+            .unwrap_err()
+            .to_string()
+            .contains("write-ahead log")
+    );
+    let mut ctx =
+        crate::reader_context::ReaderContext::open(&db.url(None), &store, time_settings())
+            .await
+            .unwrap();
+    let binding = Binding::of(
+        &messenger_sqlite::SPEC,
+        &path,
+        Settings::new("fixture-host"),
+    );
+    let reader = BindingReader::new(&messenger_sqlite::FORMAT, binding).unwrap();
+    let (_running, stop) = watch::channel(false);
+    let mut results = read(
+        &mut ctx.read_conn,
+        &ctx.blobs,
+        &ctx.writer,
+        &Sink(ctx.blobs.clone()),
+        &mut [reader],
+        &mut Rounds::default(),
+        stop,
+        Access::default(),
+        ReadMode::ToEnd,
+        &mut |_, _| {},
+    )
+    .await;
+    assert_eq!(results.pop().unwrap().1.unwrap().accounting.new, 2);
+    let parts = manifests(&db, &path).await;
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0]["role"], "records");
+    assert!(parts[0].get("acquisition_material").is_none());
+    ctx.close().await.unwrap();
+}
+
 #[devkit::test]
 async fn each_staged_shape_makes_its_material_an_operation_and_a_run(db: devkit::pg::TestDatabase) {
     let dir = tempfile::tempdir().unwrap();

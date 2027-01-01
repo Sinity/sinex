@@ -39,13 +39,14 @@ pub(crate) struct BindingReader {
 }
 impl BindingReader {
     pub(crate) fn new(kind: &InputFormat, binding: Binding) -> Result<Self> {
-        Self::reading_from(kind, binding, None)
+        Self::reading_from(kind, binding, None, None)
     }
 
     pub(crate) fn reading_from(
         kind: &InputFormat,
         mut binding: Binding,
         stage: Option<sinex_source_core::input::InputAccess>,
+        export: Option<Arc<drivers::sqlite_rows::DatabaseExport>>,
     ) -> Result<Self> {
         if let Some(inputs) = &stage {
             binding.settings.inputs = inputs.clone();
@@ -58,6 +59,9 @@ impl BindingReader {
             && let sinex_source_core::Reading::Polled(reader) = &mut reading
         {
             reader.stage_from(inputs).map_err(Error::bad_request)?;
+            if let Some(export) = export {
+                reader.stage_database(export).map_err(Error::bad_request)?;
+            }
         }
         Self::with_reading(kind, binding, reading)
     }

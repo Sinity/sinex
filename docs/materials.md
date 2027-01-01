@@ -12,7 +12,7 @@ A material is stored, immutable, self-contained bytes. Every event read from a s
 
 **Materials are source-shaped.** A material is a unit the source itself has: a file revision, a part of a growing file, a capture segment, an export member, a set of database rows.
 
-- **Live databases are captured as rows.** A poll reads in one read transaction and keeps typed rows. An explicitly supplied SQLite file is an original input: staging keeps that file as received and stores a rows part that the readings cite ([imports](sources.md#imports-kept-as-received)).
+- **Live databases are captured as rows.** A poll reads in one read transaction and keeps typed rows. A standalone SQLite file supplied to a declared export format is an original input. Staging keeps that file as received and stores a rows part that the readings cite ([imports](sources.md#imports-kept-as-received)).
 - **Materials are large.** A growing input rotates into closed parts at a size or time bound declared per binding (default 100 MiB or one hour). A poll never makes its own material: a SQLite poller appends its rows to the binding's open part. One material per event is a defect.
 - **Imported originals are kept whole.** An export ZIP is one material, stored as received, with its members addressed inside it ([sources](sources.md)).
 - **A name is not identity.** Equal bytes may be several materials sharing one stored blob. The supplied name and declared type belong to the material, not to the bytes.
@@ -150,7 +150,7 @@ A continuous binding is a staged input declared in deployment configuration from
 | a directory a format reads as one input (named with `--parser`, or found at its canonical location) | one PAX tar material (extended attributes, ACLs, sparse files, byte file names), its files addressed as members ([directory captures](sources.md#directory-captures)) |
 | a directory with no parser named | each file in it staged as a file, in name order, so the parts of a multipart export are staged together and each is recognised on its own |
 | a SQLite database a declared live-database source reads (Atuin, browser history) | its rows, read in one read transaction, committed WAL frames included; never an image |
-| any other SQLite file | an imported original stored whole, with its rows read into a rows part |
+| a standalone SQLite file for a declared export format (Messenger) | an imported original stored whole, with its rows read into a rows part |
 
 ### Parser selection
 

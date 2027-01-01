@@ -180,6 +180,7 @@ struct Held {
 #[derive(Debug, Default)]
 pub struct RowState {
     pub(crate) access: crate::input::InputAccess,
+    pub(crate) export: Option<Arc<DatabaseExport>>,
     hashes: HashMap<i64, Row>,
     /// The materials rows are located in, named by their place here.
     materials: Vec<MaterialId>,
@@ -647,9 +648,12 @@ impl SqliteRows {
             return held.material.acquired(cursor);
         }
         let unavailable = |reason: String| Acquired::unavailable(self.input(), cursor, reason);
-        let facts = match state.access.facts(&self.path) {
-            Ok(f) => f,
-            Err(e) => return Ok(unavailable(format!("{}: {e}", self.path.display()))),
+        let facts = match &state.export {
+            Some(export) => export.observation.clone(),
+            None => match state.access.facts(&self.path) {
+                Ok(f) => f,
+                Err(e) => return Ok(unavailable(format!("{}: {e}", self.path.display()))),
+            },
         };
         let file = DatabaseFile::of(&facts);
         if !file.continues(&previous) {
@@ -694,11 +698,19 @@ impl SqliteRows {
         let same_cursor = cached
             .as_ref()
             .filter(|(saved, _)| !full && saved == cursor);
-        let input_database = match DatabaseInput::open_changed(
-            &self.path,
-            &state.access,
-            same_cursor.map(|(_, files)| files.as_slice()),
-        ) {
+        let opened = match &state.export {
+            Some(export) => Ok(Some(DatabaseInput {
+                path: export.image.path.clone(),
+                _private: None,
+                files: None,
+            })),
+            None => DatabaseInput::open_changed(
+                &self.path,
+                &state.access,
+                same_cursor.map(|(_, files)| files.as_slice()),
+            ),
+        };
+        let input_database = match opened {
             Ok(Some(input)) => input,
             Ok(None) => {
                 state.unchanged = cached;
@@ -898,6 +910,9 @@ impl SqliteRows {
         // (in this poll or a later one) is always newer.
         let base = now_ns.max(previous.last_order.saturating_add(1));
         let mut described = json!({"role": "records", "path": self.path.display().to_string(), "host": self.host, "table": self.table, "from": self.from, "media_type": "application/x-ndjson", "full_pass": full, "read_at_ns": now_ns, "order_base": base, "read_from": "database", "database_generation": generation});
+        if let Some(export) = &state.export {
+            described["acquisition_material"] = json!(export.material);
+        }
         if private_index.is_some() {
             described["wal_index"] = json!("private");
         }
@@ -1131,13 +1146,40 @@ impl FileState {
 /// SQLite opens sibling files itself. For a confined read give it only a
 /// private copy of a stable database and its WAL, never the supplied name.
 /// The shared index is transient. SQLite rebuilds it from committed frames.
+#[derive(Debug)]
 pub struct DatabaseInput {
     pub path: PathBuf,
     _private: Option<tempfile::TempDir>,
     files: Option<Vec<Option<FileState>>>,
 }
 
+/// One verified, standalone SQLite image shared by all readers of a stage.
+#[derive(Debug)]
+pub struct DatabaseExport {
+    pub material: MaterialId,
+    pub image: DatabaseInput,
+    pub observation: ObservationFacts,
+}
+
 impl DatabaseInput {
+    /// Keep a private copy even for a local operator. A WAL with data makes
+    /// the main file alone insufficient evidence of the committed rows.
+    pub fn export(
+        path: &std::path::Path,
+        access: &crate::input::InputAccess,
+    ) -> std::io::Result<Self> {
+        let copy = Self::copy_changed(path, access, None)?.expect("no previous copy");
+        if copy.files.as_ref().expect("private copy")[1]
+            .as_ref()
+            .is_some_and(|wal| wal.length != 0)
+        {
+            return Err(std::io::Error::other(
+                "SQLite export has a write-ahead log; supply a standalone export",
+            ));
+        }
+        Ok(copy)
+    }
+
     pub fn open(
         path: &std::path::Path,
         access: &crate::input::InputAccess,
@@ -1150,7 +1192,6 @@ impl DatabaseInput {
         access: &crate::input::InputAccess,
         previous: Option<&[Option<FileState>]>,
     ) -> std::io::Result<Option<Self>> {
-        use std::io::{self, Read};
         if matches!(access, crate::input::InputAccess::Local) {
             return Ok(Some(Self {
                 path: path.into(),
@@ -1158,6 +1199,15 @@ impl DatabaseInput {
                 files: None,
             }));
         }
+        Self::copy_changed(path, access, previous)
+    }
+
+    fn copy_changed(
+        path: &std::path::Path,
+        access: &crate::input::InputAccess,
+        previous: Option<&[Option<FileState>]>,
+    ) -> std::io::Result<Option<Self>> {
+        use std::io::{self, Read};
         let sidecar = |suffix: &str| LogFacts::sibling(path, suffix);
         let names = [path.to_owned(), sidecar("-wal"), sidecar("-journal")];
         let facts = || {

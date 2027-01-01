@@ -8,7 +8,7 @@
 use crate::drivers::append_file::{AppendFile, AppendState};
 use crate::drivers::dir_snapshot::{DirSnapshot, DirState};
 #[cfg(feature = "sqlite")]
-use crate::drivers::sqlite_rows::{RowState, SqliteRows};
+use crate::drivers::sqlite_rows::{DatabaseExport, RowState, SqliteRows};
 use crate::drivers::{Acquired, DriverError};
 use crate::registry::{Source, SourceSpec};
 use serde::{Deserialize, Serialize};
@@ -256,6 +256,11 @@ pub trait Reader: Send {
     /// A reader must explicitly carry the stage permission to each file it opens.
     fn stage_from(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
         access.require_local()
+    }
+    /// Read a SQLite export from its retained image, never reopen its logical path.
+    #[cfg(feature = "sqlite")]
+    fn stage_database(&mut self, _export: std::sync::Arc<DatabaseExport>) -> Result<(), String> {
+        Err("this reader does not accept a SQLite export".into())
     }
     /// Metadata used to skip an unchanged, fully consumed append input.
     fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
@@ -699,6 +704,11 @@ pub fn rows_with_access(driver: SqliteRows, access: crate::input::InputAccess) -
 
 #[cfg(feature = "sqlite")]
 impl Reader for Rows {
+    fn stage_database(&mut self, export: std::sync::Arc<DatabaseExport>) -> Result<(), String> {
+        self.state.export = Some(export);
+        Ok(())
+    }
+
     fn stage_from(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
         self.state.access = access;
         Ok(())
