@@ -288,3 +288,138 @@ async fn members_of_one_material_load_its_manifest_once(db: devkit::pg::TestData
     assert_eq!(runner.counts["document.text"].failed, 0);
     assert_eq!(runner.bytes.material_loads, 1);
 }
+
+/// Capture first, then remove the selected root. Extraction and the search
+/// trace must use the stored member, never a second read of the original.
+#[devkit::test]
+async fn selected_documents_prune_before_open_and_trace_a_second_page_phrase(
+    db: devkit::pg::TestDatabase,
+) {
+    use crate::binding_reader::{BindingReader, once};
+    use crate::document_text::tests::{pdf_document, zip_of};
+    use rustix::fs::inotify;
+    use sinex_model::event_types::documents::DocumentCaptured;
+    use sinex_query::Reference;
+    use sinex_sources::sources::documents;
+    use sinex_store::query;
+    use std::mem::MaybeUninit;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("selected");
+    let excluded = root.join("elsewhere");
+    std::fs::create_dir_all(&excluded).unwrap();
+    let pdf = pdf_document(&[
+        "BT /F1 12 Tf 50 700 Td (Kingfisher above the marsh) Tj ET\n",
+        "BT /F1 12 Tf 50 700 Td (Kingfisher returns) Tj ET\n",
+    ]);
+    let zip = zip_of(&[("misc.dat", "Kingfisher returns")]);
+    std::fs::write(root.join("field-guide.pdf"), &pdf).unwrap();
+    std::fs::write(excluded.join("other.pdf"), &pdf).unwrap();
+    std::fs::write(root.join("unknown.zip"), &zip).unwrap();
+    let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    let included = inotify::add_watch(&watch, &root, inotify::WatchFlags::OPEN).unwrap();
+    let omitted = inotify::add_watch(&watch, &excluded, inotify::WatchFlags::OPEN).unwrap();
+    let blobs = Blobs::open(&dir.path().join("store")).unwrap();
+    let world = World::with_store(db, vec![], Some(blobs.clone())).await;
+    let mut conn = PgConnection::connect(&world.url).await.unwrap();
+    let mut settings = sinex_source_core::Settings::new("fixture");
+    settings.options = json!({"excluded_roots":[excluded]});
+    let readers = documents::FORMAT
+        .plan(&root, &settings)
+        .unwrap()
+        .into_iter()
+        .map(|b| BindingReader::new(&documents::FORMAT, b).unwrap())
+        .collect();
+    once(&mut conn, &blobs, &world.handle, readers)
+        .await
+        .unwrap();
+    let mut buffer = [MaybeUninit::uninit(); 1024];
+    let mut events = inotify::Reader::new(watch, &mut buffer);
+    let mut opened = [0, 0];
+    loop {
+        match events.next() {
+            Ok(event) if event.wd() == omitted => opened[1] += 1,
+            Ok(event) if event.wd() == included && event.file_name().is_none() => opened[0] += 1,
+            Ok(_) => {}
+            Err(rustix::io::Errno::WOULDBLOCK) => break,
+            Err(error) => panic!("read directory watches: {error}"),
+        }
+    }
+    assert!(opened[0] > 0);
+    assert_eq!(opened[1], 0);
+    std::fs::remove_dir_all(&root).unwrap();
+
+    let mut runner = world
+        .driver_with(
+            vec![],
+            vec![Box::new(crate::document_text::DocumentText {
+                pdf_reader: Some(crate::document_text::pdf_reader().unwrap()),
+            })],
+        )
+        .await
+        .with_blobs(blobs.clone());
+    runner.catch_up().await.unwrap();
+    let originals = world.live::<DocumentCaptured>().await;
+    assert_eq!(originals.len(), 2);
+    let archive = originals
+        .iter()
+        .find(|doc| doc.path == "unknown.zip")
+        .unwrap();
+    assert_eq!(
+        archive.content,
+        Some(format!("blake3:{}", blake3::hash(&zip)))
+    );
+    let skipped = world.live::<DocumentNoText>().await;
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].reason, NoTextReason::UnsupportedArchive);
+
+    let mut conn = world.index_fixture().await;
+    let phrase = r#""kingfisher returns""#;
+    assert!(search_fixture(&mut conn, "", phrase).await.is_empty());
+    let hits = search_fixture(&mut conn, "guarded", phrase).await;
+    assert_eq!(hits.len(), 1);
+    let hit = query::read_live_event(&mut conn, &hits[0])
+        .await
+        .unwrap()
+        .unwrap();
+    let text = hit.payload_as::<DocumentText>().unwrap();
+    assert_eq!(text.part, 2);
+    assert_eq!(text.text, "Kingfisher returns");
+    let Origin::Derived { parents } = hit.origin else {
+        panic!("missing input")
+    };
+    assert_eq!(parents.len(), 1);
+    let parent = query::read_live_event(&mut conn, &Reference::Event(parents[0].0))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        parent.payload_as::<DocumentCaptured>().unwrap().path,
+        "field-guide.pdf"
+    );
+    let Origin::Record { location, .. } = parent.origin else {
+        panic!("missing record")
+    };
+    let (blob, manifest): (String, Value) =
+        sqlx::query_as("SELECT blob,manifest FROM raw.materials WHERE id=$1")
+            .bind(location.material.0)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    let manifest = sinex_model::Manifest::from_json(manifest);
+    let member = manifest.member_at(location.record_offset as usize).unwrap();
+    assert_eq!(member.path, "field-guide.pdf");
+    let located = blobs.locate(&mut conn, &blob).await.unwrap();
+    let read = |member: &sinex_model::Member| {
+        blobs
+            .read_range(&located, member.stream_offset, member.length)
+            .unwrap()
+    };
+    assert_eq!(read(member), pdf);
+    let other = manifest
+        .members
+        .iter()
+        .find(|m| m.path == "unknown.zip")
+        .unwrap();
+    assert_eq!(read(other), zip);
+}

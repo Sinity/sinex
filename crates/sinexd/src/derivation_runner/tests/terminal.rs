@@ -4,7 +4,7 @@ use sinex_model::event_types::machine::TerminalScreen;
 use sinex_model::{Manifest, Payloads};
 use sinex_source_core::{Parser, RecordContext};
 use sinex_sources::sources::asciinema::{CAST, CastParser};
-use sinex_store::{commit_log, query, read_models};
+use sinex_store::query;
 
 fn cast() -> Vec<Event> {
     let manifest = Manifest::from_json(json!({"path":"/fixtures/shell/session.cast"}));
@@ -93,45 +93,23 @@ async fn search_replayed_cast_and_trace_the_visible_word(db: devkit::pg::TestDat
     runner.catch_up().await.unwrap();
     assert_eq!(rows(&world).await, incremental);
 
-    let mut conn = PgConnection::connect(&world.url).await.unwrap();
-    let page =
-        commit_log::after_in_one_snapshot(&mut conn, 0, 100, sinex_store::PAGE_BYTES, |_, _| true)
+    let mut conn = world.index_fixture().await;
+    assert!(search_fixture(&mut conn, "", "kingfisher").await.is_empty());
+    assert!(search_fixture(&mut conn, "", "abcdef").await.is_empty());
+    assert_eq!(
+        search_fixture(&mut conn, "guarded", "abcdef").await.len(),
+        1
+    );
+    assert!(
+        search_fixture(&mut conn, "guarded", "abcdefg")
             .await
-            .unwrap();
-    let mut tx = read_models::begin_page(&mut conn).await.unwrap();
-    read_models::apply_search_text(&mut tx, &page.events)
-        .await
-        .unwrap();
-    commit_log::set_consumer_position(&mut tx, read_models::SEARCH_TEXT, page.up_to.unwrap())
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-
-    let context = sinex_query::Context::utc("2024-06-16T00:00:00Z".parse().unwrap());
-    let mut search = async |grants: &str, text: &str| {
-        query::set_grants(&mut conn, grants).await.unwrap();
-        query::run(
-            &mut conn,
-            &format!("events where {text} | fields id"),
-            None,
-            &context,
-            &query::Page::default(),
-        )
-        .await
-        .unwrap()
-        .rows
-    };
-    assert!(search("", "kingfisher").await.is_empty());
-    assert!(search("", "abcdef").await.is_empty());
-    assert_eq!(search("guarded", "abcdef").await.len(), 1);
-    assert!(search("guarded", "abcdefg").await.is_empty());
-    let hits = search("guarded", "kingfisher").await;
+            .is_empty()
+    );
+    let hits = search_fixture(&mut conn, "guarded", "kingfisher").await;
     let [hit] = hits.as_slice() else {
         panic!("unexpected hits: {hits:?}")
     };
-    let reference =
-        sinex_query::Reference::Event(serde_json::from_value(hit["id"].clone()).unwrap());
-    let event = query::read_live_event(&mut conn, &reference)
+    let event = query::read_live_event(&mut conn, hit)
         .await
         .unwrap()
         .unwrap();

@@ -3,7 +3,7 @@ use super::*;
 use sinex_source_core::markup::text as markup_text;
 use std::io::Write;
 
-fn zip_of(members: &[(&str, &str)]) -> Vec<u8> {
+pub(crate) fn zip_of(members: &[(&str, &str)]) -> Vec<u8> {
     let mut bytes = Vec::new();
     {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut bytes));
@@ -154,7 +154,7 @@ fn a_stored_document_requires_its_bytes_and_a_referenced_copy_gives_no_text() {
 
     let mut pdf = event.clone();
     pdf.payload["media_type"] = serde_json::json!("application/pdf");
-    let graphics = pdf_document("10 10 40 50 re f\n");
+    let graphics = pdf_document(&["10 10 40 50 re f\n"]);
     let outputs = DocumentText {
         pdf_reader: Some(pdf_reader().unwrap()),
     }
@@ -308,14 +308,25 @@ fn installing_or_updating_the_pdf_reader_reprocesses_earlier_inputs() {
     assert_ne!(PerEvent::version(&installed), PerEvent::version(&updated));
 }
 
-fn pdf_document(contents: &str) -> Vec<u8> {
-    let objects = [
+pub(crate) fn pdf_document(pages: &[&str]) -> Vec<u8> {
+    let kids = (0..pages.len())
+        .map(|i| format!("{} 0 R", 4 + i * 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
-        format!("<< /Length {} >>\nstream\n{contents}endstream", contents.len()),
     ];
+    for contents in pages {
+        let stream = objects.len() + 2;
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {stream} 0 R >>"));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{contents}endstream",
+            contents.len()
+        ));
+    }
+    let size = objects.len() + 1;
     let mut pdf = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (index, object) in objects.iter().enumerate() {
@@ -323,12 +334,12 @@ fn pdf_document(contents: &str) -> Vec<u8> {
         pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
     }
     let xref = pdf.len();
-    pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+    pdf.extend_from_slice(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
     for offset in offsets {
         pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
     }
     pdf.extend_from_slice(
-        format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
     );
     pdf
 }
@@ -340,9 +351,9 @@ fn the_local_pdf_reader_extracts_the_stored_document() {
         "the development shell provides pdftotext"
     );
     assert_eq!(
-        pdf_pages(&pdf_document(
+        pdf_pages(&pdf_document(&[
             "BT /F1 12 Tf 50 700 Td (Synthetic PDF) Tj ET\n"
-        ))
+        ]))
         .unwrap(),
         ["Synthetic PDF"]
     );

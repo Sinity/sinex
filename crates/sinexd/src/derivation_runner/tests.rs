@@ -120,6 +120,29 @@ fn focus(window: &str, secs: i64) -> Event {
     .unwrap()
 }
 
+async fn search_fixture(
+    conn: &mut PgConnection,
+    grants: &str,
+    text: &str,
+) -> Vec<sinex_query::Reference> {
+    use sinex_store::query;
+    let context = sinex_query::Context::utc("2024-06-16T00:00:00Z".parse().unwrap());
+    query::set_grants(conn, grants).await.unwrap();
+    query::run(
+        conn,
+        &format!("events where {text} | fields id"),
+        None,
+        &context,
+        &query::Page::default(),
+    )
+    .await
+    .unwrap()
+    .rows
+    .into_iter()
+    .map(|hit| sinex_query::Reference::Event(serde_json::from_value(hit["id"].clone()).unwrap()))
+    .collect()
+}
+
 struct World {
     _db: devkit::pg::TestDatabase,
     url: String,
@@ -264,6 +287,31 @@ impl World {
         )
         .await
         .unwrap()
+    }
+
+    /// Publish the search index for one fixture page, including its derived readings.
+    async fn index_fixture(&self) -> PgConnection {
+        use sinex_store::{commit_log, read_models};
+        let mut conn = PgConnection::connect(&self.url).await.unwrap();
+        let page = commit_log::after_in_one_snapshot(
+            &mut conn,
+            0,
+            100,
+            sinex_store::PAGE_BYTES,
+            |_, _| true,
+        )
+        .await
+        .unwrap();
+        let mut tx = read_models::begin_page(&mut conn).await.unwrap();
+        read_models::apply_search_text(&mut tx, &page.events)
+            .await
+            .unwrap();
+        commit_log::set_consumer_position(&mut tx, read_models::SEARCH_TEXT, page.up_to.unwrap())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        conn
     }
 
     async fn live<P: sinex_model::EventPayload>(&self) -> Vec<P> {
