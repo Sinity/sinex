@@ -61,7 +61,7 @@ impl StatelessParser for KeepParser {
                 })
                 .unwrap_or_default()
         };
-        let trashed = note.read("isTrashed", fields::optional_bool) == Some(true);
+        let trashed = note.read("isTrashed", JsonExt::bool) == Some(true);
         Ok(vec![NoteObserved {
             service: "google-keep".into(),
             created_at,
@@ -71,8 +71,8 @@ impl StatelessParser for KeepParser {
             items,
             labels: names(note.read("labels", JsonExt::array), "name"),
             color: note.read("color", fields::optional_text),
-            pinned: note.read("isPinned", fields::optional_bool),
-            archived: note.read("isArchived", fields::optional_bool),
+            pinned: note.read("isPinned", JsonExt::bool),
+            archived: note.read("isArchived", JsonExt::bool),
             trashed,
             // The export says a note is in the trash, not when it went there.
             trashed_at: None,

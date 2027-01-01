@@ -75,8 +75,10 @@ location history and Taskwarrior exports exercise borrowed JSON rows,
 including deleted items and fields excluded from a revision hash.
 AgentCTL, Beads and Reddit archive cases distinguish fields that belong
 in the reading from evidence that stays only in the stored material.
-The Wykop example keeps sibling columns out of posts and votes while
+The Wykop examples keep sibling columns out of posts and votes while
 preserving ambiguous local times and the first required field failure.
+The kitty sidecar case checks filename fallbacks, strict numeric fields
+and the difference between ignored metadata and extra fields.
 The iCalendar case checks repeated properties, original order and normalized
 recurrence exceptions.
 

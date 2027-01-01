@@ -38,37 +38,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     ..SourceSpec::of_class(Class::Guarded)
 };
 
-const EXTENDED: &[&str] = &[
-    "ts",
-    "ms_played",
-    "platform",
-    "conn_country",
-    "master_metadata_track_name",
-    "master_metadata_album_artist_name",
-    "master_metadata_album_album_name",
-    "spotify_track_uri",
-    "episode_name",
-    "episode_show_name",
-    "spotify_episode_uri",
-    "audiobook_title",
-    "audiobook_chapter_title",
-    "reason_start",
-    "reason_end",
-    "shuffle",
-    "skipped",
-    "offline",
-    "incognito_mode",
-];
-
-const BASIC: &[&str] = &[
-    "endTime",
-    "msPlayed",
-    "artistName",
-    "trackName",
-    "podcastName",
-    "episodeName",
-];
-
 const INFERRED_SKIP_MS: i64 = 30_000;
 
 pub struct SpotifyParser;
@@ -137,9 +106,9 @@ fn started(ended: Timestamp, played_ms: i64) -> Result<Timestamp, RecordError> {
 }
 
 fn extended(row: &Map<String, Value>) -> Result<MusicPlayed, RecordError> {
-    let ended_at = fields::rfc3339(&fields::text(row, "ts")?)?;
-    let played_ms = fields::int(row, "ms_played")?;
-    let t = |name| fields::optional_text(row, name);
+    let mut row = fields::BorrowedRow::new(row);
+    let ended_at = fields::rfc3339(&row.read("ts", fields::text)?)?;
+    let played_ms = row.read("ms_played", fields::int)?;
     Ok(MusicPlayed {
         history: "extended".into(),
         occurrence: 0,
@@ -147,35 +116,35 @@ fn extended(row: &Map<String, Value>) -> Result<MusicPlayed, RecordError> {
         ended_at,
         played_ms,
         skipped_inferred: played_ms < INFERRED_SKIP_MS,
-        track_uri: t("spotify_track_uri"),
-        track_name: t("master_metadata_track_name"),
-        artist_name: t("master_metadata_album_artist_name"),
-        album_name: t("master_metadata_album_album_name"),
-        episode_uri: t("spotify_episode_uri"),
-        episode_name: t("episode_name"),
-        show_name: t("episode_show_name"),
-        audiobook_title: t("audiobook_title"),
-        audiobook_chapter_title: t("audiobook_chapter_title"),
-        platform: t("platform"),
-        conn_country: t("conn_country"),
-        reason_start: t("reason_start"),
-        reason_end: t("reason_end"),
-        shuffle: fields::optional_bool(row, "shuffle"),
-        skipped: fields::optional_bool(row, "skipped"),
-        offline: fields::optional_bool(row, "offline"),
-        incognito_mode: fields::optional_bool(row, "incognito_mode"),
-        extra: fields::extra(row, EXTENDED),
+        track_uri: row.read("spotify_track_uri", fields::optional_text),
+        track_name: row.read("master_metadata_track_name", fields::optional_text),
+        artist_name: row.read("master_metadata_album_artist_name", fields::optional_text),
+        album_name: row.read("master_metadata_album_album_name", fields::optional_text),
+        episode_uri: row.read("spotify_episode_uri", fields::optional_text),
+        episode_name: row.read("episode_name", fields::optional_text),
+        show_name: row.read("episode_show_name", fields::optional_text),
+        audiobook_title: row.read("audiobook_title", fields::optional_text),
+        audiobook_chapter_title: row.read("audiobook_chapter_title", fields::optional_text),
+        platform: row.read("platform", fields::optional_text),
+        conn_country: row.read("conn_country", fields::optional_text),
+        reason_start: row.read("reason_start", fields::optional_text),
+        reason_end: row.read("reason_end", fields::optional_text),
+        shuffle: row.read("shuffle", JsonExt::bool),
+        skipped: row.read("skipped", JsonExt::bool),
+        offline: row.read("offline", JsonExt::bool),
+        incognito_mode: row.read("incognito_mode", JsonExt::bool),
+        extra: row.rest(),
     })
 }
 
 fn basic(row: &Map<String, Value>) -> Result<MusicPlayed, RecordError> {
-    let raw = fields::text(row, "endTime")?;
+    let mut row = fields::BorrowedRow::new(row);
+    let raw = row.read("endTime", fields::text)?;
     let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]");
     let ended_at = time::PrimitiveDateTime::parse(&raw, format)
         .map(|t| Timestamp(t.assume_utc()))
         .record_with(|| format!("invalid endTime {raw:?}"))?;
-    let played_ms = fields::int(row, "msPlayed")?;
-    let t = |name| fields::optional_text(row, name);
+    let played_ms = row.read("msPlayed", fields::int)?;
     Ok(MusicPlayed {
         history: "account".into(),
         occurrence: 0,
@@ -184,12 +153,12 @@ fn basic(row: &Map<String, Value>) -> Result<MusicPlayed, RecordError> {
         played_ms,
         skipped_inferred: played_ms < INFERRED_SKIP_MS,
         track_uri: None,
-        track_name: t("trackName"),
-        artist_name: t("artistName"),
+        track_name: row.read("trackName", fields::optional_text),
+        artist_name: row.read("artistName", fields::optional_text),
         album_name: None,
         episode_uri: None,
-        episode_name: t("episodeName"),
-        show_name: t("podcastName"),
+        episode_name: row.read("episodeName", fields::optional_text),
+        show_name: row.read("podcastName", fields::optional_text),
         audiobook_title: None,
         audiobook_chapter_title: None,
         platform: None,
@@ -200,7 +169,7 @@ fn basic(row: &Map<String, Value>) -> Result<MusicPlayed, RecordError> {
         skipped: None,
         offline: None,
         incognito_mode: None,
-        extra: fields::extra(row, BASIC),
+        extra: row.rest(),
     })
 }
 

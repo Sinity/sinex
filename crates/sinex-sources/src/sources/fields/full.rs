@@ -13,8 +13,22 @@ pub(crate) fn int(row: &Map<String, Value>, name: &str) -> Result<i64, RecordErr
         .record_with(|| format!("{name} is not an integer: {:?}", row.get(name)))
 }
 
-pub(crate) fn optional_bool(row: &Map<String, Value>, name: &str) -> Option<bool> {
-    row.bool(name)
+/// Text, or `None` for a missing field, null or an empty string.
+pub(crate) fn optional_text(row: &Map<String, Value>, name: &str) -> Option<String> {
+    row.str(name).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// Preserve unrecognised columns, excluding the table's required columns
+/// and extra fields supplied by a join, the driver or optional extensions.
+pub(crate) fn extra_columns(
+    row: &Map<String, Value>,
+    required: &[&str],
+    other: &[&str],
+) -> Map<String, Value> {
+    row.iter()
+        .filter(|(k, _)| !required.contains(&k.as_str()) && !other.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 pub(crate) fn from_unix_us(us: i64) -> Result<Timestamp, RecordError> {
@@ -83,36 +97,16 @@ impl<'a> BorrowedRow<'a> {
     }
 
     pub(crate) fn rest(self) -> Map<String, Value> {
-        extra(self.row, &self.read)
+        extra_columns(self.row, &self.read, &[])
     }
 }
 
-pub(crate) struct FieldReader(Map<String, Value>);
-
 impl FieldReader {
-    pub(crate) fn new(object: Map<String, Value>) -> Self {
-        Self(object)
-    }
-
-    /// Consume even null and empty values, keeping the other fields in
-    /// export order. Some providers distinguish a literal null from absence.
-    pub(crate) fn raw(&mut self, name: &str) -> Option<Value> {
-        self.0.shift_remove(name)
-    }
-
     /// Like fields::text, require a string but allow it to be empty.
     pub(crate) fn literal_text(&mut self, name: &str) -> Result<String, RecordError> {
         match self.raw(name) {
             Some(Value::String(s)) => Ok(s),
             other => Err(RecordError::new(format!("{name} is not text: {other:?}"))),
-        }
-    }
-
-    /// Like fields::optional_text, ignore non-string values.
-    pub(crate) fn optional_text(&mut self, name: &str) -> Option<String> {
-        match self.raw(name) {
-            Some(Value::String(s)) if !s.is_empty() => Some(s),
-            _ => None,
         }
     }
 
@@ -221,11 +215,6 @@ impl FieldReader {
                 "{name} is not an object: {other}"
             ))),
         }
-    }
-
-    /// The fields no read took.
-    pub(crate) fn rest(self) -> Map<String, Value> {
-        self.0
     }
 }
 

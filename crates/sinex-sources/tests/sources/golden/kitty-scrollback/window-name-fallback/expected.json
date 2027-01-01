@@ -1,0 +1,30 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "scrollback.window",
+        "ts": "2025-03-10T09:08:07Z",
+        "time": "Captured",
+        "key": null,
+        "state": "Present",
+        "payload": {
+          "captured_at": "2025-03-10T09:08:07Z",
+          "host": "test-host",
+          "kitty_pid": 123,
+          "window_id": 4,
+          "title": "Demo",
+          "cwd": null,
+          "snapshot": "20250310T090807Z-test-host-pid123-win4-example.ansi",
+          "extra": {
+            "tab": 2,
+            "unknown": [
+              "a",
+              null
+            ]
+          }
+        }
+      }
+    ]
+  }
+]

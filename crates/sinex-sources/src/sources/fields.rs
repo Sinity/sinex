@@ -1,31 +1,34 @@
 //! Reading typed fields out of a JSON record, with errors that name the field.
 use serde_json::{Map, Value};
 use sinex_model::Timestamp;
-use sinex_model::json::JsonExt;
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 
-/// Text, or `None` for a missing field, null or an empty string.
-pub(crate) fn optional_text(row: &Map<String, Value>, name: &str) -> Option<String> {
-    row.str(name).filter(|s| !s.is_empty()).map(str::to_owned)
-}
+pub(crate) struct FieldReader(Map<String, Value>);
 
-/// The fields not in `known`, kept by name.
-pub(crate) fn extra(row: &Map<String, Value>, known: &[&str]) -> Map<String, Value> {
-    extra_columns(row, known, &[])
-}
+impl FieldReader {
+    pub(crate) fn new(object: Map<String, Value>) -> Self {
+        Self(object)
+    }
 
-/// Preserve unrecognised columns, excluding the table's required columns
-/// and extra fields supplied by a join, the driver or optional extensions.
-pub(crate) fn extra_columns(
-    row: &Map<String, Value>,
-    required: &[&str],
-    other: &[&str],
-) -> Map<String, Value> {
-    row.iter()
-        .filter(|(k, _)| !required.contains(&k.as_str()) && !other.contains(&k.as_str()))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
+    /// Consume even null and empty values, keeping the other fields in
+    /// export order. Some providers distinguish a literal null from absence.
+    pub(crate) fn raw(&mut self, name: &str) -> Option<Value> {
+        self.0.shift_remove(name)
+    }
+
+    /// Like fields::optional_text, ignore non-string values.
+    pub(crate) fn optional_text(&mut self, name: &str) -> Option<String> {
+        match self.raw(name) {
+            Some(Value::String(s)) if !s.is_empty() => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The fields no read took.
+    pub(crate) fn rest(self) -> Map<String, Value> {
+        self.0
+    }
 }
 
 pub(crate) fn rfc3339(raw: &str) -> Result<Timestamp, RecordError> {

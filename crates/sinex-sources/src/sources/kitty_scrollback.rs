@@ -13,7 +13,6 @@ use crate::sources::terminal_text::strip_escapes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sinex_model::event_types::machine::{ScrollbackCaptured, ScrollbackWindow};
-use sinex_model::json::JsonExt;
 use sinex_model::{Class, Timestamp};
 use sinex_source_core::InputFormat;
 use sinex_source_core::RecordResult;
@@ -226,34 +225,29 @@ impl Parser for ScrollbackParser {
         if file.ends_with(".meta.json") {
             let sidecar: Map<String, Value> =
                 serde_json::from_slice(record).record("sidecar is not a JSON object")?;
-            let text = |key: &str| fields::optional_text(&sidecar, key);
-            let snapshot = text("ansi_file").unwrap_or_else(|| {
+            let mut sidecar = fields::FieldReader::new(sidecar);
+            // The snapshot name supplies the capture time.
+            sidecar.raw("captured_at");
+            let snapshot = sidecar.optional_text("ansi_file").unwrap_or_else(|| {
                 format!("{}.ansi", file.strip_suffix(".meta.json").unwrap_or(file))
             });
             return Ok((
                 vec![Snapshot::Window(ScrollbackWindow {
                     captured_at: named.captured_at,
-                    host: text("hostname").or(Some(named.host)),
+                    host: sidecar.optional_text("hostname").or(Some(named.host)),
                     kitty_pid: sidecar
-                        .u64("kitty_pid")
+                        .raw("kitty_pid")
+                        .and_then(|v| v.as_u64())
                         .and_then(|p| u32::try_from(p).ok())
                         .or(named.kitty_pid),
-                    window_id: sidecar.i64("window_id").unwrap_or(named.window_id),
-                    title: text("title"),
-                    cwd: text("cwd"),
+                    window_id: sidecar
+                        .raw("window_id")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(named.window_id),
+                    title: sidecar.optional_text("title"),
+                    cwd: sidecar.optional_text("cwd"),
                     snapshot,
-                    extra: fields::extra(
-                        &sidecar,
-                        &[
-                            "window_id",
-                            "kitty_pid",
-                            "title",
-                            "cwd",
-                            "captured_at",
-                            "hostname",
-                            "ansi_file",
-                        ],
-                    ),
+                    extra: sidecar.rest(),
                 })],
                 windows.clone(),
             ));
