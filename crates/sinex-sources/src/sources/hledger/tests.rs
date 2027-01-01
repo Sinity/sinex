@@ -1,6 +1,6 @@
 use super::*;
+use crate::sources::tests::shared_read;
 use sinex_model::{EventPayload, Member};
-pub(crate) mod shared_read;
 
 const TRANSACTION: &[u8] = b"2030-01-05=2030-01-06 * Example|sample ; header\n  Assets:Example\n  Expenses:Example  -40.00000000000000000001 TEST ; posting\n\n";
 

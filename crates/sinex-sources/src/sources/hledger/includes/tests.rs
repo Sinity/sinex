@@ -196,7 +196,7 @@ fn time_formats_are_kept_as_written_records_without_transactions() {
             .find(|b| b.input.file_name().unwrap() == name)
             .unwrap();
         let source = (super::super::FORMAT.source)(binding).unwrap();
-        let events = super::super::tests::shared_read::export_restart(
+        let events = crate::sources::tests::shared_read::export_restart(
             bytes,
             super::super::driver(binding.input.clone(), binding.settings.host.clone()),
             source.as_ref(),
@@ -278,7 +278,7 @@ fn parsed_include_records_keep_one_resolution_list_per_duplicate() {
         .unwrap();
     let binding = bindings.iter().find(|b| b.input == root).unwrap();
     let source = (super::super::FORMAT.source)(binding).unwrap();
-    let events = super::super::tests::shared_read::export_restart(
+    let events = crate::sources::tests::shared_read::export_restart(
         raw,
         super::super::driver(root, "example-host".into()),
         source.as_ref(),
@@ -307,7 +307,7 @@ fn changed_include_block_reports_unavailable_resolution_without_using_the_previo
     let binding = bindings.iter().find(|b| b.input == root).unwrap();
     let source = (super::super::FORMAT.source)(binding).unwrap();
     let changed = b"include other.journal\n";
-    let events = super::super::tests::shared_read::export_restart(
+    let events = crate::sources::tests::shared_read::export_restart(
         changed,
         super::super::driver(root, "example-host".into()),
         source.as_ref(),
@@ -368,7 +368,7 @@ fn prefixed_includes_strip_inline_comments_and_preserve_the_declared_format_and_
     assert_eq!(bindings[1].settings.options["journal_format"], "timedot");
     let binding = bindings.iter().find(|b| b.input == root).unwrap();
     let source = (super::super::FORMAT.source)(binding).unwrap();
-    let events = super::super::tests::shared_read::export_restart(
+    let events = crate::sources::tests::shared_read::export_restart(
         raw,
         super::super::driver(root, "example-host".into()),
         source.as_ref(),

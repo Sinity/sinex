@@ -144,3 +144,45 @@ fn every_export_file_name_is_planned_and_nothing_else() {
         ]
     );
 }
+
+#[devkit::test]
+fn repeated_csv_member_names_keep_their_own_headers_across_parts_restart_and_replay() {
+    let mut archive = tar::Builder::new(Vec::new());
+    for rows in [
+        "id,url,title,vendor\n1,https://one.test,first,red\n2,https://two.test,second,green\n",
+        "title,vendor,url,id\nthird,blue,https://three.test,3\n",
+    ] {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(rows.len() as u64);
+        header.set_mode(0o600);
+        header.set_cksum();
+        archive
+            .append_data(&mut header, "bookmarks.csv", rows.as_bytes())
+            .unwrap();
+    }
+    let bytes = archive.into_inner().unwrap();
+    for budget in [16, PART_BYTES] {
+        let mut driver = driver("bookmarks.tar".into(), "fixture".into());
+        driver.part_bytes = budget;
+        let events = crate::sources::tests::shared_read::export_restart(
+            &bytes,
+            driver,
+            &sinex_source_core::DeclaredSource {
+                spec: SPEC,
+                parser: RaindropParser,
+            },
+            3,
+            0,
+        );
+        for (event, (id, title, vendor)) in events.iter().zip([
+            ("1", "first", "red"),
+            ("2", "second", "green"),
+            ("3", "third", "blue"),
+        ]) {
+            let item: BookmarkSaved = event.payload_as().unwrap();
+            assert_eq!(item.native_id, id);
+            assert_eq!(item.title.as_deref(), Some(title));
+            assert_eq!(item.extra["vendor"], vendor);
+        }
+    }
+}

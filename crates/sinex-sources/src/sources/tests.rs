@@ -1,3 +1,4 @@
+pub(super) mod shared_read;
 use super::*;
 
 #[devkit::test]

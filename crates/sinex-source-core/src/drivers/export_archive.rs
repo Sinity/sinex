@@ -72,6 +72,29 @@ impl PartialEq for Framing {
 
 impl Eq for Framing {}
 
+const CSV: &str = "csv";
+
+/// CSV headers and session rows belong to one member. The archive stores
+/// the first row ordinal even when it splits that member across parts.
+/// A resume within a part keeps its admitted carry.
+pub(crate) fn starts_csv_member(
+    manifest: &sinex_model::Manifest,
+    records: &[(usize, usize)],
+) -> bool {
+    manifest.role == sinex_model::MaterialRole::Records
+        && manifest.detail("framing") == CSV
+        && records.first().is_some_and(|&(start, _)| {
+            manifest.member_at(start).is_some_and(|member| {
+                member.stream_offset == start as u64
+                    && member
+                        .details
+                        .get("record_start")
+                        .and_then(serde_json::Value::as_u64)
+                        == Some(0)
+            })
+        })
+}
+
 impl Framing {
     #[cfg(feature = "archives")]
     fn name(self) -> String {
@@ -80,7 +103,7 @@ impl Framing {
             Self::IndexedDocument { name, .. } => name.into(),
             Self::Lines => "lines".into(),
             Self::JsonArray(p) => format!("json-array:{p}"),
-            Self::Csv => "csv".into(),
+            Self::Csv => CSV.into(),
             Self::Mbox => "mbox".into(),
             Self::Whole => "whole".into(),
             Self::Delimited(d) => format!("delimited:{}", String::from_utf8_lossy(d)),

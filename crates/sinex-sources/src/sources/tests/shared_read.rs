@@ -195,6 +195,10 @@ pub(crate) fn export_restart(
         }
     }
     assert_eq!(values(&replayed), values(&parts.events));
+    for (after, before) in replayed.iter().zip(&parts.events) {
+        assert_eq!(after.origin, before.origin);
+        assert_eq!(after.record_hash, before.record_hash);
+    }
     for event in &parts.events {
         let (location, _) = event.location().unwrap();
         let material = parts

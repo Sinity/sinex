@@ -306,7 +306,9 @@ impl<'a, P: Parser> Drainer<'a, P> {
             return Err(RecordError::new("record range exceeds material"));
         }
         crate::drivers::dir_snapshot::validate_records(input.manifest, input.records)?;
-        let carry: P::Carry = if input.carry.is_null() {
+        let carry: P::Carry = if input.carry.is_null()
+            || crate::drivers::export_archive::starts_csv_member(input.manifest, input.records)
+        {
             P::Carry::default()
         } else {
             serde_json::from_value(input.carry.clone())
