@@ -12,22 +12,10 @@ async fn main() -> std::process::ExitCode {
         }
         let mapping = args.remove(at + 1);
         args.remove(at);
-        let Some((prefix, producer)) = mapping.split_once('=') else {
-            eprintln!("--kind-prefix needs PREFIX=PRODUCER");
-            return std::process::ExitCode::from(2);
-        };
-        if prefix != "polylogue"
-            || producer.is_empty()
-            || !producer
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-        {
-            eprintln!("invalid kind prefix");
+        if let Err(error) = kind_prefixes.add_mapping(&mapping) {
+            eprintln!("{error}");
             return std::process::ExitCode::from(2);
         }
-        kind_prefixes
-            .prefixes
-            .insert(prefix.into(), producer.into());
     }
     let url = match args.as_slice() {
         [cmd, url] if cmd == "apply" => url.clone(),
@@ -51,7 +39,7 @@ async fn main() -> std::process::ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: sinex-schema apply [DATABASE_URL] | sinex-schema hash | sinex-schema formats"
+                "usage: sinex-schema apply [DATABASE_URL] [--kind-prefix PREFIX=PRODUCER]... | sinex-schema hash | sinex-schema formats"
             );
             return std::process::ExitCode::from(2);
         }

@@ -230,6 +230,8 @@ An application outside the daemon publishes results through the same admission a
 
 ## Kind registration
 
+A family may register kinds under its own name when the first component is unclaimed. To assign a different namespace, set `services.sinex.kindPrefixes.acme = "acme-producer";` or pass `--kind-prefix acme=acme-producer` to the schema command. Creation reserves the names. On an existing database, stop the daemon and run the explicit upgrade with the mappings before startup. Startup checks the configured owners. Omitting an existing mapping leaves the stored owner in place. A mapping grants no read or write access.
+
 **The operator installs each producer's catalog.** Sinex compiles in no outside producer's kinds. The installed catalog is immutable from startup and binds a `SourceRef` (name and version), its family, and the full emitted kind definitions. A credential has separate allowed source prefixes, kind prefixes and classes. Registration accepts only definitions present in that installed catalog; conflicting definitions under one source or kind version are refused.
 
 A kind declaration has the same shape for an outside producer as for Sinex's own kinds: name, version, payload fields, [field hints](privacy.md#field-hints) per field, keying, and search participation (`none`, `words` or `words_and_trigram`). Admission checks every event against its registered kind, so an outside kind gets the same checks, read models and output rules as a built-in one. The per-kind typed views are generated from the registry over live readings.

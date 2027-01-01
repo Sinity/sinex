@@ -82,3 +82,98 @@ fn a_kind_cannot_declare_the_withheld_marker_field() {
             .contains("reserved")
     );
 }
+
+#[test]
+fn kind_prefix_arguments_reject_malformed_or_conflicting_mappings() {
+    let mut mappings = crate::kinds::KindPrefixes::default();
+    for invalid in [
+        "acme",
+        "=writer",
+        "acme=",
+        "acme.part=writer",
+        "x=*",
+        "x=y=z",
+        "Acme=writer",
+    ] {
+        assert!(mappings.add_mapping(invalid).is_err(), "{invalid}");
+    }
+    mappings.add_mapping("acme=acme-producer").unwrap();
+    mappings.add_mapping("acme=acme-producer").unwrap();
+    assert!(mappings.add_mapping("acme=other").is_err());
+}
+
+#[devkit::test]
+async fn kind_prefix_owners_are_explicit_immutable_and_enforced_at_registration(
+    db: devkit::pg::TestDatabase,
+) {
+    use crate::kinds::{KindPrefixes, register};
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let declaration = |name: &str, producer: &str| {
+        sinex_model::KindDeclaration::schemaless(
+            sinex_model::KindRef {
+                name: name.into(),
+                version: 1,
+            },
+            producer.into(),
+            Some(sinex_model::event_types::RecallClass::Act),
+        )
+    };
+    let acme = declaration("acme.recorded", "acme-producer");
+    let mut mappings = KindPrefixes::default();
+    mappings.add_mapping("acme=acme-producer").unwrap();
+    assert!(crate::initialize(&mut conn, &mappings).await.is_err());
+    let mut tx = conn.begin().await.unwrap();
+    for d in [
+        &acme,
+        &declaration("polylogue.reading", "other"),
+        &declaration("command.unlisted", "sinex"),
+    ] {
+        assert!(
+            register(&mut tx, &d.declaring_producer, std::slice::from_ref(d))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("namespace_refused")
+        );
+    }
+    register(
+        &mut tx,
+        "fixture",
+        &[declaration("fixture.recorded", "fixture")],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    crate::apply_with_kind_prefixes(&mut conn, &mappings)
+        .await
+        .unwrap();
+    crate::initialize(&mut conn, &mappings).await.unwrap();
+    crate::apply(&mut conn).await.unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    register(&mut tx, "acme-producer", &[acme]).await.unwrap();
+    assert!(
+        register(&mut tx, "acme", &[declaration("acme.other", "acme")])
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("namespace_refused")
+    );
+    tx.commit().await.unwrap();
+
+    let mut conflict = KindPrefixes::default();
+    conflict.add_mapping("aaa=writer").unwrap();
+    conflict.add_mapping("acme=other").unwrap();
+    assert!(
+        crate::apply_with_kind_prefixes(&mut conn, &conflict)
+            .await
+            .is_err()
+    );
+    crate::initialize(&mut conn, &mappings).await.unwrap();
+    assert!(
+        crate::kinds::check_namespace(&mut conn, "aaa.discarded", "writer")
+            .await
+            .is_err()
+    );
+}

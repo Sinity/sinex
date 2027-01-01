@@ -333,9 +333,8 @@ async fn current_apply_is_read_only_and_preserves_outside_declarations(
     let once = sinex_schema::catalog(&mut conn).await.unwrap();
     sinex_schema::apply(&mut conn).await.unwrap();
     assert_eq!(once, sinex_schema::catalog(&mut conn).await.unwrap());
-    let kind_prefixes = sinex_schema::kinds::KindPrefixes {
-        prefixes: BTreeMap::from([("polylogue".into(), "different".into())]),
-    };
+    let mut kind_prefixes = sinex_schema::kinds::KindPrefixes::default();
+    kind_prefixes.add_mapping("example=different").unwrap();
     assert!(
         sinex_schema::apply_with_kind_prefixes(&mut conn, &kind_prefixes)
             .await

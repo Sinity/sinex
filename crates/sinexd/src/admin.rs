@@ -131,15 +131,9 @@ async fn schema(database: &str, mappings: Vec<String>, upgrade: bool) -> Result<
     use sqlx::Connection;
     let mut kind_prefixes = sinex_schema::kinds::KindPrefixes::default();
     for mapping in mappings {
-        let (prefix, producer) = mapping
-            .split_once('=')
-            .ok_or_else(|| Error::bad_request("--kind-prefix needs polylogue=PRODUCER"))?;
-        if prefix != "polylogue" || !sinex_protocol::nats::valid_producer(producer) {
-            return Err(Error::bad_request("invalid kind prefix"));
-        }
         kind_prefixes
-            .prefixes
-            .insert(prefix.into(), producer.into());
+            .add_mapping(&mapping)
+            .map_err(Error::bad_request)?;
     }
     let mut connection = sqlx::PgConnection::connect(database).await?;
     let applied = if upgrade {

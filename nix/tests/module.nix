@@ -20,6 +20,7 @@ let
   }).config;
   config = evaluate {
     services.sinex = {
+      kindPrefixes = { polylogue = "polylogue"; acme = "acme-producer"; };
       session.stateDir = "/realm/state/sinex-session/alice";
       session.watch = [ "/watch/session" ];
       discovery.inputs.asciinema = [ "/exports/casts" ];
@@ -195,6 +196,13 @@ let
     (lib.hasInfix "sinexd admin schema " config.systemd.services.sinexd.preStart)
     (!(lib.hasInfix "admin upgrade" config.systemd.services.sinexd.preStart))
     (lib.hasInfix "sinexd admin upgrade " config.systemd.services.sinex-schema-upgrade.script)
+    (lib.all (script: lib.hasInfix "--kind-prefix polylogue=polylogue" script
+      && lib.hasInfix "--kind-prefix acme=acme-producer" script) [
+      config.systemd.services.sinexd.preStart
+      config.systemd.services.sinex-schema-upgrade.script
+    ])
+    (!(lib.hasInfix "--kind-prefix" (evaluate {}).systemd.services.sinexd.preStart))
+    (fails { services.sinex.kindPrefixes."multi.part" = "example"; })
     (config.systemd.services.sinex-schema-upgrade.wantedBy == [ ])
   ];
 in

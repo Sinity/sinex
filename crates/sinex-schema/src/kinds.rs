@@ -9,7 +9,42 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Debug, Default)]
 pub struct KindPrefixes {
-    pub prefixes: BTreeMap<String, String>,
+    prefixes: BTreeMap<String, String>,
+}
+
+impl KindPrefixes {
+    /// Both schema commands accept a single namespace component and a producer family.
+    pub fn add_mapping(&mut self, mapping: &str) -> Result<(), String> {
+        let (prefix, producer) = mapping
+            .split_once('=')
+            .ok_or("--kind-prefix needs PREFIX=PRODUCER")?;
+        if !valid_component(prefix) || !valid_component(producer) {
+            return Err("invalid kind prefix or producer".into());
+        }
+        if self
+            .prefixes
+            .get(prefix)
+            .is_some_and(|owner| owner != producer)
+        {
+            return Err(format!("conflicting owners for kind prefix {prefix}"));
+        }
+        self.prefixes.insert(prefix.into(), producer.into());
+        Ok(())
+    }
+
+    pub(crate) async fn install(&self, conn: &mut PgConnection) -> Result<(), Error> {
+        for (name, producer) in &self.prefixes {
+            prefix(conn, name, producer).await?;
+        }
+        Ok(())
+    }
+}
+
+fn valid_component(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
 }
 
 fn invalid(reason: impl Into<String>) -> Error {
@@ -154,11 +189,7 @@ fn prefix_from_name(name: &str) -> Result<&str, String> {
     let (prefix, _) = name
         .split_once('.')
         .ok_or("kind name needs a producer prefix")?;
-    if name.split('.').any(str::is_empty)
-        || name.chars().any(|c| {
-            !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-')
-        })
-    {
+    if !name.split('.').all(valid_component) {
         return Err("invalid kind name".into());
     }
     Ok(prefix)
@@ -170,18 +201,11 @@ pub async fn check_namespace(
     producer: &str,
 ) -> Result<(), Error> {
     let prefix_name = prefix_from_name(name).map_err(invalid)?;
-    let declaring: Option<String> =
-        sqlx::query_scalar("SELECT declaring_producer FROM registry.kind_prefixes WHERE prefix=$1")
-            .bind(prefix_name)
-            .fetch_optional(&mut *conn)
-            .await?;
-    if (declaring.as_deref() == Some("sinex")
-        && prefix_name != producer
-        && prefix_name != "polylogue")
-        || declaring
-            .as_deref()
-            .is_some_and(|declaring| declaring != producer)
-        || (declaring.is_none() && prefix_name != producer)
+    let owner = installed_prefix(conn, prefix_name).await?;
+    // Bundled namespaces are installed internally, never through an outside
+    // declaration carrying the built-in family name.
+    if owner.as_deref().unwrap_or(prefix_name) != producer
+        || (producer == "sinex" && prefix_name != producer)
     {
         return Err(invalid(format!(
             "namespace_refused: {producer} cannot declare {name}"
@@ -309,16 +333,7 @@ pub(crate) async fn install(
             .0;
         prefix(conn, p, "sinex").await?;
     }
-    for (p, producer) in &kind_prefixes.prefixes {
-        prefix(conn, p, producer).await?;
-    }
-    // Default provisioning must preserve a previously configured owner.
-    sqlx::query(
-        "INSERT INTO registry.kind_prefixes (prefix, declaring_producer)
-         VALUES ('polylogue', 'polylogue') ON CONFLICT (prefix) DO NOTHING",
-    )
-    .execute(&mut *conn)
-    .await?;
+    kind_prefixes.install(conn).await?;
     register_checked(conn, "sinex", declarations).await?;
     Ok(())
 }

@@ -521,9 +521,16 @@ async fn install(
                 Ok(Applied::Upgraded { from, to: VERSION })
             }
             Some(installed) => {
-                let current = check_installed(&mut tx, installed, kind_prefixes).await?;
+                installed.require_current(&mut tx).await?;
                 kinds::require_bundled(&mut tx).await?;
-                Ok(current)
+                if upgrade_allowed {
+                    // Only an explicit install holding the writer claim may
+                    // reserve a new namespace on a current database.
+                    kind_prefixes.install(&mut tx).await?;
+                } else {
+                    kinds::require_configured_prefixes(&mut tx, kind_prefixes).await?;
+                }
+                Ok(Applied::Current { version: VERSION })
             }
         }
     }

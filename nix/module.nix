@@ -32,6 +32,8 @@ let
   postgres = cfg.database.package;
   backupUnits = import ./backup.nix { inherit cfg pkgs; };
   dbUrl = "postgresql:///sinex?host=/run/postgresql";
+  kindPrefixArgs = lib.escapeShellArgs (lib.concatLists (mapAttrsToList
+    (prefix: family: [ "--kind-prefix" "${prefix}=${family}" ]) cfg.kindPrefixes));
   natsListen = "${cfg.nats.address}:${toString cfg.nats.port}";
   sessionHome = if cfg.session.user == "" then null else config.users.users.${cfg.session.user}.home;
   shellIntegration = cfg.session.shellIntegration && cfg.exclude."session.integrations" == null;
@@ -130,6 +132,11 @@ in
     };
     user = mkOption { type = types.str; default = "sinex"; };
     group = mkOption { type = types.str; default = "sinex"; };
+    kindPrefixes = mkOption {
+      type = types.attrsOf (types.strMatching "[a-z0-9_-]+");
+      default = {};
+      description = "Outside kind namespace owners. Each key is the first component of a kind name and the value is its declaring producer family. Existing owners cannot be changed.";
+    };
     producerGroup = mkOption {
       type = types.str;
       default = "sinex-producers";
@@ -605,6 +612,9 @@ in
       });
 
       assertions = [{
+        assertion = lib.all (name: builtins.match "[a-z0-9_-]+" name != null) (builtins.attrNames cfg.kindPrefixes);
+        message = "A Sinex kind prefix must be a single lowercase namespace component.";
+      } {
         assertion = lib.allUnique [ cfg.group cfg.producerGroup cfg.agentGroup ]
           && (!node.enable || !(builtins.elem node.group [ cfg.group cfg.agentGroup ]));
         message = "Sinex daemon, producer and agent groups must be distinct.";
@@ -726,7 +736,7 @@ in
           TimeoutStartSec = "infinity";
         };
         script = ''
-          exec ${cfg.package}/bin/sinexd admin upgrade --database ${escapeShellArg dbUrl}
+          exec ${cfg.package}/bin/sinexd admin upgrade --database ${escapeShellArg dbUrl} ${kindPrefixArgs}
         '';
       };
 
@@ -832,7 +842,7 @@ in
           done
           # An older schema (78) is left for `sinexd run` to report, since
           # RestartPreventExitStatus does not apply to ExecStartPre.
-          ${cfg.package}/bin/sinexd admin schema --database ${escapeShellArg dbUrl} \
+          ${cfg.package}/bin/sinexd admin schema --database ${escapeShellArg dbUrl} ${kindPrefixArgs} \
             || { status=$?; [ "$status" -eq 78 ] || exit "$status"; }
         '';
         script = ''

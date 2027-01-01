@@ -222,9 +222,7 @@ async fn predecessor_adoption_requires_exclusive_authority_preserves_prefix_owne
     let fresh = catalog(&mut first).await.unwrap();
 
     first.execute(
-        "ALTER TABLE registry.kind_prefixes DISABLE TRIGGER keep_declaring_producer;
-         UPDATE registry.kind_prefixes SET declaring_producer='custom-polylogue' WHERE prefix='polylogue';
-         ALTER TABLE registry.kind_prefixes ENABLE TRIGGER keep_declaring_producer",
+        "INSERT INTO registry.kind_prefixes (prefix, declaring_producer) VALUES ('acme', 'custom-acme')",
     ).await.unwrap();
     ledger_before_declaration_identity(&mut first).await;
     assert!(matches!(
@@ -264,11 +262,10 @@ async fn predecessor_adoption_requires_exclusive_authority_preserves_prefix_owne
     );
     assert_eq!(catalog(&mut second).await.unwrap(), fresh);
     let mut prefixes = KindPrefixes::default();
-    prefixes
-        .prefixes
-        .insert("polylogue".into(), "custom-polylogue".into());
+    prefixes.add_mapping("acme=custom-acme").unwrap();
     initialize(&mut second, &prefixes).await.unwrap();
-    prefixes.prefixes.insert("polylogue".into(), "other".into());
+    let mut prefixes = KindPrefixes::default();
+    prefixes.add_mapping("acme=other").unwrap();
     assert!(initialize(&mut second, &prefixes).await.is_err());
 }
 
