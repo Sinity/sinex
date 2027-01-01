@@ -53,6 +53,32 @@ fn each_arm_must_cover_the_same_cast_frames() {
     assert!(validate(&counts, &cast, true).is_err());
     counts["search_bytes"] = json!(8);
     validate(&counts, &cast, true).unwrap();
+    validate(&counts, &cast, false).unwrap();
     counts["output"] = json!(2);
     assert!(validate(&counts, &cast, true).is_err());
+}
+
+#[devkit::test]
+fn explicit_recordings_are_frozen_and_must_match_their_class() {
+    let source = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let text = br#"{"version":3}
+[0,"o","hello"]
+[1,"x","0"]"#;
+    let graphics = br#"{"version":3}
+[0,"o","hello\u001b_"]
+[1,"o","Ga=T;data\u001b\\"]
+[1,"x","0"]"#;
+    let save = |name: &str, data: &[u8]| {
+        fs::write(source.path().join(format!("{name}.cast")), data).unwrap();
+    };
+    save("text", text);
+    save("graphics", graphics);
+    let [(_, first), (_, second)] = recordings(scratch.path(), source.path()).unwrap();
+    save("text", graphics);
+    assert_eq!(fs::read(first.path).unwrap(), text);
+    assert_eq!(fs::read(second.path).unwrap(), graphics);
+    assert_ne!(first.material.blob, second.material.blob);
+    let other = tempfile::tempdir().unwrap();
+    assert!(recordings(other.path(), source.path()).is_err());
 }

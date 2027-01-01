@@ -5,22 +5,40 @@ use crate::bench::measurements::consumer_sources;
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct Options {
-    /// Prebuilt sinexd from before the cast changes.
+    /// Prebuilt sinexd for comparison, with spans or individual frames.
     #[arg(long)]
     baseline: PathBuf,
     /// Prebuilt candidate sinexd, beside the matching sinexctl.
     #[arg(long)]
     candidate: PathBuf,
+    /// Use text.cast and graphics.cast in a fresh private cluster, without a snapshot.
+    #[arg(long, conflicts_with = "scan")]
+    recordings: Option<PathBuf>,
     /// Maximum number of single-material recordings to inspect.
     #[arg(long, default_value_t = 128)]
     scan: u32,
 }
 
 pub(crate) fn execute(options: Options) -> Result {
-    let report = with_snapshot(
-        "sinex,text_baseline,text_candidate,graphics_baseline,graphics_candidate",
-        |dir, store| compare(dir, store, &options),
-    )?;
+    let report = if let Some(source) = &options.recordings {
+        let scratch = tempfile::tempdir().map_err(io)?;
+        let casts = recordings(scratch.path(), source)?;
+        let server = devkit::pg::Server::open(
+            &crate::database::cluster_options(),
+            &scratch.path().join("postgresql"),
+        )?;
+        // Match the roles used in the lab. Only this empty, private cluster
+        // is reachable on the newly allocated socket.
+        server.ensure_roles(&["sinex", "postgres"])?;
+        server.sql("postgres", "ALTER ROLE postgres SUPERUSER")?;
+        server.sql("postgres", "CREATE DATABASE sinex OWNER sinex")?;
+        measure_pair(server.socket(), &options, casts)?
+    } else {
+        with_snapshot(
+            "sinex,text_baseline,text_candidate,graphics_baseline,graphics_candidate",
+            |dir, store| compare(dir, store, &options),
+        )?
+    };
     println!("{report}");
     Ok(())
 }
@@ -57,11 +75,6 @@ fn url(dir: &Path, db: &str, user: &str) -> String {
 }
 
 fn compare(dir: &Path, store: &Path, options: &Options) -> Result<Value> {
-    let baseline = fingerprint(&options.baseline)?;
-    let candidate = fingerprint(&options.candidate)?;
-    if baseline == candidate {
-        return Err("baseline and candidate are identical".into());
-    }
     let snapshot = url(dir, "sinex", "sinex");
     checked(
         Command::new(&options.candidate).args(["admin", "upgrade", "--database", &snapshot]),
@@ -74,6 +87,15 @@ fn compare(dir: &Path, store: &Path, options: &Options) -> Result<Value> {
         dir,
         |socket, token| select(dir, options, socket, token),
     )?;
+    measure_pair(dir, options, casts)
+}
+
+fn measure_pair(dir: &Path, options: &Options, casts: [(&str, Cast); 2]) -> Result<Value> {
+    let baseline = fingerprint(&options.baseline)?;
+    let candidate = fingerprint(&options.candidate)?;
+    if baseline == candidate {
+        return Err("baseline and candidate are identical".into());
+    }
     let mut report = json!({"baseline_blake3":baseline,"candidate_blake3":candidate,
         "cache":"warm input, fresh database and store per run; shared lab PostgreSQL",
         "graphics_rule":"at least 10% of output bytes in Kitty graphics or iTerm inline images",
@@ -143,6 +165,55 @@ struct Cast {
     path: PathBuf,
 }
 
+impl Cast {
+    // Both arms stage the same bytes, even if a source changes during the run.
+    fn freeze(
+        dir: &Path,
+        case: &str,
+        material: Material,
+        stats: Stats,
+        bytes: &[u8],
+    ) -> Result<Self> {
+        let path = dir.join(case).join("session.cast");
+        fs::create_dir(dir.join(case)).map_err(io)?;
+        fs::write(&path, bytes).map_err(io)?;
+        Ok(Self {
+            material,
+            stats,
+            path,
+        })
+    }
+}
+
+fn recordings(dir: &Path, source: &Path) -> Result<[(&'static str, Cast); 2]> {
+    use std::io::Read;
+    let read = |case: &'static str| -> Result<_> {
+        const MAX: u64 = 8 << 20;
+        let mut bytes = Vec::new();
+        fs::File::open(source.join(format!("{case}.cast")))
+            .map_err(io)?
+            .take(MAX + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io)?;
+        if bytes.len() as u64 > MAX {
+            return Err(format!("{case} recording exceeds 8 MiB"));
+        }
+        let stats = inspect(&bytes)?.ok_or_else(|| format!("incomplete {case} recording"))?;
+        if (case == "text" && stats.graphics != 0)
+            || (case == "graphics" && stats.graphics * 10 < stats.output)
+        {
+            return Err(format!("wrong recording class for {case}"));
+        }
+        let material = Material {
+            id: case.into(),
+            blob: format!("blake3:{}", blake3::hash(&bytes).to_hex()),
+            length: bytes.len() as u64,
+        };
+        Ok((case, Cast::freeze(dir, case, material, stats, &bytes)?))
+    };
+    Ok([read("text")?, read("graphics")?])
+}
+
 fn select(
     dir: &Path,
     options: &Options,
@@ -200,17 +271,7 @@ fn select(
         } else {
             continue;
         };
-        let path = dir.join(case).join("session.cast");
-        fs::create_dir(dir.join(case)).map_err(io)?;
-        fs::write(&path, bytes).map_err(io)?;
-        *slot = Some((
-            case,
-            Cast {
-                material,
-                stats,
-                path,
-            },
-        ));
+        *slot = Some((case, Cast::freeze(dir, case, material, stats, &bytes)?));
         if text.is_some() && graphics.is_some() {
             break;
         }
@@ -346,6 +407,9 @@ fn counters(dir: &Path, db: &str) -> Result<Value> {
             WHERE schemaname='core' AND tablename='search_text'),
         'search_rows',(SELECT count(*) FROM core.search_text s JOIN core.events e ON e.id=s.event_id
             WHERE e.event_type IN ('terminal.screen','terminal.output')),
+        'search_text_multiset_sha256',(SELECT encode(sha256(string_agg(h, ''::bytea ORDER BY h)), 'hex')
+            FROM (SELECT sha256(convert_to(s.text,'UTF8')) h FROM core.search_text s JOIN core.events e ON e.id=s.event_id
+              WHERE e.event_type IN ('terminal.screen','terminal.output')) hits),
         'search_bytes',(SELECT coalesce(sum(octet_length(s.text)),0) FROM core.search_text s JOIN core.events e ON e.id=s.event_id
             WHERE e.event_type IN ('terminal.screen','terminal.output')))
         FROM core.events";
@@ -479,15 +543,15 @@ fn validate(counts: &Value, cast: &Cast, candidate: bool) -> Result {
     {
         return Err("incomplete cast admission or search index configuration".into());
     }
-    if !candidate && (counts["span_frames"] != cast.stats.frames || counts["screen"] != 0) {
-        return Err("baseline did not retain the expected frames in spans".into());
-    }
-    if candidate
-        && (counts["output"] != cast.stats.frames
-            || counts["screen"].as_u64().is_none_or(|v| v == 0)
-            || counts["search_bytes"].as_u64().is_none_or(|v| v == 0))
+    if !counts["span_frames"].is_null() {
+        if candidate || counts["span_frames"] != cast.stats.frames || counts["screen"] != 0 {
+            return Err("unexpected or incomplete recording spans".into());
+        }
+    } else if counts["output"] != cast.stats.frames
+        || counts["screen"].as_u64().is_none_or(|v| v == 0)
+        || counts["search_bytes"].as_u64().is_none_or(|v| v == 0)
     {
-        return Err("incomplete candidate frame, screen or search results".into());
+        return Err("incomplete frame, screen or search results".into());
     }
     Ok(())
 }
