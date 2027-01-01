@@ -324,5 +324,66 @@ input_format! {
     },
 } }
 
+/// A preview never emits the URLs it compares.
+pub struct WaitingVisits(std::collections::HashMap<i64, (sinex_model::Timestamp, Option<String>)>);
+
+impl WaitingVisits {
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The instant belongs to the visit. Titles, durations and referrers may
+    /// change, and two missing URLs do not establish that the pages matched.
+    pub fn matches(&self, at: sinex_model::Timestamp, payload: &Value) -> bool {
+        let Some(id) = payload["visit_id"].as_i64() else {
+            return false;
+        };
+        matches!(self.0.get(&id), Some((instant, Some(url))) if *instant == at && Some(url.as_str()) == payload["url"].as_str())
+    }
+}
+
+/// Use the same confined, committed SQLite view, URL join and visit
+/// interpretation as the first full read.
+pub fn waiting_visits(
+    history: PathBuf,
+    settings: binding::Settings,
+) -> Result<WaitingVisits, sinex_source_core::DriverError> {
+    use sinex_source_core::DriverError;
+    let input = binding::Binding::of(&VISITS, &history, settings);
+    let mut reader = (FORMAT.reader.expect("Chromium reads from a file"))(&input)
+        .and_then(binding::Reading::into_polled)
+        .map_err(DriverError::Read)?;
+    let acquired = reader.poll(&Value::Null)?;
+    if let Some(reason) = acquired.observation.unavailable {
+        return Err(DriverError::Read(reason));
+    }
+    let mut visits = std::collections::HashMap::new();
+    if let Some(material) = acquired.material {
+        let context = RecordContext {
+            location: None,
+            manifest: &material.manifest,
+            member: None,
+        };
+        let bytes = material.record_bytes();
+        for (start, end) in material.records.iter().copied() {
+            let row = serde_json::from_slice(&bytes.record(start, end)?)
+                .map_err(|error| DriverError::InvalidMaterial(error.to_string()))?;
+            for visit in VisitParser.parse(&row, &context).map_err(|_| {
+                DriverError::InvalidMaterial("cannot compare a malformed Chromium visit".into())
+            })? {
+                if visits
+                    .insert(visit.visit_id, (visit.visited_at, visit.url))
+                    .is_some()
+                {
+                    return Err(DriverError::InvalidMaterial(
+                        "duplicate Chromium visit id".into(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(WaitingVisits(visits))
+}
+
 #[cfg(test)]
 mod tests;

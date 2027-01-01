@@ -75,6 +75,9 @@ pub(crate) enum Admin {
     /// With sinexd stopped, accept all existing records and future activity
     /// for one exact binding listed as following=false by status.
     AcceptWholeHistory {
+        /// Preview the scope and any visible Chromium visit overlap without accepting.
+        #[arg(long)]
+        dry_run: bool,
         #[arg(long)]
         database: String,
         binding: String,
@@ -167,7 +170,16 @@ pub(crate) async fn run(
             kind_prefixes,
         } => schema(&database, kind_prefixes, true).await,
         Admin::DrainSpool(args) => args.run(class_recipient, report_timings).await,
-        Admin::AcceptWholeHistory { database, binding } => {
+        Admin::AcceptWholeHistory {
+            database,
+            binding,
+            dry_run,
+        } => {
+            if dry_run {
+                let plan = history_plan(&database, &binding).await?;
+                emit(&format!("{plan}\n"));
+                return Ok(());
+            }
             use sqlx::Connection;
             let mut writer =
                 crate::writer::claim(sqlx::PgConnection::connect(&database).await?).await?;
@@ -511,6 +523,52 @@ async fn admin_table(
         .failure()
         .cloned()
         .map_or(Ok(()), |failure| Err(failure.into()))
+}
+
+/// Local operator scope, without a sealing key. No writer claim, acceptance
+/// or saved reader position is needed to preview the named input.
+pub(crate) async fn history_plan(database: &str, binding: &str) -> Result<serde_json::Value> {
+    use serde_json::json;
+    use sinex_sources::sources::chromium;
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(database).await?;
+    let mut tx = conn.begin().await?;
+    sinex_store::query::read_one_snapshot(&mut tx).await?;
+    let waiting = sinex_store::waiting_histories::all(&mut tx)
+        .await?
+        .into_iter()
+        .find(|w| w.binding == binding && w.follow_from.is_none())
+        .ok_or_else(|| Error::bad_request("no whole history waiting for this exact binding"))?;
+    let mut plan = json!({"binding": binding, "source": waiting.source, "existing_bytes": waiting.existing_bytes});
+    if waiting.source == chromium::VISITS.name {
+        let stored = sinex_store::bindings::load(&mut tx, binding)
+            .await?
+            .ok_or_else(|| Error::internal("waiting binding disappeared"))?;
+        let settings: sinex_source_core::binding::Settings =
+            serde_json::from_value(stored.settings)?;
+        if settings.class == Some(sinex_model::Class::Sealed) {
+            return Err(Error::bad_request("cannot compare a sealed history"));
+        }
+        let visits = tokio::task::spawn_blocking(move || {
+            chromium::waiting_visits(waiting.input.into(), settings)
+        })
+        .await??;
+        sinex_store::query::set_grants(&mut tx, "guarded").await?;
+        let counts = sinex_store::waiting_histories::overlap(
+            &mut tx,
+            chromium::VISITS.name,
+            "browser.visit",
+            |at, payload| visits.matches(at, payload),
+        )
+        .await?;
+        plan["visits"] = json!(visits.count());
+        plan["visible_matches_by_binding"] = json!(counts);
+        plan["effect"] = json!(
+            "Accepting keeps both readings of matching visits. Sealed readings are excluded from this comparison."
+        );
+    }
+    tx.commit().await?;
+    Ok(plan)
 }
 
 #[cfg(test)]

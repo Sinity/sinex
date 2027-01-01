@@ -1245,6 +1245,7 @@ async fn accepting_one_whole_history_reads_existing_and_later_visits_once(
     let accept = || {
         crate::admin::run(
             crate::admin::Admin::AcceptWholeHistory {
+                dry_run: false,
                 database: url.clone(),
                 binding: visits.binding.clone(),
             },
@@ -1370,4 +1371,181 @@ async fn first_sight_persists_the_table_and_mailbox_positions_across_rediscovery
         }
     }
     assert_eq!(restarted.readers.len(), 2);
+}
+
+#[devkit::test]
+async fn whole_history_plan_counts_exact_prior_visits_and_acceptance_keeps_both(
+    db: devkit::pg::TestDatabase,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().canonicalize().unwrap();
+    let history = dir.join("Chrome/Default/History");
+    let copy = dir.join("Copy/Other/History");
+    for path in [&history, &copy] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    rusqlite::Connection::open(&history)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER,
+            typed_count INTEGER, last_visit_time INTEGER, hidden INTEGER);
+         CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER,
+            from_visit INTEGER, transition INTEGER, visit_duration INTEGER);
+         INSERT INTO urls VALUES (1,'https://example.org','Page',4,0,13370000000000000,0),
+            (2,'https://example.net','Different',1,0,13370000000000000,0);
+         INSERT INTO visits VALUES (1,1,13370000000000000,0,1,0),
+            (2,1,13370000000000001,0,1,0),(3,1,13370000000000002,0,1,0),
+            (4,1,13370000000000003,0,1,0),(5,99,13370000000000004,0,1,0);",
+        )
+        .unwrap();
+    std::fs::copy(&history, &copy).unwrap();
+    rusqlite::Connection::open(&copy)
+        .unwrap()
+        .execute_batch(
+            "UPDATE urls SET title='Earlier';
+         UPDATE visits SET visit_time=visit_time+1 WHERE id=2;
+         UPDATE visits SET url=2 WHERE id=3;
+         UPDATE visits SET id=6 WHERE id=4;
+         INSERT INTO visits VALUES (7,1,13360000000000000,0,1,0);",
+        )
+        .unwrap();
+    let url = db.url(None);
+    let store = dir.join("store");
+    let outcome = crate::stage::tests::local(
+        &url,
+        &store,
+        crate::stage::Request {
+            items: vec![sinex_sources::stage::Item {
+                path: copy,
+                parser: Some("chromium".into()),
+            }],
+            account: None,
+            export_date: None,
+            host: "example-host".into(),
+            zone: Some("Europe/Warsaw".into()),
+            batch_events: None,
+        },
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    let configuration = config(json!({"discovery":{"inputs":{"chromium":[history]}}}));
+    let mut context = open_context(&url, &store).await;
+    plan_pass(&mut context, &url, &mut Bindings::default(), &configuration).await;
+    let waiting = sinex_store::waiting_histories::all(&mut context.read_conn)
+        .await
+        .unwrap();
+    let binding = &waiting
+        .iter()
+        .find(|w| w.source == "browser.chromium-visits")
+        .unwrap()
+        .binding;
+    let prior: String = sqlx::query_scalar(
+        "SELECT binding FROM raw.bindings WHERE source='browser.chromium-visits' AND binding<>$1",
+    )
+    .bind(binding)
+    .fetch_one(&mut context.read_conn)
+    .await
+    .unwrap();
+    let plan = crate::admin::history_plan(&url, binding).await.unwrap();
+    assert_eq!(plan["visits"], 5);
+    assert_eq!(plan["visible_matches_by_binding"], json!({(prior): 1}));
+    assert!(!plan.to_string().contains("example.org"));
+    std::fs::rename(&history, dir.join("away")).unwrap();
+    assert!(crate::admin::history_plan(&url, binding).await.is_err());
+    std::fs::rename(dir.join("away"), &history).unwrap();
+    assert_eq!(
+        sinex_store::waiting_histories::all(&mut context.read_conn)
+            .await
+            .unwrap(),
+        waiting
+    );
+    context.close().await.unwrap();
+    crate::admin::run(
+        crate::admin::Admin::AcceptWholeHistory {
+            dry_run: false,
+            database: url.clone(),
+            binding: binding.clone(),
+        },
+        None,
+        dir.join("library"),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(crate::admin::history_plan(&url, binding).await.is_err());
+    let mut context = open_context(&url, &store).await;
+    let mut bindings = Bindings::default();
+    plan_pass(&mut context, &url, &mut bindings, &configuration).await;
+    binding_reader::once(
+        &mut context.read_conn,
+        &context.blobs,
+        &context.writer,
+        bindings.readers,
+    )
+    .await
+    .unwrap();
+    let profiles: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT e.payload->>'profile',count(*) FROM core.live_equivalence l
+         JOIN core.events e ON e.id=l.event_id WHERE l.event_type='browser.visit'
+         GROUP BY 1 ORDER BY 1",
+    )
+    .fetch_all(&mut context.read_conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        profiles,
+        [("Chrome/Default".into(), 5), ("Copy/Other".into(), 6)]
+    );
+    let (cursor, _) = sinex_store::positions::load(&mut context.read_conn, binding)
+        .await
+        .unwrap()
+        .unwrap();
+    context.close().await.unwrap();
+
+    // Reaching the same file through a different parent preserves its saved
+    // profile and generation. A different file, even a byte copy, starts a new one.
+    std::os::unix::fs::symlink(&dir, dir.join("alias")).unwrap();
+    let alias = dir.join("alias/Chrome/Default/History");
+    let through_alias = config(json!({"discovery":{"inputs":{"chromium":[alias]}}}));
+    for replace in [false, true] {
+        if replace {
+            std::fs::copy(&history, dir.join("replacement")).unwrap();
+            std::fs::rename(dir.join("replacement"), &history).unwrap();
+        }
+        let mut context = open_context(&url, &store).await;
+        let mut bindings = Bindings::default();
+        plan_pass(&mut context, &url, &mut bindings, &through_alias).await;
+        assert_eq!(bindings.readers.len(), 1);
+        assert_eq!(&bindings.readers[0].binding.name, binding);
+        binding_reader::once(
+            &mut context.read_conn,
+            &context.blobs,
+            &context.writer,
+            bindings.readers,
+        )
+        .await
+        .unwrap();
+        let (next, _) = sinex_store::positions::load(&mut context.read_conn, binding)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(next["database_generation"].is_string());
+        assert_eq!(
+            next["database_generation"] != cursor["database_generation"],
+            replace
+        );
+        assert_eq!(next["material"] != cursor["material"], replace);
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT count(*), count(DISTINCT e.payload->>'database_generation')
+             FROM core.live_equivalence l JOIN core.events e ON e.id=l.event_id
+             WHERE l.event_type='browser.visit' AND e.payload->>'profile'='Chrome/Default'",
+        )
+        .fetch_one(&mut context.read_conn)
+        .await
+        .unwrap();
+        assert_eq!(counts, if replace { (10, 2) } else { (5, 1) });
+        context.close().await.unwrap();
+    }
 }

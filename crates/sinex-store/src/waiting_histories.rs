@@ -142,3 +142,35 @@ impl FirstSight {
         })
     }
 }
+
+/// Count matching live readings by input binding. A replay may have a different
+/// run, but it still cites the material of the same original input.
+pub async fn overlap(
+    conn: &mut PgConnection,
+    source: &str,
+    event_type: &str,
+    matches: impl Fn(Timestamp, &Value) -> bool,
+) -> Result<BTreeMap<String, u64>> {
+    use futures::TryStreamExt;
+    let mut counts = BTreeMap::new();
+    let mut rows = sqlx::query!(
+        r#"SELECT i.binding, e.ts_orig, e.payload
+           FROM core.live_equivalence l
+           JOIN core.events e ON e.id=l.event_id AND e.source=l.source AND e.event_type=l.event_type
+           JOIN raw.materials m ON m.id=e.material_id
+           JOIN raw.inputs i ON i.id=m.input_id
+           WHERE l.source=$1 AND l.event_type=$2 AND e.record_state='present'
+             AND core.class_visible(e.class)"#,
+        source,
+        event_type,
+    )
+    .fetch(conn);
+    while let Some(row) = rows.try_next().await? {
+        if let Some(at) = row.ts_orig
+            && matches(Timestamp(at), &row.payload)
+        {
+            *counts.entry(row.binding).or_default() += 1;
+        }
+    }
+    Ok(counts)
+}
