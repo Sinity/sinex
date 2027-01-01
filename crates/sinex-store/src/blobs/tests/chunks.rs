@@ -103,22 +103,36 @@ async fn start_reads_no_extent_rows_and_cold_lookup_preserves_chunk_order(
     // the entire catalog, even when that whole scan is warm and fast.
     sqlx::query("INSERT INTO core.blob_extents(hash,descriptor,deleting) SELECT 'blake3:' || repeat(md5(g::text),2),convert_to('invalid','UTF8'),false FROM generate_series(1,10000) g")
         .execute(&mut conn).await.unwrap();
+    // Recovery spans transactions. Count both heap and index visits
+    // across the whole reopen, including the replay of deletion marks.
+    async fn visits(conn: &mut sqlx::PgConnection) -> i64 {
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT seq_tup_read + coalesce((SELECT sum(idx_tup_read)::bigint
+             FROM pg_stat_user_indexes WHERE relid=t.relid), 0)
+             FROM pg_stat_user_tables t WHERE relid='core.blob_extents'::regclass",
+        )
+        .fetch_one(conn)
+        .await
+        .unwrap()
+    }
+    sqlx::query("ANALYZE core.blob_extents")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let before = visits(&mut conn).await;
     let reopened = Blobs::open(dir.path()).unwrap();
-    let mut tx = conn.begin().await.unwrap();
-    let before: (i64,i64) = sqlx::query_as("SELECT seq_scan,idx_scan FROM pg_stat_xact_user_tables WHERE relid='core.blob_extents'::regclass")
-        .fetch_one(&mut *tx).await.unwrap();
-    reopened.load(&mut tx).await.unwrap();
-    let after: (i64,i64) = sqlx::query_as("SELECT seq_scan,idx_scan FROM pg_stat_xact_user_tables WHERE relid='core.blob_extents'::regclass")
-        .fetch_one(&mut *tx).await.unwrap();
-    assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
-    tx.rollback().await.unwrap();
-    // Actual writer startup (not just the boundary load) must skip discovery.
-    // The malformed unrelated rows would fail descriptor decoding if marked.
-    let active = Blobs::open(dir.path()).unwrap();
-    active.recover(&mut conn).await.unwrap();
-    assert!(active.read_owner().unwrap().unwrap().cited);
-    drop(active);
+    reopened.recover(&mut conn).await.unwrap();
+    assert!(reopened.read_owner().unwrap().unwrap().cited);
+    assert_eq!(visits(&mut conn).await, before);
     let located = reopened.locate(&mut conn, &blob).await.unwrap();
+    assert!(
+        visits(&mut conn).await > before,
+        "the cold lookup must register"
+    );
     assert_eq!(reopened.descriptors(&located).unwrap(), expected);
     assert_eq!(reopened.read(&located).unwrap(), bytes);
     let error = reopened
