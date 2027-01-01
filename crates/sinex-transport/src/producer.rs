@@ -187,13 +187,107 @@ fn check_ack_for(
 #[cfg(test)]
 mod tests;
 
-pub fn encode(producer: &str, frame: &Ingress) -> Result<(HeaderMap, Vec<u8>), serde_json::Error> {
-    let (mut headers, body) = match frame {
-        Ingress::Chunk { data, .. } => (crate::chunks::headers(frame)?, data.clone()),
-        _ => (HeaderMap::new(), serde_json::to_vec(frame)?),
+fn headers(producer: &str, frame: &Ingress) -> Result<HeaderMap, serde_json::Error> {
+    let mut headers = match frame {
+        Ingress::Chunk { .. } => crate::chunks::headers(frame)?,
+        _ => HeaderMap::new(),
     };
     headers.insert("Nats-Msg-Id", dedup_id(producer, frame.frame()).as_str());
-    Ok((headers, body))
+    Ok(headers)
+}
+
+fn payload(frame: &Ingress) -> Result<Vec<u8>, serde_json::Error> {
+    match frame {
+        Ingress::Chunk { data, .. } => Ok(data.clone()),
+        _ => serde_json::to_vec(frame),
+    }
+}
+
+pub fn encode(producer: &str, frame: &Ingress) -> Result<(HeaderMap, Vec<u8>), serde_json::Error> {
+    Ok((headers(producer, frame)?, payload(frame)?))
+}
+
+/// The exact bytes selected for one publication. The caller cannot pair a
+/// different body with the frame used for admission or acknowledgment.
+pub struct Submission<'a> {
+    original: &'a Ingress,
+    envelope: Option<Box<Ingress>>,
+    bytes: Vec<u8>,
+    expected: sinex_model::FrameBody,
+    malformed: String,
+}
+
+impl AsRef<Ingress> for Submission<'_> {
+    fn as_ref(&self) -> &Ingress {
+        self.envelope.as_deref().unwrap_or(self.original)
+    }
+}
+
+impl<'a> Submission<'a> {
+    /// Return the original JSON for durable staging only when it exceeds
+    /// the broker budget. Raw chunks already have their own packet sizing.
+    pub fn sized(
+        frame: &'a Ingress,
+        budget: usize,
+    ) -> Result<(Self, Option<Vec<u8>>), SubmitError> {
+        let encode =
+            |frame: &Ingress| payload(frame).map_err(|e| SubmitError::Transport(e.to_string()));
+        let mut bytes = encode(frame)?;
+        let mut envelope = None;
+        let mut staged = None;
+        if bytes.len().saturating_add(4096) > budget
+            && !matches!(frame, Ingress::Chunk { .. } | Ingress::LargeFrame { .. })
+        {
+            let large = Box::new(Ingress::LargeFrame {
+                frame: frame.frame().to_owned(),
+                blob: format!("blake3:{}", blake3::hash(&bytes).to_hex()),
+                length: bytes.len() as u64,
+            });
+            staged = Some(bytes);
+            bytes = encode(&large)?;
+            envelope = Some(large);
+        }
+        let wire = envelope.as_deref().unwrap_or(frame);
+        let expected = Ingress::body_identity(Some(wire), &bytes);
+        // Chunk identities include the metadata. Large envelopes refer to
+        // original bytes. Only plain JSON has the same digest on the wire.
+        let malformed = match wire {
+            Ingress::Chunk { .. } | Ingress::LargeFrame { .. } => {
+                format!("malformed/{}", blake3::hash(&bytes).to_hex())
+            }
+            _ => format!(
+                "malformed/{}",
+                expected
+                    .hash
+                    .as_deref()
+                    .and_then(|h| h.strip_prefix("blake3:"))
+                    .expect("ordinary frame identity")
+            ),
+        };
+        Ok((
+            Self {
+                original: frame,
+                envelope,
+                bytes,
+                expected,
+                malformed,
+            },
+            staged,
+        ))
+    }
+
+    pub fn name(&self) -> &'a str {
+        self.original.frame()
+    }
+
+    pub fn recorded_names(&self) -> [String; 2] {
+        [self.name().to_owned(), self.malformed.clone()]
+    }
+
+    /// A recovered acknowledgment must still name the offered frame.
+    pub fn check_ack(&self, ack: Acknowledgment) -> Result<Acknowledgment, SubmitError> {
+        check_ack_for(self.as_ref(), ack, self.expected.clone(), None)
+    }
 }
 
 /// The broker's deduplication key for a frame. Frame names are unique per
@@ -214,16 +308,34 @@ pub async fn submit_frame(
     frame: &Ingress,
     idle: Duration,
 ) -> Result<Acknowledgment, SubmitError> {
+    let (submission, _) = Submission::sized(frame, usize::MAX)?;
+    submit(client, subjects, producer, acks, submission, idle).await
+}
+
+/// Publish a sized frame after any required staging and chunk transfer.
+pub async fn submit(
+    client: &Client,
+    subjects: &Subjects,
+    producer: &str,
+    acks: &mut Subscriber,
+    submission: Submission<'_>,
+    idle: Duration,
+) -> Result<Acknowledgment, SubmitError> {
+    let Submission {
+        original,
+        envelope,
+        bytes,
+        expected: expected_body,
+        malformed,
+    } = submission;
+    let frame = envelope.as_deref().unwrap_or(original);
     let id = frame.frame();
-    let (headers, bytes) =
-        encode(producer, frame).map_err(|e| SubmitError::Transport(e.to_string()))?;
+    let headers = headers(producer, frame).map_err(|e| SubmitError::Transport(e.to_string()))?;
     if crate::chunks::size(&headers) + bytes.len() > client.server_info().max_payload {
         return Err(SubmitError::Transport(
             "ingress frame exceeds server budget".into(),
         ));
     }
-    let malformed = format!("malformed/{}", blake3::hash(&bytes).to_hex());
-    let expected_body = Ingress::body_identity(Some(frame), &bytes);
     let published = jetstream::new(client.clone())
         .publish_with_headers(subjects.ingress(producer), headers, bytes.into())
         .await

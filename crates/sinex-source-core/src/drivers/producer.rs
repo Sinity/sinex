@@ -39,7 +39,7 @@ use sinex_protocol::{
     Acknowledgment, Ingress, MaterialFrame, ProducerEvent, ProducerFailure, ProducerHello,
     ProducerWelcome, Subjects,
 };
-use std::borrow::Cow;
+use sinex_transport::producer::Submission;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -469,24 +469,14 @@ impl Producer {
             let restarting = !self.resumed.contains(binding);
             if restarting || matches!(batch.frames.first(), Some(Ingress::Material { .. })) {
                 if let Some(frame) = batch.frames.first_mut() {
-                    let body = serde_json::to_vec(frame).expect("frame serializes");
-                    let prepared = self.frame_for_message(frame, &body);
-                    let body = match &prepared {
-                        Cow::Borrowed(_) => body,
-                        Cow::Owned(large) => serde_json::to_vec(large).expect("frame serializes"),
-                    };
-                    let names = [
-                        prepared.frame().to_owned(),
-                        format!("malformed/{}", blake3::hash(&body).to_hex()),
-                    ];
+                    let (prepared, _) =
+                        Submission::sized(frame, self.max_message).map_err(submit_error)?;
+                    let names = prepared.recorded_names();
                     let recorded = self
                         .recorded(&names)
                         .await?
                         .into_iter()
-                        .map(|ack| {
-                            sinex_transport::producer::check_ack(&prepared, ack)
-                                .map_err(submit_error)
-                        })
+                        .map(|ack| prepared.check_ack(ack).map_err(submit_error))
                         .collect::<Result<Vec<_>, _>>()?;
                     if let Some((kind, reason)) = recorded
                         .iter()
@@ -494,7 +484,7 @@ impl Producer {
                         .find(|(kind, _)| *kind == FrameRefusal::Conflict)
                     {
                         return Err(Error::Refused {
-                            frame: prepared.frame().to_owned(),
+                            frame: prepared.name().to_owned(),
                             reason: reason.to_owned(),
                             recorded: true,
                             kind,
@@ -518,7 +508,7 @@ impl Producer {
                     {
                         // The authenticated receipt above matched the exact frame
                         // body. Its spool tail can have vanished in the crash.
-                        self.clear_frame(prepared.frame(), store)?;
+                        self.clear_frame(prepared.name(), store)?;
                         batch.frames.remove(0);
                         batch.mismatch = None;
                         batch.refusal = None;
@@ -575,13 +565,13 @@ impl Producer {
             // The journal owns the pending frame through delivery. A large
             // message uses the same frame name for its staged bytes.
             let (result, staged) = match prepared {
-                Ok(prepared) => (
-                    self.deliver(&prepared, store).await,
-                    matches!(
-                        &*prepared,
+                Ok(prepared) => {
+                    let staged = matches!(
+                        prepared.as_ref(),
                         Ingress::Material { .. } | Ingress::LargeFrame { .. }
-                    ),
-                ),
+                    );
+                    (self.deliver(prepared, store).await, staged)
+                }
                 Err(error) => (Err(error), false),
             };
             match result {
@@ -709,7 +699,7 @@ impl Producer {
         frame: &'a Ingress,
         sources: &[CapturedRange],
         store: &Store,
-    ) -> Result<Cow<'a, Ingress>, Error> {
+    ) -> Result<Submission<'a>, Error> {
         let snapshots = Snapshots::default();
         let Ingress::Material { material, .. } = frame else {
             return self.prepare(frame, &snapshots, store);
@@ -763,18 +753,6 @@ impl Producer {
             .map_err(|e| Error::Local(e.to_string()))
     }
 
-    fn frame_for_message<'a>(&self, frame: &'a Ingress, body: &[u8]) -> Cow<'a, Ingress> {
-        if body.len() + 4096 > self.max_message {
-            Cow::Owned(Ingress::LargeFrame {
-                frame: frame.frame().to_owned(),
-                blob: format!("blake3:{}", blake3::hash(body).to_hex()),
-                length: body.len() as u64,
-            })
-        } else {
-            Cow::Borrowed(frame)
-        }
-    }
-
     /// Write the bytes `frame` needs to its frame directory: a material's
     /// bytes, and the frame itself when it is too large for one message, in
     /// which case a `LargeFrame` naming those bytes takes its place.
@@ -783,38 +761,43 @@ impl Producer {
         frame: &'a Ingress,
         snapshots: &Snapshots,
         shared: &Store,
-    ) -> Result<Cow<'a, Ingress>, Error> {
-        let body = serde_json::to_vec(frame).expect("frame serializes");
+    ) -> Result<Submission<'a>, Error> {
         let root = self.frame_root(shared);
+        let (submission, body) =
+            Submission::sized(frame, self.max_message).map_err(submit_error)?;
         if let Ingress::Material { material, .. } = frame {
             snapshots.place_in_frame(root, &self.name, frame.frame(), &material.blob)?;
         }
-        let frame = self.frame_for_message(frame, &body);
-        if let Ingress::LargeFrame { blob, length, .. } = &*frame {
+        if let (Some(body), Ingress::LargeFrame { blob, length, .. }) = (body, submission.as_ref())
+        {
             frame_bytes::write(
                 root,
                 &self.name,
-                frame.frame(),
+                submission.name(),
                 blob,
                 *length,
                 body.as_slice(),
             )
             .map_err(|e| Error::Local(e.to_string()))?;
         }
-        Ok(frame)
+        Ok(submission)
     }
 
     /// Transfer the encoded frame bytes, then submit the frame message.
-    async fn deliver(&mut self, frame: &Ingress, shared: &Store) -> Result<Acknowledgment, Error> {
-        let root = self.frame_root(shared).to_owned();
+    async fn deliver(
+        &mut self,
+        frame: Submission<'_>,
+        shared: &Store,
+    ) -> Result<Acknowledgment, Error> {
         if self.upload.is_some() {
+            let root = self.frame_root(shared).to_owned();
             sinex_transport::producer::transfer_frame(
                 &self.client,
                 &self.subjects,
                 &self.name,
                 &mut self.acks,
                 &root,
-                frame,
+                frame.as_ref(),
                 self.ack_wait,
             )
             .await
@@ -824,8 +807,9 @@ impl Producer {
     }
 
     /// Send one frame and wait for its acknowledgment.
-    async fn send(&mut self, frame: &Ingress) -> Result<Acknowledgment, Error> {
-        let ack = sinex_transport::producer::submit_frame(
+    async fn send(&mut self, frame: Submission<'_>) -> Result<Acknowledgment, Error> {
+        let name = frame.name();
+        let ack = sinex_transport::producer::submit(
             &self.client,
             &self.subjects,
             &self.name,
@@ -837,7 +821,7 @@ impl Producer {
         .map_err(submit_error)?;
         if let Some((kind, reason)) = ack.refusal() {
             return Err(Error::Refused {
-                frame: frame.frame().to_owned(),
+                frame: name.to_owned(),
                 reason: reason.to_owned(),
                 recorded: true,
                 kind,
@@ -860,6 +844,22 @@ impl Producer {
         .map_err(nats)
     }
 
+    fn cursor_only(
+        &self,
+        state: &Path,
+        binding: &str,
+        position: &Position,
+        changed: bool,
+    ) -> Result<(), Error> {
+        if changed {
+            position.save(state, binding)?;
+        }
+        if let Some(counter) = self.health.get(binding) {
+            counter.lock().unwrap().acknowledged(&position.cursor);
+        }
+        Ok(())
+    }
+
     /// Send what one poll acquired, then advance the binding's position. The
     /// poll must start at [`Producer::position`].
     pub async fn produce(
@@ -876,6 +876,14 @@ impl Producer {
             return Err(Error::Configuration(
                 "sealed producer storage is unsupported".into(),
             ));
+        }
+        // A poll without material can only advance the cursor. There is
+        // nothing to stage or parse and no original archive to reset carry.
+        if acquired.material.is_none() {
+            let changed = saved.cursor != acquired.cursor_without_material;
+            saved.cursor = acquired.cursor_without_material;
+            self.cursor_only(state, binding, &saved, changed)?;
+            return Ok(saved);
         }
         let snapshots = Snapshots::default();
         let batches = drivers::batches(
@@ -992,12 +1000,12 @@ impl Producer {
                 capture_failures: std::mem::take(&mut saved.capture_failures),
             };
             if frames.is_empty() {
-                if after.cursor != saved.cursor || after.carry != saved.carry {
-                    after.save(state, binding)?;
-                }
-                if let Some(counter) = self.health.get(binding) {
-                    counter.lock().unwrap().acknowledged(&after.cursor);
-                }
+                self.cursor_only(
+                    state,
+                    binding,
+                    &after,
+                    after.cursor != saved.cursor || after.carry != saved.carry,
+                )?;
                 saved = after;
                 continue;
             }

@@ -180,8 +180,8 @@ async fn deployed_state_samples_resend_an_unacknowledged_batch_with_uploaded_byt
     let prepared = producer
         .prepare(&big, &Snapshots::default(), &store)
         .unwrap();
-    assert!(matches!(&*prepared, Ingress::LargeFrame { frame, .. } if frame == "b/big"));
-    producer.deliver(&prepared, &store).await.unwrap();
+    assert!(matches!(prepared.as_ref(), Ingress::LargeFrame { frame, .. } if frame == "b/big"));
+    producer.deliver(prepared, &store).await.unwrap();
     let got = received.lock().unwrap();
     assert!(matches!(got.last(), Some(Ingress::LargeFrame { frame, .. }) if frame == "b/big"));
     assert!(matches!(got.first(), Some(Ingress::Chunk { .. })));
@@ -932,15 +932,15 @@ async fn a_stale_malformed_acknowledgment_does_not_refuse_another_frame() {
         .await
         .unwrap();
     client.flush().await.unwrap();
-    let ack = producer
-        .send(&Ingress::Events {
-            source: None,
-            frame: "valid".into(),
-            events: vec![event(1)],
-            failures: vec![],
-        })
-        .await
-        .unwrap();
+    let frame = Ingress::Events {
+        source: None,
+        frame: "valid".into(),
+        events: vec![event(1)],
+        failures: vec![],
+    };
+    let (submission, staged) = Submission::sized(&frame, producer.max_message).unwrap();
+    assert!(staged.is_none());
+    let ack = producer.send(submission).await.unwrap();
     assert_eq!(ack.frame, "valid");
     assert_eq!(ack.admitted().len(), 1);
     assert_eq!(received.lock().unwrap().len(), 1);
@@ -1449,8 +1449,8 @@ async fn local_material_is_one_frame() {
     .await
     .unwrap();
     let prepared = producer.prepare(&frame, &snapshots, &store).unwrap();
-    assert!(matches!(prepared, Cow::Borrowed(original) if std::ptr::eq(original, &frame)));
-    let ack = producer.deliver(&prepared, &store).await.unwrap();
+    assert!(std::ptr::eq(prepared.as_ref(), &frame));
+    let ack = producer.deliver(prepared, &store).await.unwrap();
     assert_eq!(ack.refusal(), None);
     assert_eq!(*received.lock().unwrap(), vec![frame]);
     let mut stored = Vec::new();

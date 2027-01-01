@@ -22,6 +22,82 @@ fn refused(kind: sinex_model::FrameRefusal, reason: &str) -> sinex_protocol::Fra
 }
 
 #[devkit::test]
+fn sized_submission_keeps_exact_bytes_and_ack_identity_across_the_budget() {
+    let offered = Ingress::Events {
+        frame: "synthetic".into(),
+        source: None,
+        events: vec![],
+        failures: vec![],
+    };
+    let wire = br#"{"kind":"events","frame":"synthetic","source":null,"events":[]}"#;
+    let digest = blake3::hash(wire).to_hex();
+    let (direct, staged) = Submission::sized(&offered, wire.len() + 4096).unwrap();
+    assert!(staged.is_none());
+    assert!(std::ptr::eq(direct.as_ref(), &offered));
+    assert_eq!(direct.bytes, wire);
+    assert_eq!(
+        direct.expected.hash.as_deref(),
+        Some(format!("blake3:{digest}").as_str())
+    );
+    assert_eq!(
+        direct.recorded_names(),
+        ["synthetic".to_owned(), format!("malformed/{digest}")]
+    );
+
+    let (large, staged) = Submission::sized(&offered, wire.len() + 4095).unwrap();
+    assert_eq!(staged.unwrap(), wire);
+    assert_eq!(large.expected, direct.expected);
+    assert_eq!(
+        large.bytes,
+        serde_json::to_vec(&Ingress::LargeFrame {
+            frame: "synthetic".into(),
+            blob: format!("blake3:{digest}"),
+            length: wire.len() as u64
+        })
+        .unwrap()
+    );
+    assert_eq!(
+        large.recorded_names()[1],
+        format!("malformed/{}", blake3::hash(&large.bytes).to_hex())
+    );
+    assert_ne!(large.malformed, direct.malformed);
+    let saved = ack(&offered);
+    assert_eq!(large.check_ack(saved.clone()).unwrap(), saved);
+    let mut stale = saved;
+    stale.body.length = Some(wire.len() as u64 + 1);
+    assert!(matches!(
+        direct.check_ack(stale),
+        Err(SubmitError::AckConflict { .. })
+    ));
+}
+
+#[devkit::test]
+fn raw_chunk_correlates_wire_bytes_but_checks_the_metadata_too() {
+    let frame = |offset| Ingress::Chunk {
+        descriptor: vec![1, 2],
+        frame: "chunk".into(),
+        for_frame: "original".into(),
+        blob: "blob".into(),
+        offset,
+        total: 8,
+        data: vec![255, 0, 1, 2],
+    };
+    let first = frame(0);
+    let (sent, staged) = Submission::sized(&first, 1).unwrap();
+    assert!(staged.is_none());
+    assert_eq!(sent.bytes, [255, 0, 1, 2]);
+    assert_eq!(
+        sent.malformed,
+        format!("malformed/{}", blake3::hash(&[255, 0, 1, 2]).to_hex())
+    );
+    assert_eq!(sent.check_ack(ack(&first)).unwrap(), ack(&first));
+    assert!(matches!(
+        sent.check_ack(ack(&frame(4))),
+        Err(SubmitError::AckConflict { .. })
+    ));
+}
+
+#[devkit::test]
 fn conflict_reports_earlier_ack_apart_from_offered_body() {
     let prior = Ingress::RegisterKinds {
         frame: "same-frame".into(),

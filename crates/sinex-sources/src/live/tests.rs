@@ -629,12 +629,27 @@ async fn stopped_drain_recovers_a_lost_live_ack_only_after_sealing_the_spool() {
     drop(writer);
     stopped().await.unwrap();
     assert!(pending().is_none());
-    let cursor = Position::load(&positions, &binding.name).unwrap().cursor;
-    live_stream::verify_drained(&spool, &cursor).unwrap();
+    let mut saved = Position::load(&positions, &binding.name).unwrap();
+    live_stream::verify_drained(&spool, &saved.cursor).unwrap();
+    // An idle poll must neither reset parser state nor replace a durable
+    // checkpoint. Holding the inode open prevents number reuse.
+    saved.carry = serde_json::json!({"state":"retained".repeat(8192)});
+    saved.save(&positions, &binding.name).unwrap();
+    let path = std::fs::read_dir(&positions)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let held = std::fs::File::open(&path).unwrap();
     stopped().await.unwrap();
+    let idle = Position::load(&positions, &binding.name).unwrap();
+    assert_eq!(idle.cursor, saved.cursor);
+    assert_eq!(idle.carry, saved.carry);
+    use std::os::unix::fs::MetadataExt;
     assert_eq!(
-        Position::load(&positions, &binding.name).unwrap().cursor,
-        cursor
+        held.metadata().unwrap().ino(),
+        path.metadata().unwrap().ino()
     );
     assert!(matches!(
         order.lock().unwrap().as_slice(),
