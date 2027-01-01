@@ -110,9 +110,12 @@ fn main() -> ExitCode {
             recorded("test", &arguments, |run| test(run, &selection, None))
         }
         Cli::Db(command) => exit_code(database::run(command, Path::new("."))),
-        Cli::Features { check } => recorded("features", &invocation(), |run| {
+        // Generation edits the checkout by design. Only verification describes
+        // one stable source snapshot.
+        Cli::Features { check: false } => exit_code(generate::features(Path::new("."), false)),
+        Cli::Features { check: true } => recorded("features", &invocation(), |run| {
             run.step("shared features", |run| {
-                Ok(generate::features(&run.root, check)?)
+                Ok(generate::features(&run.root, true)?)
             })?;
             Ok(())
         }),

@@ -151,7 +151,9 @@ command-only test build.
 The pure crates (`sinex-model`, `sinex-query`, `sinex-protocol`,
 `sinex-commands`, `sinex-derivations`, `sinex-analysis`) leave it out to keep
 their small test builds. After changing a dependency or its features, run
-`cargo xtask features`. `cargo xtask lint` and the scheduled full check report
+`cargo xtask features` to update the shared manifest in place. The generator
+exits with its own result even when the file changed. Use `cargo xtask features
+--check` for a recorded, read-only verification of the checkout. `cargo xtask lint` and the scheduled full check report
 a list that is out of date; the merge check does not, because it costs build
 time and nothing else.
 
