@@ -372,11 +372,20 @@ impl<'a, P: Parser> Drainer<'a, P> {
         })
     }
 
+    // A blank range was framed, even when it supplies no parser input.
+    // Count it like a header and checkpoint its end with unchanged carry.
+    fn blank_outcome(&self, start: usize) -> RecordOutcome {
+        RecordOutcome::Events {
+            location: Some(self.input.location(start)),
+            events: vec![],
+        }
+    }
+
     fn streamed_outcome(
         &mut self,
         start: usize,
         end: usize,
-    ) -> std::io::Result<Option<(RecordOutcome, usize)>> {
+    ) -> std::io::Result<(RecordOutcome, usize)> {
         let mut input = self.input.bytes.reader(start, end)?;
         let mut length = (end - start) as u64;
         if let Some(sparse) =
@@ -409,13 +418,13 @@ impl<'a, P: Parser> Drainer<'a, P> {
             && reader.get_ref().blank
             && reader.get_ref().bytes > 0
         {
-            return Ok(None);
+            return Ok((self.blank_outcome(start), end - start));
         }
         drop(reader);
-        Ok(Some((
+        Ok((
             self.finish_outcome(parsed, start),
             length.try_into().unwrap_or(usize::MAX),
-        )))
+        ))
     }
 
     /// A gap that capture recorded, cited at the record at `start`.
@@ -646,11 +655,7 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
                 && !crate::drivers::live_stream::is_spool(self.input.manifest)
             {
                 match self.streamed_outcome(start, end) {
-                    Ok(Some(outcome)) => outcome,
-                    Ok(None) => {
-                        current.end = end;
-                        continue;
-                    }
+                    Ok(outcome) => outcome,
                     Err(error) => {
                         self.finished = true;
                         return Some(Err(RecordError::new(format!(
@@ -679,21 +684,16 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
                         return Some(Err(error));
                     }
                 };
-                // Only spaces and newlines: no record is there, so nothing is
-                // read and nothing fails.
+                let size = raw.len();
                 let spool = crate::drivers::live_stream::is_spool(self.input.manifest);
+                let wrapped = spool && !self.input.manifest.details.contains_key("received_ns");
                 if !P::READS_BLANK_RECORDS
                     && !spool
                     && !crate::drivers::dir_snapshot::is_directory(self.input.manifest)
                     && is_blank(&raw)
                 {
-                    current.end = end;
-                    continue;
-                }
-                let size = raw.len();
-                // A spool's gap record is the stream's, not its parser's.
-                let wrapped = spool && !self.input.manifest.details.contains_key("received_ns");
-                if wrapped
+                    (self.blank_outcome(start), size)
+                } else if wrapped
                     && raw.ends_with(b"\n")
                     && let Some(gap) =
                         crate::drivers::live_stream::spooled_gap(&raw, self.input.source)
