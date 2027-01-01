@@ -1373,6 +1373,112 @@ async fn first_sight_persists_the_table_and_mailbox_positions_across_rediscovery
     assert_eq!(restarted.readers.len(), 2);
 }
 
+/// A historical correction names the original readings, never a profile,
+/// time interval or material. Compare the two admitted histories, since the
+/// live SQLite file can change after the acceptance preview.
+async fn archive_and_restore_only_the_exact_copy(
+    context: &mut crate::reader_context::ReaderContext,
+    copy: &str,
+    accepted: &str,
+) {
+    use crate::lifecycle::{Answer, run};
+    use sinex_model::lifecycle::{Act, Scope};
+
+    // Keep the IDs and citations of every surviving visit, including the
+    // earlier visit which only exists in the copy.
+    async fn visits(conn: &mut sqlx::PgConnection) -> Vec<(uuid::Uuid, uuid::Uuid, i64, String)> {
+        sqlx::query_as(
+            "SELECT e.id,e.material_id,e.record_offset,m.blob
+             FROM core.live_equivalence l JOIN core.events e ON e.id=l.event_id
+             JOIN raw.materials m ON m.id=e.material_id
+             WHERE l.event_type='browser.visit' ORDER BY e.id",
+        )
+        .fetch_all(conn)
+        .await
+        .unwrap()
+    }
+    let conn = &mut context.read_conn;
+    sinex_store::query::set_grants(conn, "guarded")
+        .await
+        .unwrap();
+    let before = visits(conn).await;
+    let matches: Vec<(uuid::Uuid, i64)> = sqlx::query_as(
+        "WITH visits AS (
+            SELECT e.id,i.binding,e.ts_orig,e.payload->'visit_id' AS native,e.payload->>'url' AS url
+            FROM core.live_equivalence l JOIN core.events e ON e.id=l.event_id
+            JOIN raw.materials m ON m.id=e.material_id JOIN raw.inputs i ON i.id=m.input_id
+            WHERE l.event_type='browser.visit' AND e.record_state='present'
+              AND core.class_visible(e.class) AND i.binding IN ($1,$2)
+         )
+         SELECT c.id,c.native::bigint FROM visits c
+         WHERE c.binding=$1 AND c.url<>'' AND EXISTS (
+             SELECT FROM visits v WHERE v.binding=$2 AND v.native=c.native
+               AND v.ts_orig=c.ts_orig AND v.url=c.url
+         )",
+    )
+    .bind(copy)
+    .bind(accepted)
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    let [(id, 1)] = matches.as_slice() else {
+        panic!("unexpected overlap {matches:?}")
+    };
+    let scope = Scope::Events {
+        events: vec![sinex_model::EventId(*id)],
+        query: None,
+    };
+    let Answer::Done(plan) = run(
+        conn,
+        &context.writer,
+        Act::Archive,
+        "operator",
+        scope.clone(),
+        true,
+    )
+    .await
+    .unwrap() else {
+        panic!("preview refused")
+    };
+    assert_eq!(plan["cascade"]["archived"]["browser.visit"], 1);
+    assert_eq!(visits(conn).await, before);
+    let Answer::Done(done) = run(
+        conn,
+        &context.writer,
+        Act::Archive,
+        "operator",
+        scope,
+        false,
+    )
+    .await
+    .unwrap() else {
+        panic!("archive refused")
+    };
+    assert_eq!(done["cascade"], plan["cascade"]);
+    assert_eq!(
+        visits(conn).await,
+        before
+            .iter()
+            .filter(|v| v.0 != *id)
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+
+    let operation = serde_json::from_value(done["operation"].clone()).unwrap();
+    let restored = run(
+        conn,
+        &context.writer,
+        Act::Restore,
+        "operator",
+        Scope::Operation { operation },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(restored, Answer::Done(_)), "{restored:?}");
+    assert_eq!(visits(conn).await, before);
+}
+
 #[devkit::test]
 async fn whole_history_plan_counts_exact_prior_visits_and_acceptance_keeps_both(
     db: devkit::pg::TestDatabase,
@@ -1450,7 +1556,10 @@ async fn whole_history_plan_counts_exact_prior_visits_and_acceptance_keeps_both(
     .unwrap();
     let plan = crate::admin::history_plan(&url, binding).await.unwrap();
     assert_eq!(plan["visits"], 5);
-    assert_eq!(plan["visible_matches_by_binding"], json!({(prior): 1}));
+    assert_eq!(
+        plan["visible_matches_by_binding"],
+        json!({(prior.clone()): 1})
+    );
     assert!(!plan.to_string().contains("example.org"));
     std::fs::rename(&history, dir.join("away")).unwrap();
     assert!(crate::admin::history_plan(&url, binding).await.is_err());
@@ -1498,6 +1607,7 @@ async fn whole_history_plan_counts_exact_prior_visits_and_acceptance_keeps_both(
         profiles,
         [("Chrome/Default".into(), 5), ("Copy/Other".into(), 6)]
     );
+    archive_and_restore_only_the_exact_copy(&mut context, &prior, binding).await;
     let (cursor, _) = sinex_store::positions::load(&mut context.read_conn, binding)
         .await
         .unwrap()
