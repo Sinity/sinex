@@ -102,6 +102,62 @@ fn rotation_preserves_capture_and_acknowledgment_releases_only_unpinned_predeces
     assert_eq!(segments(root).unwrap(), [1]);
 }
 
+#[devkit::test]
+fn a_missing_rotation_cannot_be_acknowledged_and_deleted_when_it_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let rotation = Rotation {
+        max_bytes: 1,
+        max_age: Duration::from_secs(3600),
+    };
+    let mut writer = SegmentWriter::open(root, rotation, header("a"), false).unwrap();
+    for i in 1..=3 {
+        writer
+            .append(i, &pcapng::packet(0, i, i, b"packet", "{}").unwrap())
+            .unwrap();
+    }
+    writer.close().unwrap();
+    let hidden = root.join("held");
+    std::fs::rename(root.join(name(1)), &hidden).unwrap();
+    let first = reader(root)
+        .poll(NOW, &Value::Null)
+        .unwrap()
+        .material
+        .unwrap();
+    let cursor = admitted(&first);
+    assert_eq!(cursor["segment"], 0);
+    assert!(matches!(
+        reader(root).poll(NOW, &cursor),
+        Err(DriverError::Read(message)) if message.contains("segment 1 is missing")
+    ));
+
+    let mut staged = reader(root);
+    staged
+        .stage_from(InputAccess::within(vec![root.to_owned()]))
+        .unwrap();
+    let subset = staged.poll(NOW, &cursor).unwrap().material.unwrap();
+    let end = admitted(&subset);
+    assert_eq!(end["segment"], 2);
+    assert_eq!(staged.committed(&end).unwrap(), 0);
+
+    let bytes = std::fs::read(&hidden).unwrap();
+    std::fs::rename(&hidden, root.join(name(1))).unwrap();
+    let mut resumed = reader(root);
+    assert_eq!(resumed.committed(&cursor).unwrap(), 0);
+    assert_eq!(segments(root).unwrap(), [0, 1, 2]);
+    let second = resumed.poll(NOW, &cursor).unwrap().material.unwrap();
+    assert_eq!(body(&second), bytes);
+    let cursor = admitted(&second);
+    assert_eq!(cursor["segment"], 1);
+    assert_eq!(resumed.committed(&cursor).unwrap(), 1);
+    assert_eq!(segments(root).unwrap(), [1, 2]);
+    let third = resumed.poll(NOW, &cursor).unwrap().material.unwrap();
+    let cursor = admitted(&third);
+    assert_eq!(cursor["segment"], 2);
+    assert_eq!(resumed.committed(&cursor).unwrap(), 1);
+    assert_eq!(segments(root).unwrap(), [2]);
+}
+
 /// A producer has already committed the previous segment and removed it.
 /// A saved cursor must still link the next segment of that same capture.
 #[devkit::test]
