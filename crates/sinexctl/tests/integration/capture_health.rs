@@ -240,3 +240,42 @@ fn status_request_and_report(flags: &[&str], arguments: Value) {
         json!({"verdict":{"state":"healthy"}, "commit_seq":7, "local_capture":report})
     );
 }
+
+#[devkit::test]
+fn text_status_reports_held_bytes_and_streams_that_never_started() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let report = json!({
+        "observed_at":"2026-01-01T00:00:00Z",
+        "spools":[{"binding":"synthetic","error":"declaration refused","unpublished":{"bytes":42,"frames":0}}],
+        "unable_to_run":[{"spool":"fixture/journal","reason":"journalctl unavailable"}]
+    });
+    std::fs::write(
+        state.join("health.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(state.join("token"), b"synthetic-token").unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sinexctl"))
+        .arg("--endpoint")
+        .arg(format!("unix:{}", state.join("missing.sock").display()))
+        .arg("--token-file")
+        .arg(state.join("token"))
+        .args(["status", "--capture-state"])
+        .arg(state)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(6));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains(
+            "local capture at 2026-01-01T00:00:00Z: 42 bytes and 0 frames not yet published"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("synthetic: declaration refused"), "{text}");
+    assert!(
+        text.contains("fixture/journal: unable to run: journalctl unavailable"),
+        "{text}"
+    );
+}

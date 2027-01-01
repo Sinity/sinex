@@ -212,27 +212,48 @@ pub(crate) fn render(status: &Value) -> String {
         writeln!(out, "{} histories wait for acceptance", waiting.len())
             .expect("writing to a String");
     }
-    match &status["local_capture"] {
-        Value::Null => {}
-        report => match report["unavailable"].as_str() {
-            Some(reason) => {
-                writeln!(out, "local capture report: unavailable: {reason}")
-                    .expect("writing to a String");
-            }
-            None => {
-                let unpublished: i64 = report["spools"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|spool| spool["unpublished"]["frames"].as_i64())
-                    .sum();
-                writeln!(out, "local capture: {unpublished} frames not yet published")
-                    .expect("writing to a String");
-            }
-        },
-    }
+    local_capture(&mut out, &status["local_capture"]);
     out.push_str("(--json prints the complete report)\n");
     out
+}
+
+fn local_capture(out: &mut String, report: &Value) {
+    if report.is_null() {
+        return;
+    }
+    if let Some(reason) = report["unavailable"].as_str() {
+        writeln!(out, "local capture report: unavailable: {reason}").expect("writing to a String");
+        return;
+    }
+    let spools = report["spools"].as_array().map_or(&[][..], Vec::as_slice);
+    let total = |field: &str| {
+        spools
+            .iter()
+            .filter_map(|s| s["unpublished"][field].as_u64())
+            .fold(0u64, u64::saturating_add)
+    };
+    let frames = total("frames");
+    let bytes = total("bytes");
+    out.push_str("local capture");
+    if let Some(at) = report["observed_at"].as_str() {
+        write!(out, " at {at}").expect("writing to a String");
+    }
+    out.push_str(": ");
+    if bytes > 0 {
+        write!(out, "{} and ", space(bytes)).expect("writing to a String");
+    }
+    writeln!(out, "{frames} frames not yet published").expect("writing to a String");
+    for spool in spools {
+        if let (Some(name), Some(reason)) = (spool["binding"].as_str(), spool["error"].as_str()) {
+            writeln!(out, "  {name}: {reason}").expect("writing to a String");
+        }
+    }
+    // Streams without a running writer have no binding counter.
+    for stream in report["unable_to_run"].as_array().into_iter().flatten() {
+        if let (Some(path), Some(reason)) = (stream["spool"].as_str(), stream["reason"].as_str()) {
+            writeln!(out, "  {path}: unable to run: {reason}").expect("writing to a String");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -366,6 +366,12 @@ state, and each source's binding, state and last event. These equal the same fie
 the full report. It does not read or send the rest, such as the waiting histories, which
 make up most of a full report's bytes.
 
+When a local capture report is available, the command also prints its observation
+time, unpublished bytes and frames, binding errors and streams unable to start.
+An unavailable stream can have no spool counter yet. These observations come from
+the local producer and remain readable when the daemon is unreachable. They do
+not change the daemon's own verdict.
+
 Status reads self-observation, so nothing is recounted on the request path. There are
 no scheduled verify or scrub runs: `store verify` runs on demand and repairs nothing.
 `status --offline` reads positions, the last commit and the writer lock's holder
