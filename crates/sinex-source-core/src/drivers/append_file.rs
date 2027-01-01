@@ -323,7 +323,8 @@ enum SameFile<'a> {
     /// so the check of those bytes is carried on from the last look and they
     /// are read again only by a new reader or in a new file. A segment cut or
     /// changed in place, which capture never does, leaves no gap.
-    Content(&'a mut Option<SpoolRead>, bool),
+    /// Only a closed segment has a terminal framer.
+    Content(&'a mut Option<SpoolRead>, Option<Framer>),
     /// Nothing: the record the cursor rests at is gone, so the file is read
     /// as a new revision.
     Rewritten,
@@ -525,7 +526,6 @@ impl AppendFile {
             part,
             SameFile::Inode,
             &InputAccess::Local,
-            self.framer,
         )
     }
 
@@ -536,22 +536,14 @@ impl AppendFile {
         state: &mut AppendState,
         access: &InputAccess,
     ) -> Result<Acquired, DriverError> {
-        self.read(
-            clock,
-            cursor,
-            state,
-            PART,
-            SameFile::Inode,
-            access,
-            self.framer,
-        )
+        self.read(clock, cursor, state, PART, SameFile::Inode, access)
     }
 
     /// The next records of a segment in a capture's own spool. It only grows,
     /// so there is no rewrite to align against.
     ///
     /// Only a closed input can declare a trailing partial record a failure,
-    /// as `eof` frames it. At intermediate part boundaries framing must still
+    /// as `closed_eof` frames it. At intermediate part boundaries framing must still
     /// wait for more bytes.
     pub(crate) fn acquire_spooled(
         &self,
@@ -559,17 +551,15 @@ impl AppendFile {
         cursor: &Value,
         read: &mut Option<SpoolRead>,
         access: &InputAccess,
-        eof: Framer,
-        closed: bool,
+        closed_eof: Option<Framer>,
     ) -> Result<Acquired, DriverError> {
         self.read(
             clock,
             cursor,
             &mut AppendState::default(),
             PART,
-            SameFile::Content(read, closed),
+            SameFile::Content(read, closed_eof),
             access,
-            eof,
         )
     }
 
@@ -582,7 +572,6 @@ impl AppendFile {
         part: u64,
         mut same: SameFile<'_>,
         access: &InputAccess,
-        eof: Framer,
     ) -> Result<Acquired, DriverError> {
         let previous: Cursor = super::decode_cursor(cursor)?;
         if previous.unrecorded_rewrite.is_some_and(|kind| {
@@ -622,8 +611,8 @@ impl AppendFile {
         // A crash can discard bytes already committed. The reader can
         // poll before capture opens its successor. Neither poll may replay
         // the surviving prefix. Check a replacement inode as usual.
-        let exhausted = matches!(same, SameFile::Content(_, closed)
-            if size < previous.offset || (closed && size == previous.offset));
+        let exhausted = matches!(same, SameFile::Content(_, closed_eof)
+            if size < previous.offset || (closed_eof.is_some() && size == previous.offset));
         if !cursor.is_null()
             && previous.inode == inode
             && (exhausted
@@ -728,6 +717,10 @@ impl AppendFile {
             file.seek(SeekFrom::Start(start))?;
             (&mut file).take(want).read_to_end(&mut data)?;
             if want >= available {
+                let eof = match same {
+                    SameFile::Content(_, Some(eof)) => eof,
+                    _ => self.framer,
+                };
                 break eof.frame(&data);
             }
             let mut framed = self.framer.frame(&data);
@@ -826,7 +819,7 @@ impl AppendFile {
                 Some(&(0, _)) => replaced = Some(open.location()),
                 // The record is no longer there to read.
                 _ => {
-                    return self.read(clock, cursor, state, part, SameFile::Rewritten, access, eof);
+                    return self.read(clock, cursor, state, part, SameFile::Rewritten, access);
                 }
             }
         }

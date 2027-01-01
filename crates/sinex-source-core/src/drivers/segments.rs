@@ -396,13 +396,9 @@ impl Reader for Segments {
                 host: self.input.host.clone(),
                 framer: crate::Framer::incremental(pcapng::frame_active),
             };
-            let eof = if closed {
-                crate::Framer::incremental(pcapng::frame)
-            } else {
-                file.framer
-            };
+            let closed_eof = closed.then(|| crate::Framer::incremental(pcapng::frame));
             let mut acquired =
-                file.acquire_spooled(clock, &inner, &mut self.read, access, eof, closed)?;
+                file.acquire_spooled(clock, &inner, &mut self.read, access, closed_eof)?;
             acquired.input = self.input.clone();
             let Some(material) = acquired.material.as_mut() else {
                 if acquired.observation.unavailable.is_none() && later {

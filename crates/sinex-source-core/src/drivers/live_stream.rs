@@ -1073,17 +1073,15 @@ impl Reader for LiveStream {
             if (native || closed) && state.inner.u64("offset") < state.inner.u64("size") {
                 state.inner["size"] = json!(0);
             }
-            let eof = if closed {
+            let closed_eof = closed.then(|| {
                 crate::Framer::incremental(if native {
                     records::closed_frames
                 } else {
                     closed_lines
                 })
-            } else {
-                file.framer
-            };
+            });
             let mut acquired =
-                file.acquire_spooled(clock, &state.inner, &mut self.read, access, eof, closed)?;
+                file.acquire_spooled(clock, &state.inner, &mut self.read, access, closed_eof)?;
             acquired.input = self.input.clone();
             if let Some(material) = &mut acquired.material {
                 let physical = material.records.last().map_or(0, |r| r.1 as u64);
