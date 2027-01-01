@@ -301,6 +301,19 @@ carries the wire data without I/O.
 
 ### The status view
 
+Bare `sinexctl`, `sinexctl status` and MCP status text show the daemon verdict,
+each distinct reason once in daemon order and the next check to make. The
+summary shows up to three reasons, state counts, the three largest reported
+backlogs and counts of disabled derivations. Very long lines keep the start
+and end, including an error after a long path. A terminal uses its width up
+to 120 columns. Pipes and MCP use 80. The CLI adds its local capture report.
+
+Use `sinexctl status --details` for all reasons and the requested inventory,
+including healthy consumers, rates, bindings, storage and disabled names.
+`--brief` selects a smaller request independently of presentation.
+`sinexctl status --brief --json` returns the brief report. Omit `--brief`
+for all status fields. MCP `format: json` preserves the same requested fields.
+
 `status` returns the shared verdict with `reasons` listing every current problem,
 those that degrade it first. A stalled or falling-behind consumer, a stalled source,
 an unreadable input, a derivation refusal in the last day, stale or failing telemetry

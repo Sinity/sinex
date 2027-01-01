@@ -28,10 +28,11 @@ unicode-segmentation.workspace = true
 unicode-width.workspace = true
 uuid.workspace = true
 
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "termios"] }
 tempfile = "3"
 
 [dev-dependencies]
+rustix = { version = "1", features = ["pty"] }
 sinex-features.workspace = true
 devkit.workspace = true
 

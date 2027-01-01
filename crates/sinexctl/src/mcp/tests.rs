@@ -375,3 +375,31 @@ fn raw_view_refused_over_mcp() {
         }
     }
 }
+
+#[devkit::test]
+fn status_matches_plain_text_and_keeps_all_requested_fields_in_json() {
+    let table = declarations();
+    let mut request = table
+        .parse_mcp_call(
+            "sinex_read",
+            json!({"operation":"status","arguments":{"brief":true}}),
+        )
+        .unwrap();
+    let report = json!({"verdict":{"state":"degraded","reason":"sample unavailable"},
+        "reasons":["sample unavailable", "waiting for history"],
+        "sources":[{"binding":"private.example","state":"waiting","last_event":null}],
+        "source_states":{"waiting":1}});
+    let answer =
+        || command_surface::Answer::ok(report.clone()).with_note(sinex_protocol::DATA_NOTICE);
+    let text = table.mcp_result(Some(&request), answer());
+    let shown = text["content"][0]["text"].as_str().unwrap();
+    assert!(
+        shown.contains(sinex_commands::status_text::render(&report, false, 80).trim()),
+        "{shown}"
+    );
+    assert_eq!(shown.matches("sample unavailable").count(), 1);
+    assert!(!shown.contains("private.example"));
+    request.format = command_surface::Format::Json;
+    let machine = table.mcp_result(Some(&request), answer());
+    assert_eq!(machine["structuredContent"]["value"], report);
+}

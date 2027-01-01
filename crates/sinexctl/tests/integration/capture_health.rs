@@ -199,6 +199,78 @@ fn a_brief_status_is_asked_for_and_carries_the_capture_report() {
 }
 
 fn status_request_and_report(flags: &[&str], arguments: Value) {
+    let mut flags = flags.to_vec();
+    flags.push("--json");
+    let status: Value = serde_json::from_str(&status_output(
+        &flags,
+        arguments,
+        json!({"verdict":{"state":"healthy"}, "commit_seq":7}),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        status,
+        json!({"verdict":{"state":"healthy"}, "commit_seq":7,
+        "local_capture":{"observed_at":"2026-01-01T00:00:00Z", "spools":[]}})
+    );
+}
+
+#[devkit::test]
+fn status_brief_and_full_share_one_summary_on_a_pipe_and_terminals() {
+    use unicode_width::UnicodeWidthStr;
+    let reason = format!("source: /{}: access denied", "x".repeat(133));
+    assert_eq!(reason.len(), 157);
+    let mut value = json!({"verdict":{"state":"degraded","reason":reason},
+        "reasons":[reason,"check the publisher"],"source_states":{"stalled":1},
+        "sources":[{"binding":"synthetic.input","state":"stalled","last_event":null}]});
+    let brief = status_output(&["--brief"], json!({"brief":true}), value.clone(), None);
+    assert!(!brief.contains("complete report"));
+    value["producer_versions"] = json!(
+        (0..40)
+            .map(|i| json!({"state":"turned_off","name":format!("synthetic.reader.{i}")}))
+            .collect::<Vec<_>>()
+    );
+    let pipe = status_output(&[], json!({}), value.clone(), None);
+    let narrow = status_output(&[], json!({}), value.clone(), Some(80));
+    let wide = status_output(&[], json!({}), value.clone(), Some(120));
+    assert_eq!(pipe, narrow);
+    for (text, width) in [(&brief, 80), (&narrow, 80), (&wide, 120)] {
+        assert_eq!(
+            text.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .matches("access denied")
+                .count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(text.matches("check the publisher").count(), 1);
+        assert!(text.contains("--details") && !text.contains("synthetic.reader."));
+        assert!(text.lines().all(|line| line.width() <= width), "{text}");
+    }
+    assert_eq!(narrow.lines().map(UnicodeWidthStr::width).max(), Some(80));
+    assert_eq!(wide.lines().map(UnicodeWidthStr::width).max(), Some(120));
+    assert_eq!(narrow.lines().count(), 9, "{narrow}");
+    assert_eq!(wide.lines().count(), 8, "{wide}");
+    assert!(pipe.contains("derivations turned off: 40"));
+    let details = status_output(&["--details"], json!({}), value.clone(), None);
+    assert!(details.contains("synthetic.input"));
+    assert!(
+        details
+            .split_whitespace()
+            .collect::<String>()
+            .contains("synthetic.reader.39")
+    );
+    let machine: Value =
+        serde_json::from_str(&status_output(&["--json"], json!({}), value.clone(), None)).unwrap();
+    assert_eq!(machine["producer_versions"], value["producer_versions"]);
+    assert_eq!(machine["reasons"], value["reasons"]);
+}
+
+fn status_output(flags: &[&str], arguments: Value, value: Value, columns: Option<u16>) -> String {
+    use rustix::pty::{self, OpenptFlags};
+    use rustix::termios::{Winsize, tcsetwinsize};
+    use std::io::Read;
     use std::io::Write;
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("state");
@@ -214,31 +286,62 @@ fn status_request_and_report(flags: &[&str], arguments: Value) {
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let request = super::query_views::request(&mut stream);
-        let body = json!({"outcome":"ok", "value":{"verdict":{"state":"healthy"}, "commit_seq":7},
+        let body = json!({"outcome":"ok", "value":value,
             "notes":[sinex_protocol::DATA_NOTICE]})
         .to_string();
         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         request
     });
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sinexctl"))
-        .args(["--endpoint", &endpoint, "--token-file", "/dev/null"])
-        .arg("--json")
-        .arg("status")
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_sinexctl"));
+    command
+        .args([
+            "--endpoint",
+            &endpoint,
+            "--token-file",
+            "/dev/null",
+            "status",
+        ])
         .args(flags)
         .arg("--capture-state")
-        .arg(&state)
-        .output()
+        .arg(&state);
+    let terminal = columns.map(|ws_col| {
+        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+        let master = pty::openpt(flags).unwrap();
+        pty::grantpt(&master).unwrap();
+        pty::unlockpt(&master).unwrap();
+        tcsetwinsize(
+            &master,
+            Winsize {
+                ws_row: 24,
+                ws_col,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
         .unwrap();
+        command.stdout(pty::ioctl_tiocgptpeer(&master, flags).unwrap());
+        std::fs::File::from(master)
+    });
+    let output = command.output().unwrap();
+    drop(command);
     let (path, request) = server.join().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(path, "/v1/status");
     assert_eq!(request["operation"], "status");
     assert_eq!(request["arguments"], arguments);
-    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        status,
-        json!({"verdict":{"state":"healthy"}, "commit_seq":7, "local_capture":report})
-    );
+    if let Some(mut terminal) = terminal {
+        let mut text = Vec::new();
+        // Linux reports EIO after the child closes its terminal.
+        if let Err(error) = terminal.read_to_end(&mut text) {
+            assert_eq!(
+                error.raw_os_error(),
+                Some(rustix::io::Errno::IO.raw_os_error())
+            );
+        }
+        String::from_utf8(text).unwrap().replace("\r\n", "\n")
+    } else {
+        String::from_utf8(output.stdout).unwrap()
+    }
 }
 
 #[devkit::test]

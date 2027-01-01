@@ -13,7 +13,6 @@ mod line;
 mod mcp;
 mod output;
 mod sql;
-mod status_text;
 
 mod diagnostics;
 
@@ -151,7 +150,12 @@ fn status_command() -> Command {
                 .long("brief")
                 .action(ArgAction::SetTrue)
                 .conflicts_with("offline")
-                .help("only the verdict, its reasons and each source's state and last event"),
+                .help("request only the verdict, reasons and source states with last events"),
+        )
+        .arg(
+            Arg::new("details").long("details")
+                .action(ArgAction::SetTrue)
+                .help("show all reasons and inventory in the requested report, including healthy entries"),
         )
         .arg(Arg::new("capture-state").long("capture-state").value_parser(clap::value_parser!(PathBuf)).help(
             "local capture state directory (default: $SINEX_CAPTURE_STATE or $XDG_STATE_HOME/sinex-session)",
@@ -380,6 +384,12 @@ async fn status(matches: &ArgMatches, sub: &ArgMatches) -> ExitCode {
         .flatten()
         .copied()
         .unwrap_or(false);
+    let details = sub
+        .try_get_one::<bool>("details")
+        .ok()
+        .flatten()
+        .copied()
+        .unwrap_or(false);
     let read = if offline {
         match sub.try_get_one::<String>("database").ok().flatten() {
             Some(database) => {
@@ -416,10 +426,10 @@ async fn status(matches: &ArgMatches, sub: &ArgMatches) -> ExitCode {
     match read {
         Ok(mut status) => {
             capture_health::attach(&mut status, capture_state);
-            print_status(&status, matches.get_flag("json"));
+            print_status(&status, matches.get_flag("json"), details);
             ExitCode::SUCCESS
         }
-        Err(failure) => status_error(&failure, capture_state, matches.get_flag("json")),
+        Err(failure) => status_error(&failure, capture_state, matches.get_flag("json"), details),
     }
 }
 
@@ -449,7 +459,12 @@ async fn invoke(client: &Client, operation: &str, arguments: Value) -> Result<Va
 
 /// Status when the daemon cannot answer it: why, with the local capture
 /// report, which stays readable without the daemon.
-fn status_error(failure: &Failure, state: Option<&std::path::Path>, json: bool) -> ExitCode {
+fn status_error(
+    failure: &Failure,
+    state: Option<&std::path::Path>,
+    json: bool,
+    details: bool,
+) -> ExitCode {
     // A daemon that answered too late is running; only one that could not
     // be reached is unavailable.
     let daemon = if failure.kind == FailureKind::Timeout {
@@ -459,16 +474,21 @@ fn status_error(failure: &Failure, state: Option<&std::path::Path>, json: bool) 
     };
     let mut status = json!({"daemon": {daemon: failure.message, "error": failure}});
     capture_health::attach(&mut status, state);
-    print_status(&status, json);
+    print_status(&status, json, details);
     ExitCode::from(failure.kind.exit_code())
 }
 
-/// The status report: a readable summary, or with `--json` the whole report.
-fn print_status(status: &Value, json: bool) {
+/// Machine output preserves exactly the report requested.
+fn print_status(status: &Value, json: bool, details: bool) {
     if json {
         print_json(status);
     } else {
-        output::emit(&status_text::render(status));
+        let width = rustix::termios::tcgetwinsize(std::io::stdout())
+            .ok()
+            .map(|size| usize::from(size.ws_col))
+            .filter(|&w| w > 0)
+            .unwrap_or(80);
+        output::emit(&sinex_commands::status_text::render(status, details, width));
     }
 }
 

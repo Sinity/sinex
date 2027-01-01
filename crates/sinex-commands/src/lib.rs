@@ -5,6 +5,7 @@ pub mod execution;
 pub mod mcp;
 mod reading;
 pub use reading::records_text;
+pub mod status_text;
 mod steps;
 use command_surface::{
     ArgumentForm, ArgumentSpec, Deadlines, FailureKind, LatencyClass, OperationDeclarations,
@@ -657,7 +658,7 @@ fn render_page(page: &RowsReply, _: TextStyle) -> String {
 }
 
 fn render_status(status: &serde_json::Value, _: TextStyle) -> String {
-    serde_json::to_string_pretty(status).expect("status serializes")
+    status_text::render(status, false, 80)
 }
 
 fn render_value(value: &serde_json::Value, _: TextStyle) -> String {

@@ -117,3 +117,11 @@ fn help_starts_with_status_and_names_the_query_units() {
         .to_string();
     assert!(dev.contains(&crate::line::sql_help()), "{dev}");
 }
+
+#[test]
+fn status_help_distinguishes_request_size_from_presentation() {
+    let help = super::status_command().render_long_help().to_string();
+    for option in ["--brief", "--details", "--offline", "--capture-state"] {
+        assert!(help.contains(option), "{help}");
+    }
+}
