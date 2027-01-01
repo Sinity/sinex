@@ -506,3 +506,109 @@ fn only_discovered_download_roots_get_a_fresh_located_binding() {
             .locate_media
     );
 }
+
+#[devkit::test]
+fn streamed_document_type_handles_split_codepoints_and_late_binary_bytes() {
+    struct Single<'a>(&'a [u8]);
+    impl std::io::Read for Single<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(&mut out[..1])
+        }
+    }
+    for (bytes, expected) in [
+        ("ü🎻".as_bytes(), "text/plain"),
+        (b"prefix\xf0\x9f", "application/octet-stream"),
+        (b"prefix invalid \xff end", "application/octet-stream"),
+        (b"plain text\0", "application/octet-stream"),
+        (b"\x89PNG\r\n\x1a\n\xff", "image/png"),
+        (b"%PDF-1.6\0", "application/pdf"),
+        (b"PK\x03\x04\xff", "application/zip"),
+        (b"\xff\xd8\xff", "image/jpeg"),
+    ] {
+        let record = DocumentRecord::decode_reader(&mut Single(bytes)).unwrap();
+        assert_eq!(record.media_type, expected);
+        assert_eq!(record.size, bytes.len() as u64);
+        assert_eq!(record.hash, blake3::hash(bytes));
+    }
+}
+
+#[devkit::test]
+fn sparse_document_reads_bounded_packed_ranges_and_hashes_logical_bytes() {
+    use sinex_source_core::drain::{RecordBytes, RecordRead};
+    use std::os::unix::fs::FileExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Stored<'a> {
+        file: &'a std::fs::File,
+        peak: AtomicUsize,
+    }
+    impl RecordRead for Stored<'_> {
+        fn length(&self) -> u64 {
+            self.file.metadata().unwrap().len()
+        }
+        fn read_exact_at(&self, at: u64, out: &mut [u8]) -> std::io::Result<()> {
+            self.peak.fetch_max(out.len(), Ordering::Relaxed);
+            self.file.read_exact_at(out, at)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("held.bin");
+    let file = std::fs::File::create(&path).unwrap();
+    let data = [42; 64 << 10];
+    file.write_all_at(&data, 0).unwrap();
+    file.write_all_at(&data, 128 << 10).unwrap();
+    file.write_all_at(b"tail", 16 << 20).unwrap();
+    file.set_len(17 << 20).unwrap();
+    drop(file);
+    let digest = blake3::Hasher::new()
+        .update_reader(std::fs::File::open(&path).unwrap())
+        .unwrap()
+        .finalize();
+    let capture = driver(root.path().into(), "fixture".into())
+        .poll(&Value::Null, &mut DirState::default())
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    let material = capture.material.as_ref().unwrap();
+    let RecordBytes::File(file) = material.record_bytes() else {
+        panic!("expected PAX file")
+    };
+    let stored = Stored {
+        file,
+        peak: AtomicUsize::new(0),
+    };
+    let (start, end) = material.records[0];
+    assert!(end - start > 64 << 10 && end - start < 1 << 20);
+    let chunks = drain(
+        &Stateless(DocumentParser),
+        DrainInput {
+            source: SPEC.name,
+            class: Class::Guarded,
+            material: material.id,
+            bytes: RecordBytes::Reader(&stored),
+            records: &material.records,
+            carry: Value::Null,
+            reading_order: &|_| ReadingOrder(0),
+            limits: Limits::default(),
+            manifest: &material.manifest,
+        },
+    )
+    .unwrap();
+    let RecordOutcome::Events { events, .. } = &chunks[0].outcomes[0] else {
+        panic!("sparse document failed")
+    };
+    let event = &events[0];
+    assert_eq!(event.payload["size"], 17 << 20);
+    assert_eq!(event.payload["media_type"], "application/octet-stream");
+    assert_eq!(event.payload["content"], format!("blake3:{digest}"));
+    let context = RecordContext {
+        location: None,
+        manifest: &material.manifest,
+        member: material.manifest.member_at(start),
+    };
+    assert_eq!(
+        &event.record_hash,
+        context.hash_with_path(digest).as_bytes()
+    );
+    assert_eq!(chunks[0].end, end);
+    assert_eq!(stored.peak.load(Ordering::Relaxed), 64 << 10);
+}

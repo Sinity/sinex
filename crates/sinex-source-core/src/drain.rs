@@ -374,11 +374,20 @@ impl<'a, P: Parser> Drainer<'a, P> {
         &mut self,
         start: usize,
         end: usize,
-    ) -> std::io::Result<Option<RecordOutcome>> {
+    ) -> std::io::Result<Option<(RecordOutcome, usize)>> {
+        let mut input = self.input.bytes.reader(start, end)?;
+        let mut length = (end - start) as u64;
+        if let Some(sparse) =
+            crate::drivers::dir_snapshot::Sparse::at(self.input.manifest, start, length)
+                .map_err(|error| std::io::Error::other(error.0))?
+        {
+            length = sparse.size;
+            input = Box::new(sparse.reader(input));
+        }
         let mut reader = std::io::BufReader::with_capacity(
-            (end - start).clamp(1, 65536),
+            length.clamp(1, 65536) as usize,
             DigestRead {
-                reader: self.input.bytes.reader(start, end)?,
+                reader: input,
                 hash: blake3::Hasher::new(),
                 blank: true,
                 bytes: 0,
@@ -386,18 +395,25 @@ impl<'a, P: Parser> Drainer<'a, P> {
         );
         let parsed = self.parse_one(start, || {
             let record = <P::Record<'_> as RecordShape>::decode_reader(&mut reader)?;
-            if reader.get_ref().bytes != (end - start) as u64 {
+            if reader.get_ref().bytes != length {
                 return Err(RecordError::new("decoder left record bytes unread"));
             }
             Ok((record, reader.get_ref().hash.finalize()))
         });
         // A failed decode can stop before EOF. Finish the bounded read for blank classification and IO faults.
         std::io::copy(&mut reader, &mut std::io::sink())?;
-        if !P::READS_BLANK_RECORDS && reader.get_ref().blank && reader.get_ref().bytes > 0 {
+        if !P::READS_BLANK_RECORDS
+            && !crate::drivers::dir_snapshot::is_directory(self.input.manifest)
+            && reader.get_ref().blank
+            && reader.get_ref().bytes > 0
+        {
             return Ok(None);
         }
         drop(reader);
-        Ok(Some(self.finish_outcome(parsed, start)))
+        Ok(Some((
+            self.finish_outcome(parsed, start),
+            length.try_into().unwrap_or(usize::MAX),
+        )))
     }
 
     /// A gap that capture recorded, cited at the record at `start`.
@@ -621,14 +637,14 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
         while let Some(&(start, end)) = self.input.records.get(self.next) {
             self.next += 1;
             let (outcome, size) = if <P::Record<'_> as RecordShape>::STREAMING
-                && !matches!(&self.input.bytes, RecordBytes::Slice(_))
-                && !crate::drivers::dir_snapshot::is_directory(self.input.manifest)
+                && (!matches!(&self.input.bytes, RecordBytes::Slice(_))
+                    || crate::drivers::dir_snapshot::is_directory(self.input.manifest))
                 // Spool records are single lines, read whole so a gap record
                 // is recognised before any parser decodes it.
                 && !crate::drivers::live_stream::is_spool(self.input.manifest)
             {
                 match self.streamed_outcome(start, end) {
-                    Ok(Some(outcome)) => (outcome, end - start),
+                    Ok(Some(outcome)) => outcome,
                     Ok(None) => {
                         current.end = end;
                         continue;
@@ -716,7 +732,7 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
             let full = !current.outcomes.is_empty()
                 && end != current.end
                 && (current.events + events > self.input.limits.max_events
-                    || bytes_in_chunk + size > self.input.limits.max_bytes);
+                    || bytes_in_chunk.saturating_add(size) > self.input.limits.max_bytes);
             if full {
                 // The closed chunk ends at the previous record; this record
                 // opens the next one.
@@ -735,7 +751,7 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
             }
             place(&mut current, outcome, events, end);
             chunk_carry = Some(self.carry.clone());
-            bytes_in_chunk += size;
+            bytes_in_chunk = bytes_in_chunk.saturating_add(size);
         }
         self.finished = true;
         if !current.outcomes.is_empty() || !self.emitted {

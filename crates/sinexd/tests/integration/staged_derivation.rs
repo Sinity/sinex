@@ -182,3 +182,110 @@ async fn a_changed_input_replaces_outputs_downstream() {
     assert_eq!(fused["total"], 0, "one shell saw it: {fused}");
     daemon.stop().await;
 }
+
+/// The same material and record offset address a packed PAX member and a
+/// decoded part of an imported archive, even after both inputs disappear.
+#[devkit::test]
+async fn retained_member_ranges_survive_replay_of_sparse_and_sequential_inputs() {
+    use std::os::unix::fs::FileExt;
+    let mut daemon = Daemon::new(&[]);
+    let docs = daemon.root().join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let mut logical = vec![0; (2 << 20) + 4];
+    logical[..4].copy_from_slice(b"head");
+    logical[2 << 20..].copy_from_slice(b"tail");
+    let file = std::fs::File::create(docs.join("sparse.bin")).unwrap();
+    file.write_all_at(b"head", 0).unwrap();
+    file.write_all_at(b"tail", 2 << 20).unwrap();
+    drop(file);
+    let export = daemon.root().join("takeout.tar");
+    let note = br#"{"title":"second","createdTimestampUsec":1739887192500000}"#;
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, body) in [
+        ("Takeout/skip", b"first".as_slice()),
+        ("Takeout/Keep/Note.json", note.as_slice()),
+    ] {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o600);
+        header.set_cksum();
+        tar.append_data(&mut header, name, body).unwrap();
+    }
+    let archive = tar.into_inner().unwrap();
+    std::fs::write(&export, &archive).unwrap();
+
+    daemon.start().await;
+    stage(&daemon, &docs, "documents");
+    stage(&daemon, &export, "takeout");
+    std::fs::remove_dir_all(docs).unwrap();
+    std::fs::remove_file(export).unwrap();
+    let mut conn = daemon.inspect().await;
+    let blobs = sinex_store::Blobs::open(&daemon.store()).unwrap();
+    blobs.load(&mut conn).await.unwrap();
+    for kind in ["document.captured", "note.observed"] {
+        let reading = || {
+            let page = daemon.rows(
+                OPERATOR,
+                &format!("events where event_type = {kind} | fields id, material, offset, payload"),
+            );
+            assert_eq!(page["total"], 1, "{page}");
+            let row = &page["rows"][0];
+            let trace = daemon.rows(
+                OPERATOR,
+                &format!("trace sinex:ev/{}", row["id"].as_str().unwrap()),
+            );
+            let record = &trace["rows"][0];
+            assert_eq!(record["material"], row["material"]);
+            assert_eq!(record["offset"], row["offset"]);
+            (row.clone(), record["bytes"].clone())
+        };
+        let (before, hash) = reading();
+        let id = serde_json::from_value(before["material"].clone()).unwrap();
+        let material = sinex_store::material_bytes::reference(&mut conn, id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(hash, material.blob);
+        let offset = before["offset"].as_u64().unwrap();
+        let member = material.manifest.member_at(offset as usize).unwrap();
+        assert_eq!(offset, member.stream_offset);
+        let located = blobs.locate(&mut conn, &material.blob).await.unwrap();
+        let stored = blobs.read_range(&located, offset, member.length).unwrap();
+        if kind == "document.captured" {
+            let node = member.node.as_ref().unwrap();
+            assert!(member.length < node.size);
+            let ranges = node.sparse.as_ref().unwrap();
+            let packed: Vec<u8> = ranges
+                .iter()
+                .flat_map(|r| {
+                    logical[r.offset as usize..(r.offset + r.length) as usize]
+                        .iter()
+                        .copied()
+                })
+                .collect();
+            assert_eq!(stored, packed);
+            assert_eq!(
+                before["payload"]["content"],
+                format!("blake3:{}", blake3::hash(&logical))
+            );
+        } else {
+            assert_eq!(material.manifest.detail("source_container"), "tar");
+            assert_eq!(member.details["member_index"], 1);
+            assert_eq!(member.path, "Takeout/Keep/Note.json");
+            assert_eq!(stored, note);
+            let original = blobs
+                .locate(&mut conn, &format!("blake3:{}", blake3::hash(&archive)))
+                .await
+                .unwrap();
+            assert_eq!(blobs.read(&original).unwrap(), archive);
+        }
+        daemon.call(OPERATOR, "replay", json!({"material":[id]}));
+        let (after, replay_hash) = reading();
+        assert_ne!(before["id"], after["id"]);
+        for key in ["material", "offset", "payload"] {
+            assert_eq!(before[key], after[key], "{key}");
+        }
+        assert_eq!(hash, replay_hash);
+    }
+    daemon.stop().await;
+}

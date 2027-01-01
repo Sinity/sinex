@@ -161,7 +161,8 @@ Each source declares one change model: append-only; rewritten and trimmed by its
 A directory capture (a notes vault selection, a document root, a device's file tree, an application's state directory that is not a database) is stored as a POSIX PAX tar material, because tar is a standard container whose extended headers carry every file property a restore needs and whose members other tools can read.
 
 - Members carry raw byte file names (no UTF-8 conversion), mode, owner, nanosecond times, extended attributes, POSIX ACLs and sparse-file maps in PAX headers.
-- Record offsets are member offsets in the tar stream; the [`hashed-blobs` crate](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/hashed-blobs/README.md) provides member access.
+- A record's material ID and byte offset select its manifest member. For a directory capture this offset starts the file data in the PAX tar. The member length counts packed bytes. Document capture and replay stream the logical file in bounded chunks, including zeroes in holes when computing size, type and digest.
+- An imported ZIP or tar keeps its original container separately. A parsed record's offset addresses its decoded part. The manifest identifies the archive member by its name and index, so a reader can use the same stored range access without seeking into a compressed stream.
 - A running reader uses one sorted listing across the parts of a walk. A change behind the current part belongs to the next walk. File reads still check the opened file against its listed facts. The reader skips excluded subtrees before descent and retains their earlier file facts and removal locations.
 - An unreadable entry is recorded as an entry failure with its error, never omitted and never read as removed. A failed subtree cannot establish that its members disappeared.
 - An unchanged file is not read or stored again after a restart, and a file removed while Sinex was down is still recorded as removed.

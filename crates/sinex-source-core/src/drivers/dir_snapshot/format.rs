@@ -61,46 +61,115 @@ pub(crate) fn validate(manifest: &Manifest, records: &[(usize, usize)]) -> Resul
     Ok(())
 }
 
-/// Expand the packed data ranges of a PAX sparse member before parsing.
+/// A PAX member is addressed by packed offsets, but its parser and
+/// revision hash see logical bytes, including zeroes in every hole.
+pub(crate) struct Sparse<'a> {
+    ranges: &'a [sinex_model::manifest::FileExtent],
+    pub size: u64,
+}
+
+impl<'a> Sparse<'a> {
+    pub fn at(
+        manifest: &'a Manifest,
+        start: usize,
+        packed: u64,
+    ) -> Result<Option<Self>, RecordError> {
+        if !is_directory(manifest) {
+            return Ok(None);
+        }
+        let Some(node) = manifest
+            .member_at(start)
+            .and_then(|member| member.node.as_ref())
+        else {
+            return Ok(None);
+        };
+        let Some(ranges) = &node.sparse else {
+            return Ok(None);
+        };
+        let mut previous = 0;
+        let mut remaining = packed;
+        for range in ranges {
+            previous = range
+                .offset
+                .checked_add(range.length)
+                .filter(|end| *end <= node.size && range.offset >= previous)
+                .record("invalid sparse file range")?;
+            remaining = remaining
+                .checked_sub(range.length)
+                .record("sparse file data is incomplete")?;
+        }
+        if remaining != 0 {
+            return Err(RecordError::new("sparse file has unindexed data"));
+        }
+        Ok(Some(Self {
+            ranges,
+            size: node.size,
+        }))
+    }
+
+    pub fn reader<R: std::io::Read + 'a>(self, packed: R) -> impl std::io::Read + 'a {
+        SparseReader {
+            file: self,
+            packed,
+            position: 0,
+        }
+    }
+}
+
+struct SparseReader<'a, R> {
+    file: Sparse<'a>,
+    packed: R,
+    position: u64,
+}
+
+impl<R: std::io::Read> std::io::Read for SparseReader<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() || self.position == self.file.size {
+            return Ok(0);
+        }
+        while let Some(range) = self.file.ranges.first() {
+            if self.position < range.offset {
+                break;
+            }
+            let end = range.offset + range.length;
+            if self.position < end {
+                let count = (end - self.position).min(out.len() as u64) as usize;
+                self.packed.read_exact(&mut out[..count])?;
+                self.position += count as u64;
+                return Ok(count);
+            }
+            self.file.ranges = &self.file.ranges[1..];
+        }
+        let next = self
+            .file
+            .ranges
+            .first()
+            .map_or(self.file.size, |range| range.offset);
+        let count = (next - self.position).min(out.len() as u64) as usize;
+        out[..count].fill(0);
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+/// Borrowed record shapes need a contiguous slice for the lifetime of a parse.
 pub(crate) fn decode<'a>(
     manifest: &Manifest,
     start: usize,
     raw: std::borrow::Cow<'a, [u8]>,
 ) -> Result<std::borrow::Cow<'a, [u8]>, RecordError> {
-    if !is_directory(manifest) {
-        return Ok(raw);
-    }
-    let Some(node) = manifest
-        .member_at(start)
-        .and_then(|member| member.node.as_ref())
-    else {
+    use std::io::Read;
+    let Some(sparse) = Sparse::at(manifest, start, raw.len() as u64)? else {
         return Ok(raw);
     };
-    let Some(ranges) = &node.sparse else {
-        return Ok(raw);
-    };
-    let size = usize::try_from(node.size).record("sparse file exceeds addressable size")?;
-    let mut bytes = vec![0; size];
-    let mut at = 0usize;
-    let mut previous = 0;
-    for range in ranges {
-        let end = range
-            .offset
-            .checked_add(range.length)
-            .filter(|end| *end <= node.size && range.offset >= previous)
-            .record("invalid sparse file range")?;
-        let count =
-            usize::try_from(range.length).record("sparse range exceeds addressable size")?;
-        let next = at
-            .checked_add(count)
-            .record("sparse range exceeds addressable size")?;
-        let data = raw.get(at..next).record("sparse file data is incomplete")?;
-        bytes[range.offset as usize..end as usize].copy_from_slice(data);
-        previous = end;
-        at = next;
-    }
-    if at != raw.len() {
-        return Err(RecordError::new("sparse file has unindexed data"));
-    }
+    let size = usize::try_from(sparse.size).record("sparse file exceeds addressable size")?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .record("cannot allocate sparse record")?;
+    sparse
+        .reader(raw.as_ref())
+        .read_to_end(&mut bytes)
+        .record("read sparse record")?;
     Ok(std::borrow::Cow::Owned(bytes))
 }

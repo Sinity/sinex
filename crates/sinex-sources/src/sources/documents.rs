@@ -18,7 +18,8 @@ use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
 use sinex_source_core::drivers::export_archive::Framing;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{
-    Framer, RecordContext, RecordError, RecordResult, Stateless, StatelessParser, binding,
+    Framer, RecordContext, RecordError, RecordResult, RecordShape, Stateless, StatelessParser,
+    binding,
 };
 use std::path::PathBuf;
 
@@ -52,9 +53,65 @@ impl Options {
     }
 }
 
+/// Document capture needs the logical digest and media type, never a
+/// contiguous copy of the complete file.
+pub struct DocumentRecord {
+    size: u64,
+    hash: blake3::Hash,
+    media_type: &'static str,
+}
+
+impl<'a> RecordShape<'a> for DocumentRecord {
+    const STREAMING: bool = true;
+
+    fn decode(mut raw: &'a [u8]) -> Result<Self, RecordError> {
+        Self::decode_reader(&mut raw)
+    }
+
+    fn decode_reader(reader: &mut dyn std::io::Read) -> Result<Self, RecordError> {
+        let mut hash = blake3::Hasher::new();
+        let mut size = 0;
+        let mut head = Vec::with_capacity(8);
+        let mut text = true;
+        let mut pending = 0;
+        let mut buffer = vec![0; 64 << 10];
+        loop {
+            let count = reader
+                .read(&mut buffer[pending..])
+                .record("read document")?;
+            if count == 0 {
+                break;
+            }
+            let end = pending + count;
+            let fresh = &buffer[pending..end];
+            hash.update(fresh);
+            size += count as u64;
+            head.extend_from_slice(&fresh[..count.min(8 - head.len())]);
+            if text {
+                text = !fresh.contains(&0);
+                pending = 0;
+                if text && let Err(error) = std::str::from_utf8(&buffer[..end]) {
+                    if error.error_len().is_some() {
+                        text = false;
+                    } else {
+                        // Carry an incomplete UTF-8 code point into the next read.
+                        pending = end - error.valid_up_to();
+                        buffer.copy_within(error.valid_up_to()..end, 0);
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            size,
+            hash: hash.finalize(),
+            media_type: media_type(&head, text && pending == 0),
+        })
+    }
+}
+
 pub struct DocumentParser;
 impl StatelessParser for DocumentParser {
-    type Record<'a> = &'a [u8];
+    type Record<'a> = DocumentRecord;
     type Payload = DocumentCaptured;
     const READS_BLANK_RECORDS: bool = true;
 
@@ -70,7 +127,7 @@ impl StatelessParser for DocumentParser {
 
     fn parse(
         &self,
-        record: &&[u8],
+        record: &DocumentRecord,
         context: &RecordContext<'_>,
     ) -> Result<Vec<DocumentCaptured>, RecordError> {
         let member = context
@@ -91,7 +148,7 @@ impl StatelessParser for DocumentParser {
         let removed_at = time("removed_at_ns")?;
         let located = member.details.bool("located").unwrap_or(false);
         let located_node = if located {
-            if removed_at.is_some() || !record.is_empty() || member.length != 0 {
+            if removed_at.is_some() || record.size != 0 || member.length != 0 {
                 return Err(RecordError::new(
                     "located file needs an empty listing member",
                 ));
@@ -108,7 +165,7 @@ impl StatelessParser for DocumentParser {
         let digest = if let Some(node) = located_node {
             Some(blake3::Hash::from(node.content_hash))
         } else {
-            removed_at.is_none().then(|| blake3::hash(record))
+            removed_at.is_none().then_some(record.hash)
         };
         let content = digest
             .as_ref()
@@ -136,7 +193,7 @@ impl StatelessParser for DocumentParser {
             path: member.path.clone(),
             size: located_node
                 .map(|node| node.size)
-                .or_else(|| removed_at.is_none().then_some(record.len() as u64)),
+                .or_else(|| removed_at.is_none().then_some(record.size)),
             modified_at: time("mtime_ns")?,
             media_type: if located {
                 Some(
@@ -147,7 +204,7 @@ impl StatelessParser for DocumentParser {
                         .into(),
                 )
             } else {
-                removed_at.is_none().then(|| media_type(record).into())
+                removed_at.is_none().then(|| record.media_type.into())
             },
             native_path_bytes: member.details.str("native_path_bytes").map(str::to_owned),
             content,
@@ -156,7 +213,7 @@ impl StatelessParser for DocumentParser {
         }])
     }
 }
-fn media_type(bytes: &[u8]) -> &'static str {
+fn media_type(bytes: &[u8], text: bool) -> &'static str {
     if bytes.starts_with(b"%PDF-") {
         "application/pdf"
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -165,7 +222,7 @@ fn media_type(bytes: &[u8]) -> &'static str {
         "image/jpeg"
     } else if bytes.starts_with(b"PK\x03\x04") {
         "application/zip"
-    } else if !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok() {
+    } else if text {
         "text/plain"
     } else {
         "application/octet-stream"

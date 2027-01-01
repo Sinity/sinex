@@ -58,7 +58,9 @@ mod paths;
 mod restore;
 pub(crate) use restore::saved_through;
 mod tar;
-pub(crate) use format::{decode as decode_record, is_directory, validate as validate_records};
+pub(crate) use format::{
+    Sparse, decode as decode_record, is_directory, validate as validate_records,
+};
 
 type Locate = fn(&[u8]) -> Option<&'static str>;
 

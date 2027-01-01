@@ -1100,3 +1100,58 @@ fn known(size: u64, changed_ns: i128, hash: [u8; 32]) -> FileFacts {
         changed_ns: Some(changed_ns),
     }
 }
+
+#[devkit::test]
+fn sparse_member_reader_checks_packed_lengths_and_extent_order_before_reading() {
+    use sinex_model::manifest::FileExtent;
+    use std::io::Read;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a.md"), b"abcd").unwrap();
+    let mut manifest = driver(root.path().into(), 1 << 20)
+        .poll(&Value::Null, &mut DirState::default())
+        .unwrap()
+        .material
+        .unwrap()
+        .manifest;
+    let start = manifest.members[0].stream_offset as usize;
+    let node = manifest.members[0].node.as_mut().unwrap();
+    node.size = 10;
+    node.sparse = Some(vec![
+        FileExtent {
+            offset: 1,
+            length: 2,
+        },
+        FileExtent {
+            offset: 6,
+            length: 2,
+        },
+    ]);
+    let mut logical = Vec::new();
+    Sparse::at(&manifest, start, 4)
+        .unwrap()
+        .unwrap()
+        .reader(b"abcd".as_slice())
+        .read_to_end(&mut logical)
+        .unwrap();
+    assert_eq!(logical, b"\0ab\0\0\0cd\0\0");
+    assert_eq!(
+        format::decode(&manifest, start, b"abcd".as_slice().into())
+            .unwrap()
+            .as_ref(),
+        logical
+    );
+    for packed in [3, 5] {
+        assert!(Sparse::at(&manifest, start, packed).is_err());
+    }
+    for offset in [2, 9, u64::MAX] {
+        manifest.members[0]
+            .node
+            .as_mut()
+            .unwrap()
+            .sparse
+            .as_mut()
+            .unwrap()[1]
+            .offset = offset;
+        assert!(Sparse::at(&manifest, start, 4).is_err());
+    }
+}
