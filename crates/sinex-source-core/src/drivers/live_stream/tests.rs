@@ -1324,6 +1324,14 @@ fn a_repeated_drain_seals_once_and_resumes_native_writes() {
     assert!(verify_drained(spool, &cursor).is_err());
     reader.committed(&cursor).unwrap();
     verify_drained(spool, &cursor).unwrap();
+    for field in ["through", "size", "part_index"] {
+        let mut malformed = cursor.clone();
+        malformed["inner"][field] = json!(1);
+        assert!(verify_drained(spool, &malformed).is_err());
+    }
+    let mut broken = cursor.clone();
+    broken["last_material"] = Value::Null;
+    assert!(verify_drained(spool, &broken).is_err());
     verify_drained(spool, &cursor).unwrap();
     drop(drain);
     assert_eq!(segments(spool).unwrap(), [2]);

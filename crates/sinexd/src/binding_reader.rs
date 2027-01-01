@@ -364,6 +364,36 @@ pub(crate) async fn read(
         };
         let init = async {
             if !b.remembered {
+                // Check an inherited head before recording today's settings:
+                // the previous binding is part of the proof.
+                if let Reading::Polled(reader) = &b.reading
+                    && let Some(input) = reader.line_input()
+                    && let Some((cursor, _)) = positions::load(conn, &b.binding.name).await?
+                    && !cursor.is_null()
+                {
+                    let state =
+                        serde_json::from_value::<drivers::live_stream::Cursor>(cursor.clone())
+                            .map_err(|_| Error::internal("invalid line spool position"))?;
+                    if let Some(material) = state.last_material
+                        && sinex_store::bindings::material_parser(conn, &b.binding.name, material)
+                            .await?
+                            .is_none()
+                    {
+                        let row = sinex_store::bindings::load(conn, &b.binding.name)
+                            .await?
+                            .ok_or_else(|| Error::internal("missing saved line spool binding"))?;
+                        crate::ingress::recorded::verify_spool_head(
+                            conn,
+                            &writer.producer_grants,
+                            &b.binding,
+                            &input,
+                            &cursor,
+                            material,
+                            &row,
+                        )
+                        .await?;
+                    }
+                }
                 stage::record(conn, &b.binding).await?;
                 restore(conn, blobs, b, access, &stop).await?;
                 b.remembered = true;

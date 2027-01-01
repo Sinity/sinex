@@ -218,12 +218,13 @@ pub(crate) fn plan(config: &Config, host: &str) -> Result<Vec<(&'static InputFor
 pub(crate) async fn backup_bindings(
     conn: &mut PgConnection,
     mut bindings: Vec<Binding>,
+    grants: &crate::ingress::fetch::ProducerGrants,
     host: &str,
     spool: &std::path::Path,
 ) -> Result<Vec<Binding>> {
     use sinex_source_core::drivers::spool_health::Spool;
 
-    fn spool_reader(binding: &Binding) -> Result<Option<Spool>> {
+    fn spool_reader(binding: &Binding) -> Result<Option<(Spool, Option<sinex_model::InputRef>)>> {
         let format =
             sources::format_of_source(&binding.source, &binding.parser).ok_or_else(|| {
                 Error::internal(format!(
@@ -236,16 +237,10 @@ pub(crate) async fn backup_bindings(
         if format.discovery.streams.is_empty() {
             return Ok(None);
         }
-        let reader = format
-            .reader
-            .ok_or_else(|| Error::internal(format!("{}: no spool reader", format.name)))?;
-        let reader = reader(sinex_model::Timestamp::now, binding)
-            .and_then(sinex_source_core::Reading::into_polled)
+        let (reader, layout) = format
+            .spool_reader(sinex_model::Timestamp::now, binding)
             .map_err(Error::internal)?;
-        reader
-            .spool()
-            .map(Some)
-            .ok_or_else(|| Error::internal(format!("{}: no spool reader", format.name)))
+        Ok(Some((layout, reader.line_input())))
     }
 
     let mut configured_spools = BTreeMap::new();
@@ -256,7 +251,7 @@ pub(crate) async fn backup_bindings(
     }
     bindings.retain(|binding| configured_spools.contains_key(&binding.name));
     for row in sinex_store::bindings::all(conn).await? {
-        let settings: Settings = serde_json::from_value(row.settings)
+        let settings: Settings = serde_json::from_value(row.settings.clone())
             .map_err(|e| Error::internal(format!("saved binding {}: {e}", row.binding)))?;
         if settings.host != host {
             continue;
@@ -293,19 +288,36 @@ pub(crate) async fn backup_bindings(
                 })
         });
         let parser = if let Some(material) = material {
-            sinex_store::bindings::material_parser(conn, &row.binding, material)
-                .await?
-                .ok_or_else(|| {
-                    Error::internal(format!(
+            if let Some(parser) =
+                sinex_store::bindings::material_parser(conn, &row.binding, material).await?
+            {
+                parser
+            } else {
+                let Some((binding, input)) = configured.and_then(|binding| {
+                    Some((binding, configured_spools[&binding.name].1.as_ref()?))
+                }) else {
+                    return Err(Error::internal(format!(
                         "saved binding {} has no recorded parser at material {material}",
                         row.binding
-                    ))
-                })?
+                    )));
+                };
+                crate::ingress::recorded::verify_spool_head(
+                    conn,
+                    grants,
+                    binding,
+                    input,
+                    cursor.as_ref().unwrap(),
+                    material,
+                    &row,
+                )
+                .await?;
+                binding.parser.clone()
+            }
         } else if let Some(configured) = configured {
             // An unchanged first poll still commits a position, even though
             // no material exists yet. Only the driver's empty forms qualify;
             // a malformed saved cursor cannot borrow the current parser.
-            let layout = configured_spools[&configured.name];
+            let layout = configured_spools[&configured.name].0;
             let empty = cursor
                 .as_ref()
                 .is_none_or(|cursor| layout.empty_cursor(cursor));
@@ -328,6 +340,7 @@ pub(crate) async fn backup_bindings(
                 row.binding
             )));
         }
+        configured_spools.remove(&row.binding);
         let saved = Binding {
             name: row.binding,
             source: row.source,
@@ -342,6 +355,18 @@ pub(crate) async fn backup_bindings(
         };
         if spool_reader(&saved)?.is_some() {
             bindings.push(saved);
+        }
+    }
+    // A configured spool can be unrecorded before its first poll. A
+    // transferred position without its corresponding binding is different.
+    for (name, (layout, input)) in configured_spools {
+        if input.is_some()
+            && let Some((cursor, _)) = sinex_store::positions::load(conn, &name).await?
+            && !layout.empty_cursor(&cursor)
+        {
+            return Err(Error::internal(format!(
+                "{name}: missing saved line spool binding"
+            )));
         }
     }
     bindings.sort_by(|a, b| a.name.cmp(&b.name));
@@ -935,6 +960,7 @@ pub(crate) async fn run(
 }
 
 mod local;
+
 mod remote;
 use remote::RemoteReads;
 

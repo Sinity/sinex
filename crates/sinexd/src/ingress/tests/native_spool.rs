@@ -52,8 +52,24 @@ async fn roundtrip(
     lines: [&[u8]; 2],
 ) -> Vec<(i64, Value)> {
     let dir = tempfile::tempdir().unwrap();
-    let spool = dir.path().join("spool");
-    let (format, binding) = live::binding(name, &spool, "test-host", Value::Null).unwrap();
+    use sinex_sources::discovery::{self, CapturedBy, DiscoveryContext};
+    let spool = dir.path().join("spool").join(name);
+    std::fs::create_dir_all(&spool).unwrap();
+    let context = DiscoveryContext {
+        host: "test-host".into(),
+        spool: dir.path().join("spool"),
+        ..Default::default()
+    };
+    let (format, binding) = if producer == "session" {
+        discovery::spools(&context, CapturedBy::Session)
+            .unwrap()
+            .into_iter()
+            .find(|(_, b)| b.source == "desktop.hyprland")
+            .unwrap()
+    } else {
+        live::binding(name, &spool, "test-host", Value::Null).unwrap()
+    };
+    assert_eq!(binding.input, spool);
     let spec = (format.specs)()[0];
     let grants = serde_json::from_value(json!({
         (producer): {"kind_prefixes": [], "classes": [], "write": {
@@ -106,16 +122,16 @@ async fn roundtrip(
         .await
         .unwrap();
     }
+    let mut lines = lines.to_vec();
+    if producer == "session" {
+        handoff(&h, &connection, dir.path(), format, &binding, kind).await;
+        lines.extend(LATER);
+    }
+    let count = lines.len();
     dir.close().unwrap();
 
-    async fn readings(h: &Harness, kind: &str) -> Vec<(Uuid, Uuid, i64, i64, Value)> {
-        sqlx::query_as("SELECT e.id,e.material_id,e.record_offset,extract(epoch FROM e.ts_orig)::bigint,e.payload
-            FROM (SELECT event_id FROM core.live_locations UNION SELECT event_id FROM core.live_equivalence) l JOIN core.events e ON e.id=l.event_id
-            WHERE e.event_type=$1 AND e.class='guarded' ORDER BY e.ts_orig")
-            .bind(kind).fetch_all(&h.reads).await.unwrap()
-    }
     let before = readings(&h, kind).await;
-    assert_eq!(before.len(), 2);
+    assert_eq!(before.len(), count);
     if kind == "journal.entry" {
         // A native sequence and an opaque cursor coexist after publication
         // and replay. Only the native one has an ordered physical key.
@@ -153,7 +169,7 @@ async fn roundtrip(
     .unwrap();
     assert_eq!(
         (report.materials, report.admitted, report.failures),
-        (2, 2, 0),
+        (count, count, 0),
         "{report}"
     );
     let after = readings(&h, kind).await;
@@ -469,4 +485,395 @@ async fn held_spool_counts_expire_without_claiming_unseen_work(db: devkit::pg::T
         json!([{"producer":"session","source":spec.name,"state":"reported",
         "unpublished":{"bytes":0,"frames":0}}])
     );
+}
+
+async fn readings(h: &Harness, kind: &str) -> Vec<(Uuid, Uuid, i64, i64, Value)> {
+    sqlx::query_as("SELECT e.id,e.material_id,e.record_offset,extract(epoch FROM e.ts_orig)::bigint,e.payload
+            FROM (SELECT event_id FROM core.live_locations UNION SELECT event_id FROM core.live_equivalence) l JOIN core.events e ON e.id=l.event_id
+            WHERE e.event_type=$1 AND e.class='guarded' ORDER BY e.ts_orig")
+            .bind(kind).fetch_all(&h.reads).await.unwrap()
+}
+
+const LATER: [&[u8]; 3] = [
+    b"workspacev2>>3,third\n",
+    b"workspacev2>>4,fourth\n",
+    b"workspacev2>>5,fifth\n",
+];
+
+/// Move the sealed position in this disposable database only. The first
+/// daemon read must accept it only with the recorded owner and grant.
+async fn handoff(
+    h: &Harness,
+    connection: &live::Connection,
+    root: &std::path::Path,
+    format: &'static sinex_source_core::InputFormat,
+    binding: &sinex_source_core::Binding,
+    kind: &str,
+) {
+    use crate::binding_reader::{self, BindingReader};
+    use sinex_source_core::drivers::{
+        live_stream,
+        producer::{Position, Producer},
+    };
+    let spool = &binding.input;
+    let positions = root.join("positions");
+    let checkpoint = Position::load(&positions, &binding.name).unwrap();
+    live_stream::verify_drained(spool, &checkpoint.cursor).unwrap();
+    assert!(checkpoint.capture_failures.is_empty());
+    assert_eq!(
+        Producer::unacknowledged_frames(&binding.name, &positions).unwrap(),
+        0
+    );
+    let initial = readings(h, kind).await;
+    assert_eq!(initial.len(), 2);
+    assert_eq!(checkpoint.cursor["last_material"], json!(initial[1].1));
+    assert_eq!(checkpoint.cursor["part_base"], 2);
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    assert!(
+        sinex_store::positions::load(&mut conn, &binding.name)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let inserted = sqlx::query("INSERT INTO raw.positions(binding,cursor,carry,committed_seq)
+        SELECT $1,$2,$3,value FROM core.counters WHERE name='commit_seq' AND EXISTS (SELECT 1 FROM core.events WHERE id=$4 AND material_id=$5)")
+        .bind(&binding.name).bind(&checkpoint.cursor).bind(&checkpoint.carry)
+        .bind(initial[1].0).bind(initial[1].1).execute(&mut conn).await.unwrap();
+    assert_eq!(inserted.rows_affected(), 1);
+    let grants = &h.writer.producer_grants;
+    assert!(
+        crate::binding_runner::backup_bindings(
+            &mut conn,
+            vec![binding.clone()],
+            grants,
+            "test-host",
+            &root.join("spool")
+        )
+        .await
+        .is_err()
+    );
+    crate::stage::record(&mut conn, binding).await.unwrap();
+    let input = format
+        .spool_reader(sinex_model::Timestamp::now, binding)
+        .unwrap()
+        .0
+        .line_input()
+        .unwrap();
+    let row = sinex_store::bindings::load(&mut conn, &binding.name)
+        .await
+        .unwrap()
+        .unwrap();
+    let material = MaterialId(initial[1].1);
+    let frame = sinex_source_core::drivers::producer::material_frame(&binding.name, material);
+    let spec = (format.specs)()[0];
+    assert!(
+        sinex_store::bindings::producer_head(
+            &mut conn,
+            material,
+            &frame,
+            &input,
+            (spec.parser, spec.parser_version + 1),
+            &binding.name,
+            1
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    {
+        let mut legacy = conn.begin().await.unwrap();
+        let cleared=sqlx::query("UPDATE core.ingress_frames SET source_fingerprint=NULL WHERE producer='session' AND frame=$1 AND source_fingerprint IS NOT NULL")
+            .bind(&frame).execute(&mut *legacy).await.unwrap();
+        assert_eq!(cleared.rows_affected(), 1);
+        assert!(
+            crate::binding_runner::backup_bindings(
+                &mut legacy,
+                vec![binding.clone()],
+                grants,
+                "test-host",
+                &root.join("spool")
+            )
+            .await
+            .is_err()
+        );
+        legacy.rollback().await.unwrap();
+    }
+    for bad in [
+        "stale",
+        "wrong binding",
+        "wrong part",
+        "nonempty",
+        "host",
+        "kind",
+        "source",
+        "missing",
+    ] {
+        let mut candidate = binding.clone();
+        let mut cursor = checkpoint.cursor.clone();
+        let mut changed = grants.as_ref().clone();
+        let grant = changed.get_mut("session").unwrap().write.as_mut().unwrap();
+        match bad {
+            "stale" => {
+                cursor["last_material"] = json!(initial[0].1);
+                cursor["part_base"] = json!(1);
+            }
+            "wrong binding" => candidate.name.push_str("-other"),
+            "wrong part" => cursor["part_base"] = json!(3),
+            "nonempty" => cursor["inner"]["size"] = json!(7),
+            "host" => grant.host = Some("other-host".into()),
+            "kind" => grant.kind_prefixes.clear(),
+            "source" => grant.source_prefixes.clear(),
+            "missing" => changed.clear(),
+            _ => unreachable!(),
+        }
+        let id = serde_json::from_value(cursor["last_material"].clone()).unwrap();
+        let saved = crate::stage::stored_binding(&candidate).unwrap();
+        assert!(
+            crate::ingress::recorded::verify_spool_head(
+                &mut conn, &changed, &candidate, &input, &cursor, id, &saved
+            )
+            .await
+            .is_err(),
+            "{bad}"
+        );
+    }
+    // Keep an older prefix-only receipt throughout the rest of the test.
+    // Its ordinary NATS acknowledgment and retained-material replay still
+    // work. Only using it as an ownership transfer is disallowed.
+    let first = sinex_source_core::drivers::producer::material_frame(
+        &binding.name,
+        MaterialId(initial[0].1),
+    );
+    let ack = h.recorded("session", &[&first]).await;
+    assert_eq!(ack.len(), 1);
+    let old=sqlx::query("UPDATE core.ingress_frames SET source_fingerprint=NULL WHERE producer='session' AND frame=$1")
+        .bind(&first).execute(&mut conn).await.unwrap();
+    assert_eq!(old.rows_affected(), 1);
+    assert_eq!(h.recorded("session", &[&first]).await, ack);
+    // A restart without its grant must neither borrow the producer's parser
+    // nor replace the prior binding with a new one.
+    let mut revoked = h.writer.clone();
+    revoked.producer_grants = Default::default();
+    assert!(
+        crate::binding_runner::backup_bindings(
+            &mut conn,
+            vec![binding.clone()],
+            &revoked.producer_grants,
+            "test-host",
+            &root.join("spool")
+        )
+        .await
+        .is_err()
+    );
+    let reader = BindingReader::new(format, binding.clone()).unwrap();
+    assert!(
+        binding_reader::once(&mut conn, &h.blobs, &revoked, vec![reader])
+            .await
+            .is_err()
+    );
+    let mut changed = binding.clone();
+    changed.settings.options = json!({"different":true});
+    let reader = BindingReader::new(format, changed).unwrap();
+    assert!(
+        binding_reader::once(&mut conn, &h.blobs, &h.writer, vec![reader])
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        sinex_store::bindings::load(&mut conn, &binding.name)
+            .await
+            .unwrap()
+            .unwrap(),
+        row
+    );
+    assert_eq!(
+        sinex_store::positions::load(&mut conn, &binding.name)
+            .await
+            .unwrap()
+            .unwrap(),
+        (checkpoint.cursor.clone(), checkpoint.carry.clone())
+    );
+    drop(conn);
+    let mut capture =
+        SpoolWriter::open(sinex_model::Timestamp::now, spool, Rotation::default()).unwrap();
+    let later = LATER;
+    for i in 0..3 {
+        if i < 2 {
+            capture
+                .append(
+                    sinex_model::Timestamp::from_unix_secs(RECEIVED + 2 + i as i64).unwrap(),
+                    later[i],
+                )
+                .unwrap();
+            capture.sync().unwrap();
+        }
+        if i == 0 {
+            {
+                let publication = h.writer.source_publication();
+                let _guard = publication.pause().await;
+                let inventory = crate::binding_runner::backup_bindings(
+                    &mut PgConnection::connect(&h.url).await.unwrap(),
+                    vec![binding.clone()],
+                    &h.writer.producer_grants,
+                    "test-host",
+                    &root.join("spool"),
+                )
+                .await
+                .unwrap();
+                assert_eq!(inventory.len(), 1);
+                assert_eq!(inventory[0].name, binding.name);
+                let captured = live::capture_backup(&inventory, &Default::default()).unwrap();
+                let seg = capture.segment();
+                assert_eq!(seg, checkpoint.cursor["segment"].as_u64().unwrap() + 1);
+                let file = format!("{seg:012}.stream");
+                let pending = std::fs::read(spool.join(&file)).unwrap();
+                assert!(!pending.is_empty());
+                assert_eq!(
+                    std::fs::read(captured.directory.path().join("spool/0").join(file)).unwrap(),
+                    pending
+                );
+                assert!(!captured.directory.path().join("positions").exists());
+                assert_eq!(
+                    sinex_store::positions::load(
+                        &mut PgConnection::connect(&h.url).await.unwrap(),
+                        &binding.name
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .0,
+                    checkpoint.cursor
+                );
+            }
+            let mut raw = (format.reader.unwrap())(sinex_model::Timestamp::now, binding)
+                .unwrap()
+                .into_polled()
+                .unwrap();
+            let orphan = raw
+                .poll(sinex_model::Timestamp::now, &Value::Null)
+                .unwrap()
+                .material
+                .unwrap();
+            assert_eq!(orphan.part_index, 0);
+            assert!(orphan.previous_part.is_none());
+        }
+        let mut conn = PgConnection::connect(&h.url).await.unwrap();
+        let reader = BindingReader::new(format, binding.clone()).unwrap();
+        binding_reader::once(&mut conn, &h.blobs, &h.writer, vec![reader])
+            .await
+            .unwrap();
+        let (cursor, _) = sinex_store::positions::load(&mut conn, &binding.name)
+            .await
+            .unwrap()
+            .unwrap();
+        let segment = cursor["segment"].as_u64().unwrap();
+        assert_eq!(
+            cursor["inner"]["offset"],
+            std::fs::metadata(spool.join(format!("{segment:012}.stream")))
+                .unwrap()
+                .len()
+        );
+        let admitted = readings(h, kind).await;
+        assert_eq!(admitted.len(), (3 + i).min(4));
+        assert_eq!(cursor["last_material"], json!(admitted.last().unwrap().1));
+        for (index, row) in admitted.iter().enumerate() {
+            let part: (i32, Option<Uuid>) =
+                sqlx::query_as("SELECT part_index,previous_part_id FROM raw.materials WHERE id=$1")
+                    .bind(row.1)
+                    .fetch_one(&mut conn)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                part,
+                (index as i32, index.checked_sub(1).map(|p| admitted[p].1))
+            );
+        }
+        let exact: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events WHERE event_type=$1")
+            .bind(kind)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(exact, admitted.len() as i64);
+    }
+    // Once the daemon has admitted a later part, even a previously
+    // verified producer checkpoint cannot be installed a second time.
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    assert!(
+        crate::ingress::recorded::verify_spool_head(
+            &mut conn,
+            grants,
+            binding,
+            &input,
+            &checkpoint.cursor,
+            material,
+            &row
+        )
+        .await
+        .is_err()
+    );
+    drop(capture);
+    // Reverse the cut under the same exclusive lock the admin drain uses.
+    let seal = live_stream::close_for_drain(spool).unwrap();
+    let reader = BindingReader::new(format, binding.clone()).unwrap();
+    binding_reader::once(&mut conn, &h.blobs, &h.writer, vec![reader])
+        .await
+        .unwrap();
+    let (cursor, carry) = sinex_store::positions::load(&mut conn, &binding.name)
+        .await
+        .unwrap()
+        .unwrap();
+    live_stream::verify_drained(spool, &cursor).unwrap();
+    assert!(live_stream::verify_drained(spool, &checkpoint.cursor).is_err());
+    let fourth = readings(h, kind).await[3].1;
+    assert_eq!(cursor["last_material"], json!(fourth));
+    assert_eq!(cursor["part_base"], 4);
+    Position {
+        cursor,
+        carry,
+        ..checkpoint
+    }
+    .save(&positions, &binding.name)
+    .unwrap();
+    drop(seal);
+    let fifth = LATER[2];
+    let mut capture =
+        SpoolWriter::open(sinex_model::Timestamp::now, spool, Rotation::default()).unwrap();
+    capture
+        .append(
+            sinex_model::Timestamp::from_unix_secs(RECEIVED + 4).unwrap(),
+            fifth,
+        )
+        .unwrap();
+    capture.sync().unwrap();
+    drop(capture);
+    for _ in 0..2 {
+        let store = Store::open(&root.join("store")).unwrap();
+        live::drain(
+            connection,
+            &store,
+            &positions,
+            &Default::default(),
+            vec![(format, binding.clone())],
+        )
+        .await
+        .unwrap();
+    }
+    let final_position = Position::load(&positions, &binding.name).unwrap();
+    live_stream::verify_drained(spool, &final_position.cursor).unwrap();
+    let admitted = readings(h, kind).await;
+    assert_eq!(admitted.len(), 5);
+    assert_eq!(final_position.cursor["last_material"], json!(admitted[4].1));
+    let part: (i32, Option<Uuid>) =
+        sqlx::query_as("SELECT part_index,previous_part_id FROM raw.materials WHERE id=$1")
+            .bind(admitted[4].1)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(part, (4, Some(fourth)));
+    let exact: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events WHERE event_type=$1")
+        .bind(kind)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(exact, 5);
 }

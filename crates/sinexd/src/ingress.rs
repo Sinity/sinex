@@ -27,7 +27,14 @@ use crate::{Error, Result};
 mod bytes;
 mod confirmed_consumer;
 pub(crate) mod fetch;
-mod recorded;
+
+pub(crate) fn input_binding(producer: &str, source: &str, host: Option<&str>) -> String {
+    let attestation = host
+        .map(|host| blake3::hash(host.as_bytes()).to_hex().to_string())
+        .unwrap_or_else(|| "unattested".into());
+    format!("ingress:{producer}:{source}:{attestation}")
+}
+pub(crate) mod recorded;
 pub(crate) mod replay;
 mod signals;
 mod snapshot;
@@ -803,15 +810,13 @@ impl Ingest {
                     .and_then(|grant| grant.write.as_ref())
                     .and_then(|write| write.host.clone()),
                 data_keys: Vec::new(),
-                binding: format!(
-                    "ingress:{producer}:{}:{}",
-                    m.source.name,
+                binding: input_binding(
+                    producer,
+                    &m.source.name,
                     self.grants
                         .get(producer)
                         .and_then(|grant| grant.write.as_ref())
-                        .and_then(|write| write.host.as_deref())
-                        .map(|host| blake3::hash(host.as_bytes()).to_hex().to_string())
-                        .unwrap_or_else(|| "unattested".into())
+                        .and_then(|write| write.host.as_deref()),
                 ),
                 input: m.input.clone(),
                 observation: ObservationFacts {

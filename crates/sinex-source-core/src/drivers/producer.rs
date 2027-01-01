@@ -21,6 +21,12 @@
 //! frame too large for one message is encoded in the same local frame bytes
 //! format, and an [`Ingress::LargeFrame`] names the identity of its decoded JSON.
 use sinex_transport::frame_bytes;
+
+/// The original publication names both the binding and the immutable material.
+pub fn material_frame(binding: &str, material: sinex_model::MaterialId) -> String {
+    format!("{binding}/material/{material}")
+}
+
 mod staging;
 use staging::Snapshots;
 
@@ -926,7 +932,7 @@ impl Producer {
                 });
                 sources.push(CapturedRange::for_material(&input.input, &frame));
                 frames.push(Ingress::Material {
-                    frame: format!("{binding}/material/{}", m.id),
+                    frame: material_frame(binding, m.id),
                     material: frame,
                 });
             }

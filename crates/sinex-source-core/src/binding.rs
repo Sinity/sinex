@@ -282,9 +282,16 @@ pub trait Reader: Send {
         None
     }
 
+    /// The native endpoint behind a line spool. Its identity is independent
+    /// of the directory where the capture program queues bytes.
+    fn line_input(&self) -> Option<sinex_model::InputRef> {
+        None
+    }
+
     /// How this reader consumes a spool owned by the capture process.
     fn spool(&self) -> Option<crate::drivers::spool_health::Spool> {
-        None
+        self.line_input()
+            .map(|_| crate::drivers::spool_health::Spool::Lines)
     }
 
     /// The newest material of the stored history this reader rebuilds its
@@ -429,6 +436,19 @@ pub struct InputFormat {
 }
 
 impl InputFormat {
+    /// Resolve the spool layout through the bound reader, including capture
+    /// sources without a launcher in the calling process.
+    pub fn spool_reader(
+        &self,
+        clock: crate::Clock,
+        binding: &Binding,
+    ) -> Result<(Box<dyn Reader>, crate::drivers::spool_health::Spool), String> {
+        let missing = || format!("{}: no spool reader", self.name);
+        let reader = self.reader.ok_or_else(missing)?(clock, binding)?.into_polled()?;
+        let layout = reader.spool().ok_or_else(missing)?;
+        Ok((reader, layout))
+    }
+
     /// Explicit plans cannot silently omit part of the selected tree.
     pub fn plan(&self, path: &Path, settings: &Settings) -> Result<Vec<Binding>, String> {
         let plan = self

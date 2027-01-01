@@ -212,6 +212,7 @@ pub(super) async fn frame(
     frame: &sinex_model::IngressFrame,
     records: &[RecordOutcome],
     outcome: &Outcome,
+    provenance: &Provenance,
     number: i64,
 ) -> Result<()> {
     let admitted: Vec<Uuid> = outcome.admitted_ids.iter().map(|id| id.0).collect();
@@ -235,7 +236,11 @@ pub(super) async fn frame(
         number,
         frame.built_in_source.as_ref().map(|source|source.name.as_str()),
         frame.built_in_source.as_ref().map(|source|i64::from(source.version)),
-        frame.source_fingerprint,
+        // Native materials can be authorized by prefix. Keep the same
+        // installed declaration admission verified even without an explicit
+        // declaration in that producer's configuration.
+        if frame.material.is_some() { provenance.source_fingerprint.as_deref() }
+            else { frame.source_fingerprint.as_deref() },
         frame.host,
     )
     .execute(&mut *conn)

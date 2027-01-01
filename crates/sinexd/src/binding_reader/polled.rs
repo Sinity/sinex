@@ -93,6 +93,10 @@ impl Reader for PolledReader {
         self.state().ok()?.append_file_facts()
     }
 
+    fn line_input(&self) -> Option<sinex_model::InputRef> {
+        self.state().ok()?.line_input()
+    }
+
     fn spool(&self) -> Option<drivers::spool_health::Spool> {
         self.state().ok()?.spool()
     }

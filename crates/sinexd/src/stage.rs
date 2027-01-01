@@ -1110,19 +1110,20 @@ pub(crate) fn decided(a: &mut Accounting, out: &sinex_store::Outcome) {
 
 /// Store `b`'s source, input and settings under its name.
 pub(crate) async fn record(read_conn: &mut PgConnection, b: &Binding) -> Result<()> {
-    bindings::save(
-        read_conn,
-        &bindings::Stored {
-            binding: b.name.clone(),
-            source: b.source.clone(),
-            input: b.input.display().to_string(),
-            key_input: Some(b.key_input.display().to_string()),
-            part: b.part.clone(),
-            settings: serde_json::to_value(&b.settings)?,
-        },
-    )
-    .await
-    .map_err(Error::from)
+    bindings::save(read_conn, &stored_binding(b)?)
+        .await
+        .map_err(Error::from)
+}
+
+pub(crate) fn stored_binding(b: &Binding) -> Result<bindings::Stored> {
+    Ok(bindings::Stored {
+        binding: b.name.clone(),
+        source: b.source.clone(),
+        input: b.input.display().to_string(),
+        key_input: Some(b.key_input.display().to_string()),
+        part: b.part.clone(),
+        settings: serde_json::to_value(&b.settings)?,
+    })
 }
 
 /// Normal reading shares turns; an explicit staging operation drains its input.

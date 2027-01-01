@@ -22,15 +22,7 @@ impl SpoolReader {
         binding: &Binding,
         positions: &Path,
     ) -> Result<Self, String> {
-        let reader = (format
-            .reader
-            .ok_or_else(|| format!("{}: no spool reader", format.name))?)(
-            clock, binding
-        )?
-        .into_polled()?;
-        let kind = reader
-            .spool()
-            .ok_or_else(|| format!("{}: no spool reader", binding.name))?;
+        let (reader, kind) = format.spool_reader(clock, binding)?;
         let health = health::initialize(positions, binding, kind)?;
         Ok(Self {
             clock,

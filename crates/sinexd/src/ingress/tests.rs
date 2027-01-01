@@ -299,7 +299,8 @@ impl Harness {
             .unwrap();
         let store_dir = std::env::temp_dir().join(format!("sinex-ingress-{}", Uuid::now_v7()));
         let blobs = Blobs::open(&store_dir).unwrap();
-        let (handle, queues) = writer::channels();
+        let (mut handle, queues) = writer::channels();
+        handle.producer_grants = grants.clone();
         tokio::spawn(writer::run(
             url.clone(),
             writer::claim(connection).await.unwrap(),

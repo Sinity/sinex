@@ -367,6 +367,7 @@ pub(crate) fn stale_reason(
 /// Where producers hand batches to the writer.
 #[derive(Clone)]
 pub(crate) struct WriterHandle {
+    pub producer_grants: Arc<crate::ingress::fetch::ProducerGrants>,
     pub class_recipient: Option<Arc<sinex_sealing::Recipient>>,
     source_publication: sinex_transport::backup::Publication,
     derivations: Arc<tokio::sync::Mutex<()>>,
@@ -687,6 +688,7 @@ pub(crate) fn channels() -> (WriterHandle, Queues) {
     (
         WriterHandle {
             held_keys: held_keys.clone(),
+            producer_grants: Default::default(),
             class_recipient: None,
             source_publication: Default::default(),
             derivations: Arc::new(tokio::sync::Mutex::new(())),

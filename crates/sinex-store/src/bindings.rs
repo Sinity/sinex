@@ -39,6 +39,48 @@ pub async fn material_parser(
     .flatten())
 }
 
+/// Identity of a producer's last material for one native endpoint. Check
+/// the exact frame, then exclude a competing or later part through the
+/// input/part index, including parts that were subsequently withdrawn.
+pub async fn producer_head(
+    conn: &mut PgConnection,
+    material: sinex_model::MaterialId,
+    frame: &str,
+    input: &sinex_model::InputRef,
+    parser: (&str, u32),
+    binding: &str,
+    part: u32,
+) -> Result<Option<(String, String, u64)>> {
+    let (parser, version) = parser;
+    let (Ok(part), Ok(version)) = (i32::try_from(part), i32::try_from(version)) else {
+        return Ok(None);
+    };
+    let row = sqlx::query!(
+        r#"SELECT f.producer,i.binding,m.manifest->'spool_segment' AS segment
+           FROM raw.materials m JOIN raw.inputs i ON i.id=m.input_id
+           JOIN core.ingress_frames f ON f.material_id=m.id
+           WHERE m.id=$1 AND f.frame=$2 AND i.kind=$3 AND i.locator=$4 AND i.host=$5
+             AND m.parser=$6 AND m.parser_version=$7 AND m.part_index=$8
+             AND NOT EXISTS (SELECT FROM raw.materials other WHERE other.input_id=m.input_id
+                 AND other.part_index>=m.part_index AND other.id<>m.id)
+             AND NOT EXISTS (SELECT FROM raw.inputs target JOIN raw.materials later ON later.input_id=target.id
+                 WHERE target.binding=$9 AND target.locator=i.locator AND target.host=i.host
+                 AND later.part_index>=m.part_index)"#,
+        material.0,
+        frame,
+        input.kind,
+        input.locator,
+        input.host,
+        parser,
+        version,
+        part,
+        binding
+    )
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.and_then(|row| Some((row.producer, row.binding, row.segment?.as_u64()?))))
+}
+
 /// Stored live observations of one kind version, for the reader's own state.
 /// Client output grants do not mask the state needed to resume a binding.
 pub async fn observations(conn: &mut PgConnection, kind: &KindRef) -> Result<Vec<Value>> {

@@ -89,11 +89,10 @@ impl Args {
         if format.discovery.streams.is_empty() {
             return Err(not_lines());
         }
-        let read = format.reader.ok_or_else(not_lines)?;
-        let driver = read(sinex_model::Timestamp::now, &binding)
-            .and_then(Reading::into_polled)
+        let (driver, layout) = format
+            .spool_reader(sinex_model::Timestamp::now, &binding)
             .map_err(Error::bad_value)?;
-        if driver.spool() != Some(Spool::Lines) {
+        if layout != Spool::Lines {
             return Err(not_lines());
         }
         let dir = binding.input.clone();

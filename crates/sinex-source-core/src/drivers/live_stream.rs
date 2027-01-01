@@ -466,8 +466,11 @@ pub fn verify_drained(dir: &Path, cursor: &Value) -> std::io::Result<()> {
     let metadata = stream_path(dir, last).symlink_metadata()?;
     if !metadata.is_file()
         || metadata.len() != 0
-        || cursor.u64("segment") != Some(last)
-        || cursor["inner"].u64("offset") != Some(0)
+        || !serde_json::from_value::<Cursor>(cursor.clone()).is_ok_and(|state| {
+            state.segment == last
+                && state.at_empty_segment()
+                && state.last_material.is_some() == (state.part_base > 0)
+        })
     {
         return Err(std::io::Error::other(
             "spool has not drained to the empty native segment",
@@ -963,6 +966,26 @@ pub struct Cursor {
     pub last_material: Option<MaterialId>,
 }
 
+impl Cursor {
+    /// A closed segment has been fully consumed and the next empty segment
+    /// actually observed. A missing inner cursor is not a seal.
+    pub fn at_empty_segment(&self) -> bool {
+        serde_json::from_value::<super::append_file::Cursor>(self.inner.clone()).is_ok_and(
+            |inner| {
+                inner.material.is_none()
+                    && inner.offset == 0
+                    && inner.size == 0
+                    && inner.part_index == 0
+                    && inner.through == 0
+                    && inner.open_record.is_none()
+                    && inner.left.is_none()
+                    && inner.unrecorded_rewrite.is_none()
+                    && !inner.history_waits
+            },
+        )
+    }
+}
+
 // Pace only the open segment. Rotation and a restarted reader get a turn
 // immediately. No checkpoint or deadline moves while the tail grows.
 pub(super) fn small_tail(path: &Path, cursor: &Value) -> bool {
@@ -988,8 +1011,8 @@ impl Reader for LiveStream {
         Ok(())
     }
 
-    fn spool(&self) -> Option<super::spool_health::Spool> {
-        Some(super::spool_health::Spool::Lines)
+    fn line_input(&self) -> Option<InputRef> {
+        Some(self.input.clone())
     }
 
     fn poll_live(

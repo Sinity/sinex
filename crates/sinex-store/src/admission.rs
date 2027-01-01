@@ -481,6 +481,7 @@ pub(crate) async fn admit(
             frame,
             &batch.records,
             &outcome,
+            &provenance,
             frame_number.expect("named frame reserved its frame number"),
         )
         .await?;

@@ -26,14 +26,7 @@ impl Spool {
                 .is_ok_and(|cursor| {
                     cursor.last_material.is_none()
                         && cursor.part_base == 0
-                        && (cursor.inner.is_null()
-                            || serde_json::from_value::<super::append_file::Cursor>(cursor.inner)
-                                .is_ok_and(|inner| {
-                                    inner.material.is_none()
-                                        && inner.offset == 0
-                                        && inner.size == 0
-                                        && inner.part_index == 0
-                                }))
+                        && (cursor.inner.is_null() || cursor.at_empty_segment())
                 }),
             Self::Segments => serde_json::from_value::<super::media::Cursor>(cursor.clone())
                 .is_ok_and(|cursor| {

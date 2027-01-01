@@ -279,6 +279,7 @@ impl Api {
                 let local_bindings = crate::binding_runner::backup_bindings(
                     snapshot.connection(),
                     configured,
+                    &writer.producer_grants,
                     &self.host,
                     &spool,
                 )

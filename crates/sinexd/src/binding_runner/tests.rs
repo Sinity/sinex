@@ -4,6 +4,15 @@ use std::io::Write as _;
 
 mod remote;
 
+async fn local_backup_bindings(
+    conn: &mut PgConnection,
+    bindings: Vec<Binding>,
+    host: &str,
+    root: &std::path::Path,
+) -> Result<Vec<Binding>> {
+    backup_bindings(conn, bindings, &Default::default(), host, root).await
+}
+
 fn config(json: Value) -> Config {
     serde_json::from_value(json).unwrap()
 }
@@ -110,7 +119,7 @@ async fn backup_keeps_configured_spools_after_empty_poll(db: devkit::pg::TestDat
         .await
         .unwrap();
         assert!(
-            backup_bindings(
+            local_backup_bindings(
                 &mut conn,
                 vec![binding.clone()],
                 "synthetic-host",
@@ -123,7 +132,7 @@ async fn backup_keeps_configured_spools_after_empty_poll(db: devkit::pg::TestDat
         sqlx::query("INSERT INTO raw.positions(binding,cursor,carry,committed_seq) VALUES($1,'null','{}',0)")
             .bind(&binding.name).execute(&mut conn).await.unwrap();
         assert!(
-            backup_bindings(
+            local_backup_bindings(
                 &mut conn,
                 vec![binding.clone()],
                 "synthetic-host",
@@ -140,7 +149,7 @@ async fn backup_keeps_configured_spools_after_empty_poll(db: devkit::pg::TestDat
                 .execute(&mut conn)
                 .await
                 .unwrap();
-            let result = backup_bindings(
+            let result = local_backup_bindings(
                 &mut conn,
                 vec![binding.clone()],
                 "synthetic-host",
@@ -203,7 +212,7 @@ async fn backup_keeps_spool_apart_from_same_named_lake_file(db: devkit::pg::Test
     );
     std::fs::create_dir(&telemetry.input).unwrap();
     assert_eq!(
-        backup_bindings(
+        local_backup_bindings(
             &mut conn,
             vec![telemetry.clone()],
             "synthetic-host",
@@ -220,7 +229,7 @@ async fn backup_keeps_spool_apart_from_same_named_lake_file(db: devkit::pg::Test
         .execute(&mut conn)
         .await
         .unwrap();
-    let selected = backup_bindings(
+    let selected = local_backup_bindings(
         &mut conn,
         vec![spool_binding.clone(), telemetry.clone(), old.clone()],
         "synthetic-host",
@@ -235,7 +244,7 @@ async fn backup_keeps_spool_apart_from_same_named_lake_file(db: devkit::pg::Test
     );
     // A stored spool still has to be copied even when its binding is no longer configured.
     assert_eq!(
-        backup_bindings(&mut conn, vec![], "synthetic-host", root.path())
+        local_backup_bindings(&mut conn, vec![], "synthetic-host", root.path())
             .await
             .unwrap(),
         vec![spool_binding, telemetry]
@@ -259,9 +268,9 @@ async fn backup_passes_over_a_removed_source_outside_the_spool_root(db: devkit::
     };
     save_binding_with_material(&mut conn, &binding, &binding.parser).await;
     let spool = root.path().join("spool");
-    let selected = backup_bindings(&mut conn, vec![], "synthetic-host", &spool).await;
+    let selected = local_backup_bindings(&mut conn, vec![], "synthetic-host", &spool).await;
     assert!(selected.unwrap().is_empty());
-    let error = backup_bindings(&mut conn, vec![], "synthetic-host", &input)
+    let error = local_backup_bindings(&mut conn, vec![], "synthetic-host", &input)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("unknown source"), "{error}");
@@ -285,7 +294,7 @@ async fn backup_refuses_unresolved_or_contradictory_binding(db: devkit::pg::Test
             .is_none()
     );
     assert!(
-        backup_bindings(
+        local_backup_bindings(
             &mut conn,
             vec![binding.clone()],
             "synthetic-host",
@@ -302,14 +311,14 @@ async fn backup_refuses_unresolved_or_contradictory_binding(db: devkit::pg::Test
         .await
         .unwrap();
     assert!(
-        backup_bindings(&mut conn, vec![], "synthetic-host", root.path())
+        local_backup_bindings(&mut conn, vec![], "synthetic-host", root.path())
             .await
             .unwrap_err()
             .to_string()
             .contains("no material that identifies")
     );
     assert!(
-        backup_bindings(
+        local_backup_bindings(
             &mut conn,
             vec![binding.clone()],
             "synthetic-host",
@@ -327,7 +336,7 @@ async fn backup_refuses_unresolved_or_contradictory_binding(db: devkit::pg::Test
         .await
         .unwrap();
     assert!(
-        backup_bindings(&mut conn, vec![], "synthetic-host", root.path())
+        local_backup_bindings(&mut conn, vec![], "synthetic-host", root.path())
             .await
             .unwrap_err()
             .to_string()

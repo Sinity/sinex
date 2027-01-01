@@ -318,6 +318,8 @@ async fn serve(
             Error::internal(format!("registering configured source catalog: {error}"))
         })?;
     }
+    let producer_grants = Arc::new(o.producer_grants);
+    handle.producer_grants = producer_grants.clone();
     // The configured derivations run in the runner, keyed and per-event
     // (screen text included).
     // Fusion runs only the families with a written definition; an invalid
@@ -472,7 +474,7 @@ async fn serve(
         backup_producers: Some((
             client.clone(),
             subjects.clone(),
-            o.producer_grants
+            producer_grants
                 .iter()
                 .filter(|(_, grant)| grant.write.is_some())
                 .map(|(name, _)| name.clone())
@@ -605,7 +607,6 @@ async fn serve(
         ),
     );
 
-    let producer_grants = Arc::new(o.producer_grants);
     let requests = ingress::Requests {
         source_status,
         operations,

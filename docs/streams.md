@@ -87,6 +87,20 @@ checks for unfinished recordings and unpublished pairs and keeps both the
 numbered cursor and its material link. Resolve any error with the spool and
 position intact before retrying.
 
+Backup and daemon startup can verify an already transferred session line
+position at this boundary. The saved and configured binding must agree,
+including input, settings and host. The last part must still be the latest
+part of the native endpoint, with its exact producer frame, available bytes,
+attested host, parser version, source fingerprint and current write grant.
+A prior receipt missing that evidence cannot establish a handoff. Leave the
+spool under its existing owner in that case.
+
+This check never imports a position, starts a second reader or grants access
+to a producer directory. A transfer would also require both writers stopped,
+no pending publications, a verified backup and a reverse transfer of the
+latest sealed cursor and parser carry including later writes. Reusing an old
+position after later writes can repeat events or break the chain of parts.
+
 Roll back to a build that supports native segments and numbered recordings.
 Draining no longer converts a spool for a writer that understands only
 wrapped lines or timestamp filenames. The reader still accepts earlier
