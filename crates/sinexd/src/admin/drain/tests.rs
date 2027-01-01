@@ -97,7 +97,13 @@ async fn drain_resumes_the_saved_binding_and_commits_the_empty_segment(
         .await
         .unwrap()
         .unwrap();
+    // The unique index covers recorded keys. An older name predating that
+    // column still resolves through its spelling and can collide at discovery.
+    let alias = root.path().join("old-telemetry");
+    std::os::unix::fs::symlink(&spool, &alias).unwrap();
     rival.binding = "other-telemetry".into();
+    rival.input = alias.to_str().unwrap().into();
+    rival.key_input = None;
     sinex_store::bindings::save(&mut conn, &rival)
         .await
         .unwrap();
