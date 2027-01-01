@@ -15,9 +15,8 @@ use sinex_model::Class;
 use sinex_model::{event_types::work::AgentctlEvent, json::JsonExt};
 use sinex_source_core::{
     Expectation, Framer, Intake, RecordContext, RecordError, Shape, SourceSpec, Stateless,
-    StatelessParser, binding,
+    StatelessParser,
     discovery::{DiscoverySpec, Location},
-    drivers::append_file::AppendFile,
 };
 
 pub const SPEC: SourceSpec = SourceSpec {
@@ -98,7 +97,7 @@ input_format! {
     pub FORMAT = "agentctl" {
     specs: [SPEC], parser: |_b| Stateless(AgentctlParser),
     discovery: DiscoverySpec::system(&[Location::new("input", "agentctl")]),
-    plan: single, reader: |b| Ok(binding::appended(AppendFile { path: b.input.clone(), host: b.settings.host.clone(), framer: Framer::LINES })),
+    plan: single, reader: |b| Ok(SPEC.framer.append_reader(b)),
 } }
 
 #[cfg(test)]

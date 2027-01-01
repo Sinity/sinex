@@ -20,11 +20,10 @@ use sinex_model::event_types::input::{
 use sinex_model::{Class, Timestamp};
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "desktop.input-log",
@@ -298,14 +297,6 @@ pub fn is_day_file(path: &Path) -> bool {
             .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
-pub fn driver(path: PathBuf, host: String) -> AppendFile {
-    AppendFile {
-        path,
-        host,
-        framer: SPEC.framer,
-    }
-}
-
 super::input_format! {
     /// `stage --parser input-log DIR`: each day's log in DIR, or one log file.
     pub FORMAT = "input-log" {
@@ -315,7 +306,7 @@ super::input_format! {
     plan: |input, settings, walk| {
         walk.per_file(&SPEC, input, settings, false, is_day_file)
     },
-    reader: appended(driver),
+    reader: |b| Ok(SPEC.framer.append_reader(b)),
 } }
 
 #[cfg(test)]

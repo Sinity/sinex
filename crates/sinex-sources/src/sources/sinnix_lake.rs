@@ -16,7 +16,6 @@
 use serde_json::{Map, Value};
 use sinex_model::{Class, Timestamp, json::JsonExt};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::input::InputAccess;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError, RecordResult, binding};
@@ -426,14 +425,6 @@ fn day_files(
     Ok(out)
 }
 
-pub fn driver(path: PathBuf, host: String) -> AppendFile {
-    AppendFile {
-        path,
-        host,
-        framer: sinex_source_core::Framer::LINES,
-    }
-}
-
 /// The lake source a binding reads, from its spec name.
 fn lake_source_of(b: &sinex_source_core::binding::Binding) -> Result<&'static LakeSource, String> {
     LAKE_SOURCES
@@ -471,7 +462,7 @@ input_format! {
         }
         Ok(bindings)
     },
-    reader: appended(driver),
+    reader: |b| Ok(lake_source_of(b)?.spec.framer.append_reader(b)),
 } }
 
 mod lanes;

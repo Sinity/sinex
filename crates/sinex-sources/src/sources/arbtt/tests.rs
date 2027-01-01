@@ -143,7 +143,9 @@ fn poll(
 ) -> (Vec<u8>, Vec<Reading>) {
     use sinex_model::{ReadingOrder, RecordOutcome};
     use sinex_source_core::drivers::StoredBytes;
-    let read = driver(path.to_owned(), "h".into())
+    let read = SPEC
+        .framer
+        .append_driver(path.to_owned(), "h".into())
         .poll(cursor, state)
         .unwrap();
     let Some(material) = read.material else {

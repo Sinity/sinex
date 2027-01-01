@@ -17,10 +17,7 @@ use sinex_source_core::{
     Binding, DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     Shape, Source, SourceSpec, Stateless, StatelessParser, binding,
     discovery::{DiscoverySpec, Location},
-    drivers::{
-        append_file::AppendFile,
-        sqlite_rows::{Changes, SqliteRows},
-    },
+    drivers::sqlite_rows::{Changes, SqliteRows},
 };
 
 pub const RAW_LOG: SourceSpec = SourceSpec {
@@ -175,7 +172,7 @@ input_format! {
     specs: [RAW_LOG], parser: |b| Stateless(RawLogParser { zone: b.settings.zone()? }),
     discovery: DiscoverySpec::system(&[Location::new("declared", "raw-log")]),
     plan: |input, settings| Ok(binding::single(&RAW_LOG, input, &settings.clone().with_zone()?)),
-    reader: |b| Ok(binding::appended(AppendFile { path: b.input.clone(), host: b.settings.host.clone(), framer: Framer::incremental_with_growing_tail(frame_log) })),
+    reader: |b| Ok(RAW_LOG.framer.append_reader(b)),
 } }
 
 /// The steering table a binding reads, from its spec name.

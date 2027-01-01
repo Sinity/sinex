@@ -172,7 +172,9 @@ fn pause(
 /// One command of another binding, admitted as live capture.
 async fn admit_live(context: &mut ReaderContext, directory: &Path, command: &str) {
     let path = history(&directory.join("live"), &format!(": 20:0;{command}\n"));
-    let acquired = zsh::driver(path, "h".into())
+    let acquired = zsh::SPEC
+        .framer
+        .append_driver(path, "h".into())
         .poll(&Value::Null, &mut AppendState::default())
         .unwrap();
     let sink = Sink(context.blobs.clone());
@@ -286,7 +288,9 @@ async fn a_masked_key_moving_earlier_is_replaced_with_its_old_location(
     .await
     .unwrap();
     let path = history(&f.dir, ": 1:0;first\n: 2:0;second\n");
-    let acquired = zsh::driver(path, "h".into())
+    let acquired = zsh::SPEC
+        .framer
+        .append_driver(path, "h".into())
         .poll(&Value::Null, &mut AppendState::default())
         .unwrap();
     let mut batches = drivers::batches(
@@ -1542,7 +1546,9 @@ async fn offer_command(context: &mut ReaderContext, directory: &Path, binding: &
     let path = history(&directory.join(binding), ": 20:0;synthetic-mask-target\n");
     let mut source = zsh::source("isolated".into());
     source.spec.class = Class::Open;
-    let acquired = zsh::driver(path, "isolated".into())
+    let acquired = zsh::SPEC
+        .framer
+        .append_driver(path, "isolated".into())
         .poll(&Value::Null, &mut AppendState::default())
         .unwrap();
     let run = RunId::new();
@@ -1808,7 +1814,9 @@ async fn sealed_replay_preparation_preserves_ciphertext_and_requires_its_unlock(
     .unwrap();
     let sink = crate::material_access::sealing::SealingSink::new(context.blobs.clone(), recipient);
     let source = zsh::source("h".into());
-    let acquired = zsh::driver(path, "h".into())
+    let acquired = zsh::SPEC
+        .framer
+        .append_driver(path, "h".into())
         .poll(&Value::Null, &mut AppendState::default())
         .unwrap();
     let prepared = drivers::prepare(

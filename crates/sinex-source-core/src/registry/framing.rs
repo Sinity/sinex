@@ -80,6 +80,25 @@ impl Framer {
         Self::new(ReaderFraming::Export(framing))
     }
 
+    /// Keep the declaration's growing-tail and rewrite rules during acquisition.
+    pub fn append_driver(
+        self,
+        path: std::path::PathBuf,
+        host: String,
+    ) -> crate::drivers::append_file::AppendFile {
+        crate::drivers::append_file::AppendFile {
+            path,
+            host,
+            framer: self,
+        }
+    }
+
+    pub fn append_reader(self, binding: &crate::binding::Binding) -> crate::binding::Reading {
+        crate::binding::appended(
+            self.append_driver(binding.input.clone(), binding.settings.host.clone()),
+        )
+    }
+
     /// A fixed-format archive uses the same framing at acquisition and replay.
     /// Detected formats choose the reader from the input instead.
     #[cfg(feature = "archives")]

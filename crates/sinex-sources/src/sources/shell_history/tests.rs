@@ -42,27 +42,21 @@ fn shells() -> Vec<(&'static str, Line)> {
 
 impl History {
     fn open(shell: &str, path: &Path) -> Self {
-        let (driver, source): (AppendFile, Box<dyn Source>) = match shell {
-            "zsh" => (
-                zsh::driver(path.to_owned(), "h".into()),
-                Box::new(zsh::source("h".into())),
-            ),
-            "bash" => (
-                bash::driver(path.to_owned(), "h".into()),
-                Box::new(sinex_source_core::DeclaredSource {
-                    spec: bash::SPEC,
-                    parser: bash::BashParser { host: "h".into() },
-                }),
-            ),
-            "fish" => (
-                fish::driver(path.to_owned(), "h".into()),
-                Box::new(sinex_source_core::DeclaredSource {
-                    spec: fish::SPEC,
-                    parser: fish::FishParser { host: "h".into() },
-                }),
-            ),
+        let format = match shell {
+            "zsh" => zsh::FORMAT,
+            "bash" => bash::FORMAT,
+            "fish" => fish::FORMAT,
             other => panic!("{other}"),
         };
+        let binding = format
+            .plan(path, &sinex_source_core::binding::Settings::new("h"))
+            .unwrap()
+            .remove(0);
+        let source = (format.source)(&binding).unwrap();
+        let driver = source
+            .spec()
+            .framer
+            .append_driver(binding.input, binding.settings.host);
         Self {
             driver,
             source,

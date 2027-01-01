@@ -320,7 +320,7 @@ async fn append_turn_finishes_only_after_seeing_eof(db: devkit::pg::TestDatabase
     let name = b.name.clone();
     let polls = Arc::new(AtomicUsize::new(0));
     let reader = Parts {
-        driver: zsh::driver(path, "synthetic".into()),
+        driver: zsh::SPEC.framer.append_driver(path, "synthetic".into()),
         state: Default::default(),
         bytes: first.len() as u64,
         polls: polls.clone(),

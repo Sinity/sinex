@@ -65,7 +65,7 @@ impl Part {
     async fn stage(&self, context: &mut ReaderContext) -> usize {
         match self {
             Self::Zsh(path) => {
-                let driver = zsh::driver(path.clone(), "h".into());
+                let driver = zsh::SPEC.framer.append_driver(path.clone(), "h".into());
                 let mut state = AppendState::default();
                 ingest_as(context, &zsh::source("h".into()), |cursor| {
                     driver.poll(cursor, &mut state).unwrap()
@@ -91,7 +91,9 @@ fn live_batches(context: &ReaderContext, dir: &Path) -> Vec<Batch> {
         .map(|i| format!(": {i}:0;live-{i}\n"))
         .collect();
     let path = history(&dir.join("live"), &text);
-    let acquired = zsh::driver(path, "probe".into())
+    let acquired = zsh::SPEC
+        .framer
+        .append_driver(path, "probe".into())
         .poll(&Value::Null, &mut AppendState::default())
         .unwrap();
     let batches = drivers::batches(

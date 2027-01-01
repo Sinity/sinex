@@ -25,10 +25,8 @@ use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::desktop::{SampledWindow, WindowSampled};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError, RecordResult};
-use std::path::PathBuf;
 
 const MAGIC: &[u8] = b"arbtt-timelog-v1\n";
 
@@ -260,14 +258,6 @@ pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
     (records, pos)
 }
 
-pub fn driver(path: PathBuf, host: String) -> AppendFile {
-    AppendFile {
-        path,
-        host,
-        framer: sinex_source_core::Framer::incremental(frame),
-    }
-}
-
 input_format! {
     /// `stage --parser arbtt PATH`: each ARBTT `capture.log` under PATH.
     pub FORMAT = "arbtt" {
@@ -279,7 +269,7 @@ input_format! {
             p.file_name().is_some_and(|n| n == "capture.log")
         })
     },
-    reader: appended(driver),
+    reader: |b| Ok(SPEC.framer.append_reader(b)),
 } }
 
 #[cfg(test)]

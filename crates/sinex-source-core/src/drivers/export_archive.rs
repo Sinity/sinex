@@ -194,14 +194,7 @@ impl From<zip::result::ZipError> for DriverError {
 }
 
 fn lines(bytes: &[u8], eof: bool) -> (Vec<(usize, usize)>, usize) {
-    let mut out = Vec::new();
-    let mut start = 0;
-    for (i, b) in bytes.iter().enumerate() {
-        if *b == b'\n' {
-            out.push((start, i + 1));
-            start = i + 1;
-        }
-    }
+    let (mut out, mut start) = super::append_file::lines(bytes);
     if eof && start < bytes.len() {
         out.push((start, bytes.len()));
         start = bytes.len();

@@ -24,7 +24,7 @@ async fn sealed_material_encrypts_every_chunk_in_the_admission_pipeline(
     let identity = sinex_sealing::Identity::generate();
     let sink = SealingSink::new(ctx.blobs.clone(), identity.to_public());
     let source = zsh::source("synthetic".into());
-    let driver = zsh::driver(path, "synthetic".into());
+    let driver = zsh::SPEC.framer.append_driver(path, "synthetic".into());
     let acquired = driver.poll(&Value::Null, &mut Default::default()).unwrap();
     let prepared = drivers::prepare(
         &source,
@@ -122,7 +122,7 @@ async fn sealed_failure_details_are_encrypted_and_exactly_recoverable(
     let identity = sinex_sealing::Identity::generate();
     let sink = SealingSink::new(ctx.blobs.clone(), identity.to_public());
     let source = zsh::source("synthetic".into());
-    let driver = zsh::driver(path, "synthetic".into());
+    let driver = zsh::SPEC.framer.append_driver(path, "synthetic".into());
     let acquired = driver.poll(&Value::Null, &mut Default::default()).unwrap();
     let prepared = drivers::prepare(
         &source,

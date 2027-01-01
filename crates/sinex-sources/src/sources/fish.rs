@@ -18,10 +18,8 @@ use sinex_model::Class;
 use sinex_model::{Timestamp, event_types::CommandImported};
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "terminal.fish-history",
@@ -152,14 +150,6 @@ pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
     (out, start)
 }
 
-pub fn driver(path: PathBuf, host: String) -> AppendFile {
-    AppendFile {
-        path,
-        host,
-        framer: SPEC.framer,
-    }
-}
-
 super::input_format! {
     /// `stage --parser fish PATH`: a fish history file.
     pub FORMAT = "fish" {
@@ -167,7 +157,7 @@ super::input_format! {
     parser: |b| FishParser { host: b.settings.host.clone() },
     discovery: DiscoverySpec::system(&[Location::new("data", "fish/fish_history")]),
     plan: single,
-    reader: appended(driver),
+    reader: |b| Ok(SPEC.framer.append_reader(b)),
 } }
 
 #[cfg(test)]

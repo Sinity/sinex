@@ -134,3 +134,35 @@ fn following_an_existing_cast_does_not_need_the_excluded_header() {
         carry = serde_json::from_value(serde_json::to_value(next).unwrap()).unwrap();
     }
 }
+
+#[devkit::test]
+fn one_directory_uses_distinct_end_rules_for_cast_and_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let cast = br#"[0,"o","done"]"#;
+    let event = br#"{"type":"start","ts_ms":123}"#;
+    std::fs::write(dir.path().join("session.cast"), cast).unwrap();
+    std::fs::write(dir.path().join("events.jsonl"), event).unwrap();
+    let settings = sinex_source_core::binding::Settings::new("example-host");
+    let bindings = FORMAT.plan(dir.path(), &settings).unwrap();
+    assert_eq!(bindings.len(), 2);
+    for binding in bindings {
+        let mut reader = (FORMAT.reader.unwrap())(&binding)
+            .unwrap()
+            .into_polled()
+            .unwrap();
+        let read = reader.poll(&serde_json::Value::Null).unwrap();
+        assert_eq!(read.input.host, "example-host");
+        if binding.input.ends_with("session.cast") {
+            assert_eq!(binding.parser, CAST.parser);
+            assert_eq!(crate::test_support::body(&read.material.unwrap()), cast);
+        } else {
+            assert_eq!(binding.parser, EVENTS.parser);
+            assert!(read.material.is_none());
+            let mut line = event.to_vec();
+            line.push(b'\n');
+            std::fs::write(&binding.input, &line).unwrap();
+            let next = reader.poll(&read.cursor_without_material).unwrap();
+            assert_eq!(crate::test_support::body(&next.material.unwrap()), line);
+        }
+    }
+}

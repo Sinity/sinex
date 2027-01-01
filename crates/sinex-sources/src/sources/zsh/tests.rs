@@ -282,7 +282,7 @@ fn appended_plain_records_keep_distinct_material_locations_on_replay() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history");
     std::fs::write(&path, b"pwd\n: 10:0;pwd\nprintf a\\\n").unwrap();
-    let driver = driver(path.clone(), "h".into());
+    let driver = SPEC.framer.append_driver(path.clone(), "h".into());
     let mut state = AppendState::default();
     let first = driver
         .poll(&serde_json::Value::Null, &mut state)

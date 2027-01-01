@@ -24,7 +24,6 @@ use sinex_model::event_types::records::{
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Binding, Settings, Stateless, StatelessParser};
@@ -493,14 +492,6 @@ fn plan(input: &Path, settings: &Settings) -> Result<Vec<Binding>, String> {
     Ok(bindings)
 }
 
-pub fn line_driver(path: PathBuf, host: String) -> AppendFile {
-    AppendFile {
-        path,
-        host,
-        framer: sinex_source_core::Framer::LINES,
-    }
-}
-
 pub fn experiment_driver(root: PathBuf, host: String) -> DirSnapshot {
     DirSnapshot {
         root,
@@ -531,10 +522,7 @@ super::input_format! {
                 b.settings.host.clone(),
             ))
         } else {
-            sinex_source_core::binding::appended(line_driver(
-                b.input.clone(),
-                b.settings.host.clone(),
-            ))
+            spec.framer.append_reader(b)
         })
     },
 } }

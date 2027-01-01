@@ -1,10 +1,8 @@
 //! Explicit plain history. Every nonempty complete line is an untimed command.
 use sinex_model::{Class, event_types::CommandImported};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordContext, RecordError, RecordResult, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "terminal.text-history",
@@ -14,7 +12,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "text-history",
     event_types: &["command.imported"],
     parser_version: 2,
-    framer: sinex_source_core::Framer::incremental(frame).dropped_records_expire(),
+    framer: sinex_source_core::Framer::LINES.dropped_records_expire(),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -53,18 +51,6 @@ impl StatelessParser for TextHistoryParser {
     }
 }
 
-pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    sinex_source_core::drivers::export_archive::Framing::Lines.frame(bytes, false)
-}
-
-pub fn driver(path: PathBuf, host: String) -> AppendFile {
-    AppendFile {
-        path,
-        host,
-        framer: SPEC.framer,
-    }
-}
-
 input_format! { pub FORMAT = "text-history" {
     specs: [SPEC],
     parser: |b| {
@@ -74,7 +60,7 @@ input_format! { pub FORMAT = "text-history" {
     },
     discovery: DiscoverySpec::system(&[Location::new("input", "text-history")]),
     plan: single,
-    reader: appended(driver),
+    reader: |b| Ok(SPEC.framer.append_reader(b)),
 } }
 
 #[cfg(test)]

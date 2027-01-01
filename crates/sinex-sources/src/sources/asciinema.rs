@@ -26,11 +26,9 @@ use sinex_model::event_types::session::TerminalReport;
 use sinex_model::json::JsonExt;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordContext, RecordError};
 use sinex_source_core::{Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const CAST: SourceSpec = SourceSpec {
     name: "terminal.asciinema",
@@ -51,7 +49,7 @@ pub const EVENTS: SourceSpec = SourceSpec {
     purpose: "shell commands around a terminal recording",
     parser: "terminal-capture-events",
     event_types: &["terminal.reported"],
-    framer: sinex_source_core::Framer::incremental(complete_lines),
+    framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -248,7 +246,7 @@ fn event(
 /// The array alone is the record, even if the newline arrives later.
 /// The containing material retains whitespace and comments verbatim.
 pub fn cast_records(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    let (mut lines, mut consumed) = complete_lines(bytes);
+    let (mut lines, mut consumed) = sinex_source_core::Framer::LINES.frame(bytes);
     // The closing array delimiter proves completion even at a live read
     // boundary. A later newline is whitespace and emits no second event.
     let tail = &bytes[consumed..];
@@ -314,19 +312,6 @@ impl StatelessParser for EventsParser {
     }
 }
 
-/// Complete lines only: a recording still being written ends mid-line.
-fn complete_lines(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    sinex_source_core::drivers::export_archive::Framing::Lines.frame(bytes, false)
-}
-
-pub fn driver(path: PathBuf, host: String, spec: &SourceSpec) -> AppendFile {
-    AppendFile {
-        path,
-        host,
-        framer: spec.framer,
-    }
-}
-
 super::input_format! {
     /// `stage --parser asciinema PATH`: each recording directory under PATH, its cast
     /// and the capture's events beside it.
@@ -354,11 +339,7 @@ super::input_format! {
     },
     reader: |b| {
         let spec = if b.source == CAST.name { CAST } else { EVENTS };
-        Ok(sinex_source_core::binding::appended(driver(
-            b.input.clone(),
-            b.settings.host.clone(),
-            &spec,
-        )))
+        Ok(spec.framer.append_reader(b))
     },
 } }
 

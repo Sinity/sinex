@@ -12,10 +12,8 @@ use sinex_model::Class;
 use sinex_model::{Timestamp, event_types::CommandImported};
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "terminal.zsh-history",
@@ -135,14 +133,6 @@ pub fn source(host: String) -> DeclaredSource<ZshParser> {
     }
 }
 
-pub fn driver(path: PathBuf, host: String) -> AppendFile {
-    AppendFile {
-        path,
-        host,
-        framer: SPEC.framer,
-    }
-}
-
 /// Whether `line` is an extended zsh history record's header line
 /// (`: <start>:<elapsed>;<command>`): the structure `stage` recognises. A plain
 /// history has no structure of its own and is staged with `--parser zsh`.
@@ -168,7 +158,7 @@ super::input_format! {
     discovery: DiscoverySpec::system(&[Location::new("environment", "ZSH_HISTFILE")]),
     accepts: [sinex_source_core::stage::Structure::FirstLine(extended_line)],
     plan: single,
-    reader: appended(driver),
+    reader: |b| Ok(SPEC.framer.append_reader(b)),
 } }
 
 #[cfg(test)]

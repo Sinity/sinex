@@ -47,15 +47,15 @@ fn only_line_terminators_are_removed_and_no_time_is_invented() {
 #[devkit::test]
 fn every_append_split_keeps_complete_utf8_lines_and_duplicate_locations() {
     let raw = "pwd\npwd\n\n#123\nCafé\r\npartial".as_bytes();
-    let expected = frame(raw);
+    let expected = SPEC.framer.frame(raw);
     assert_eq!(expected.1, raw.len() - b"partial".len());
     for cut in 0..=raw.len() {
-        let (mut first, through) = frame(&raw[..cut]);
-        let (second, covered) = frame(&raw[through..]);
+        let (mut first, through) = SPEC.framer.frame(&raw[..cut]);
+        let (second, covered) = SPEC.framer.frame(&raw[through..]);
         first.extend(second.into_iter().map(|(a, b)| (through + a, through + b)));
         assert_eq!((first, through + covered), expected);
     }
-    let records = frame(raw).0;
+    let records = SPEC.framer.frame(raw).0;
     let events = sinex_source_core::drain(
         &Stateless(TextHistoryParser {
             host: "example-host".into(),
@@ -98,7 +98,9 @@ fn append_restart_replacement_and_missing_source_use_shared_reader() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history");
     std::fs::write(&path, b"pwd\npwd\npartial").unwrap();
-    let driver = driver(path.clone(), "example-host".into());
+    let driver = SPEC
+        .framer
+        .append_driver(path.clone(), "example-host".into());
     let mut state = AppendState::default();
     let first = driver
         .poll(&serde_json::Value::Null, &mut state)

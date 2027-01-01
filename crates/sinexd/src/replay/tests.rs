@@ -87,7 +87,7 @@ async fn fixture(db: devkit::pg::TestDatabase) -> Fixture {
 
 /// Read `path` through the zsh driver to the end, as a stage does.
 async fn ingest(ctx: &mut ReaderContext, path: &Path, state: &mut AppendState) {
-    let driver = zsh::driver(path.to_owned(), "h".into());
+    let driver = zsh::SPEC.framer.append_driver(path.to_owned(), "h".into());
     ingest_with(ctx, |cursor| driver.poll(cursor, state).unwrap()).await;
 }
 
@@ -460,7 +460,7 @@ async fn replaying_an_interrupted_part_alone_stops_where_its_successor_starts(
     let mut state = AppendState::default();
     {
         // The first part's first batch commits; the daemon stops before the rest.
-        let driver = zsh::driver(path.clone(), "h".into());
+        let driver = zsh::SPEC.framer.append_driver(path.clone(), "h".into());
         let source = zsh::source("h".into());
         let mut acquired = driver.poll(&Value::Null, &mut state).unwrap();
         drivers::note_previous_through(&Value::Null, &mut acquired);
@@ -547,9 +547,11 @@ async fn a_rewritten_history_file_is_aligned_and_replays_without_duplicates(
     // zsh expires the older duplicate and appends a new command.
     std::fs::write(&path, ": 2:0;b\n: 3:0;a\n: 4:0;c\n").unwrap();
     // The driver restarts: its state comes back from the stored bytes.
-    let mut restarted = sinex_source_core::binding::appended(zsh::driver(path.clone(), "h".into()))
-        .into_polled()
-        .unwrap();
+    let mut restarted = sinex_source_core::binding::appended(
+        zsh::SPEC.framer.append_driver(path.clone(), "h".into()),
+    )
+    .into_polled()
+    .unwrap();
     let (_stop, stop) = tokio::sync::watch::channel(false);
     crate::binding_reader::restore_reader(
         &mut f.ctx.read_conn,
@@ -612,9 +614,11 @@ async fn live_states(conn: &mut PgConnection) -> Vec<(String, String)> {
 
 /// A restarted zsh reader, its state restored from the stored materials.
 async fn restarted(f: &mut Fixture, path: &Path) -> Box<dyn sinex_source_core::Reader> {
-    let mut reader = sinex_source_core::binding::appended(zsh::driver(path.to_owned(), "h".into()))
-        .into_polled()
-        .unwrap();
+    let mut reader = sinex_source_core::binding::appended(
+        zsh::SPEC.framer.append_driver(path.to_owned(), "h".into()),
+    )
+    .into_polled()
+    .unwrap();
     let (_stop, stop) = tokio::sync::watch::channel(false);
     crate::binding_reader::restore_reader(
         &mut f.ctx.read_conn,
@@ -704,7 +708,7 @@ async fn a_second_rewrite_drops_a_kept_record(db: devkit::pg::TestDatabase, rest
         );
         let driver = || sinex_source_core::drivers::append_file::AppendFile {
             framer: sinex_source_core::Framer::incremental(zsh::frame),
-            ..zsh::driver(path.clone(), "h".into())
+            ..zsh::SPEC.framer.append_driver(path.clone(), "h".into())
         };
         let reader = || {
             sinex_source_core::binding::appended(driver())
@@ -851,9 +855,10 @@ async fn append_restart_refuses_a_rewrite_that_omits_the_kept_witness(
     .unwrap();
     assert_eq!(manifest["records"], serde_json::json!([[11, 21]]));
 
-    let mut reader = sinex_source_core::binding::appended(zsh::driver(path, "h".into()))
-        .into_polled()
-        .unwrap();
+    let mut reader =
+        sinex_source_core::binding::appended(zsh::SPEC.framer.append_driver(path, "h".into()))
+            .into_polled()
+            .unwrap();
     let (_stop, stop) = tokio::sync::watch::channel(false);
     let error = crate::binding_reader::restore_reader(
         &mut f.ctx.read_conn,
@@ -1325,7 +1330,9 @@ async fn a_replay_under_a_changed_parser_equals_a_new_store_read_with_it(
         .unwrap();
 
     let mut clean = fixture(devkit::pg::test_database().unwrap()).await;
-    let driver = zsh::driver(write(&clean.dir), "h".into());
+    let driver = zsh::SPEC
+        .framer
+        .append_driver(write(&clean.dir), "h".into());
     let mut state = AppendState::default();
     ingest_as(&mut clean.ctx, &changed(), |cursor| {
         driver.poll(cursor, &mut state).unwrap()

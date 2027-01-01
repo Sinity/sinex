@@ -11,10 +11,8 @@ use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::communication::{ChatLineKind, ChatMessage};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
-use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "communication.weechat-log",
@@ -23,7 +21,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     purpose: "chat recall and correspondence history",
     parser: "weechat-log",
     event_types: &["chat.message"],
-    framer: Framer::incremental(framer),
+    framer: Framer::LINES,
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -117,27 +115,6 @@ impl WeeChatParser {
     }
 }
 
-/// Complete lines; a partial last line waits for the next poll.
-fn framer(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    let mut out = Vec::new();
-    let mut start = 0;
-    for (i, b) in bytes.iter().enumerate() {
-        if *b == b'\n' {
-            out.push((start, i + 1));
-            start = i + 1;
-        }
-    }
-    (out, start)
-}
-
-pub fn driver(path: PathBuf, host: String) -> AppendFile {
-    AppendFile {
-        path,
-        host,
-        framer: SPEC.framer,
-    }
-}
-
 super::input_format! {
     /// `stage --parser weechat PATH`: each WeeChat log under PATH, read in the
     /// binding's zone (WeeChat writes local times), recorded when it is planned.
@@ -161,7 +138,7 @@ super::input_format! {
             },
         )
     },
-    reader: appended(driver),
+    reader: |b| Ok(SPEC.framer.append_reader(b)),
 } }
 
 #[cfg(test)]

@@ -18,10 +18,9 @@ use sinex_model::event_types::router::{
 };
 use sinex_model::{Class, Timestamp};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const fn spec(lane: &'static str, event_type: &'static [&'static str]) -> SourceSpec {
     SourceSpec {
@@ -431,12 +430,11 @@ fn lane_of(path: &Path) -> Option<&'static SourceSpec> {
         .map(|(spec, _)| spec)
 }
 
-pub fn driver(path: PathBuf, host: String) -> AppendFile {
-    AppendFile {
-        path,
-        host,
-        framer: sinex_source_core::Framer::LINES,
-    }
+fn lane(parser: &str) -> Result<&'static (SourceSpec, &'static str), String> {
+    LANES
+        .iter()
+        .find(|(spec, _)| spec.parser == parser)
+        .ok_or_else(|| format!("{parser} is not a router lane"))
 }
 
 input_format! {
@@ -446,10 +444,7 @@ input_format! {
     pub FORMAT = "router" {
     specs: || LANES.iter().map(|(spec, _)| spec).collect(),
     source: |b| {
-        let (spec, lane) = LANES
-            .iter()
-            .find(|(spec, _)| spec.parser == b.parser)
-            .ok_or_else(|| format!("{} is not a router lane", b.parser))?;
+        let (spec, lane) = lane(&b.parser)?;
         Ok(Box::new(DeclaredSource {
             spec: spec.clone(),
             parser: Stateless(RouterParser {
@@ -472,7 +467,7 @@ input_format! {
             })
             .collect())
     },
-    reader: appended(driver),
+    reader: |b| Ok(lane(&b.parser)?.0.framer.append_reader(b)),
 } }
 
 #[cfg(test)]
