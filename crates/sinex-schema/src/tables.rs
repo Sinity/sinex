@@ -229,6 +229,10 @@ const LIVE_EQUIVALENCE: &str = "CREATE TABLE core.live_equivalence (
   record_hash bytea,
   PRIMARY KEY (source, event_type, equivalence_key)
 )";
+// Smaller new rows would otherwise fit singly into the remaining space
+// of many old pages, logging a full page image for nearly every insert.
+pub(crate) const LIVE_HEAD_FILLFACTOR: &str =
+    "ALTER TABLE core.live_equivalence SET (fillfactor=99)";
 const LIVE_EQUIVALENCE_EVENT: &str =
     "CREATE INDEX live_equivalence_event ON core.live_equivalence (event_id)";
 
@@ -355,6 +359,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
 )".into(),
         HEAD_HASHES.into(),
         LIVE_EQUIVALENCE.into(),
+        LIVE_HEAD_FILLFACTOR.into(),
         // Found by event: removal of live readings, and readings at a location.
         LIVE_EQUIVALENCE_EVENT.into(),
         "CREATE INDEX live_locations_event ON core.live_locations (event_id)".into(),

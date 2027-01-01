@@ -192,6 +192,22 @@ fn journal(position: u64, order: i64) -> Event {
 async fn journal_heads_survive_retries_archive_and_restore_across_layouts(
     db: devkit::pg::TestDatabase,
 ) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let unchanged: bool = sqlx::query_scalar(
+        "SELECT bool_and(core.live_keys('journal.entry', repeat('ab',32), body)
+                           = ARRAY[core.encode_equivalence_key(repeat('ab',32))])
+         FROM unnest($1::jsonb[]) body",
+    )
+    .bind(vec![
+        json!({}),
+        json!({"cursor":"opaque"}),
+        json!({"cursor":"s=0123456789abcdef0123456789abcdef;i=x;"}),
+    ])
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(unchanged);
+    conn.close().await.unwrap();
     check_heads(db, journal).await;
 }
 
@@ -374,6 +390,26 @@ async fn sparse_heads_compare_only_when_needed_on_compressed_history(db: devkit:
     assert_eq!(outcome.older, 1);
     assert_eq!(classified.confirmed.len(), 1);
     assert_eq!(classified.confirmed[0].0, 3);
+    tx.rollback().await.unwrap();
+
+    // A missing event cannot silently turn a confirmation into a repeat.
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("UPDATE core.live_equivalence SET event_id=uuidv7() WHERE event_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let result = classify::stage_and_classify(
+        &mut tx,
+        &[journal(0, 20)],
+        &[],
+        false,
+        &mut Outcome::default(),
+    )
+    .await;
+    assert!(
+        matches!(result,Err(crate::Error::Invalid(reason)) if reason.contains("no matching event"))
+    );
     tx.rollback().await.unwrap();
 
     let later: Vec<_> = (0..256).map(|n| journal(n, 40)).collect();

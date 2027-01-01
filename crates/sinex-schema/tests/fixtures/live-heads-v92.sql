@@ -47,6 +47,7 @@ BEGIN
   CLOSE heads;
 END $$;
 ALTER TABLE core.live_equivalence ALTER COLUMN record_hash SET NOT NULL;
+ALTER TABLE core.live_equivalence RESET (fillfactor);
 DROP FUNCTION core.head_hashes(uuid[]);
 
 -- The exact v92 lookup, including its legacy probes for terminal and pointer keys.

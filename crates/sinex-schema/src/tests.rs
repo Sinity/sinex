@@ -838,6 +838,7 @@ async fn sparse_heads_upgrade_keeps_old_digest_head_and_confirmation_order(
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     conn.execute(
         "DROP FUNCTION core.head_hashes(uuid[]);
+         ALTER TABLE core.live_equivalence RESET (fillfactor);
          ALTER TABLE core.live_equivalence ALTER COLUMN record_hash SET NOT NULL;
          INSERT INTO core.live_equivalence VALUES ('machine.journald','journal.entry',
               core.encode_equivalence_key(repeat('ab',32)),uuidv7(),700,decode(repeat('cd',32),'hex'));

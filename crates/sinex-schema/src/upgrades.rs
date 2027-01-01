@@ -309,6 +309,7 @@ pub(crate) const STEPS: &[Step] = &[
             vec![
                 crate::tables::LIVE_KEYS.into(),
                 crate::tables::HEAD_HASHES.into(),
+                crate::tables::LIVE_HEAD_FILLFACTOR.into(),
                 "ALTER TABLE core.live_equivalence ALTER COLUMN record_hash DROP NOT NULL".into(),
             ]
         },

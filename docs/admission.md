@@ -81,7 +81,9 @@ and refer to the event for its record hash. A repeat at the same or lower
 order needs no event lookup. A later observation that could confirm the same
 content, a removal or a changed replacement rule compares the exact stored
 hash. Older heads, replacements and restored heads can still carry that hash.
-The schema change leaves existing rows in place. The writer fetches the
+The schema change leaves existing rows in place. A 99% heap fillfactor
+avoids scattering narrower inserts across small gaps in old pages after a
+checkpoint. The writer fetches the
 hashes for a batch together and stores the hash on a confirmed head, so
 later comparisons do not need to fetch it again.
 
