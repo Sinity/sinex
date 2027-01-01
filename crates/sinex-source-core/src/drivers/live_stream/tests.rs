@@ -539,6 +539,50 @@ fn a_stop_is_a_gap_as_soon_as_capture_watches_again() {
     assert_eq!(spooled_gaps(&spool).len(), 1, "closed once");
 }
 
+/// Two names for the same locked spool give the writers independent health
+/// entries, as two processes would have. Only the durable mark is shared.
+#[devkit::test]
+fn an_outage_closed_by_another_writer_is_never_reopened() {
+    for catches_up in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let spool = root.path().join("spool");
+        let other = root.path().join("other");
+        let since = Timestamp::from_unix_secs(10).unwrap();
+        mark_unable(&spool, since, Outage::Disconnected, "offline").unwrap();
+        std::os::unix::fs::symlink(&spool, &other).unwrap();
+        if catches_up {
+            let mut writer = SpoolWriter::open(NOW, &other, Rotation::default()).unwrap();
+            writer.append(Timestamp::now(), b"first").unwrap();
+            writer.sync().unwrap();
+        } else {
+            let mut writer = SpoolWriter::open_unwatched(NOW, &other, Rotation::default()).unwrap();
+            writer.watching().unwrap();
+        }
+        let stopped = stored_unable(&spool).unwrap();
+        if catches_up {
+            assert_eq!(stopped, None);
+            let mut writer = SpoolWriter::open(NOW, &spool, Rotation::default()).unwrap();
+            writer.append(Timestamp::now(), b"second").unwrap();
+            writer.sync().unwrap();
+        } else {
+            let mut writer = SpoolWriter::open_unwatched(NOW, &spool, Rotation::default()).unwrap();
+            writer.watching().unwrap();
+        }
+        let gaps = spooled_gaps(&spool);
+        assert_eq!((gaps[0].0, gaps[0].2.as_str()), (since, "disconnected"));
+        if let Some(stopped) = stopped {
+            assert_eq!(gaps.len(), 2);
+            assert_eq!(
+                (gaps[1].0, gaps[1].2.as_str()),
+                (stopped.since, "not_running")
+            );
+        } else {
+            assert_eq!(gaps.len(), 1);
+        }
+        assert!(unable().iter().all(|(path, _)| path != &spool));
+    }
+}
+
 /// A killed process leaves the mark as its capture last renewed it.
 #[devkit::test]
 fn a_kill_is_a_gap_from_the_last_time_the_mark_was_renewed() {

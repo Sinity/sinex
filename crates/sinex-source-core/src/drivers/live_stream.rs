@@ -235,10 +235,8 @@ pub fn mark_unable(
     reason: &str,
 ) -> std::io::Result<()> {
     let mut streams = unable_streams().lock().unwrap_or_else(|e| e.into_inner());
-    let first = match streams.get(spool) {
-        Some(unable) => Some(unable.clone()),
-        None => stored_unable(spool)?,
-    };
+    // Another writer may have closed the outage since our last report.
+    let first = stored_unable(spool)?;
     let unable = Unable {
         since: first.as_ref().map_or(at, |first| first.since),
         outage: match &first {
@@ -247,10 +245,10 @@ pub fn mark_unable(
         },
         reason: reason.to_owned(),
     };
-    if streams.get(spool) != Some(&unable) {
+    if first.as_ref() != Some(&unable) {
         store_unable(spool, &unable)?;
-        streams.insert(spool.to_owned(), unable);
     }
+    streams.insert(spool.to_owned(), unable);
     Ok(())
 }
 
@@ -258,10 +256,7 @@ pub fn mark_unable(
 /// that it could not, in memory and on disk, returning what was remembered.
 pub fn clear_unable(spool: &Path) -> std::io::Result<Option<Unable>> {
     let mut streams = unable_streams().lock().unwrap_or_else(|e| e.into_inner());
-    let held = match streams.get(spool) {
-        Some(unable) => Some(unable.clone()),
-        None => stored_unable(spool)?,
-    };
+    let held = stored_unable(spool)?;
     match std::fs::remove_file(spool.join(UNABLE_FILE)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
@@ -582,13 +577,15 @@ impl SpoolWriter {
         std::fs::create_dir_all(&dir)?;
         let lock = lock_spool(&dir)?;
         let index = segments(&dir)?.last().map_or(0, |last| last + 1);
-        // A mark an earlier capture process left still covers the time since.
-        if let Some(stored) = stored_unable(&dir)? {
-            unable_streams()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry(dir.clone())
-                .or_insert(stored);
+        // Only the spool survives a handoff. Its previous owner may have
+        // replaced or cleared the mark in our process's health report.
+        {
+            let mut streams = unable_streams().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(stored) = stored_unable(&dir)? {
+                streams.insert(dir.clone(), stored);
+            } else {
+                streams.remove(&dir);
+            }
         }
         let file = create_segment(&dir, index)?;
         Ok(Self {
