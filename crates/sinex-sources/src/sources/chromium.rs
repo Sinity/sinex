@@ -352,9 +352,16 @@ pub fn waiting_visits(
         for (start, end) in material.records.iter().copied() {
             let row = serde_json::from_slice(&bytes.record(start, end)?)
                 .map_err(|error| DriverError::InvalidMaterial(error.to_string()))?;
-            for visit in VisitParser.parse(&row, &context).map_err(|_| {
-                DriverError::InvalidMaterial("cannot compare a malformed Chromium visit".into())
-            })? {
+            // Parser diagnostics may include source values. Locate the bad
+            // visit by its byte range without quoting browser history.
+            let parsed = VisitParser
+                .parse(&row, &context)
+                .map_err(|RecordError(_)| {
+                    DriverError::InvalidMaterial(format!(
+                        "cannot compare a malformed Chromium visit at bytes {start}..{end}"
+                    ))
+                })?;
+            for visit in parsed {
                 if visits
                     .insert(visit.visit_id, (visit.visited_at, visit.url))
                     .is_some()

@@ -104,7 +104,7 @@ pub async fn compact_segment(conn: &mut PgConnection, root: &Path, segment: &str
         return Err(crate::Error::Invalid("relocation lost an extent".into()));
     }
     let new_end = i64::try_from(group.end)
-        .map_err(|_| crate::Error::Invalid("segment end overflow".into()))?;
+        .map_err(|error| crate::Error::Invalid(format!("segment end overflow: {error}")))?;
     segments::position(store.state()?.base, group.end)?;
     let appended = sqlx::query!(
         "UPDATE core.blob_segments SET committed_end=$2 WHERE segment=$1 AND storage='present'",

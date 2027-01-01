@@ -42,8 +42,9 @@ pub(super) async fn active(conn: &mut sqlx::PgConnection) -> Result<Option<(u64,
             ));
         }
         let start = base(&r.segment)?;
-        let len = u64::try_from(r.committed_end)
-            .map_err(|_| crate::Error::Invalid("negative committed segment end".into()))?;
+        let len = u64::try_from(r.committed_end).map_err(|error| {
+            crate::Error::Invalid(format!("negative committed segment end: {error}"))
+        })?;
         position(start, len)?;
         Ok((start, len))
     })
