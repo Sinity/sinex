@@ -509,8 +509,18 @@ async fn compact_descriptions_support_first_calls_and_one_help_read() {
             assert_eq!(result["outcome"], "ok", "{request}: {result}");
             result["value"].clone()
         };
-        let full = ask(call, "sinex_read", json!({"operation":"status","arguments":{}}));
-        let brief = ask(call, "sinex_read", example(read, "status"));
+        // A status example defaults to the human report. Ask for the
+        // machine answer explicitly before comparing the two projections.
+        let mut brief_request = example(read, "status");
+        let page = call("sinex_read", &brief_request);
+        assert_eq!(page["result"]["isError"], false, "{page}");
+        let text = page["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("verdict: "), "{text}");
+        assert!(text.lines().all(|line| line.chars().count() <= 80), "{text}");
+        assert!(text.split_whitespace().collect::<Vec<_>>().join(" ").contains(sinex_protocol::DATA_NOTICE), "{text}");
+        brief_request["format"] = json!("json");
+        let full = ask(call, "sinex_read", json!({"operation":"status","arguments":{},"format":"json"}));
+        let brief = ask(call, "sinex_read", brief_request);
         assert!(full["consumers"].is_array());
         assert!(brief["verdict"]["state"].is_string() && brief.get("consumers").is_none());
         let window = example(read, "events where event_type = command.imported AND when in last 7d");
