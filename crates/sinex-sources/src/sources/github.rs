@@ -591,24 +591,28 @@ impl Github {
         if let Some(name) = &self.repository {
             return Ok(name.clone());
         }
-        let repo = gix::open(&self.path).map_err(|error| DriverError::Read(error.to_string()))?;
+        // A discovered local checkout need not have a GitHub remote.
+        // Keep this distinct from a failed request. Never echo the URL.
+        let lookup = |cause, detail| DriverError::ReadAt {
+            stage: "GitHub repository lookup",
+            cause: Some(cause),
+            detail,
+        };
+        let repo = gix::open(&self.path)
+            .map_err(|error| lookup("cannot open local repository", error.to_string()))?;
         let key = format!("remote.{}.url", self.remote);
-        let url = repo
-            .config_snapshot()
-            .string(key.as_str())
-            .map(|u| u.to_string())
-            .ok_or_else(|| {
-                DriverError::Read(format!(
-                    "{}: no remote {}",
-                    self.path.display(),
-                    self.remote
-                ))
-            })?;
-        repository_of(&url).ok_or_else(|| {
-            DriverError::Read(format!(
-                "remote {} ({url}) is not a GitHub repository",
-                self.remote
-            ))
+        let config = repo.config_snapshot();
+        let url = config.string(key.as_str()).ok_or_else(|| {
+            lookup(
+                "missing remote URL, check remote or set repository",
+                format!("{}: missing {key}", self.path.display()),
+            )
+        })?;
+        repository_of(&url.to_string()).ok_or_else(|| {
+            lookup(
+                "unrecognized GitHub URL, check remote or set repository",
+                format!("{key} does not name a GitHub repository"),
+            )
         })
     }
 

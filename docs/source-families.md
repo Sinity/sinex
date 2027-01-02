@@ -267,6 +267,13 @@ Family F11.
 **Git** captures commit objects and the tree and blob facts needed to read the changes, refs and reflogs, author, committer and signatures, message bytes, ordered parents, per-file diff and numstat, rename, copy and binary indicators, and worktree and dirty-file observations. Raw object bytes are kept beside decoded metadata. Repository identity is stable across moves, clones and worktrees, accounts for multiple roots and SHA algorithms, and is distinct from a filesystem path. A ref rewrite or an unreachable commit is a state change observed at poll time; the commit's creation remains. SVN reads its XML log and diff records with the repository UUID and revision.
 
 **Forges.** GitHub, GitLab and Forgejo acquire issues, pull requests, comments, inline review threads, reviews, labels, milestones and assignees, commits, statuses and checks, Actions and pipeline jobs and attempts, complete available logs and artifacts, and provider events. A GitHub issue with no comment count keeps that count unknown. The GitHub REST issue cursor covers pull requests too, even on a page with no issues. Only GraphQL reports the pull requests. The REST `since` bound is exclusive. The reader asks from one second earlier and skips numbers already seen at the newest timestamp, so a newly visible issue at that timestamp is admitted.
+
+GitHub discovery includes local projects even when they have no remote.
+A repository lookup failure happens before the network request. Check the
+configured Git remote (default `origin`), select another with `remote`, or
+set `repository` to `owner/name` for that input. A failed lookup leaves the
+poll cursor in place. Status never includes the remote URL.
+
 - The JSON, GraphQL or HTTP bodies received and binary artifacts are stored, never a chosen-field report.
 - Nested connections are paged to completion.
 - Update scans by the provider's update time must catch old workflow reruns and checks, reviews and comments that change without the pull request's `updatedAt`. GitHub lists workflow runs by creation time and a run that is run again keeps its ID and creation time, so the reader walks runs down to 30 days (the time GitHub allows a re-run) below the oldest unfinished or newest run, and records a run whenever its attempt, status, conclusion or update time differs from the last recorded; each attempt is a record of its own.

@@ -179,6 +179,40 @@ fn github(url: &str) -> Github {
 }
 
 #[devkit::test]
+fn local_lookup_distinguishes_a_missing_remote_from_a_failed_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = Github::new(
+        dir.path().into(),
+        "fixture".into(),
+        dir.path().join("unused"),
+        None,
+    );
+    let reason = |source: &Github| {
+        let error = source.repository().unwrap_err().at_stage("GitHub poll");
+        assert!(!error.to_string().contains("example.invalid"));
+        let DriverError::ReadAt {
+            stage: "GitHub repository lookup",
+            cause: Some(reason),
+            ..
+        } = error
+        else {
+            panic!("lost local lookup reason");
+        };
+        reason
+    };
+    assert_eq!(reason(&source), "cannot open local repository");
+    drop(gix::init(dir.path()).unwrap());
+    assert!(reason(&source).starts_with("missing remote URL"));
+    std::fs::write(dir.path().join(".git/config"),
+        "[remote \"origin\"]\nurl = https://example.invalid/a/b\n[remote \"upstream\"]\nurl = git@github.com:Owner/project.git\n").unwrap();
+    assert!(reason(&source).starts_with("unrecognized GitHub URL"));
+    source.remote = "upstream".into();
+    assert_eq!(source.repository().unwrap(), "Owner/project");
+    source.repository = Some("explicit/repo".into());
+    assert_eq!(source.repository().unwrap(), "explicit/repo");
+}
+
+#[devkit::test]
 fn remote_urls_name_their_repository() {
     for url in [
         "git@github.com:Owner/name.git",
