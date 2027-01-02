@@ -199,7 +199,7 @@ One configurable day boundary per deployment, used by every day- and hour-grain 
 
 - **Derivation costs.** The [telemetry query](query.md#derivation-costs) reports keys computed, inputs read, outputs committed and seconds spent reading, computing and writing in each interval.
 - **A backlog is not a failure.** A search backlog or failures recorded in the last 24 hours are informational doctor results.
-- **After moving an input**, a source row can stay stalled from the retired path's missing outcome while the new path already produces records, and an empty list of reader failures only says no reader is failing now. Reading a record from the new binding verifies capture there.
+- **After moving an input**, check the next successful discovery plan. A remote round still polling the old binding must return first. The retired binding then drops out of `read_failures`. Once the discovery boundary commits, the old gap remains in recall but no longer causes a current stall. Check other inputs and missed polling deadlines if the source stays stalled. Verify capture at the new location with a record from the new binding.
 - **Located contents are checked on request.** Doctor reports the number of located contents with no available recorded path on this machine ([held and located files](materials.md#held-and-located-files)); ordinary status does not inspect these files, and the count does not verify external hashes.
 
 ## Backup and restore

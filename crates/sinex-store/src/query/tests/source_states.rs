@@ -968,6 +968,13 @@ async fn discovery_closes_a_failure_without_reporting_a_poll_or_coverage(
     admit(&mut conn, vec![failed]).await;
     let status = "sources where source = test.shell | fields state,last_error,expiry_margin";
     assert_eq!(ask(&mut conn, status).await.rows[0]["state"], "stalled");
+    assert!(
+        source_watches(&mut conn, at(1))
+            .await
+            .unwrap()
+            .iter()
+            .any(|watch| watch.name == name && watch.stalled.is_some())
+    );
     let mut retired = coverage(
         name,
         CoverageState::RecordedUnknownCoverage,
@@ -981,6 +988,11 @@ async fn discovery_closes_a_failure_without_reporting_a_poll_or_coverage(
     admit(&mut conn, vec![retired]).await;
     let unavailable = json!({"state":"unavailable","last_error":null,"expiry_margin":null});
     assert_eq!(ask(&mut conn, status).await.rows[0], unavailable);
+    assert!(
+        !source_watches(&mut conn, at(3)).await.unwrap().iter().any(
+            |watch| watch.name == name && (watch.stalled.is_some() || watch.expiring.is_some())
+        )
+    );
     // Restoring an archived pre-upgrade boundary cannot turn it into contact.
     crate::status_readings::visibility_changed(&mut conn, &[id], false)
         .await
@@ -1014,6 +1026,19 @@ async fn discovery_closes_a_failure_without_reporting_a_poll_or_coverage(
         (2, 0, 1)
     );
     assert_eq!(row.gaps[0].to.as_deref(), Some("2026-09-14T10:00:00Z"));
+    let recall = ask(
+        &mut conn,
+        "recall sinex:window/2026-09-14T08:00:00Z/2026-09-14T11:00:00Z",
+    )
+    .await
+    .coverage
+    .unwrap();
+    let recalled = recall.sources.iter().find(|r| r.source == name).unwrap();
+    assert_eq!(recalled.gaps, row.gaps);
+    assert_eq!(
+        recalled.absence.as_ref().unwrap().state,
+        sinex_model::query_reply::WindowCoverage::Gap
+    );
     assert_eq!(
         ask(&mut conn, status).await.rows[0]["expiry_margin"],
         11 * 3600

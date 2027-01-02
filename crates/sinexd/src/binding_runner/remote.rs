@@ -140,9 +140,7 @@ impl Round {
                 Err(error) => {
                     let error = Error::from(error);
                     for reader in &self.readers {
-                        reads
-                            .said
-                            .outcome(&reads.status, &reader.binding.name, Some(&error));
+                        super::outcome(&reads.status, &reader.binding.name, Some(&error));
                     }
                     None
                 }
@@ -153,9 +151,7 @@ impl Round {
             while index < self.readers.len() {
                 let reader = &mut self.readers[index];
                 if let Err(error) = start_provider(conn, reader).await {
-                    reads
-                        .said
-                        .outcome(&reads.status, &reader.binding.name, Some(&error));
+                    super::outcome(&reads.status, &reader.binding.name, Some(&error));
                     kept.rounds.coverage.observe(
                         coverage::outcome(
                             &reader.binding,

@@ -291,7 +291,10 @@ async fn admitted(conn: &mut PgConnection, event_type: &str, expected: i64) {
 }
 
 /// The live coverage state and reason of `binding`.
-async fn outcome(conn: &mut PgConnection, binding: &str) -> Option<(String, Option<String>)> {
+pub(super) async fn outcome(
+    conn: &mut PgConnection,
+    binding: &str,
+) -> Option<(String, Option<String>)> {
     sqlx::query_as(
         "SELECT e.payload->>'state', e.payload->>'reason' FROM core.events e
          WHERE e.event_type='source.coverage' AND e.payload->>'binding' = $1
@@ -502,7 +505,6 @@ impl Planned {
             reads: Reads {
                 blobs: context.blobs.clone(),
                 writer: context.writer.clone(),
-                said: bindings.said.clone(),
                 status: bindings.status.clone(),
                 stop: stopped,
             },

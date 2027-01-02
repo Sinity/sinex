@@ -452,9 +452,6 @@ fn replanning_adds_late_files_once_and_keeps_other_inputs_running() {
     assert!(
         bindings
             .said
-            .0
-            .lock()
-            .unwrap()
             .values()
             .any(|message| message.contains("missing-sinex-fixture"))
     );
@@ -764,23 +761,101 @@ fn conflicting_saved_aliases_leave_other_inputs_reading_and_retry_when_resolved(
     bindings.extend(&config, "h", &saved, &first, &mut Default::default());
     assert_eq!(bindings.readers.len(), 1);
     assert_eq!(bindings.readers[0].binding.input, independent);
-    assert!(
-        bindings
-            .said
-            .0
-            .lock()
-            .unwrap()
-            .values()
-            .any(|message| message.contains("unavailable: discovery conflict"))
-    );
+    {
+        let status = bindings.status.lock().unwrap();
+        for alias in &saved {
+            assert!(
+                status.failures[&alias.name]
+                    .error
+                    .contains("discovery conflict")
+            );
+        }
+    }
+    // The conflict has no reader to report a later success. The plan must
+    // retire the abandoned alias as well as start the retained spelling.
     bindings.extend(&config, "h", &saved[..1], &first, &mut Default::default());
     assert_eq!(bindings.readers.len(), 2);
+    assert!(bindings.status.lock().unwrap().failures.is_empty());
     bindings.extend(&config, "h", &saved, &first, &mut Default::default());
     assert_eq!(
         bindings.readers.len(),
         1,
         "a newly conflicting input stops reading"
     );
+}
+
+#[devkit::test]
+async fn a_replan_retires_only_failures_no_reader_still_owns(db: devkit::pg::TestDatabase) {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["retired", "away", "kept"].map(|file| root.path().join(file));
+    for path in &paths {
+        std::fs::write(path, b"").unwrap();
+    }
+    let before = config(json!({"discovery":{"inputs":{"zsh":paths}}}));
+    let after = config(json!({"discovery":{"inputs":{"zsh":[paths[2]]}}}));
+    let first = all_positioned(&before, &[]);
+    let mut bindings = Bindings::default();
+    let mut coverage = Coverage::default();
+    bindings.extend(&before, "h", &[], &first, &mut coverage);
+    let [retired, away, kept] = paths.map(|path| {
+        let binding = bindings
+            .readers
+            .iter()
+            .find(|r| r.binding.input == path)
+            .unwrap()
+            .binding
+            .clone();
+        bindings.unreadable(&binding, Error::internal("read failed"), &mut coverage);
+        binding
+    });
+    let mut context = open_context(&db.url(None), &root.path().join("store")).await;
+    flush_coverage(&mut context, &mut coverage).await;
+    let prior = bindings.status.lock().unwrap().failures[&kept.name].clone();
+    bindings.readers.retain(|reader| reader.binding != away);
+    bindings.away.push(away.clone());
+    bindings.extend(&after, "h", &[], &first, &mut coverage);
+    {
+        let status = bindings.status.lock().unwrap();
+        assert!(!status.failures.contains_key(&retired.name));
+        assert!(status.failures.contains_key(&away.name));
+        assert_eq!(status.failures[&kept.name], prior);
+    }
+    flush_coverage(&mut context, &mut coverage).await;
+    assert_eq!(
+        remote::outcome(&mut context.read_conn, &retired.name)
+            .await
+            .unwrap()
+            .1
+            .as_deref(),
+        Some(binding_reader::coverage::NOT_PLANNED)
+    );
+    for binding in [&away, &kept] {
+        assert_eq!(
+            remote::outcome(&mut context.read_conn, &binding.name)
+                .await
+                .unwrap()
+                .0,
+            "missing"
+        );
+    }
+    bindings.away.clear();
+    bindings.extend(&after, "h", &[], &first, &mut coverage);
+    {
+        let status = bindings.status.lock().unwrap();
+        assert!(!status.failures.contains_key(&away.name));
+        assert_eq!(status.failures[&kept.name], prior);
+    }
+    flush_coverage(&mut context, &mut coverage).await;
+    assert_eq!(
+        remote::outcome(&mut context.read_conn, &away.name)
+            .await
+            .unwrap()
+            .1
+            .as_deref(),
+        Some(binding_reader::coverage::NOT_PLANNED)
+    );
+    coverage.end(&mut context.read_conn).await.unwrap();
+    context.close().await.unwrap();
 }
 
 #[devkit::test]
@@ -920,9 +995,14 @@ fn project_registry_reaches_the_versioned_derivation() {
 #[devkit::test]
 fn read_failures_keep_their_start_until_a_read_succeeds() {
     let status = SourceStatus::default();
-    note(&status, "b", Some("database is locked"));
+    assert!(note(&status, "b", Some("database is locked")));
+    assert!(!note(&status, "b", Some("database is locked")));
     let since = status.lock().unwrap().failures["b"].since.clone();
-    note(&status, "b", Some("attempt to write a readonly database"));
+    assert!(note(
+        &status,
+        "b",
+        Some("attempt to write a readonly database")
+    ));
     let failure = status.lock().unwrap().failures["b"].clone();
     assert_eq!(failure.error, "attempt to write a readonly database");
     assert_eq!(failure.since, since);
@@ -932,10 +1012,9 @@ fn read_failures_keep_their_start_until_a_read_succeeds() {
 
 #[devkit::test]
 fn read_failure_status_keeps_the_cause_without_quoting_the_source() {
-    let said = Said::default();
     let status = SourceStatus::default();
     let io = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "synthetic input text");
-    said.outcome(
+    outcome(
         &status,
         "b",
         Some(&Error::file("synthetic private path", io)),
@@ -943,7 +1022,7 @@ fn read_failure_status_keeps_the_cause_without_quoting_the_source() {
     let denied = status.lock().unwrap().failures["b"].clone();
     assert_eq!(denied.error, "permission denied");
     let bad = sinex_source_core::DriverError::Cursor("synthetic input text".into());
-    said.outcome(&status, "b", Some(&Error::from(bad)));
+    outcome(&status, "b", Some(&Error::from(bad)));
     let cursor = status.lock().unwrap().failures["b"].clone();
     assert_eq!(cursor.error, "invalid saved cursor");
     assert_eq!(cursor.since, denied.since);

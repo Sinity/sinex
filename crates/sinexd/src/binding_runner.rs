@@ -76,23 +76,36 @@ pub(crate) struct SourceObservation {
 
 pub(crate) type SourceStatus = Arc<Mutex<SourceObservation>>;
 
-/// Record the outcome of one read attempt of `binding`.
-fn note(status: &SourceStatus, binding: &str, error: Option<&str>) {
+/// Remember the first failure time, and report a changed cause only once.
+/// The live status entry is also the log suppression key for both rounds.
+fn note(status: &SourceStatus, binding: &str, error: Option<&str>) -> bool {
     let mut status = status.lock().unwrap();
-    match error {
-        Some(error) => {
-            status
-                .failures
-                .entry(binding.to_owned())
-                .and_modify(|failure| error.clone_into(&mut failure.error))
-                .or_insert_with(|| ReadFailure {
-                    error: error.to_owned(),
-                    since: jiff::Timestamp::now().to_string(),
-                });
+    let Some(error) = error else {
+        return status.failures.remove(binding).is_some();
+    };
+    if let Some(failure) = status.failures.get_mut(binding) {
+        if failure.error == error {
+            return false;
         }
-        None => {
-            status.failures.remove(binding);
-        }
+        error.clone_into(&mut failure.error);
+    } else {
+        status.failures.insert(
+            binding.to_owned(),
+            ReadFailure {
+                error: error.to_owned(),
+                since: jiff::Timestamp::now().to_string(),
+            },
+        );
+    }
+    true
+}
+
+fn outcome(status: &SourceStatus, binding: &str, error: Option<&Error>) {
+    let category = error.map(Error::category);
+    if note(status, binding, category.as_deref())
+        && let Some(error) = category
+    {
+        eprintln!("sinexd: binding {binding}: {error}");
     }
 }
 
@@ -459,36 +472,8 @@ struct Bindings {
     /// The bindings a remote round is reading. It owns their readers, so a
     /// plan leaves them alone until they are back.
     away: Vec<Binding>,
-    said: Said,
+    said: BTreeMap<String, String>,
     status: SourceStatus,
-}
-
-/// What was last said about each path and binding.
-#[derive(Clone, Default)]
-struct Said(Arc<Mutex<BTreeMap<String, String>>>);
-
-impl Said {
-    fn say(&self, key: &str, message: String) {
-        let mut said = self.0.lock().unwrap();
-        if said.get(key) != Some(&message) {
-            eprintln!("{message}");
-            said.insert(key.to_owned(), message);
-        }
-    }
-
-    fn outcome(&self, status: &SourceStatus, binding: &str, error: Option<&Error>) {
-        let key = format!("binding {binding}");
-        let error = error.map(Error::category);
-        note(status, binding, error.as_deref());
-        match error {
-            Some(error) => self.say(&key, format!("sinexd: binding {binding}: {error}")),
-            None => self.forget(&key),
-        }
-    }
-
-    fn forget(&self, key: &str) {
-        self.0.lock().unwrap().remove(key);
-    }
 }
 
 impl Bindings {
@@ -516,7 +501,6 @@ impl Bindings {
                 return Vec::new();
             }
         };
-        self.status.lock().unwrap().discovery = Some(inputs.clone());
         for input in inputs.iter() {
             let key = input_key(input);
             // An input that exists but cannot be read is missing coverage; one
@@ -572,7 +556,7 @@ impl Bindings {
                     ),
                 );
             } else {
-                self.said.forget(&key);
+                self.said.remove(&key);
             }
         }
         // A binding the plan no longer names (its input was moved or removed)
@@ -583,9 +567,20 @@ impl Bindings {
             .map(String::as_str)
             .chain(planned.bindings.iter().map(|(_, b)| b.name.as_str()))
             .chain(planned.unavailable.iter().map(|(b, _)| b.name.as_str()))
+            .chain(self.away.iter().map(|b| b.name.as_str()))
             .collect();
         let sources: BTreeSet<&str> = inputs.iter().map(|input| input.source.as_str()).collect();
         coverage.retire_unplanned(host, &sources, &named);
+        // Current failures belong only to this runner. Some, such as a saved
+        // alias conflict, never got a reader or a stored coverage observation.
+        // A remote round still owns its names until the plan on return.
+        {
+            let mut status = self.status.lock().unwrap();
+            status
+                .failures
+                .retain(|name, _| named.contains(name.as_str()));
+            status.discovery = Some(inputs);
+        }
         self.install(planned, first, coverage)
     }
 
@@ -600,11 +595,9 @@ impl Bindings {
             if away.contains(binding.name.as_str()) {
                 continue;
             }
-            note(&self.status, &binding.name, Some(&error.to_string()));
-            self.say(
-                &format!("binding {}", binding.name),
-                format!("sinexd: {}: unavailable: {error}", binding.input.display()),
-            );
+            if note(&self.status, &binding.name, Some(&error)) {
+                eprintln!("sinexd: {}: unavailable: {error}", binding.input.display());
+            }
         }
         // Name and parser locate a running reader, but the path it opens
         // belongs to the whole binding. A saved alias may now point elsewhere.
@@ -686,7 +679,7 @@ impl Bindings {
         let name = &binding.name;
         match BindingReader::new(format, binding.clone()) {
             Ok(reader) => {
-                self.said.outcome(&self.status, name, None);
+                note(&self.status, name, None);
                 Some(reader)
             }
             Err(error) => {
@@ -697,7 +690,7 @@ impl Bindings {
     }
 
     fn unreadable(&self, binding: &Binding, error: Error, coverage: &mut Coverage) {
-        self.said.outcome(&self.status, &binding.name, Some(&error));
+        outcome(&self.status, &binding.name, Some(&error));
         let at = sinex_model::Timestamp::now();
         coverage.observe(
             binding_reader::coverage::outcome(binding, at, &Err(error)),
@@ -738,6 +731,7 @@ impl Bindings {
                     .zip(first.followed_since.get(&binding.source))
                     .is_some_and(|(created, since)| created >= *since);
             let name = binding.name.clone();
+            self.said.remove(&format!("binding {name}"));
             let Some(mut reader) = self.reader(format, &binding, coverage) else {
                 continue;
             };
@@ -803,8 +797,11 @@ impl Bindings {
         }
     }
 
-    fn say(&self, key: &str, message: String) {
-        self.said.say(key, message);
+    fn say(&mut self, key: &str, message: String) {
+        if self.said.get(key) != Some(&message) {
+            eprintln!("{message}");
+            self.said.insert(key.to_owned(), message);
+        }
     }
 }
 
@@ -849,7 +846,6 @@ const PLAN_EVERY: Duration = Duration::from_secs(60);
 struct Reads {
     blobs: Blobs,
     writer: WriterHandle,
-    said: Said,
     status: SourceStatus,
     stop: watch::Receiver<bool>,
 }
@@ -877,8 +873,7 @@ impl Reads {
             crate::stage::ReadMode::normal(),
             &mut |binding, result| {
                 if binding_reader::established(result) {
-                    self.said
-                        .outcome(&self.status, binding, result.as_ref().err());
+                    outcome(&self.status, binding, result.as_ref().err());
                 }
             },
         )
@@ -909,7 +904,6 @@ pub(crate) async fn run(
     let reads = Reads {
         blobs,
         writer,
-        said: bindings.said.clone(),
         status,
         stop: stop.clone(),
     };
@@ -937,7 +931,7 @@ pub(crate) async fn run(
             };
             match known {
                 Ok((saved, first)) => {
-                    bindings.said.forget("saved");
+                    bindings.said.remove("saved");
                     let unseen =
                         bindings.extend(&config, &host, &saved, &first, &mut rounds.coverage);
                     bindings
