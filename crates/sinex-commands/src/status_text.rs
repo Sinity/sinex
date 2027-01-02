@@ -99,6 +99,14 @@ fn issues(out: &mut String, reasons: &[&str], details: bool, limit: usize) {
     }
 }
 
+/// The shared text footer adds "note: " before the first line. Keep all
+/// words of the data notice even when the status itself is abbreviated.
+pub fn note(text: &str) -> String {
+    wrap(text, 80 - "note: ".len(), true)
+        .trim_end_matches('\n')
+        .to_owned()
+}
+
 /// Render the requested fields. A brief request remains brief in JSON.
 pub fn render(status: &Value, details: bool, width: usize) -> String {
     let mut out = String::new();

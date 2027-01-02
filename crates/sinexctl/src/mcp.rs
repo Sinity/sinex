@@ -160,7 +160,7 @@ impl Sinex {
                     declarations.mcp_refusal(&arguments, daemon_not_installed(refusal)),
                 );
             }
-            let mut result = transport(declarations.mcp_result(Some(&request), answer));
+            let mut result = transport(present(&request, answer));
             mcp_relaunch::mark_refused(&mut result);
             return result;
         }
@@ -168,7 +168,7 @@ impl Sinex {
         if let Outcome::Error(error) | Outcome::ErrorAfter { error, .. } = &mut answer.outcome {
             suggest_help(error, Some(&operation));
         }
-        let mut result = declarations.mcp_result(Some(&request), answer);
+        let mut result = present(&request, answer);
         // A rows reply can carry a failure of its own inside an answer that
         // completed.
         if failed {
@@ -176,6 +176,18 @@ impl Sinex {
         }
         transport(result)
     }
+}
+
+fn present(
+    request: &command_surface::RunnableRequest,
+    mut answer: command_surface::Answer<Value>,
+) -> Value {
+    if request.operation == "status" && request.format == command_surface::Format::Text {
+        for note in &mut answer.envelope.notes {
+            *note = sinex_commands::status_text::note(note);
+        }
+    }
+    declarations().mcp_result(Some(request), answer)
 }
 
 /// A shared MCP result as the transport's type.

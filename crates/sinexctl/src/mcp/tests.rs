@@ -392,7 +392,7 @@ fn status_matches_plain_text_and_keeps_all_requested_fields_in_json() {
         "source_states":{"waiting":1}});
     let answer =
         || command_surface::Answer::ok(report.clone()).with_note(sinex_protocol::DATA_NOTICE);
-    let text = table.mcp_result(Some(&request), answer());
+    let text = super::present(&request, answer());
     let shown = text["content"][0]["text"].as_str().unwrap();
     let body = sinex_commands::status_text::render(&report, false, 80);
     assert!(shown.contains(body.trim()), "{shown}");
@@ -401,8 +401,19 @@ fn status_matches_plain_text_and_keeps_all_requested_fields_in_json() {
     assert!(shown.contains("disk warning"));
     assert_eq!(shown.matches("--details").count(), 1);
     assert!(!shown.contains("read permissions"));
-    assert!(body.lines().all(|line| line.len() <= 80));
+    assert!(shown.lines().all(|line| line.len() <= 80), "{shown}");
+    assert!(
+        shown
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(sinex_protocol::DATA_NOTICE)
+    );
     request.format = command_surface::Format::Json;
-    let machine = table.mcp_result(Some(&request), answer());
+    let machine = super::present(&request, answer());
     assert_eq!(machine["structuredContent"]["value"], report);
+    assert_eq!(
+        machine["structuredContent"]["notes"][0],
+        sinex_protocol::DATA_NOTICE
+    );
 }
